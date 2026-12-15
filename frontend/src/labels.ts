@@ -24,6 +24,7 @@ import type {
   TargetDestination,
   TransitionOutcome,
 } from './api/http'
+import { TARGET_DESTINATIONS } from './api/http'
 
 // Every code an owner surface names has an entry here, in a map that
 // `satisfies` a Record over the code's closed set, so a code without owner
@@ -59,6 +60,12 @@ export const destinationPhrase = (destination: TargetDestination) =>
   /^[A-Z]{2,}$/u.test(destinationLabels[destination])
     ? destinationLabels[destination]
     : destinationLabels[destination].toLowerCase()
+// Whom a write hold stops: one field, or every field of a connection, which
+// is stored with no destination (#2188).
+export const writeHoldSubject = (destination: string | null) => {
+  const field = TARGET_DESTINATIONS.find((candidate) => candidate === destination)
+  return field === undefined ? 'Writes' : `Writes to the ${destinationPhrase(field)}`
+}
 // Fields named in the plural take a plural verb: `The authors were empty`.
 const pluralDestinations: ReadonlySet<TargetDestination> = new Set([
   'authors',
@@ -391,12 +398,15 @@ export const preparationStageLabels = {
 } satisfies Record<PreparationFailureStage, string>
 
 // Why writes are held, as a clause: `Excluded — the connection lacks
-// permission for it`, `Writes are held because …`.
+// permission for it`, `Writes to the cover are held because …`.
 export const writeHoldReasons = {
   connection_unavailable: 'the library connection needs checking',
   insufficient_permission: 'the connection lacks permission for it',
   field_unavailable: 'the library does not expose it',
-  unexpected_effect_behavior: 'an earlier write behaved unexpectedly',
+  // The hold lifts after an hour, then longer after each repeat, up to a
+  // day (#2188).
+  unexpected_effect_behavior:
+    'an earlier write behaved unexpectedly, so the field waits before trying again',
 } satisfies Record<SuspensionReason, string>
 
 export const scanStateLabels = {

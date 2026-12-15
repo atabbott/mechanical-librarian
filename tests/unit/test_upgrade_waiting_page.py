@@ -14,11 +14,7 @@ from collections.abc import Mapping
 import pytest
 from starlette.testclient import TestClient
 
-from mechanical_librarian.application.metadata_report import (
-    REGENERATE_DERIVED_COMMAND,
-    DerivedRegenerationRequired,
-    LedgerFromNewerBuild,
-)
+from mechanical_librarian.application.metadata_report import LedgerFromNewerBuild
 from mechanical_librarian.interfaces.web import review_frontend
 from mechanical_librarian.interfaces.web.upgrade_waiting import (
     COPY,
@@ -37,7 +33,7 @@ _GUIDE = (
 
 
 def _client(
-    reason: Waiting = Waiting.COMMAND,
+    reason: Waiting = Waiting.MAY_HAVE_RECEIVED,
     origin: str = _ORIGIN,
     *,
     trusted_proxy_ips: tuple[str, ...] = (),
@@ -96,27 +92,22 @@ def test_each_reason_has_one_fixed_page(reason: Waiting) -> None:
 
 
 @pytest.mark.parametrize("reason", _REASONS, ids=[reason.value for reason in _REASONS])
-def test_the_command_is_code_and_the_guide_is_linked(reason: Waiting) -> None:
-    """Only the refusals that name the upgrades guide link it, and only the
-    command refusal sets the command as code, one word at a time."""
+def test_the_guide_is_linked_and_nothing_is_code(reason: Waiting) -> None:
+    """Only the refusals that name the upgrades guide link it, and no reason
+    names a command to run (#2155): a start runs the regeneration itself."""
     (paragraph,) = re.findall(r"<p>(.*?)</p>", waiting_html(reason))
     links = re.findall(r"<a [^>]*>[^<]*</a>", paragraph)
-    named = reason in {Waiting.NEWER_BUILD, Waiting.COMMAND}
+    named = reason in {Waiting.NEWER_BUILD, Waiting.MAY_HAVE_RECEIVED}
     assert links == (
         [f'<a href="{_GUIDE}" rel="noreferrer">Upgrades</a>'] if named else []
     )
-    codes = re.findall(r"<code>(.*?)</code>", paragraph)
-    words = REGENERATE_DERIVED_COMMAND.split()
-    assert codes == (words if reason is Waiting.COMMAND else [])
-    if reason is Waiting.COMMAND:
-        # The comma after the command moves with its last word.
-        assert f'<span class="word"><code>{words[-1]}</code>,</span>' in paragraph
+    assert "<code>" not in paragraph
+    assert "regenerate-derived" not in paragraph
 
 
 def test_the_page_names_the_servers_own_refusals() -> None:
     assert set(COPY) == {"title", "brand", "heading", "guide", *Waiting}
     assert COPY[Waiting.NEWER_BUILD] == str(LedgerFromNewerBuild())
-    assert COPY[Waiting.COMMAND] == str(DerivedRegenerationRequired())
 
 
 def test_the_stylesheet_and_theme_script_are_the_sign_in_pages() -> None:

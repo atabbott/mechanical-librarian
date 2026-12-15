@@ -13,6 +13,7 @@ import pytest
 from mechanical_librarian.adapters.persistence import (
     field_effect_activity,
     ledger_migrations,
+    schema,
 )
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
@@ -91,10 +92,11 @@ def earlier_consents(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def from_the_earlier_format(monkeypatch: pytest.MonkeyPatch) -> None:
     """This build as the next format after the earlier one, which froze
     `EARLIER`."""
-    chain(monkeypatch, identity(5), current=6)
+    earlier = schema.LEDGER_FORMAT_VERSION
+    chain(monkeypatch, identity(earlier), current=earlier + 1)
     monkeypatch.setitem(
         ledger_migrations.CONSENT_ENVELOPES,
-        5,
+        earlier,
         (FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA, tuple(sorted(EARLIER))),
     )
 

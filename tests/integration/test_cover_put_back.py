@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 from pathlib import Path
 from typing import cast
@@ -492,6 +493,56 @@ def test_a_released_copy_waits_while_a_regeneration_restore_point_is_kept(
     assert retention.run_removals() == 1
     with pytest.raises(ValueError):
         RetainedCoverStore(_root(effects)).read(ORIGINAL_DIGEST)
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["listed", "not_listed"])
+def test_a_released_copy_waits_only_while_a_kept_list_names_it(
+    effects: _EffectEnvironment, listed: bool
+) -> None:
+    """With a list beside the copy (#2187), only the originals it names wait;
+    any other released original is removed while the restore point is kept.
+    The list is written by hand, as this store keeps its originals outside
+    the database's folder."""
+    application = _application(effects, [])
+    switch = _switch(effects, application)
+    assert application.apply(switch.plan.plan_id).state == "verified"
+    put_back = _plan(
+        effects, "cover", pre=SWITCHED, desired="cover_" + ORIGINAL_DIGEST, suffix="7"
+    )
+    _owner_put_back(effects, put_back.plan.authority.decision_id, switch.plan.plan_id)
+    assert application.apply(put_back.plan.plan_id).state == "verified"
+    retention = CoverRetention(
+        RetainedCoverStore(_root(effects)),
+        effects.repository,
+        lambda _: None,
+        effects.clock,
+    )
+    backup = effects.database_path.parent / "regeneration-backup"
+    backup.mkdir(mode=0o700)
+    (backup / "epoch-0.sqlite3").write_bytes(b"restore point")
+    (backup / "epoch-0.sqlite3").chmod(0o600)
+    (backup / "epoch-0.files").write_text(
+        json.dumps(
+            {
+                "artifacts": [],
+                "format": "restore-point-files-v1",
+                "retained": [ORIGINAL_DIGEST if listed else "0" * 64],
+                "taken_at": 1,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    )
+    (backup / "epoch-0.files").chmod(0o600)
+    if listed:
+        assert effects.repository.pending_retained_cover_removals(10) == ()
+        assert retention.run_removals() == 0
+        assert RetainedCoverStore(_root(effects)).read(ORIGINAL_DIGEST) == ORIGINAL
+    else:
+        assert retention.run_removals() == 1
+        with pytest.raises(ValueError):
+            RetainedCoverStore(_root(effects)).read(ORIGINAL_DIGEST)
+    assert sorted(os.listdir(backup)) == ["epoch-0.files", "epoch-0.sqlite3"]
 
 
 def test_a_released_copy_is_removed_once_settings_deletes_the_restore_point(

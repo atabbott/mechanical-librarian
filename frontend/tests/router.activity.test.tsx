@@ -1315,9 +1315,17 @@ describe('Activity route', () => {
 
     expect(await screen.findByRole('heading', { name: 'Recovery needs attention' })).toBeVisible()
     await openActivityAuthority(user)
+    // Each field hold names its field and says it lasts a day (#2188).
     expect(
-      screen.getAllByText(/Writes are held because an earlier write behaved unexpectedly\./u),
-    ).toHaveLength(2)
+      screen.getByText(
+        'Writes to the title are held because an earlier write behaved unexpectedly, so the field waits before trying again.',
+      ),
+    ).toBeVisible()
+    expect(
+      screen.getByText(
+        'Writes to the authors are held because an earlier write behaved unexpectedly, so the field waits before trying again.',
+      ),
+    ).toBeVisible()
     expect(screen.queryByRole('button', { name: /retry/i })).toBeNull()
     expect(screen.getByRole('button', { name: 'Pause writes' })).toBeVisible()
   })
@@ -1434,7 +1442,13 @@ describe('Activity route', () => {
     renderRoute('/activity', http)
 
     await openActivityAuthority(user)
-    expect(await screen.findAllByText(/^Writes are held because /u)).toHaveLength(3)
+    expect(await screen.findAllByText(/^Writes (to the \w+ )?are held because /u)).toHaveLength(3)
+    expect(
+      screen.getByText('Writes are held because the library connection needs checking.'),
+    ).toBeVisible()
+    expect(
+      screen.getByText('Writes to the subtitle are held because the library does not expose it.'),
+    ).toBeVisible()
     expect(screen.queryByText(/Recovery:/u)).toBeNull()
     expect(screen.queryByRole('progressbar')).toBeNull()
   })
@@ -3839,7 +3853,16 @@ const pausedConnection = (state: 'paused' | 'recovered'): PreparationView => ({
   actionable: false,
   paused: false,
   libraries: [],
-  connections: [{ connection: 'primary', code: 'unavailable', state, affected: 1, updated_at: 1 }],
+  connections: [
+    {
+      connection: 'primary',
+      code: 'unavailable',
+      state,
+      affected: 1,
+      updated_at: 1,
+      next_check_at: null,
+    },
+  ],
 })
 
 /** One Activity page with a hand-driven live stream and a checked, ticked draft. */
@@ -5336,11 +5359,15 @@ describe('owner language in Activity (#1286)', () => {
     })
     expect(within(fiction).getAllByText(/^Writes enabled · \d+ prepared$/u)).toHaveLength(1)
     expect(
-      within(fiction).getByText('Writes held: an earlier write behaved unexpectedly'),
+      within(fiction).getByText(
+        'Writes held: an earlier write behaved unexpectedly, so the field waits before trying again',
+      ),
     ).toBeVisible()
     expect(within(history).queryByText(/Writes enabled/u)).toBeNull()
     expect(
-      within(history).getByText('Writes held: an earlier write behaved unexpectedly'),
+      within(history).getByText(
+        'Writes held: an earlier write behaved unexpectedly, so the field waits before trying again',
+      ),
     ).toBeVisible()
     const label = (name: string) => screen.getByText(name, { selector: 'strong' }).closest('label')
     expect(label('Fiction Shelf')).toHaveTextContent('Writes enabled')

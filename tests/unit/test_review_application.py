@@ -40,6 +40,7 @@ from mechanical_librarian.application.review_pipeline import (
     PipelineProgress,
     ReviewPipelineError,
     ReviewPreparationSupervisor,
+    TargetConnectionCondition,
     pipeline_scan_id,
 )
 from mechanical_librarian.application.review_web import (
@@ -58,6 +59,7 @@ from mechanical_librarian.domain.owner_settings import (
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.web import create_review_app
+from mechanical_librarian.interfaces.web.app import _PreparationResponse
 from tests.support.review_cases import _report
 from tests.support.review_web_doubles import FakeReviewRepository
 
@@ -978,6 +980,9 @@ def test_first_boot_presentation_survives_first_ready_until_terminal_measurement
         def connection_conditions(self):
             return ()
 
+        def next_scan_at(self, connection, library, progress):
+            return None
+
     preparation = Preparation()
     application = compose_review_application(
         state_owner=repository,
@@ -1052,6 +1057,149 @@ def test_first_boot_presentation_survives_first_ready_until_terminal_measurement
     view = application.preparation()
     assert view.first_boot is False
     assert view.actionable is False
+
+
+def test_preparation_view_says_when_a_connection_is_checked_again(
+    repository: FakeReviewRepository,
+) -> None:
+    conditions = (
+        TargetConnectionCondition("primary", "unavailable", "paused", 3, 2, 100),
+        TargetConnectionCondition("secondary", "tls", "paused", 1, 1, 100),
+        TargetConnectionCondition("third", "unavailable", "checking", 2, 1, 100),
+        TargetConnectionCondition("fourth", "unavailable", "recovered", 2, 0, 100),
+    )
+    # The supervisor's schedule, which says nothing for any but the first.
+    schedule = {"primary": 400}
+
+    class Preparation:
+        recovery_required = False
+        recovery_incidents = ()
+        libraries = ()
+        paused = False
+
+        def attach_updates(self, announce: object) -> None:
+            return None
+
+        def status(self):
+            return ((), self.paused)
+
+        def connection_conditions(self):
+            return conditions
+
+        def next_connection_check_at(self, condition):
+            return schedule.get(condition.connection)
+
+    preparation = Preparation()
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        preparation=cast("ReviewPreparationSupervisor", preparation),
+    )
+
+    def next_checks() -> list[object]:
+        data = application.preparation().to_data()
+        _PreparationResponse.model_validate(data)
+        connections = cast("list[dict[str, object]]", data["connections"])
+        return [item["next_check_at"] for item in connections]
+
+    assert next_checks() == [400, None, None, None]
+    # The owner's pause stops automatic checks, so no time is due.
+    preparation.paused = True
+    assert next_checks() == [None] * 4
+
+
+def test_preparation_view_says_when_a_library_is_scanned_again(
+    repository: FakeReviewRepository,
+) -> None:
+    def progress(library: str, state: str) -> PipelineProgress:
+        return PipelineProgress(
+            pipeline_scan_id("primary", library),
+            "primary",
+            library,
+            state,
+            7,
+            7,
+            5,
+            2,
+            0,
+            0,
+            False,
+            100,
+        )
+
+    progresses = (
+        progress("Books", "completed_with_failures"),
+        progress("Audio", "completed"),
+        None,
+    )
+    asked: list[tuple[str, str, PipelineProgress | None]] = []
+
+    class Preparation:
+        recovery_required = False
+        recovery_incidents = ()
+        libraries = (
+            ("primary", "Books", "books"),
+            ("primary", "Audio", "audio"),
+            ("primary", "New", "new"),
+        )
+        paused = False
+
+        def attach_updates(self, announce: object) -> None:
+            return None
+
+        def status(self):
+            return (progresses, self.paused)
+
+        def connection_conditions(self):
+            return ()
+
+        def next_scan_at(self, connection, library, progress):
+            # The supervisor's schedule, which sets a time for the first only.
+            asked.append((connection, library, progress))
+            return 3700 if library == "Books" else None
+
+    preparation = Preparation()
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        preparation=cast("ReviewPreparationSupervisor", preparation),
+    )
+
+    def next_scans() -> list[object]:
+        data = application.preparation().to_data()
+        _PreparationResponse.model_validate(data)
+        libraries = cast("list[dict[str, object]]", data["libraries"])
+        return [item["next_scan_at"] for item in libraries]
+
+    assert next_scans() == [3700, None, None]
+    assert asked == [
+        ("primary", "Books", progresses[0]),
+        ("primary", "Audio", progresses[1]),
+        ("primary", "New", None),
+    ]
+    # The owner's pause stops automatic scans, so no time is due.
+    preparation.paused = True
+    assert next_scans() == [None] * 3
 
 
 def test_first_boot_status_length_mismatch_keeps_typed_persistence_error(
@@ -1873,3 +2021,47 @@ def test_opening_a_work_parses_each_document_once_per_text(tmp_path, monkeypatch
         assert totals["ProposalSet"] == totals["create_from_data"]
     finally:
         fixture.close()
+
+
+def test_shutdown_keeps_the_state_owner_open_while_a_restore_point_check_runs(
+    repository: FakeReviewRepository,
+) -> None:
+    """A 30-day check still deleting when the shutdown budget ends uses the
+    state owner, so `stop` reports the lane unfinished and leaves the owner
+    open instead of closing it under the delete (#2187)."""
+    entered = threading.Event()
+    release = threading.Event()
+    closed: list[str] = []
+
+    def lapse_restore_point(now: int) -> bool:
+        entered.set()
+        release.wait(10)
+        return False
+
+    repository.restore_point_deletes_at = lambda: _NOW  # type: ignore[method-assign]
+    repository.lapse_restore_point = lapse_restore_point  # type: ignore[method-assign]
+    repository.close = lambda: closed.append("closed")  # type: ignore[method-assign]
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=0,
+        close_state_owner=True,
+        restore_point_lapse=True,
+    )
+    application.start()
+    try:
+        assert entered.wait(10)
+        with pytest.raises(ReviewApplicationError, match="^unavailable$"):
+            application.stop()
+        assert closed == []
+    finally:
+        release.set()

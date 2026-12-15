@@ -235,6 +235,16 @@ def _screens(client: TestClient, cases: dict[str, str]) -> dict[str, Any]:
     }
 
 
+# The run had nothing to set aside: no Resume, check or earlier choice
+# (#2155).
+_NOTHING_SET_ASIDE: dict[str, object] = {
+    "set_aside": [],
+    "set_aside_total": 0,
+    "policy_check_settled": False,
+    "reviewer_requests": 0,
+}
+
+
 def _notice(client: TestClient) -> dict[str, object] | None:
     body = _get(client, "/api/v1/upgrade-notice")
     assert body["schema_version"] == UPGRADE_NOTICE_SCHEMA
@@ -367,6 +377,7 @@ def test_the_screens_read_the_same_answers_across_a_regeneration(
                 "kept": 0,
                 "asked_again": 0,
                 "not_yet_checked": 6,
+                **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
             }
 
@@ -389,6 +400,7 @@ def test_the_screens_read_the_same_answers_across_a_regeneration(
                 "kept": 3,
                 "asked_again": 3,
                 "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
             }
 

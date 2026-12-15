@@ -35,6 +35,8 @@ from mechanical_librarian.adapters.persistence.preparation_presentation import (
     refresh_preparation_work,
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
+    FAILURE_BACKOFF,
+    make_failed_preparation_work_due,
     recover_stranded_preparation_work,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
@@ -328,6 +330,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
         presentation_accepted_at: int | None = None,
         waiting_work: bool = False,
     ) -> PipelineProgress:
+        if trigger is PreparationTrigger.MANUAL_SCAN:
+            make_failed_preparation_work_due(self._connection, connection, library)
         row = self._connection.execute(
             "SELECT scan_id,state,producer_fingerprint,rescan_requested FROM review_preparation_scans "
             "WHERE connection_name=? AND library_name=? "
@@ -357,10 +361,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 for _scan_id, _connection, _library, state in latest
             )
             # The poll waits for the first preparation to finish before it
-            # rescans a library, and never polls one that ended with failures.
-            # Work waiting for this library's scan (description advice, or
-            # covers to compare under a new Current covers setting) has no
-            # poll to wait for.
+            # rescans a library. Work waiting for this library's scan
+            # (description advice, or covers to compare under a new Current
+            # covers setting) has no poll to wait for.
             if first_preparation_incomplete and not waiting_work:
                 progress = self.review_pipeline_progress(connection, library)
                 if progress is None:
@@ -845,10 +848,16 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             self._connection.execute(
                 "UPDATE review_preparation_scans SET state='queued' WHERE state='discovering'"
             )
+            # The code goes first, so the backoff counts from the claim's
+            # own time and never reads a refusal from before it (#2198).
             self._connection.execute(
-                "UPDATE review_preparation_work SET state='failed',failure_code='failed',"
-                "failure_root=NULL "
-                "WHERE state='running' AND attempt>=3"
+                "UPDATE review_preparation_work SET failure_code='failed',"
+                "failure_root=NULL WHERE state='running' AND attempt>=3"
+            )
+            self._connection.execute(
+                "UPDATE review_preparation_work SET state='failed',"
+                + FAILURE_BACKOFF
+                + " WHERE state='running' AND attempt>=3"
             )
             self._connection.execute(
                 "UPDATE review_preparation_work SET state='queued' "
@@ -926,7 +935,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                         "report_id=NULL,recovery_source_report_id=NULL,"
                         "proposal_set_id=NULL,review_case_id=NULL,failure_code=NULL,"
                         # A fresh start, not a scheduled search (ADR-0102).
-                        "failure_root=NULL,outcome=NULL,research_not_before=NULL "
+                        "failure_root=NULL,outcome=NULL,research_not_before=NULL,"
+                        # A new producer starts each book's backoff again (#2198).
+                        "failure_count=0,failed_retry_at=0 "
                         "WHERE scan_id=?",
                         (library_id, producer_fingerprint, row[0]),
                     )
@@ -1232,8 +1243,21 @@ class SQLiteReviewScanRepository(ConnectionScoped):
 
     @local_operation
     def begin_target_connection_check(
-        self, connection: str, checked_at: int
+        self,
+        connection: str,
+        checked_at: int,
+        *,
+        expected_epoch: int | None = None,
+        expected_updated_at: int | None = None,
     ) -> TargetConnectionCondition | None:
+        """Claim a paused condition for one check.
+
+        ``expected_epoch`` binds an automatic check to the `unavailable`
+        condition it chose (#2186): one that changed since, even to a refusal
+        an owner check found or a fresh failure that moved
+        ``expected_updated_at``, is left alone, and none begins once the owner
+        has paused preparation, which this transaction serializes with.
+        """
         transaction = self._transaction("begin_target_connection_check")
         try:
             transaction.begin()
@@ -1242,7 +1266,27 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 "WHERE connection_name=?",
                 (connection,),
             ).fetchone()
-            if row is None or row[1] != "paused":
+            if (
+                row is None
+                or row[1] != "paused"
+                or (
+                    expected_epoch is not None
+                    and (
+                        row[2] != expected_epoch
+                        or row[0] != "unavailable"
+                        or (
+                            expected_updated_at is not None
+                            and row[4] != expected_updated_at
+                        )
+                        or bool(
+                            self._connection.execute(
+                                "SELECT paused FROM review_preparation_owner_control "
+                                "WHERE singleton=1"
+                            ).fetchone()[0]
+                        )
+                    )
+                )
+            ):
                 transaction.commit()
                 return None
             epoch = row[2] + 1

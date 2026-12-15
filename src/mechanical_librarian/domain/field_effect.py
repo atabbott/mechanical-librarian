@@ -120,6 +120,22 @@ _STATES = frozenset(
 # when the connection is next observed healthy, this many times per decision;
 # the stale after the last is `connection_exhausted` and terminal (#1402).
 CONNECTION_REPLAN_LIMIT = 3
+# An answer the target adapter does not recognise holds that field on its
+# connection, then lifts: an hour after the first such answer, twice as long
+# after each further one, at most a day, and an hour again once a write to the
+# field is verified (#2188). The step stops growing at the day.
+FIELD_HOLD_FIRST_SECONDS = 3_600
+FIELD_HOLD_LONGEST_SECONDS = 86_400
+FIELD_HOLD_LAST_STEP = 6
+
+
+def field_hold_seconds(step: int) -> int:
+    """How long a field's hold lasts at `step` (1 for the first answer)."""
+    if type(step) is not int or not 1 <= step <= FIELD_HOLD_LAST_STEP:
+        raise FieldEffectError("invalid_suspension")
+    return min(FIELD_HOLD_FIRST_SECONDS << (step - 1), FIELD_HOLD_LONGEST_SECONDS)
+
+
 _TRANSITIONS = {
     "planned": frozenset({"claimed", "superseded", "stale", "abandoned"}),
     "claimed": frozenset({"applying", "reconciling", "retryable", "stale"}),

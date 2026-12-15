@@ -2762,6 +2762,7 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                     "not_matched": 0,
                     "rescan_requested": False,
                     "discovery_failure": None,
+                    "next_scan_at": None,
                     "stages": [],
                     "scan_id": "scan-1",
                     "state": "completed",
@@ -2778,6 +2779,7 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                     "not_matched": 0,
                     "rescan_requested": False,
                     "discovery_failure": None,
+                    "next_scan_at": None,
                     "stages": [],
                     "scan_id": "scan-2",
                     "state": "processing",
@@ -2791,6 +2793,9 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                     "state": "paused",
                     "affected": 2,
                     "updated_at": 1,
+                    # Past, so the notice reads "Automatic check due now."
+                    # whatever the clock and time zone (#2186).
+                    "next_check_at": 61,
                 }
             ],
             "provider_throttling": {

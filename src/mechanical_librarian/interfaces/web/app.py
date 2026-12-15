@@ -2892,6 +2892,10 @@ class _PreparationProgress(_ClosedModel):
         | None
     )
     stages: list[_PreparationStage] = Field(default_factory=list, max_length=10)
+    # When preparation scans a library whose scan ended with failures again by
+    # itself (#2198); null for any other library, while paused, or when none
+    # will run.
+    next_scan_at: int | None = Field(default=None, ge=0)
 
 
 class _PreparationConnection(_ClosedModel):
@@ -2900,6 +2904,9 @@ class _PreparationConnection(_ClosedModel):
     state: Literal["paused", "checking", "recovered"]
     affected: int = Field(ge=0)
     updated_at: int = Field(ge=0)
+    # When preparation checks an unavailable connection again by itself
+    # (#2186); null when no automatic check will run.
+    next_check_at: int | None = Field(default=None, ge=0)
 
 
 class _PreparationTriggerRecord(_ClosedModel):
@@ -2972,10 +2979,24 @@ class _PreparationPresentation(_ClosedModel):
     now: _PreparationNow | None = None
 
 
+class _SetAsideItem(_ClosedModel):
+    """One work's field the upgrade set aside (#2155)."""
+
+    kind: Literal["resume_closed", "description_asked", "cover_asked"]
+    connection: StrictStr
+    library: StrictStr
+    item_id: StrictStr
+    destination: StrictStr = Field(min_length=1, max_length=64)
+    # The record's title for the work, if it has one.
+    title: StrictStr | None
+    # The work's current case, once preparation has reached it.
+    review_case_id: StrictStr | None
+
+
 class _UpgradeNotice(_ClosedModel):
-    """The answers a regeneration kept and asked again, and the fields a
-    build since the last dismissed notice writes for the first time, until
-    dismissed."""
+    """The answers a regeneration kept and asked again, what it set aside,
+    and the fields a build since the last dismissed notice writes for the
+    first time, until dismissed."""
 
     regeneration_id: StrictStr = Field(min_length=1, max_length=128)
     # The first new cases are still being checked; the counts are so far.
@@ -2984,6 +3005,13 @@ class _UpgradeNotice(_ClosedModel):
     asked_again: int = Field(ge=0)
     # Answers no new case has checked yet; some can stay so for good.
     not_yet_checked: int = Field(ge=0)
+    # In the upgrade's order, all of them: owner actions bound it, a few
+    # rows per work at most (#2155).
+    set_aside: list[_SetAsideItem]
+    set_aside_total: int = Field(ge=0)
+    policy_check_settled: bool
+    # Questions preparation has sent the reviewer since, with no kept answer.
+    reviewer_requests: int = Field(ge=0)
     # Fields a build since the last dismissed notice writes for the first
     # time (#2184).
     added_destinations: Annotated[
@@ -3001,6 +3029,8 @@ class _UpgradeNoticeResponse(_ClosedModel):
 class _RestorePointResponse(_ClosedModel):
     # An opaque digest, or None when no restore point is kept (#2164).
     revision: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")] | None
+    # The second the server deletes it, or None when it has no day (#2187).
+    deletes_at: Annotated[StrictInt, Field(ge=0)] | None
 
 
 class _RestorePointDeleteRequest(_ClosedModel):
@@ -4633,12 +4663,15 @@ def _register_session_routes(
                 "throttled": 429,
             }.get(error.code, 500)
             raise HTTPException(status_code, detail={"code": error.code}) from None
+        # Lax, so a link opened from another site arrives signed in (#2109).
+        # No forgery defence relies on SameSite: every unsafe request needs
+        # the exact Origin, and every signed-in one the session's CSRF token.
         response.set_cookie(
             _COOKIE_NAME,
             tokens.session_token,
             httponly=True,
             secure=configuration.canonical_origin.startswith("https://"),
-            samesite="strict",
+            samesite="lax",
             max_age=configuration.session_lifetime_seconds,
             path="/",
         )
@@ -4675,7 +4708,7 @@ def _register_session_routes(
             path="/",
             secure=configuration.canonical_origin.startswith("https://"),
             httponly=True,
-            samesite="strict",
+            samesite="lax",
         )
         response.status_code = 204
         return response
@@ -4751,7 +4784,7 @@ def _register_session_routes(
             tokens.session_token,
             httponly=True,
             secure=configuration.canonical_origin.startswith("https://"),
-            samesite="strict",
+            samesite="lax",
             max_age=configuration.session_lifetime_seconds,
             path="/",
         )
@@ -4773,7 +4806,7 @@ def _register_write_plan_route(
                     "application/json": {},
                 }
             },
-            **{status: {"model": _ErrorResponse} for status in (401, 422, 503)},
+            **{status: {"model": _ErrorResponse} for status in (401, 403, 422, 503)},
         },
     )
     def activity_write_plan(
@@ -4788,6 +4821,12 @@ def _register_write_plan_route(
         received as a complete one.
         """
         _require_session(application, ml_session)
+        # The workspace fetches this file from its own page. The session cookie
+        # is Lax (#2109), so another site could otherwise start the download
+        # and hold the export reader; a browser marks that request's site.
+        fetch_site = request.headers.get("sec-fetch-site")
+        if fetch_site is not None and fetch_site != "same-origin":
+            raise HTTPException(403, detail={"code": "origin"})
         stream = None
         try:
             stream = application.activity_write_plan_file(format)
@@ -6585,10 +6624,10 @@ def _register_restore_point_routes(
     ) -> _RestorePointResponse:
         _require_session(sessions, ml_session)
         try:
-            revision = application.restore_point()
+            revision, deletes_at = application.restore_point()
         except Exception:
             raise HTTPException(503, detail={"code": "unavailable"}) from None
-        return _RestorePointResponse(revision=revision)
+        return _RestorePointResponse(revision=revision, deletes_at=deletes_at)
 
     @app.delete(
         "/api/v1/restore-point",

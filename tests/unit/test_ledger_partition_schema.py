@@ -104,6 +104,8 @@ DERIVED_TABLES = frozenset(
         "review_preparation_presentation",
         "review_preparation_scans",
         "review_preparation_work",
+        # The upgrade notice's count of reviewer requests (#2155).
+        "reviewer_requests",
         "shadow_decision_outcomes",
         "shadow_outcome_field_facts",
     }

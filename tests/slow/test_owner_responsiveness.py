@@ -64,18 +64,31 @@ def test_complete_cover_owner_routes_at_2300_works(tmp_path: Path) -> None:
             preparation = fixture.preparation
             assert preparation is not None
             preparation.suspend_admission()
+            # At the live clock: the failed work and its completed scan then
+            # stay inside their backoff and polling interval (#2198).
+            now = int(time.time())
             fixture.repository.request_review_scan(
-                "primary", terminal.library, terminal.library_id, "f" * 64, 10
+                "primary", terminal.library, terminal.library_id, "f" * 64, now
             )
-            action = fixture.repository.claim_review_pipeline_action(11)
+            action = fixture.repository.claim_review_pipeline_action(now + 1)
             assert action is not None
+            # The library's other books are discovered too: a discovery that
+            # missed them would stage their absence, and its confirming
+            # rediscovery would read the source again (ADR-0031, #2198).
             fixture.repository.complete_review_discovery(
-                action, generation, fingerprint, (terminal,), 12
+                action,
+                generation,
+                fingerprint,
+                (
+                    terminal,
+                    *(entry for entry in entries if entry.library == terminal.library),
+                ),
+                now + 2,
             )
-            action = fixture.repository.claim_review_pipeline_action(13)
+            action = fixture.repository.claim_review_pipeline_action(now + 3)
             assert action is not None and action.item_id == terminal.item_id
             fixture.repository.fail_review_pipeline_action(
-                action, "unreadable_media", False, 14
+                action, "unreadable_media", False, now + 4
             )
             preparation.resume_admission()
             with (

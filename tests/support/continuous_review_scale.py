@@ -94,6 +94,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     default_target_fields,
 )
+from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
 from mechanical_librarian.interfaces.web import (
@@ -1975,9 +1976,11 @@ def qualify_installed_pipeline(
             pass
         science = restarted.progress("primary", "science")
         assert science is not None
-        assert science.state == "completed_with_failures"
+        # A refused key ends no scan with failures, and only the owner's
+        # Scan now tries it again (#2198).
+        assert science.state == "completed"
         credentials_valid[0] = True
-        restarted.request("primary", "science")
+        restarted.request("primary", "science", trigger=PreparationTrigger.MANUAL_SCAN)
         while run_next(restarted):
             pass
 

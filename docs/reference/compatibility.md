@@ -8,23 +8,24 @@ supports and the exact versions it accepts. Support terms are in
 
 Every database, report, configuration and internal document accepts only two
 states: absent, or its exact current version. The exceptions are the ledger,
-which `regenerate-derived` converts from an earlier format, and the plain
-indexes on derived tables, which the container updates in place when it
-starts. This build has no other
+which `regenerate-derived` converts from an earlier format, and derived state
+and the plain indexes on derived tables, which it rebuilds or updates in
+place; the container runs it when it starts. This build has no other
 migration, import, conversion, adoption or downgrade.
 
 The application database has two parts. The **ledger** holds the owner's
 answers, settings, consents, cover choices, write plans and their history.
 **Derived state** is everything preparation rebuilds from the library, its
 providers and the ledger. A build that changes only derived state is marked
-**Derived regeneration required**: the container does not start the server
-and its waiting page names the offline `regenerate-derived` command, which keeps the ledger and drops derived
+**Derived regeneration required**: the container runs `regenerate-derived`
+when it starts, before the server, which keeps the ledger and drops derived
 state for preparation to rebuild. A build that changes only plain indexes on
 derived tables (not unique, keyed by stored columns, with at most a simple
 condition) is marked **Index update**: the container updates them in place
 when it starts and keeps every row, as the command does. A build that
 changes the ledger is marked
-**Ledger migration**, and the same command converts the ledger in its run. A
+**Ledger migration**, and the container converts it when it starts, in the
+same run. A
 ledger change that cannot be converted is marked **Clean rebuild required**.
 Startup refuses a ledger this build cannot convert. It also refuses one a
 newer build upgraded, and its waiting page says to go back to that build or

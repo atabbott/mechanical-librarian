@@ -227,6 +227,7 @@ describe('Application shell', () => {
             ready: 1,
             rescan_requested: false,
             discovery_failure: null,
+            next_scan_at: null,
             scan_id: 'scan-1',
             state: 'processing',
             total: 7,
@@ -312,6 +313,7 @@ describe('Application shell', () => {
             ready: 5,
             rescan_requested: false,
             discovery_failure: null,
+            next_scan_at: null,
             scan_id: 'scan-1',
             state: 'completed_with_failures',
             stages: [
@@ -363,6 +365,7 @@ describe('Application shell', () => {
       ready,
       rescan_requested: false,
       discovery_failure: null,
+      next_scan_at: null,
       scan_id: scanId,
       state,
       total: ready + recorded + notMatched + blocked,
@@ -514,6 +517,7 @@ describe('Application shell', () => {
               ready: 0,
               rescan_requested: false,
               discovery_failure: null,
+              next_scan_at: null,
               scan_id: 'scan-1',
               state: 'discovering',
               total: 2,
@@ -562,6 +566,7 @@ describe('Application shell', () => {
             ready: 1,
             rescan_requested: false,
             discovery_failure: null,
+            next_scan_at: null,
             scan_id: 'scan-1',
             state: 'completed_with_failures',
             total: 4,
@@ -612,6 +617,7 @@ describe('Application shell', () => {
             ready: 0,
             rescan_requested: false,
             discovery_failure: null,
+            next_scan_at: null,
             scan_id: 'scan-1',
             state: 'discovering',
             total: 2,
@@ -630,7 +636,7 @@ describe('Application shell', () => {
     expect(screen.queryByText(/ready to browse/u)).toBeNull()
     expect(
       screen.getByText(
-        'Scan now prepares a library again, including the books that could not finish.',
+        'Works that could not finish are tried again after an hour, then less often. Scan now tries them at once.',
       ),
     ).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Close' }))
@@ -675,6 +681,7 @@ describe('Application shell', () => {
               ready: 2,
               rescan_requested: false,
               discovery_failure: null,
+              next_scan_at: null,
               scan_id: null,
               state: 'completed',
               total: 2,
@@ -741,6 +748,7 @@ describe('Application shell', () => {
             ready: 0,
             rescan_requested: false,
             discovery_failure: null,
+            next_scan_at: null,
             scan_id: 'scan-1',
             state: 'processing',
             total: 2,
@@ -801,6 +809,7 @@ describe('Application shell', () => {
             ready: 1,
             rescan_requested: false,
             discovery_failure: null,
+            next_scan_at: null,
             scan_id: 'scan-1',
             state: 'processing',
             total: 3,
@@ -813,6 +822,7 @@ describe('Application shell', () => {
             state,
             affected: 2,
             updated_at: 1,
+            next_check_at: null,
           },
         ],
       }
@@ -909,6 +919,7 @@ describe('Application shell', () => {
             state: 'paused',
             affected: 1,
             updated_at: 1,
+            next_check_at: null,
           },
         ]),
       ),
@@ -952,6 +963,7 @@ describe('Application shell', () => {
           state: 'recovered',
           affected: 0,
           updated_at: 2,
+          next_check_at: null,
         },
       ],
     }
@@ -979,13 +991,21 @@ describe('Application shell', () => {
       paused: false,
       libraries: [],
       connections: [
-        { connection: 'primary', code: 'unavailable', state: 'paused', affected: 2, updated_at: 1 },
+        {
+          connection: 'primary',
+          code: 'unavailable',
+          state: 'paused',
+          affected: 2,
+          updated_at: 1,
+          next_check_at: null,
+        },
         {
           connection: 'secondary',
           code: 'authorization',
           state: 'checking',
           affected: 3,
           updated_at: 2,
+          next_check_at: null,
         },
       ],
     }
@@ -1022,6 +1042,7 @@ describe('Application shell', () => {
             state: 'paused',
             affected: 1,
             updated_at: 1,
+            next_check_at: null,
           },
         ],
       }
@@ -1038,8 +1059,107 @@ describe('Application shell', () => {
           within(notice).getByRole('link', { name: 'Settings → Audiobookshelf' }),
         ).toHaveAttribute('href', '/settings?group=connection')
       else expect(within(notice).queryByRole('link')).toBeNull()
+      // No automatic check is pending, so the notice says no time (#2186).
+      expect(notice.querySelector('[aria-live="off"]')).toBeNull()
     },
   )
+
+  describe('the next automatic connection check (#2186)', () => {
+    const held = (next_check_at: number | null): PreparationView => ({
+      ...idlePreparation,
+      schema_version: 'review-preparation-v3',
+      recovery_required: false,
+      active: true,
+      actionable: false,
+      paused: false,
+      libraries: [],
+      connections: [
+        {
+          connection: 'primary',
+          code: 'unavailable',
+          state: 'paused',
+          affected: 2,
+          updated_at: 1,
+          next_check_at,
+        },
+      ],
+    })
+    const copyOf = (notice: HTMLElement) => notice.querySelector('strong + span')?.textContent
+
+    it('says when the next automatic check is due in a quiet part of the notice', async () => {
+      const next = Math.floor(Date.now() / 1000) + 900
+      const http: ReviewHttp = { ...createHttp(), getPreparation: vi.fn(async () => held(next)) }
+      renderRoute('/library?lens=all', http)
+
+      const notice = await screen.findByRole('region', { name: 'Library connection' })
+      expect(copyOf(notice)).toMatch(
+        /^Audiobookshelf did not answer\. 2 works are paused\. Next automatic check .+\.$/u,
+      )
+      const when = within(notice).getByText(`Next automatic check ${formatWhen(next, new Date())}.`)
+      expect(when.closest('[aria-live]')).toHaveAttribute('aria-live', 'off')
+      expect(notice).toHaveAttribute('aria-live', 'polite')
+      expect(within(notice).getByRole('button', { name: 'Check connection again' })).toBeVisible()
+    })
+
+    it('says the check is due once its time passes while the page stays open', async () => {
+      vi.useFakeTimers()
+      try {
+        const next = Math.floor(Date.now() / 1000) + 60
+        const http: ReviewHttp = { ...createHttp(), getPreparation: vi.fn(async () => held(next)) }
+        // A live stream: no polling re-reads the view, so only the notice's
+        // own timer can change the line.
+        renderRoute('/library?lens=all', http, createLiveStream())
+        await vi.waitFor(() => expect(screen.getByText(/^Next automatic check /u)).toBeVisible(), {
+          interval: 0,
+        })
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000)
+        })
+        const notice = screen.getByRole('region', { name: 'Library connection' })
+        expect(copyOf(notice)).toBe(
+          'Audiobookshelf did not answer. 2 works are paused. Automatic check due now.',
+        )
+        expect(http.getPreparation).toHaveBeenCalledOnce()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('keeps today’s copy when no automatic check will run', async () => {
+      const http: ReviewHttp = { ...createHttp(), getPreparation: vi.fn(async () => held(null)) }
+      renderRoute('/library?lens=all', http)
+
+      const notice = await screen.findByRole('region', { name: 'Library connection' })
+      expect(copyOf(notice)).toBe('Audiobookshelf did not answer. 2 works are paused.')
+      expect(notice.querySelector('[aria-live="off"]')).toBeNull()
+    })
+
+    it('changes only the quiet time when a live update moves the next check', async () => {
+      const updates = createLiveStream()
+      const first = Math.floor(Date.now() / 1000) + 900
+      const later = first + 3600
+      let current = held(first)
+      const http: ReviewHttp = { ...createHttp(), getPreparation: vi.fn(async () => current) }
+      renderRoute('/library?lens=all', http, updates)
+
+      const notice = await screen.findByRole('region', { name: 'Library connection' })
+      await within(notice).findByText(`Next automatic check ${formatWhen(first, new Date())}.`)
+      const title = notice.querySelector('strong')
+      const counts = notice.querySelector('dl')?.textContent
+      const quiet = notice.querySelector('[aria-live="off"]')
+      current = held(later)
+      act(() => updates.announce({ sequence: 1, subject: null, topic: 'preparation' }))
+
+      await within(notice).findByText(`Next automatic check ${formatWhen(later, new Date())}.`)
+      expect(notice.querySelector('[aria-live="off"]')).toBe(quiet)
+      expect(notice.querySelector('strong')).toBe(title)
+      expect(title).toHaveTextContent(/^Library connection failed$/u)
+      expect(notice.querySelector('dl')?.textContent).toBe(counts)
+      expect(
+        copyOf(notice)?.startsWith('Audiobookshelf did not answer. 2 works are paused. '),
+      ).toBe(true)
+    })
+  })
 
   it('announces checking immediately and settles the retained route authoritatively', async () => {
     const user = userEvent.setup()
@@ -1049,6 +1169,7 @@ describe('Application shell', () => {
       state: 'paused' as const,
       affected: 2,
       updated_at: 1,
+      next_check_at: null,
     }
     const paused: PreparationView = {
       ...idlePreparation,
@@ -1108,6 +1229,7 @@ describe('Application shell', () => {
         state: 'paused' as const,
         affected: 2,
         updated_at: 1,
+        next_check_at: null,
       }
       const paused: PreparationView = {
         ...idlePreparation,
@@ -1196,6 +1318,7 @@ describe('Application shell', () => {
       state: 'paused' as const,
       affected: 2,
       updated_at: 1,
+      next_check_at: null,
     }
     const paused: PreparationView = {
       ...idlePreparation,
@@ -1233,6 +1356,7 @@ describe('Application shell', () => {
       connection: 'primary',
       code: 'unavailable' as const,
       affected: 2,
+      next_check_at: null,
     }
     const view = (state: 'paused' | 'recovered', updated_at: number): PreparationView => ({
       ...idlePreparation,
@@ -1284,6 +1408,7 @@ describe('Application shell', () => {
         state: 'paused' as const,
         affected: 2,
         updated_at: 1,
+        next_check_at: null,
       }
       const paused: PreparationView = {
         ...idlePreparation,
@@ -1357,6 +1482,7 @@ describe('Application shell', () => {
         state: 'paused' as const,
         affected: 2,
         updated_at: 1,
+        next_check_at: null,
       }
       const paused: PreparationView = {
         ...idlePreparation,
@@ -1412,6 +1538,7 @@ describe('Application shell', () => {
           state: 'paused' as const,
           affected: 2,
           updated_at: 1,
+          next_check_at: null,
         },
       ],
     }
@@ -1457,6 +1584,7 @@ describe('Application shell', () => {
           ready: 1,
           rescan_requested: false,
           discovery_failure: null,
+          next_scan_at: null,
           scan_id: 'scan-1',
           state: 'processing',
           total: 3,
@@ -1500,6 +1628,7 @@ describe('Application shell', () => {
       ready: 3,
       rescan_requested: false,
       discovery_failure: null,
+      next_scan_at: null,
       scan_id: 'scan-1',
       state,
       total: 3,

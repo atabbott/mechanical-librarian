@@ -10,12 +10,13 @@ empty derived partition, the state the next startup validates.
 
 The gate and the report read ledger rows only. The
 retained backup is a verified `VACUUM INTO` copy renamed into
-`regeneration-backup`. On a short volume, a held copy of the same epoch whose
-ledger matches the database's, as an interrupted run or an index update
-leaves it, counts as free space and is removed just before the new copy is
-taken. The
+`regeneration-backup`, then its list of the cover files that exist (#2187).
+On a short volume, a held copy of the same epoch whose ledger matches the
+database's, as an interrupted run leaves it, counts as free space and is
+removed just before the new copy is taken. The
 regeneration itself is one transaction, and so is the index update, which
-recreates a derived table's plain indexes when they alone differ (#2149).
+recreates a derived table's plain indexes when they alone differ (#2149) and,
+once saved, deletes its own copy and keeps the earlier ones.
 """
 
 from __future__ import annotations
@@ -73,6 +74,8 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     BACKUP_DIRECTORY,
     backup_held,
     held_copies,
+    list_name,
+    restore_point_list,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     DERIVED_VERSION,
@@ -127,6 +130,8 @@ _SCRATCH_COPY = "database.sqlite"
 # scratch copy of the ledger is deleted before the retained copy is made, so
 # its own file size fits inside the same reserve, which is checked before it.
 _RESERVE_FILE_SIZES = 4
+# A work's field: connection, library, item and destination.
+_Key = tuple[str, str, str, str]
 # Every run's closures of writes never sent (ADR-0108 step 4).
 _CLOSURE_KEYS = ("plans_released", "plans_retired")
 # `--retire-pending`'s closures; zero without the flag.
@@ -1021,12 +1026,14 @@ class SQLiteRegenerationSession:
     def back_up(self, *, keep_earlier: bool = False) -> None:
         """Fill a scratch copy with `VACUUM INTO`, sync and verify it, and
         rename it to `regeneration-backup/epoch-<n>.sqlite3`, replacing any
-        earlier copy (ADR-0108 step 5). With `keep_earlier` the copies of
-        earlier epochs stay until the run's transaction commits, so a run
-        that then stops at the gate or the report still holds them (#2149);
-        a copy of the current epoch is replaced as before. A full
-        volume is the free-space refusal; any other error stops the run with
-        nothing changed."""
+        earlier copy (ADR-0108 step 5), then write its list beside it
+        (#2187). With `keep_earlier` the copies of earlier epochs stay until
+        the run's transaction commits, so a run that then stops at the gate
+        or the report still holds them (#2149); a copy of the current epoch
+        is replaced as before. A full volume is the free-space refusal; any
+        other error before the rename stops the run with nothing changed,
+        and a list that cannot be written leaves a copy that keeps every
+        file."""
         with self._named_failures():
             self._back_up(keep_earlier)
 
@@ -1049,10 +1056,21 @@ class SQLiteRegenerationSession:
                 finally:
                     os.close(copy)
                 _verify_copy(self._connection, path)
+                # The replaced copy's list names too few files for the new
+                # copy, so it goes first: a kill until the new list is in
+                # leaves a copy without one, which keeps every file.
+                try:
+                    os.unlink(list_name(retained), dir_fd=directory)
+                except FileNotFoundError:
+                    pass
+                else:
+                    os.fsync(directory)
                 os.rename(
                     _SCRATCH_COPY, retained, src_dir_fd=scratch, dst_dir_fd=directory
                 )
-            os.fsync(directory)
+                os.fsync(directory)
+                with suppress(OSError):
+                    self._write_list(scratch, directory, list_name(retained))
             if not keep_earlier:
                 _remove_earlier(directory, retained)
             os.fsync(self._binding.parent_descriptor)
@@ -1061,8 +1079,31 @@ class SQLiteRegenerationSession:
         self._backup_sha256 = digest.hexdigest()
         self._kept_beside = retained if keep_earlier else None
 
+    def _write_list(self, scratch: int, directory: int, name: str) -> None:
+        """Write the new copy's list under the scratch copy's name, which the
+        rename has freed and crash recovery cleans, sync it and rename it in
+        beside the copy."""
+        document = restore_point_list(self._binding.parent_descriptor, self._clock())
+        created = os.open(
+            _SCRATCH_COPY,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=scratch,
+        )
+        try:
+            os.fchmod(created, 0o600)
+            written = 0
+            while written < len(document):
+                written += os.write(created, document[written:])
+            os.fsync(created)
+        finally:
+            os.close(created)
+        os.rename(_SCRATCH_COPY, name, src_dir_fd=scratch, dst_dir_fd=directory)
+        os.fsync(directory)
+
     def _remove_kept(self) -> None:
-        """After a commit, remove the earlier copies `back_up` kept."""
+        """After a regeneration's commit, remove the earlier copies `back_up`
+        kept."""
         retained, self._kept_beside = self._kept_beside, None
         if retained is None:
             return
@@ -1075,10 +1116,28 @@ class SQLiteRegenerationSession:
             finally:
                 os.close(directory)
 
+    def _remove_own(self) -> None:
+        """After an index update's commit, remove the copy it took, its list
+        first, and keep the earlier copies (#2187)."""
+        retained, self._kept_beside = self._kept_beside, None
+        if retained is None:
+            return
+        # The update has committed, so a failed removal is not its failure:
+        # the copy stays and is deleted with the restore point.
+        with suppress(OSError, RegenerationRefusal):
+            directory = self._backup_directory()
+            try:
+                for name in (list_name(retained), retained):
+                    with suppress(FileNotFoundError):
+                        os.unlink(name, dir_fd=directory)
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+
     def _remove_held(self, directory: int, retained: str) -> None:
-        """Remove the held copy the free-space gate counted as free, only if
-        it is still the file admission checked; otherwise refuse for space,
-        as without it, and leave it."""
+        """Remove the held copy the free-space gate counted as free, its list
+        first, only if it is still the file admission checked; otherwise
+        refuse for space, as without it, and leave it."""
         held = self._held
         if held is not None and held.name == retained:
             descriptor = _open_held(directory, retained)
@@ -1088,6 +1147,8 @@ class SQLiteRegenerationSession:
                 finally:
                     os.close(descriptor)
                 if same:
+                    with suppress(FileNotFoundError):
+                        os.unlink(list_name(retained), dir_fd=directory)
                     os.unlink(retained, dir_fd=directory)
                     return
         raise _no_space(self._binding.parent_descriptor, self._binding.descriptor)
@@ -1120,12 +1181,13 @@ class SQLiteRegenerationSession:
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
                 raise
-        self._remove_kept()
         return result
 
     def regenerate(self, *, retire_pending: bool, inspection: Inspection) -> None:
-        """Run step 6 in one transaction; any failure rolls it back."""
+        """Run step 6 in one transaction; any failure rolls it back. Once
+        saved, the copies of earlier epochs `back_up` kept go."""
         self._exclusive(lambda: self._transaction(retire_pending, inspection))
+        self._remove_kept()
 
     def indexes_only(self) -> bool:
         """Only plain indexes on derived tables differ from this build's."""
@@ -1136,9 +1198,10 @@ class SQLiteRegenerationSession:
         """Recreate the plain indexes of each derived table whose plain
         indexes differ, then run the open's whole validation, which includes
         `integrity_check`, in one transaction after the verified backup;
-        return how many tables it updated. A full volume or temporary area
+        return how many tables it updated. Once saved, its own copy goes and
+        the earlier copies stay (#2187). A full volume or temporary area
         rolls it back and returns None, so the run continues as a
-        regeneration (#2149)."""
+        regeneration with that copy (#2149)."""
         connection = self._connection
         with self._named_failures():
             # Each index is sorted in temporary files, never without bound
@@ -1153,9 +1216,11 @@ class SQLiteRegenerationSession:
             return tables
 
         try:
-            return self._exclusive(update)
+            tables = self._exclusive(update)
         except InsufficientSpace:
             return None
+        self._remove_own()
+        return tables
 
     def _transaction(self, retire_pending: bool, inspection: Inspection) -> None:
         """Step 6 inside `BEGIN EXCLUSIVE`, in ADR-0108's order:
@@ -1206,8 +1271,10 @@ class SQLiteRegenerationSession:
         at = self._clock()
         effects = _field_effects(connection, self._binding)
         counts.update(_close_unsent(connection, effects, at))
+        closed: tuple[_Key, ...] = ()
         if retire_pending:
-            counts.update(_close_flagged(connection, at))
+            flagged, closed = _close_flagged(connection, at)
+            counts.update(flagged)
         _require_closed(connection)
         counts["authorities_revoked"] = _revoke_authorities(connection, effects, at)
         counts["consents_carried"], counts["consents_added"] = (
@@ -1235,7 +1302,7 @@ class SQLiteRegenerationSession:
         (hwm,) = connection.execute(
             "SELECT ordinal FROM owner_answer_ordinal WHERE singleton=1"
         ).fetchone()
-        connection.execute(
+        audit = connection.execute(
             "INSERT INTO derived_regenerations(derived_epoch_before,"
             "derived_epoch_after,derived_version_before,derived_version_after,"
             "derived_schema_digest_before,derived_schema_digest_after,"
@@ -1261,15 +1328,23 @@ class SQLiteRegenerationSession:
                 json.dumps(counts, sort_keys=True, separators=(",", ":")),
             ),
         )
+        _record_set_aside(
+            connection,
+            int(audit.lastrowid or 0),
+            closed,
+            counts["policy_transitions_settled"] > 0,
+            inspection.reports,
+        )
         _validate_schema(connection)
 
 
 def _remove_earlier(directory: int, retained: str) -> None:
-    """Remove every copy in `regeneration-backup` but the retained one, and
-    sync the directory."""
-    for name in os.listdir(directory):
-        if name != retained:
-            os.unlink(name, dir_fd=directory)
+    """Remove every copy in `regeneration-backup` but the retained one and
+    its list, the lists first, and sync the directory."""
+    kept = {retained, list_name(retained)}
+    earlier = [name for name in os.listdir(directory) if name not in kept]
+    for name in sorted(earlier, key=lambda name: not name.endswith(".files")):
+        os.unlink(name, dir_fd=directory)
     os.fsync(directory)
 
 
@@ -1567,24 +1642,79 @@ def _close_unsent(
     return counts
 
 
-def _close_flagged(connection: sqlite3.Connection, at: int) -> dict[str, int]:
+def _close_flagged(
+    connection: sqlite3.Connection, at: int
+) -> tuple[dict[str, int], tuple[_Key, ...]]:
     """`--retire-pending`'s closures, from ledger rows only (ADR-0108 step
     4): each open, unfailed Resume closes `resume_superseded` over its
     answer, as the question check's step 0 does (contract T5), and the
     active generation's processing policy change settles from its header,
-    every unfinished work counted failed."""
+    every unfinished work counted failed. Returns the counts and the key of
+    each Resume request it closed, in order."""
     counts = dict.fromkeys(_FLAG_KEYS, 0)
+    closed: list[_Key] = []
     for key in connection.execute(_OPEN_RESUME_SQL).fetchall():
         if not close_resume_over_answer(connection, key, at):
             raise MetadataReportError(_INCOMPATIBLE)
-        counts["resume_requests_closed"] += 1
+        closed.append(key)
+    counts["resume_requests_closed"] = len(closed)
     counts["policy_transitions_settled"] = connection.execute(
         "UPDATE metadata_policy_transitions SET state='completed_with_failures',"
         "failed=total-completed,updated_at=max(updated_at,?) WHERE state='processing' "
         "AND generation=(SELECT generation FROM metadata_policy_state WHERE singleton=1)",
         (at,),
     ).rowcount
-    return counts
+    return counts, tuple(closed)
+
+
+def _record_set_aside(
+    connection: sqlite3.Connection,
+    regeneration_id: int,
+    closed: tuple[_Key, ...],
+    settled: bool,
+    reports: tuple[LibraryReport, ...],
+) -> None:
+    """List what this run set aside under the audit row just inserted, in
+    order (#2155): each Resume request it closed, the policy check it
+    settled, then each description chosen before ledger format 3 and each
+    Put back or larger cover copy not yet written, which the next reading
+    asks again. Every other answer is kept or asked again by the first new
+    case, so it is not set aside."""
+    rows: list[tuple[str, str | None, str | None, str | None, str | None]] = [
+        ("resume_closed", *key) for key in closed
+    ]
+    if settled:
+        rows.append(("policy_settled", None, None, None, None))
+    rows.extend(
+        (
+            "description_asked",
+            report.connection,
+            report.library,
+            entry.item_id,
+            entry.destination,
+        )
+        for report in reports
+        for entry in report.authored_earlier
+    )
+    rows.extend(
+        (
+            "cover_asked",
+            report.connection,
+            report.library,
+            entry.item_id,
+            entry.destination,
+        )
+        for report in reports
+        for entry in report.covers_asked
+    )
+    connection.executemany(
+        "INSERT INTO regeneration_set_aside(regeneration_id,position,kind,"
+        "connection_name,library_name,item_id,destination) VALUES(?,?,?,?,?,?,?)",
+        [
+            (regeneration_id, position, *row)
+            for position, row in enumerate(rows, start=1)
+        ],
+    )
 
 
 def _require_closed(connection: sqlite3.Connection) -> None:

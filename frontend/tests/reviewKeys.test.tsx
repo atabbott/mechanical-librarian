@@ -14,6 +14,7 @@ import { reviewKey } from '../src/reviewKey'
 import {
   createHttp,
   detail,
+  focusSettled,
   library,
   recordedAcknowledgement,
   renderRoute,
@@ -221,6 +222,7 @@ const sent = (http: ReturnType<typeof store>): DecisionCommand[] =>
 const openAt = async (http: ReviewHttp, field: string, preview = 'case-1') => {
   const rendered = renderRoute(`/library?lens=all&preview=${preview}&field=${field}`, http)
   await screen.findAllByRole('radio')
+  await focusSettled()
   return rendered
 }
 const tab = (name: string) =>
@@ -565,6 +567,8 @@ describe('review keys', () => {
     const http = store(() => [title], { works: twoWorks })
     const { router } = renderRoute('/library?lens=all', http)
     await screen.findByRole('button', { name: /^Second Book\./u })
+    // The route's deferred focus lands first, or it can take the key (#2201).
+    await focusSettled()
     await press('k')
     expect(router.state.location.search.preview).toBeUndefined()
     await press('j')
@@ -645,6 +649,7 @@ describe('review keys', () => {
       store(() => [enteredTitle, subtitle]),
     )
     await screen.findByRole('button', { name: 'Change' })
+    await focusSettled()
     await press('e')
     expect(await screen.findByRole('textbox', { name: 'Your value for Title' })).toHaveValue(
       'The Silent Orchard',
@@ -655,6 +660,7 @@ describe('review keys', () => {
       store(() => [genres]),
     )
     await screen.findByRole('button', { name: 'Change' })
+    await focusSettled()
     await press('e')
     expect(await screen.findByRole('checkbox', { name: /Drama/u })).toHaveFocus()
   })
@@ -673,6 +679,7 @@ describe('review keys', () => {
     const http = store(() => fields)
     renderRoute('/library?lens=all&preview=case-1&field=title', http)
     await screen.findByRole('button', { name: 'Withdraw' })
+    await focusSettled()
     fields = [{ ...title, needsAttention: false }]
     await press('u')
     const outcome = await screen.findByText('Withdrawn.')
@@ -887,6 +894,7 @@ describe('review keys', () => {
     http.getCaseDetail = vi.fn(() => new Promise<CaseDetailView>(() => undefined))
     const { router } = renderRoute('/library?lens=all&preview=case-1', http)
     await screen.findByText('Loading selected work…')
+    await focusSettled()
     await press('j')
     expect(router.state.location.search.preview).toBe('case-1')
   })

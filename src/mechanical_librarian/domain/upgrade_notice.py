@@ -1,9 +1,10 @@
 """The owner's notice after an upgrade regenerated the derived rows (#2039).
 
 ADR-0108: Activity and Attention show one notice per regeneration, counting
-the owner's answers that were kept and those asked again, and naming the
-fields the new build writes for the first time, until the owner dismisses
-it. The regeneration and its dismissal are recorded in the ledger
+the owner's answers that were kept and those asked again, listing what the
+regeneration set aside (#2155), and naming the fields the new build writes
+for the first time (#2184), until the owner dismisses it. The
+regeneration, what it set aside and its dismissal are recorded in the ledger
 (#2040, `RegenerationNoticeStore`); this module holds only the notice the
 browser is shown from that read.
 """
@@ -13,9 +14,36 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final, Literal
 
-# v2: the destinations the upgrade's build writes for the first time (#2184).
-UpgradeNoticeSchemaVersion = Literal["upgrade-notice-v2"]
-UPGRADE_NOTICE_SCHEMA: Final[UpgradeNoticeSchemaVersion] = "upgrade-notice-v2"
+# v3: the destinations the upgrade's build writes for the first time (#2184).
+UpgradeNoticeSchemaVersion = Literal["upgrade-notice-v3"]
+UPGRADE_NOTICE_SCHEMA: Final[UpgradeNoticeSchemaVersion] = "upgrade-notice-v3"
+
+
+@dataclass(frozen=True, slots=True)
+class SetAsideItem:
+    """One work's field the upgrade set aside: `kind` is `resume_closed`,
+    `description_asked` or `cover_asked`; `title` is the record's title for
+    the work, and `review_case_id` its current case, each None when there is
+    none yet."""
+
+    kind: str
+    connection: str
+    library: str
+    item_id: str
+    destination: str
+    title: str | None
+    review_case_id: str | None
+
+    def to_data(self) -> dict[str, object]:
+        return {
+            "kind": self.kind,
+            "connection": self.connection,
+            "library": self.library,
+            "item_id": self.item_id,
+            "destination": self.destination,
+            "title": self.title,
+            "review_case_id": self.review_case_id,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,9 +54,12 @@ class UpgradeNotice:
     dismissal's path names it; `preparing` says review preparation is running
     now, so the counts are so far. `not_yet_checked` counts the answers no
     new case has checked yet, so an idle notice that still has some says
-    no total. `added_destinations` names the fields a build since the last
-    dismissed notice writes for the first time in each library with write
-    permission.
+    no total. `set_aside` lists everything the upgrade set aside, in order,
+    and `set_aside_total` counts it; `policy_check_settled` says it settled a
+    policy check; `reviewer_requests` counts the questions preparation has
+    sent the reviewer since, with no kept answer (#2155).
+    `added_destinations` names the fields a build since the last dismissed
+    notice writes for the first time in each library with write permission.
     """
 
     regeneration_id: str
@@ -36,7 +67,11 @@ class UpgradeNotice:
     kept: int
     asked_again: int
     not_yet_checked: int
-    added_destinations: tuple[str, ...]
+    set_aside: tuple[SetAsideItem, ...] = ()
+    set_aside_total: int = 0
+    policy_check_settled: bool = False
+    reviewer_requests: int = 0
+    added_destinations: tuple[str, ...] = ()
 
     def to_data(self) -> dict[str, object]:
         return {
@@ -45,5 +80,9 @@ class UpgradeNotice:
             "kept": self.kept,
             "asked_again": self.asked_again,
             "not_yet_checked": self.not_yet_checked,
+            "set_aside": [item.to_data() for item in self.set_aside],
+            "set_aside_total": self.set_aside_total,
+            "policy_check_settled": self.policy_check_settled,
+            "reviewer_requests": self.reviewer_requests,
             "added_destinations": list(self.added_destinations),
         }

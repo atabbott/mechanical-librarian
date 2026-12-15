@@ -109,6 +109,8 @@ from mechanical_librarian.adapters.persistence.recovery_outbox import (
 from mechanical_librarian.adapters.persistence.regeneration_backup import (
     database_parent,
     delete_restore_point,
+    lapse_restore_point,
+    restore_point_deletes_at,
     restore_point_revision,
 )
 from mechanical_librarian.adapters.persistence.regeneration_notice import (
@@ -476,7 +478,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 lambda scan_id: self.has_open_resume_for_scan(scan_id)
             ),
             fail_open_resumes_for_scan=(
-                lambda scan_id, at: self._fail_open_resumes_for_scan(scan_id, at)
+                lambda scan_id, at, items: self._fail_open_resumes_for_scan(
+                    scan_id, at, items
+                )
             ),
             require_staged_shadow_projection_current=(
                 lambda review_case_id, action: (
@@ -1154,8 +1158,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def has_open_resume_for_scan(self, scan_id: str) -> bool:
         return self._field_effects.has_open_resume_for_scan(scan_id)
 
-    def _fail_open_resumes_for_scan(self, scan_id: str, at: int) -> int:
-        return fail_open_resumes_for_scan(self._connection, scan_id, at)
+    def _fail_open_resumes_for_scan(
+        self, scan_id: str, at: int, item_ids: frozenset[str] | None = None
+    ) -> int:
+        return fail_open_resumes_for_scan(self._connection, scan_id, at, item_ids)
 
     def complete_owner_field_resume(
         self,
@@ -1324,6 +1330,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             reason=reason,
             observed_at=observed_at,
         )
+
+    def lift_field_effect_holds(self, now: int) -> int:
+        return self._field_effects.lift_field_effect_holds(now)
 
     def claim_field_effect(
         self, plan_id: str, expected_state: str, claim_token: str, claimed_at: int
@@ -1640,9 +1649,19 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         self._review_scans.hold_target_connection(connection, code, updated_at)
 
     def begin_target_connection_check(
-        self, connection: str, checked_at: int
+        self,
+        connection: str,
+        checked_at: int,
+        *,
+        expected_epoch: int | None = None,
+        expected_updated_at: int | None = None,
     ) -> TargetConnectionCondition | None:
-        return self._review_scans.begin_target_connection_check(connection, checked_at)
+        return self._review_scans.begin_target_connection_check(
+            connection,
+            checked_at,
+            expected_epoch=expected_epoch,
+            expected_updated_at=expected_updated_at,
+        )
 
     def finish_target_connection_check(
         self, connection: str, epoch: int, code: str | None, checked_at: int
@@ -1723,9 +1742,6 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         publication_guard: Callable[[], AbstractContextManager[bool]] | None = None,
     ) -> None:
         self._review_preparation.bind_review_pipeline_owner(owner, publication_guard)
-
-    def bind_review_pipeline_cover_policy(self, reference: str | None) -> None:
-        self._review_preparation.bind_review_pipeline_cover_policy(reference)
 
     def rollback_review_pipeline_output(self) -> None:
         self._review_preparation.rollback_review_pipeline_output()
@@ -2739,6 +2755,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         occurred_at: int,
         preparation_kind: str = "automatic_prepared",
         reviewer_access_revision: int | None = None,
+        reviewer_asked: bool = False,
     ) -> str:
         return self._cover_considerations.record_cover_consideration(
             document,
@@ -2749,6 +2766,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             occurred_at=occurred_at,
             preparation_kind=preparation_kind,
             reviewer_access_revision=reviewer_access_revision,
+            reviewer_asked=reviewer_asked,
         )
 
     def cover_consideration_history(
@@ -3267,6 +3285,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def artifact_is_referenced(self, digest: str) -> bool:
         return self._reports.artifact_is_referenced(digest)
 
+    def artifact_reference_check(self, store: Path) -> Callable[[str], bool]:
+        return self._reports.artifact_reference_check(store)
+
     def close(self) -> None:
         if self._library_catalogue is not None:
             self._library_catalogue.close()
@@ -3292,11 +3313,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         """The upgrade notice's state for C3 (#2039; contract S14)."""
         return self._regeneration_notice
 
-    # The restore point `regenerate-derived` keeps beside the database, and
-    # its delete from Settings (#2164). Neither touches the database.
+    # The restore point `regenerate-derived` keeps beside the database, its
+    # day, its delete from Settings (#2164) and the server's own delete on
+    # that day (#2187). None touches the database.
     def restore_point_revision(self) -> str | None:
         with database_parent(self._connection, self._binding) as parent:
             return None if parent is None else restore_point_revision(parent)
+
+    def restore_point_deletes_at(self) -> int | None:
+        with database_parent(self._connection, self._binding) as parent:
+            return None if parent is None else restore_point_deletes_at(parent)
 
     def delete_restore_point(self, expected_revision: str) -> bool:
         binding = self._binding
@@ -3304,6 +3330,15 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             return parent is not None and delete_restore_point(
                 parent,
                 expected_revision,
+                (lambda: None) if binding is None else binding.require_current,
+            )
+
+    def lapse_restore_point(self, now: int) -> bool:
+        binding = self._binding
+        with database_parent(self._connection, binding) as parent:
+            return parent is not None and lapse_restore_point(
+                parent,
+                now,
                 (lambda: None) if binding is None else binding.require_current,
             )
 

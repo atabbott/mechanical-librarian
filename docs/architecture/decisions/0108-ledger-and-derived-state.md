@@ -19,7 +19,9 @@
 - Superseded by: none
 - Amended by: [plain indexes updated in place](#amendment-plain-indexes-updated-in-place-2149)
   (#2149, accepted 2026-12-09); [upgrade on start](#amendment-upgrade-on-start-2155)
-  (#2155, accepted 2026-12-11); [consent kept across upgrades](#amendment-consent-kept-across-upgrades-2184)
+  (#2155, accepted 2026-12-11); [the restore point is deleted after 30
+  days](#amendment-the-restore-point-is-deleted-after-30-days-2187) (#2187,
+  accepted 2026-12-14); [consent kept across upgrades](#amendment-consent-kept-across-upgrades-2184)
   (#2184, accepted 2026-12-14)
 
 ## Owner answers this record rests on
@@ -583,15 +585,16 @@ Startup stays read-only before any mutation and reads `ledger_meta` first:
 | --- | --- |
 | absent | created fresh |
 | ledger exact, derived exact | opens |
-| ledger exact, derived from another build | refuses before any write and names `regenerate-derived`; the container shows the waiting page naming the command until #2155 |
+| ledger exact, derived from another build | refuses before any write and names `regenerate-derived`; the container entry point regenerates before the server starts, or shows the waiting page |
 | ledger exact, derived this build's apart from plain indexes on derived tables | the container entry point updates them in place before the server starts ([decision 11](#amendment-upgrade-on-start-2155)); the server's own open still refuses ([amendment](#amendment-plain-indexes-updated-in-place-2149)) |
 | ledger from a newer build | refuses before any write and says a newer build upgraded the database: start that build again or put back the restore point (#2152); the container shows the waiting page in these words |
-| ledger from an earlier build, or no `ledger_meta` | refuses: clean rebuild required until C6; after C6, names `regenerate-derived`, which migrates the ledger; for an earlier ledger, the container shows the waiting page naming the command until #2155 |
+| ledger from an earlier build, or no `ledger_meta` | refuses: clean rebuild required until C6; after C6, names `regenerate-derived`, which migrates the ledger; for an earlier ledger, the container entry point migrates before the server starts, or shows the waiting page |
 | an extra or altered ledger object | refuses, as today |
-| an extra or altered derived object | refuses before any write; the container shows the waiting page naming `regenerate-derived` until #2155 |
+| an extra or altered derived object | refuses before any write; the container entry point regenerates before the server starts, or shows the waiting page |
 
 The server process never drops, migrates or regenerates; the container
-entry point runs the index update before it. Each refusal raises one
+entry point runs the index update, the regeneration or the migration before
+it. Each refusal raises one
 exception family, `PersistedStateRefusal`, which first-boot detection passes
 through unchanged, so the owner sees the message in file and store mode;
 the entry point shows the waiting page for these, except a clean rebuild's,
@@ -603,7 +606,10 @@ as it does today.
 The only operation that changes derived state outside ordinary work. When
 only plain indexes on derived tables differ it updates them in place instead
 of regenerating ([amendment](#amendment-plain-indexes-updated-in-place-2149)).
-The owner runs it on the stopped volume after their own backup:
+The container entry point runs the same steps before the server starts
+([decision 1](#amendment-upgrade-on-start-2155)); running it by hand on the
+stopped volume is how an owner sees an open Resume request or policy check
+before a run closes it, since only those stop it at its report:
 `docker compose run --rm mechanical-librarian regenerate-derived`. The
 container entrypoint accepts exactly three argument vectors: none (the
 server, unchanged), `regenerate-derived`, and
@@ -705,7 +711,8 @@ a provider, and is composed with no network client.
    5. one append-only `derived_regenerations` row: epochs and versions before
       and after, build, times, the backup's digest, `decision_ordinal_hwm`
       (the owner-answer counter's value, so a decision at or below it is of
-      an earlier epoch) and the counts of every list and every step;
+      an earlier epoch) and the counts of every list and every step, with
+      each item the run set aside beside it;
    6. commit.
 
    A crash anywhere rolls the transaction back and the next run starts again.
@@ -718,8 +725,10 @@ settled counts and Retry refuses for a generation with no item rows, review
 history shows earlier decisions from ledger copies, and provider-recovery jobs
 from before fail closed. Activity and Attention show one notice per
 regeneration, until dismissed, that counts the answers kept and the answers
-asked again from the regeneration's first new cases, covers included; its words go to the owner
-before C3 is pushed.
+asked again from the regeneration's first new cases, covers included. Since
+#2155 it also lists what the run set aside, says the restore point is kept
+and which write permissions lapsed, and counts the questions the reviewer
+was asked that it had not answered before.
 
 **Activity's automatic rows of earlier cases are lost at a regeneration** until
 a later change keeps them (owner, 2026-11-24, "Later, as its own change"), as
@@ -731,13 +740,16 @@ and owner rows survive, with the display copies above, and so do all
 no-change rows, Automatic's (`automatic_policy`) included: they are ledger
 audit under the criterion above, so Activity keeps its "no change required"
 rows. The owner's deferral covers only the derived rows listed here. The
-cover taste judge runs again, within the ledger's daily cap, for the current
-comparisons, so until it has, Automatic switches no cover by taste.
+cover taste judge runs again, within the ledger's daily cap, for current
+comparisons it has not judged before
+([ADR-0112](0112-keep-the-reviewers-answers.md)), so until it has, Automatic
+switches no cover by taste.
 
 ### Ledger format and migrations
 
 - `ledger_format_version` is 1 at the cutover; startup accepts only the exact
-  version. Format 4 (#2154) admits a cover's `carry_outcomes` row.
+  version. Format 4 (#2154) admits a cover's `carry_outcomes` row. Format 5
+  (#2155) keeps what each regeneration set aside.
 - A **ledger migration** is a forward-only, code-defined function from exactly
   version `n` to `n+1`. It runs only inside `regenerate-derived`, after
   admission and the retained backup, in the same transaction as the derived
@@ -872,8 +884,8 @@ markers, [Upgrades](../../operations/upgrades.md),
   values with the same lineage rules for different reasons still carries.
 - Activity's automatic rows of earlier cases are lost at each regeneration
   until the later change.
-- Cover review, description advice and taste judging are paid again for
-  current comparisons; undecided fields are asked again.
+- Cover review, description advice and taste judging are paid again only
+  for questions not already answered; undecided fields are asked again.
 - The retained backup holds a secret-bearing copy in store mode and stops
   artifact cleanup until the owner deletes it; a restore sets the
   provider-recovery store aside and loses its pending jobs.
@@ -968,7 +980,9 @@ admission, evaluation, planning query and planner:
   client, the three argument vectors, and `PersistedStateRefusal` in both
   modes; and the measuring bar above.
 - **C6:** a frozen synthetic v1 ledger migrates to v2 inside the command and
-  matches the expected dump, a newer ledger is refused, and a kill during the
+  matches the expected dump, a newer ledger is refused ("This database was
+  upgraded by a newer build. Start that build again, or put back the restore
+  point."), and a kill during the
   migration rolls back with the retained backup intact.
 
 ## Amendment: plain indexes updated in place (#2149)
@@ -1159,8 +1173,8 @@ smallest upgrade also needs it run by hand.
    work: an authored description or a cover choice that could not be kept
    (decisions 7 and 10), a Resume request closed and a policy check
    settled. It also says that a restore point exists, which libraries'
-   consents lapsed, and that reviewer work for current comparisons is
-   being done again.
+   consents lapsed, and that reviewer work is being done again, only when
+   some is and only for questions not already answered.
 6. **The restore point** is kept until the next run replaces it or the
    owner deletes it from Settings. Nothing deletes it on a timer. Cover-
    file cleanup and retained-cover removals wait while it exists, as
@@ -1250,13 +1264,11 @@ Decision 6's refusal wording lands first and by itself (#2152). Then each
 of these lands with its own change: decision 2, for the command (#2162);
 decisions 4 and 11, the index update on start and the waiting page (#2163);
 decision 6's Settings control (#2164); and decisions 1, 3, 5 and 9, the run
-on start (#2155), last of the four. Until #2155 lands, a start that needs a
-regeneration or a ledger migration, an index update that would go on as
-one included, shows the waiting page and names the command. Decision 7
+on start (#2155), last of the four. Decision 7
 lands with its own change (#2154), before or after; decision 10 lands with
 #2153. Decision 7 landed with #2154 (ledger format 4). Decisions 4 and 11
 landed with #2163. Decision 6's Settings control landed with #2164.
-Decision 8 is permitted now and built with the first change that needs it.
+Decisions 1, 3, 5 and 9 landed with #2155 (ledger format 5). Decision 8 is permitted now and built with the first change that needs it.
 
 ### Consequences
 
@@ -1297,6 +1309,63 @@ without a request and without counting against the daily cap
 ([ADR-0112](0112-keep-the-reviewers-answers.md)). Cover review and description
 advice likewise send no request for a question already answered; only new
 questions are paid for.
+
+## Amendment: the restore point is deleted after 30 days (#2187)
+
+- Status: accepted (2026-12-14, the owner's own answer), as drafted.
+
+It replaces decision 6 of the upgrade-on-start amendment and its answer "Keep
+until I delete", step 5's sentence on the artifact sweep, the plain-index
+amendment's sentence on copies of earlier epochs, decision 11's sentence on
+its restore point, and the consequence that the backup stops artifact
+cleanup.
+
+| Question | Answer |
+| --- | --- |
+| Keep the restore point until replaced or deleted, or delete it after a set time? | Delete it 30 days after it was taken |
+| Should cover cleanup wait while a restore point is kept? | No: keep the files that existed when it was taken |
+| Should an index update keep its own copy or the earlier one? | The earlier one |
+
+1. **Lapse.** The server deletes the restore point 30 days after its newest
+   copy was taken, with Settings' delete and its checks, when a server
+   generation starts and while it runs, in file and store mode. A copy's
+   time is the later of the time its list records and its file's
+   modification time, on the container's clock. A folder with no copy, or
+   one Settings would refuse, has no day and is not deleted on a timer.
+   The waiting page and setup delete nothing. Settings shows the day, and
+   so does the upgrade notice.
+2. **Cleanup beside the copy.** Each copy has `epoch-<n>.files`, the names
+   in the artifact store and the retained-cover store when it was taken,
+   written after the copy's rename and deleted before the copy. While a
+   restore point is held, the sweep keeps what any held copy's list names
+   and retained-cover removals skip those originals; anything else follows
+   the usual rules. A held copy without a readable list keeps every file.
+3. **Index update.** Once saved, an index update deletes its own copy and
+   keeps earlier copies. A fallback regeneration replaces them as before.
+
+**Effect on the product boundary.** The owner's decision is the separate
+authorization this needs: the day is shown in Settings beforehand, and only
+the restore point's own copy of the database is removed; nothing in the
+library or the ledger changes.
+
+**Validation.** A kill between the copy's rename and its list, and between
+the newest list and the newest copy, leaves a copy that keeps every file;
+a file added after the take is removed while the copy is held and every
+listed file stays; a restore point is not deleted one second before its
+day and is deleted at it, in both modes; an index update over an earlier
+copy leaves it byte-identical.
+
+## Amendment: a Resume follows its own book's work (#2198)
+
+Status: accepted (accepted by the owner on 2026-12-14) (#2198)
+
+A requested scan that ends with failures used to write `resume_failed` for
+every open Resume on it. Since ADR-0031's #2198 amendment a scan with failed
+works completes, so a Resume now follows its own book: it writes
+`resume_failed` when that book's work on the scan fails, and completes only
+once that work completes. A scan that still ends `completed_with_failures` (a
+discovery failure, or works still changing after three rediscoveries) fails
+every open Resume on it, as before.
 
 ## Amendment: consent kept across upgrades (#2184)
 

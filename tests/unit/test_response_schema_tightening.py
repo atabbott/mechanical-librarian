@@ -521,9 +521,25 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         "enum",
         DISCOVERY_FAILURE_CODES,
     ),
-    # The fields an upgrade's build writes for the first time (#2184).
+    # When a paused unavailable connection is checked again by itself (#2186).
     (
         "S102",
+        "_PreparationConnection",
+        "/properties/next_check_at/anyOf/0",
+        "minimum",
+        0,
+    ),
+    # When a library whose scan ended with failures is scanned again (#2198).
+    (
+        "S103",
+        "_PreparationProgress",
+        "/properties/next_scan_at/anyOf/0",
+        "minimum",
+        0,
+    ),
+    # The fields an upgrade's build writes for the first time (#2184).
+    (
+        "S104",
         "_UpgradeNotice",
         "/properties/added_destinations/items",
         "enum",

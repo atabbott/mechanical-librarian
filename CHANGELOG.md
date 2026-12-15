@@ -8,18 +8,39 @@ start at the first release, 1.0.0 (#1349, #94).
 An entry marked **Clean rebuild required** changes persisted state, so an
 existing `/data` volume must be rebuilt; [upgrades](docs/operations/upgrades.md)
 says how. An entry marked **Derived regeneration required** changes only what
-preparation rebuilds: stop the container and run `regenerate-derived` before
-starting the new build, as [Upgrades](docs/operations/upgrades.md) says.
-An entry marked **Ledger migration** also changes the format your answers,
-settings and write history are stored in: run `regenerate-derived` the same
-way, and it converts them. An entry marked **Index update** changes only the
-indexes the database is read through: the new build updates them in place
-when it starts, keeping prepared work.
+preparation rebuilds, and the container rebuilds it when it starts. An entry
+marked **Ledger migration** also changes the format your answers, settings and
+write history are stored in, and the same start converts them. An entry marked
+**Index update** changes only the indexes the database is read through, and
+the start updates them in place. To see an open Resume request or policy
+check before a regeneration closes it, run `regenerate-derived` first, as
+[Upgrades](docs/operations/upgrades.md) says: it stops at its report only
+for those.
 Sections marked "in progress" are still open. The numbers in
 brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command (in progress)
 
+- **Ledger migration.** An unexpected answer from Audiobookshelf around a
+  write no longer stops writes to that field for good. A `5xx`, `408` or `429`
+  answer is waited out as Audiobookshelf being unavailable, like a lost
+  connection. A `413` (request too large) stops only that change, after its
+  retries. Any other unexpected answer holds the field for an hour, then twice
+  as long after each repeat, up to a day, and for an hour again once a change
+  to it is written. A field held before this version is released within an
+  hour of the upgrade, so its new changes are written; a change that hold had
+  already stopped stays stopped (#2188).
+- **Ledger migration.** Building the new release and starting it is the
+  whole upgrade. When the database needs a regeneration or a ledger
+  migration, the container runs it before the server starts, keeping a
+  restore point, and lists in Activity what it set aside. A write that may have reached
+  Audiobookshelf makes it wait on a page instead. `regenerate-derived` still
+  reads the report first (#2155).
+- **Derived regeneration required.** The upgrade notice says how many
+  questions the reviewer was asked that it had not answered before, only when
+  there are some (#2155).
+- A database whose setup was not finished is no longer refused after an
+  upgrade regenerates it (#2155).
 - An upgrade that changes only the database's indexes is applied when the
   container starts: answers, writes and prepared work are kept, no library is
   read again and no notice is shown. When an upgrade cannot go ahead, the
@@ -30,12 +51,18 @@ brackets are GitHub issues.
   `/data/regeneration-backup`, under Access and diagnostics, only while one is
   kept. Unused cover files are then removed as usual: released originals
   within seconds, other unused files at the next start or, in store mode,
-  settings save. Nothing deletes it on a timer (#2164).
+  settings save (#2164).
 - **Ledger migration.** An upgrade keeps each library's write permission. A
   field the new version writes for the first time is allowed in every library
   that had permission, and the notice after the upgrade names it. Permission
   still ends when you remove it, or when the active policy no longer covers
   the library (#2184).
+- The running server deletes the restore point in `/data/regeneration-backup`
+  30 days after its newest copy was taken; Settings and the upgrade notice show
+  the day, and the waiting page and setup delete nothing. While it is kept,
+  cover cleanup removes unused files added since and keeps the ones it names.
+  An index update keeps the earlier restore point and deletes its own copy. One
+  already 30 days old is deleted when this build first serves (#2187).
 - **Ledger migration.** A cover you chose that is not yet written is kept
   across an upgrade when the work's new covers include the same picture, and
   is written once you allow it. Otherwise the cover is asked again and says
@@ -68,6 +95,23 @@ brackets are GitHub issues.
   to 8 GiB, checked again before each use, and fetched again when their
   book is searched again (#2151).
 - Find this book shows Open Library cover previews (#2151).
+- When Audiobookshelf does not answer, preparation checks the connection
+  again by itself after 1 minute, then 5 and 15 minutes apart, then every
+  hour, and starts again after a restart. The notice says when the next check is due; Check
+  connection again still checks at once. A refused key, access or
+  certificate still waits for you (#2186).
+- **Derived regeneration required.** A book that cannot be prepared no longer
+  stops its library's automatic scans. It stays listed as could not finish and
+  is tried again after an hour, then less often, or at once when its file
+  changes or you choose Scan now. A library whose scan still ends with
+  failures is scanned again by itself on the same schedule, and Background
+  activity says when (#2198).
+- A source that keeps failing for a temporary reason is now retried once a
+  day for as long as the failure lasts, instead of being given up after five
+  tries, and once it answers, the lookups set aside meanwhile are tried again
+  at once. A lookup that keeps failing while its source answers others is
+  still given up. Sources given up after a long failure start again a day
+  after the upgrade (#2206).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -920,6 +964,9 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Focus stays on Save after description, matching or current-cover
+  preferences are saved, and Show more covers moves it to the first book it
+  adds while you stay on that tab (#2199).
 - Starting an earlier build over a database a newer build upgraded now says
   so: "This database was upgraded by a newer build. Start that build again, or
   put back the restore point." It no longer asks for a clean rebuild (#2152).
@@ -1161,6 +1208,9 @@ brackets are GitHub issues.
   up to 64 MiB of the database held in memory between requests, where 2 MiB
   sent most of each read back to the filesystem. This helps while nothing is
   being prepared (#2116).
+- A workspace link opened from another site, a local file or a chat opens
+  signed in instead of asking for the password again; a change sent from
+  another site is still refused (#2109).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

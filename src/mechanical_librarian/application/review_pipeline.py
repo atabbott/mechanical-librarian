@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from typing import Protocol, TypeVar
 
@@ -54,6 +54,16 @@ _STAGES = (
 )
 
 _COOPERATIVE_ACTION_DWELL_SECONDS = 0.01
+
+# Seconds from an unavailable connection's last change to its next automatic
+# check, by how many automatic checks this process has made; the last repeats
+# (#2186).
+_CONNECTION_CHECK_DELAYS = (60, 300, 900, 3600)
+
+# Seconds from a library's scan that ended with failures to its next automatic
+# scan, by how many automatic scans this process has made since; the last
+# repeats, and the polling interval is the least (#2198).
+_SCAN_RETRY_DELAYS = (3600, 7200, 14400, 28800, 57600, 86400)
 
 # Why a whole library's discovery stopped (#2013). The scans table's CHECK
 # repeats this list and a read-back test holds the two equal.
@@ -613,8 +623,6 @@ class ReviewPipelineRepository(Protocol):
         publication_guard: Callable[[], AbstractContextManager[bool]] | None = None,
     ) -> None: ...
 
-    def bind_review_pipeline_cover_policy(self, reference: str | None) -> None: ...
-
     def require_current(self) -> None: ...
 
     def request_review_scan(
@@ -683,7 +691,12 @@ class ReviewPipelineRepository(Protocol):
         self, connection: str, code: str, updated_at: int
     ) -> None: ...
     def begin_target_connection_check(
-        self, connection: str, checked_at: int
+        self,
+        connection: str,
+        checked_at: int,
+        *,
+        expected_epoch: int | None = None,
+        expected_updated_at: int | None = None,
     ) -> TargetConnectionCondition | None: ...
     def finish_target_connection_check(
         self, connection: str, epoch: int, code: str | None, checked_at: int
@@ -828,6 +841,10 @@ class ReviewPreparationPipeline:
         self._before_projection = before_projection
         self._after_advance = after_advance
         self._check_connection = check_connection
+        # A check whose finish failed to save, by connection: its epoch and
+        # observed code, settled again at the next automatic pass (#2186).
+        self._unfinished_checks: dict[str, tuple[int, str | None]] = {}
+        self._unfinished_lock = threading.Lock()
         self._clock = clock
         self._announce = announce
         self._timing = timing or StageTimer(None)
@@ -848,6 +865,10 @@ class ReviewPreparationPipeline:
     @property
     def recovery_required(self) -> bool:
         return self._recovery_stop.is_set()
+
+    @property
+    def draining(self) -> bool:
+        return self._draining.is_set()
 
     @property
     def recovery_incidents(self) -> tuple[Incident, ...]:
@@ -1127,51 +1148,136 @@ class ReviewPreparationPipeline:
                 self._observation_repository.close()
                 self._observation_repository = None
 
-    def check_connection(self, connection: str) -> bool:
-        """One owner-triggered, epoch-bound connection check.
+    def check_connection(
+        self,
+        connection: str,
+        *,
+        expected_epoch: int | None = None,
+        expected_updated_at: int | None = None,
+        finished: Callable[[str | None], None] | None = None,
+    ) -> bool:
+        """One epoch-bound connection check, the owner's or an automatic one.
 
         A duplicate click while checking is intentionally a no-op.  A stale
         checker cannot clear a later failure because finish compares its epoch.
+        ``expected_epoch`` and ``expected_updated_at`` bind an automatic check
+        to the condition it chose; ``finished`` hears the outcome once it
+        changed the condition (None when it recovered).
         """
         # The durable begin/finish transitions are deliberately separate from
         # the external probe.  Holding a SQLite connection (or the web
         # application's serialization gate) across network I/O would make an
         # owner check globally disruptive.
-        repository = self._open_repository()
-        try:
-            condition = repository.begin_target_connection_check(
-                connection, self._clock()
-            )
-        except ReviewPipelineError:
-            raise
-        except Exception as error:
-            raise ReviewPipelineError("persistence") from error
-        finally:
-            repository.close()
-        if condition is None:
+        automatic = expected_epoch is not None
+        if automatic and self._draining.is_set():
             return False
-        code: str | None = None
         try:
-            self._check_connection(connection)
-        except TargetConnectionError as error:
-            code = error.code
-        except Exception:
-            # A probe that did not produce a closed successful observation
-            # must never strand this connection in checking.
-            code = "unavailable"
-        repository = self._open_repository()
-        try:
-            repository.finish_target_connection_check(
-                connection, condition.epoch, code, self._clock()
+            condition, released = self._released(
+                lambda repository: repository.begin_target_connection_check(
+                    connection,
+                    self._clock(),
+                    expected_epoch=expected_epoch,
+                    expected_updated_at=expected_updated_at,
+                )
             )
         except ReviewPipelineError:
             raise
         except Exception as error:
             raise ReviewPipelineError("persistence") from error
-        finally:
-            repository.close()
+        if condition is None:
+            if released is not None:
+                raise ReviewPipelineError("persistence") from released
+            return False
+        # A claim whose release failed, or an automatic one a drain overtook,
+        # sends nothing and puts the condition back as it was.
+        code: str | None = condition.code
+        if released is None and not (automatic and self._draining.is_set()):
+            try:
+                self._check_connection(connection)
+                code = None
+            except TargetConnectionError as error:
+                code = error.code
+            except Exception:
+                # A probe that did not produce a closed successful observation
+                # must never strand this connection in checking.
+                code = "unavailable"
+        saved, finish_released = self._finish_connection_check(
+            connection, condition.epoch, code
+        )
+        if saved is None:
+            # Kept for the next automatic pass, so a lost save never leaves
+            # the connection checking until a restart. A later claim's outcome
+            # is the only one that can still apply, so an older one never
+            # replaces it.
+            with self._unfinished_lock:
+                pending = self._unfinished_checks.get(connection)
+                if pending is None or pending[0] < condition.epoch:
+                    self._unfinished_checks[connection] = (condition.epoch, code)
+            raise ReviewPipelineError("persistence")
+        if saved and finished is not None:
+            finished(code)
         self._announce("preparation", None)
+        if released is not None or finish_released is not None:
+            raise ReviewPipelineError("persistence") from (released or finish_released)
         return True
+
+    def _released[T](
+        self, call: Callable[[ReviewPipelineRepository], T]
+    ) -> tuple[T, Exception | None]:
+        """One repository call, its result kept apart from a failed release.
+
+        A call that committed stays committed when the release after it fails,
+        so the caller still acts on what it did.
+        """
+        repository = self._open_repository()
+        try:
+            result = call(repository)
+        except BaseException:
+            with suppress(Exception):
+                repository.close()
+            raise
+        try:
+            repository.close()
+        except Exception as error:
+            return result, error
+        return result, None
+
+    def _finish_connection_check(
+        self, connection: str, epoch: int, code: str | None
+    ) -> tuple[bool | None, Exception | None]:
+        """Save a check's outcome: whether it changed the condition (None if
+        unsaved), and a failed release after the save."""
+        try:
+            return self._released(
+                lambda repository: repository.finish_target_connection_check(
+                    connection, epoch, code, self._clock()
+                )
+            )
+        except Exception:
+            return None, None
+
+    def settle_unfinished_checks(
+        self, finished: Callable[[str, str | None], None]
+    ) -> None:
+        """Save again each check outcome whose first save failed.
+
+        The finish is bound to the check's epoch and to `checking`, so one a
+        restart or a later check already moved on changes nothing.
+        """
+        with self._unfinished_lock:
+            pending = tuple(self._unfinished_checks.items())
+        for connection, (epoch, code) in pending:
+            # A failed release after the save still leaves the save made.
+            saved, _ = self._finish_connection_check(connection, epoch, code)
+            if saved is None:
+                continue
+            with self._unfinished_lock:
+                if self._unfinished_checks.get(connection) == (epoch, code):
+                    del self._unfinished_checks[connection]
+            if saved:
+                # A restart or a later check that moved on keeps its own count.
+                finished(connection, code)
+                self._announce("preparation", None)
 
     def hold_connection(self, connection: str, code: str) -> None:
         """Record a retry-successor target observation as a connection hold."""
@@ -1221,11 +1327,6 @@ class ReviewPreparationPipeline:
             try:
                 repository.bind_review_pipeline_owner(
                     self._own, self._publication_claim_guard
-                )
-                # Settling a scan with failures asks whether a cover waits to
-                # be compared under this generation's policy (#2078).
-                repository.bind_review_pipeline_cover_policy(
-                    self._cover_policy_reference
                 )
                 with self._claim_lock:
                     if self._draining.is_set():
@@ -1688,7 +1789,6 @@ class ReviewPreparationSupervisor:
         self._schedule_lock = threading.Lock()
         self._next_schedule_at: int | None = None
         self._schedule_paused = False
-        self._schedule_waiting_for_action = False
         self._admission = threading.Event()
         self._admission.set()
         self._startup_lock = threading.Lock()
@@ -1699,6 +1799,10 @@ class ReviewPreparationSupervisor:
         self._threads: tuple[threading.Thread, ...] = ()
         self._on_stop = on_stop
         self._observation_open = False
+        self._connection_check_lock = threading.Lock()
+        self._connection_checks: dict[str, int] = {}
+        self._scan_retry_lock = threading.Lock()
+        self._scan_retries: dict[tuple[str, str], int] = {}
 
     @property
     def libraries(self) -> tuple[tuple[str, str, str], ...]:
@@ -1881,9 +1985,14 @@ class ReviewPreparationSupervisor:
         *,
         trigger: PreparationTrigger | None = None,
     ) -> PipelineProgress:
+        previous = self._pipeline.progress(connection, library)
+        if previous is not None and previous.state == "completed":
+            # A completed scan ends its library's backoff even when another
+            # scan replaces it before the schedule reads it (#2198).
+            with self._scan_retry_lock:
+                self._scan_retries.pop((connection, library), None)
         progress = self._pipeline.request(connection, library, trigger=trigger)
         with self._schedule_lock:
-            self._schedule_waiting_for_action = False
             self._next_schedule_at = None
         self._wake.set()
         return progress
@@ -1894,7 +2003,6 @@ class ReviewPreparationSupervisor:
         """Atomically admit or durably defer one configured library addition."""
         with self._schedule_lock:
             progress = self._pipeline.request_library_addition(connection, library)
-            self._schedule_waiting_for_action = False
             self._next_schedule_at = None
         self._wake.set()
         return progress
@@ -1913,7 +2021,6 @@ class ReviewPreparationSupervisor:
             self._pipeline.set_paused(paused)
             self._schedule_paused = paused
             if not paused:
-                self._schedule_waiting_for_action = False
                 self._next_schedule_at = None
         if not paused:
             self._schedule_due()
@@ -1928,17 +2035,146 @@ class ReviewPreparationSupervisor:
     def connection_conditions(self) -> tuple[TargetConnectionCondition, ...]:
         return self._pipeline.connection_conditions()
 
-    def check_connection(self, connection: str) -> bool:
+    def check_connection(
+        self,
+        connection: str,
+        *,
+        expected_epoch: int | None = None,
+        expected_updated_at: int | None = None,
+    ) -> bool:
         if self._dormant_start or self.recovery_required:
             raise ReviewPipelineError("unavailable")
-        changed = self._pipeline.check_connection(connection)
+        changed = self._pipeline.check_connection(
+            connection,
+            expected_epoch=expected_epoch,
+            expected_updated_at=expected_updated_at,
+            finished=lambda code: self._connection_check_finished(connection, code),
+        )
         if changed:
             self._wake.set()
         return changed
 
+    def _connection_check_finished(self, connection: str, code: str | None) -> None:
+        """Start the schedule afresh once a check ends the outage.
+
+        A recovery, the owner's or an automatic one, drops the count at once,
+        so an outage that follows before the next pass starts at one minute; a
+        refusal is never checked automatically. A failed `unavailable` check
+        keeps it.
+        """
+        if code == "unavailable":
+            return
+        with self._connection_check_lock:
+            self._connection_checks.pop(connection, None)
+
     def hold_connection(self, connection: str, code: str) -> None:
         self._pipeline.hold_connection(connection, code)
         self._wake.set()
+
+    def next_connection_check_at(
+        self, condition: TargetConnectionCondition
+    ) -> int | None:
+        """When preparation checks this held connection again by itself, if it will.
+
+        Only a paused `unavailable` condition is checked again: a refused
+        certificate, key or access does not pass with time. The owner's pause
+        needs a database read, so callers apply it themselves.
+        """
+        if condition.code != "unavailable" or condition.state != "paused":
+            return None
+        if (
+            self._dormant_start
+            or self._stop.is_set()
+            or self._pipeline.recovery_required
+            or self._pipeline.draining
+        ):
+            return None
+        with self._connection_check_lock:
+            count = self._connection_checks.get(condition.connection, 0)
+        return (
+            condition.updated_at
+            + _CONNECTION_CHECK_DELAYS[min(count, len(_CONNECTION_CHECK_DELAYS) - 1)]
+        )
+
+    def next_scan_at(
+        self, connection: str, library: str, progress: PipelineProgress | None
+    ) -> int | None:
+        """When preparation scans a library that ended with failures by itself.
+
+        Never sooner than the polling interval, and none without one. The
+        owner's pause needs a database read, so callers apply it themselves.
+        """
+        if (
+            progress is None
+            or progress.state != "completed_with_failures"
+            or self._polling_interval_seconds is None
+            or self._dormant_start
+            or self._stop.is_set()
+            or self._pipeline.recovery_required
+            or self._pipeline.draining
+        ):
+            return None
+        with self._scan_retry_lock:
+            count = self._scan_retries.get((connection, library), 0)
+        return progress.updated_at + max(
+            self._polling_interval_seconds,
+            _SCAN_RETRY_DELAYS[min(count, len(_SCAN_RETRY_DELAYS) - 1)],
+        )
+
+    def _check_connection_due(self) -> None:
+        """Check the earliest due unavailable connection again through the owner's path.
+
+        The count lives in this supervisor only, so a restart or a settings
+        save starts the schedule again (#2186). A failed owner check moves the
+        condition's update time and so the wait, never the count; a condition
+        that recovered or changed to a refusal drops it.
+        """
+        try:
+            self._pipeline.settle_unfinished_checks(self._connection_check_finished)
+            conditions = self._pipeline.connection_conditions()
+            held = {
+                condition.connection
+                for condition in conditions
+                if condition.code == "unavailable"
+                and condition.state in {"paused", "checking"}
+            }
+            with self._connection_check_lock:
+                for connection in tuple(self._connection_checks):
+                    if connection not in held:
+                        del self._connection_checks[connection]
+            now = self._clock()
+            due = [
+                (due_at, condition.connection, condition.epoch, condition.updated_at)
+                for condition in conditions
+                if (due_at := self.next_connection_check_at(condition)) is not None
+                and due_at <= now
+            ]
+            if not due or self._pipeline.paused():
+                return
+            _, connection, epoch, updated_at = min(due)
+            with self._connection_check_lock:
+                count = self._connection_checks.get(connection, 0)
+                # Counted before the check, so the view its finish announces
+                # already says when the next one is due.
+                self._connection_checks[connection] = count + 1
+            if not self.check_connection(
+                connection, expected_epoch=epoch, expected_updated_at=updated_at
+            ):
+                # An owner check is in flight or already changed the condition,
+                # and its finish moves the wait. A recovery that dropped the
+                # count meanwhile keeps it dropped.
+                with self._connection_check_lock:
+                    if self._connection_checks.get(connection) == count + 1:
+                        self._connection_checks[connection] = count
+        except Exception:
+            # Contained like provider recovery in `_run`: the owner's check
+            # reports its own failure, while losing lane 0 would stop
+            # scheduling. A failed begin leaves the condition paused and the
+            # count already taken makes the next try wait longer; a claim
+            # whose release failed is put back unprobed; a failed finish is
+            # saved again at the next pass; a failed read retries at the next
+            # wake. Nothing here needs a channel of its own.
+            pass
 
     def recover_provider_once(self) -> None:
         """Use the same durable claim path for an explicit owner invocation."""
@@ -1970,14 +2206,19 @@ class ReviewPreparationSupervisor:
         self._announce("preparation", None)
 
     def _schedule_due(self) -> None:
+        """Scan each library again once its polling interval has passed.
+
+        A library whose scan ended with failures is scanned again on its own
+        backoff (`next_scan_at`). The count lives in this supervisor only, so
+        a restart starts it again; a completed scan drops it, and the owner's
+        own scans leave it (#2198).
+        """
         with self._schedule_lock:
             if self._pipeline.recovery_required:
                 return
             if self._polling_interval_seconds is None:
                 return
             if self._schedule_paused:
-                return
-            if self._schedule_waiting_for_action:
                 return
             now = self._clock()
             if self._next_schedule_at is not None and now < self._next_schedule_at:
@@ -1988,30 +2229,48 @@ class ReviewPreparationSupervisor:
                 self._next_schedule_at = None
                 return
             next_schedule_at: int | None = None
-            only_actionable_failures = bool(progresses)
+            libraries = self.libraries
+            configured = {(connection, library) for connection, library, _ in libraries}
+            with self._scan_retry_lock:
+                for key in tuple(self._scan_retries):
+                    if key not in configured:
+                        del self._scan_retries[key]
             for (connection, library, _), progress in zip(
-                self.libraries, progresses, strict=True
+                libraries, progresses, strict=True
             ):
-                only_actionable_failures = only_actionable_failures and (
-                    progress is not None and progress.state == "completed_with_failures"
-                )
-                if progress is None or (
-                    progress.state == "completed"
-                    and now - progress.updated_at >= self._polling_interval_seconds
-                ):
-                    self._pipeline.request(connection, library)
+                due_at: int | None = None
+                if progress is not None and progress.state == "completed":
+                    with self._scan_retry_lock:
+                        self._scan_retries.pop((connection, library), None)
+                    due_at = progress.updated_at + self._polling_interval_seconds
+                elif progress is not None:
+                    due_at = self.next_scan_at(connection, library, progress)
+                if progress is None or (due_at is not None and due_at <= now):
+                    retrying = (
+                        progress is not None
+                        and progress.state == "completed_with_failures"
+                    )
+                    count = 0
+                    if retrying:
+                        with self._scan_retry_lock:
+                            count = self._scan_retries.get((connection, library), 0)
+                            self._scan_retries[(connection, library)] = count + 1
+                    requested = self._pipeline.request(connection, library)
+                    if retrying and requested.state == "completed_with_failures":
+                        # The first preparation of another library is still
+                        # running, so nothing was scanned (`request`).
+                        with self._scan_retry_lock:
+                            self._scan_retries[(connection, library)] = count
                     next_schedule_at = now + 1
                 elif progress.state in {"queued", "discovering", "processing"}:
                     next_schedule_at = now + 1
-                elif progress.state == "completed":
-                    due_at = progress.updated_at + self._polling_interval_seconds
+                elif due_at is not None:
                     next_schedule_at = (
                         due_at
                         if next_schedule_at is None
                         else min(next_schedule_at, due_at)
                     )
             self._next_schedule_at = next_schedule_at
-            self._schedule_waiting_for_action = only_actionable_failures
 
     def _run(self, lane: int) -> None:
         with (
@@ -2083,6 +2342,7 @@ class ReviewPreparationSupervisor:
                         advanced = self._pipeline.run_next()
                         if lane == 0:
                             self._schedule_due()
+                            self._check_connection_due()
                         if not advanced:
                             break
                 except Exception:

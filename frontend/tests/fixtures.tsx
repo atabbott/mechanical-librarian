@@ -3,7 +3,7 @@
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createMemoryHistory } from '@tanstack/react-router'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import type userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 
@@ -487,11 +487,11 @@ export const createHttp = (): ReviewHttp => ({
   preparationAction: vi.fn(async (): Promise<PreparationView> => idlePreparation),
   dismissPreparation: vi.fn(async (): Promise<PreparationView> => idlePreparation),
   getUpgradeNotice: vi.fn(async () => ({
-    schema_version: 'upgrade-notice-v2' as const,
+    schema_version: 'upgrade-notice-v3' as const,
     notice: null,
   })),
   dismissUpgradeNotice: vi.fn(async () => undefined),
-  getRestorePoint: vi.fn(async () => ({ revision: null })),
+  getRestorePoint: vi.fn(async () => ({ revision: null, deletes_at: null })),
   deleteRestorePoint: vi.fn(async () => undefined),
   retryProviderRecovery: vi.fn(async () => {
     throw new Error('not configured')
@@ -642,6 +642,16 @@ export const loadRouteModules = async () => {
     import('../src/routes/SettingsPage'),
   ])
 }
+
+// A route moves focus a frame or two after its content appears, and a key or
+// a focus() before then is taken back. Let those frames run first.
+export const focusSettled = () =>
+  act(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      }),
+  )
 
 export const renderRoute = (entry: string, http = createHttp(), updates?: LiveUpdateStream) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })

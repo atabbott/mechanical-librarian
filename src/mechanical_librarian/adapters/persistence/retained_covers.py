@@ -9,11 +9,13 @@ state, and the obligation is retried until the bytes are gone.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 
 from mechanical_librarian.adapters.persistence.regeneration_backup import (
-    database_backup_held,
+    KeptFiles,
+    database_kept_files,
 )
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
@@ -188,6 +190,9 @@ def retained_cover_store_has_room(connection: sqlite3.Connection) -> bool:
 class SQLiteRetainedCoverRepository(ConnectionScoped):
     """Record bindings and run the removal obligation for retained originals."""
 
+    # What the restore point keeps, reused while its folder is unchanged.
+    _kept: KeptFiles | None = None
+
     @local_operation
     def record_retained_cover(
         self, plan_id: str, original_digest: str, byte_count: int, retained_at: int
@@ -256,12 +261,19 @@ class SQLiteRetainedCoverRepository(ConnectionScoped):
         self, limit: int
     ) -> tuple[tuple[str, str, bool], ...]:
         """Each pending removal's plan, digest and whether another binding
-        shares it; none while a regeneration's restore point is kept, so the
-        copy and the retained originals stay a pair (ADR-0108)."""
+        shares it, but for the originals a kept restore point's list names,
+        and none while a held copy has no readable list, so the copy and the
+        retained originals stay a pair (ADR-0108, #2187)."""
         if type(limit) is not int or not 1 <= limit <= 100:
             raise FieldEffectError("invalid_limit")
-        if database_backup_held(self._connection, self._binding):
-            return ()
+        kept = self._kept = database_kept_files(
+            self._connection, self._binding, self._kept
+        )
+        listed: list[str] = []
+        if kept is not None:
+            if kept.names is None:
+                return ()
+            listed = sorted(kept.names[1])
         return tuple(
             (str(plan_id), str(digest), bool(shared))
             for plan_id, digest, shared in self._connection.execute(
@@ -269,8 +281,9 @@ class SQLiteRetainedCoverRepository(ConnectionScoped):
                 "FROM retained_cover_removals removal "
                 "JOIN retained_cover_bindings binding USING(plan_id) "
                 "WHERE removal.state='pending' AND removal.attempt<3 "
+                "AND binding.original_digest NOT IN (SELECT value FROM json_each(?)) "
                 "ORDER BY removal.updated_at,removal.plan_id LIMIT ?",
-                (limit,),
+                (json.dumps(listed), limit),
             ).fetchall()
         )
 

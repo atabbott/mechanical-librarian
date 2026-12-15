@@ -215,11 +215,46 @@ def _carry_outcomes_admit_covers(connection: sqlite3.Connection) -> None:
     )
 
 
-# --- Format 4 -> 5: an upgrade run carries consent (#2184) -------------------
+# --- Format 4 -> 5: what each regeneration set aside (#2155) ----------------
+# The table and its two triggers, frozen as format 5 creates them. It starts
+# empty: no earlier run kept its list, so the notice after an earlier run
+# lists nothing.
+V5_REGENERATION_SET_ASIDE_SQL = "CREATE TABLE regeneration_set_aside (regeneration_id INTEGER NOT NULL REFERENCES derived_regenerations(regeneration_id), position INTEGER NOT NULL CHECK(typeof(position)='integer' AND position>=1), kind TEXT NOT NULL CHECK(kind IN ('resume_closed','policy_settled','description_asked','cover_asked')), connection_name TEXT, library_name TEXT, item_id TEXT, destination TEXT CHECK(length(destination) BETWEEN 1 AND 64), CHECK((kind='policy_settled')=(connection_name IS NULL) AND (connection_name IS NULL)=(library_name IS NULL) AND (connection_name IS NULL)=(item_id IS NULL) AND (connection_name IS NULL)=(destination IS NULL)), CHECK(kind<>'description_asked' OR destination='description'), CHECK(kind<>'cover_asked' OR destination='cover'), PRIMARY KEY(regeneration_id,position)) WITHOUT ROWID"
+V5_REGENERATION_SET_ASIDE_TRIGGERS = {
+    f"regeneration_set_aside_no_{operation}": (
+        f"CREATE TRIGGER regeneration_set_aside_no_{operation} BEFORE "
+        f"{operation.upper()} ON regeneration_set_aside "
+        "BEGIN SELECT RAISE(ABORT, 'set-aside lists are append-only'); END"
+    )
+    for operation in ("update", "delete")
+}
+
+
+def _create_regeneration_set_aside(connection: sqlite3.Connection) -> None:
+    """Create the empty set-aside table and its triggers; no row is
+    written."""
+    connection.execute(V5_REGENERATION_SET_ASIDE_SQL)
+    for statement in V5_REGENERATION_SET_ASIDE_TRIGGERS.values():
+        connection.execute(statement)
+
+
+# --- Format 5 -> 6: how far along its holds each field is (#2188) ----------
+# The table, frozen as format 6 creates it. It starts empty: a hold an earlier
+# build recorded reads as the first step, so it lifts an hour after its latest
+# unexpected answer.
+V6_FIELD_EFFECT_HOLD_STEPS_SQL = "CREATE TABLE field_effect_hold_steps (connection_name TEXT NOT NULL CHECK(length(connection_name) BETWEEN 1 AND 128), destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64), step INTEGER NOT NULL CHECK(typeof(step)='integer' AND step BETWEEN 1 AND 6), written INTEGER NOT NULL CHECK(written IN (0,1)), updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at>=0), PRIMARY KEY(connection_name,destination)) WITHOUT ROWID"
+
+
+def _create_field_effect_hold_steps(connection: sqlite3.Connection) -> None:
+    """Create the empty hold-step table; no row is written."""
+    connection.execute(V6_FIELD_EFFECT_HOLD_STEPS_SQL)
+
+
+# --- Format 6 -> 7: an upgrade run carries consent (#2184) -------------------
 # A consent's basis may name the run that carried or added it. No row and no
 # object changes: the run's own carry writes those bases after the chain.
 def _consent_bases_admit_upgrades(_connection: sqlite3.Connection) -> None:
-    """Change nothing; format 5 only admits the two upgrade bases."""
+    """Change nothing; format 7 only admits the two upgrade bases."""
 
 
 # Each format's consent envelope inputs, frozen as that format's build had
@@ -253,6 +288,8 @@ CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
     3: _V1_CONSENT_ENVELOPE,
     4: _V1_CONSENT_ENVELOPE,
     5: _V1_CONSENT_ENVELOPE,
+    6: _V1_CONSENT_ENVELOPE,
+    7: _V1_CONSENT_ENVELOPE,
 }
 
 
@@ -304,7 +341,22 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
             }
         ),
     ),
-    LedgerMigration(4, _consent_bases_admit_upgrades),
+    LedgerMigration(
+        4,
+        _create_regeneration_set_aside,
+        created=frozenset(
+            {
+                ("table", "regeneration_set_aside"),
+                *(("trigger", name) for name in V5_REGENERATION_SET_ASIDE_TRIGGERS),
+            }
+        ),
+    ),
+    LedgerMigration(
+        5,
+        _create_field_effect_hold_steps,
+        created=frozenset({("table", "field_effect_hold_steps")}),
+    ),
+    LedgerMigration(6, _consent_bases_admit_upgrades),
 )
 
 
@@ -416,6 +468,9 @@ __all__ = [
     "V3_AUTHORED_DESCRIPTION_QUESTION_TRIGGERS",
     "V4_CARRY_OUTCOMES_SQL",
     "V4_CARRY_OUTCOME_TRIGGERS",
+    "V5_REGENERATION_SET_ASIDE_SQL",
+    "V5_REGENERATION_SET_ASIDE_TRIGGERS",
+    "V6_FIELD_EFFECT_HOLD_STEPS_SQL",
     "LedgerMigration",
     "LedgerObject",
     "ledger_objects_at",

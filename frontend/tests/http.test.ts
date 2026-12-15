@@ -34,6 +34,7 @@ import {
 import activationCapture from './wire/post-metadata-policy-activate.200.json'
 import libraryProgressCapture from './wire/get-library-progress.200.json'
 import upgradeNoticeCapture from './wire/get-upgrade-notice.200.json'
+import upgradeNoticeSetAsideCapture from './wire/get-upgrade-notice-set-aside.200.json'
 import labsCapture from './wire/get-reviewer-access-labs.200.json'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 
@@ -2909,29 +2910,55 @@ describe('ReviewApiClient', () => {
             state,
             affected: state === 'recovered' ? 0 : 2,
             updated_at: 1,
+            next_check_at: state === 'paused' ? 61 : null,
           },
         ],
       })
       expect(view.connections[0]?.state).toBe(state)
+    }
+    const condition = {
+      connection: 'primary',
+      code: 'unavailable',
+      state: 'paused',
+      affected: 1,
+      updated_at: 1,
     }
     for (const [invalid, failure] of [
       [{ ...base, connections: undefined }, 'required@/connections'],
       [
         {
           ...base,
-          connections: [
-            { connection: 'primary', code: 'unknown', state: 'paused', affected: 1, updated_at: 1 },
-          ],
+          connections: [{ ...condition, code: 'unknown', next_check_at: null }],
         },
         'enum@/connections/0/code',
       ],
       [
         {
           ...base,
-          connections: [{ connection: 'primary', code: 'tls', state: 'paused', affected: 1 }],
+          connections: [{ ...condition, code: 'tls', updated_at: undefined, next_check_at: null }],
         },
         'required@/connections/0/updated_at',
       ],
+      [{ ...base, connections: [condition] }, 'required@/connections/0/next_check_at'],
+      [
+        { ...base, connections: [{ ...condition, next_check_at: -1 }] },
+        'min@/connections/0/next_check_at',
+      ],
+    ] as const)
+      await expect(readPreparation(invalid)).rejects.toMatchObject(refused(failure))
+  })
+
+  it('reads when a library is scanned again by itself (#2198)', async () => {
+    const base = preparation()
+    const library = scanProgress({ state: 'completed_with_failures', next_scan_at: 3_661 })
+    const view = await readPreparation({ ...base, libraries: [library] })
+    expect(view.libraries[0]?.next_scan_at).toBe(3_661)
+    for (const [invalid, failure] of [
+      [
+        { ...base, libraries: [{ ...library, next_scan_at: undefined }] },
+        'required@/libraries/0/next_scan_at',
+      ],
+      [{ ...base, libraries: [{ ...library, next_scan_at: -1 }] }, 'min@/libraries/0/next_scan_at'],
     ] as const)
       await expect(readPreparation(invalid)).rejects.toMatchObject(refused(failure))
   })
@@ -7445,13 +7472,15 @@ describe('the restore point (#2164)', () => {
     }
   }
 
-  it('reads the revision, or null when none is kept', async () => {
+  it('reads the revision and its day, or null when none is kept', async () => {
     const fetchMock = vi.fn<typeof fetch>()
-    fetchMock.mockResolvedValueOnce(Response.json({ revision }))
-    fetchMock.mockResolvedValueOnce(Response.json({ revision: null }))
+    fetchMock.mockResolvedValueOnce(Response.json({ revision, deletes_at: 1_900_000_000 }))
+    fetchMock.mockResolvedValueOnce(Response.json({ revision, deletes_at: null }))
+    fetchMock.mockResolvedValueOnce(Response.json({ revision: null, deletes_at: null }))
     const { client: http } = client(fetchMock)
-    await expect(http.getRestorePoint()).resolves.toEqual({ revision })
-    await expect(http.getRestorePoint()).resolves.toEqual({ revision: null })
+    await expect(http.getRestorePoint()).resolves.toEqual({ revision, deletes_at: 1_900_000_000 })
+    await expect(http.getRestorePoint()).resolves.toEqual({ revision, deletes_at: null })
+    await expect(http.getRestorePoint()).resolves.toEqual({ revision: null, deletes_at: null })
     const [path, init] = fetchMock.mock.calls[0] ?? []
     expect(path).toBe(route)
     expect(init?.method).toBeUndefined()
@@ -7459,8 +7488,18 @@ describe('the restore point (#2164)', () => {
 
   it('refuses a revision that is not a digest', async () => {
     const { client: http } = client(
-      vi.fn<typeof fetch>(async () => Response.json({ revision: 'epoch-0' })),
+      vi.fn<typeof fetch>(async () => Response.json({ revision: 'epoch-0', deletes_at: null })),
     )
+    await expect(http.getRestorePoint()).rejects.toBeInstanceOf(ApiError)
+  })
+
+  it.each([
+    ['missing', { revision }],
+    ['negative', { revision, deletes_at: -1 }],
+    ['fractional', { revision, deletes_at: 1.5 }],
+    ['a string', { revision, deletes_at: '1900000000' }],
+  ])('refuses a day that is %s', async (_name, body) => {
+    const { client: http } = client(vi.fn<typeof fetch>(async () => Response.json(body)))
     await expect(http.getRestorePoint()).rejects.toBeInstanceOf(ApiError)
   })
 
@@ -8280,13 +8319,28 @@ describe('the upgrade notice wire (#2039)', () => {
     kept: 12,
     asked_again: 3,
     not_yet_checked: 0,
+    set_aside: [
+      {
+        kind: 'resume_closed',
+        connection: 'primary',
+        library: 'ebooks',
+        item_id: 'item-1',
+        destination: 'authors',
+        title: 'Dune',
+        review_case_id: null,
+      },
+    ],
+    set_aside_total: 1,
+    policy_check_settled: true,
+    reviewer_requests: 2,
     added_destinations: ['isbn', 'narrators'],
   }
 
   it('reads the notice, and nothing once there is none', async () => {
     for (const body of [
       upgradeNoticeCapture.body,
-      { schema_version: 'upgrade-notice-v2', notice },
+      upgradeNoticeSetAsideCapture.body,
+      { schema_version: 'upgrade-notice-v3', notice },
     ]) {
       const { client, fetchMock } = answering(body)
       await expect(client.getUpgradeNotice()).resolves.toEqual(body)
@@ -8297,7 +8351,7 @@ describe('the upgrade notice wire (#2039)', () => {
   it('refuses a notice with a negative count', async () => {
     await expect(
       answering({
-        schema_version: 'upgrade-notice-v2',
+        schema_version: 'upgrade-notice-v3',
         notice: { ...notice, kept: -1 },
       }).client.getUpgradeNotice(),
     ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
@@ -8308,12 +8362,23 @@ describe('the upgrade notice wire (#2039)', () => {
     async (added) => {
       await expect(
         answering({
-          schema_version: 'upgrade-notice-v2',
+          schema_version: 'upgrade-notice-v3',
           notice: { ...notice, added_destinations: added },
         }).client.getUpgradeNotice(),
       ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
     },
   )
+
+  it('refuses a settled policy check as a listed work, and a v2 notice', async () => {
+    const policy = { ...notice.set_aside[0], kind: 'policy_settled' }
+    for (const body of [
+      { schema_version: 'upgrade-notice-v3', notice: { ...notice, set_aside: [policy] } },
+      { schema_version: 'upgrade-notice-v2', notice },
+    ])
+      await expect(answering(body).client.getUpgradeNotice()).rejects.toMatchObject({
+        name: 'ResponseDecodeError',
+      })
+  })
 
   it('dismisses the named regeneration and accepts the 204', async () => {
     const { client, fetchMock } = answering(undefined, 204)

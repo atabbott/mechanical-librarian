@@ -131,6 +131,55 @@ def test_dynamic_dispatch_binds_engine_model_profile_schema_and_candidate(
     }
 
 
+def test_the_owners_try_again_is_not_counted_for_the_upgrade_notice(
+    case: _Case,
+) -> None:
+    """A live first check is a question the reviewer had not answered; the
+    owner's Try again asks live too, but is not counted (#2155, ADR-0112)."""
+    profile = b"openrouter-profile"
+    dispatches: list[str] = []
+
+    def reviewer(*args: object) -> str:
+        dispatches.append("openrouter")
+        return _observer_result(
+            *cast(
+                "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
+                args,
+            )
+        )
+
+    asked: list[tuple[object, object]] = []
+    record = case.store.record_cover_consideration
+
+    def recording(document: str, **values: object) -> object:
+        asked.append((values["preparation_kind"], values["reviewer_asked"]))
+        return record(document, **values)
+
+    case.store.record_cover_consideration = recording  # type: ignore[method-assign]  # reason: observe what the service hands the store's counter
+    service = CoverConsiderationService(
+        case.store,
+        read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
+        read_preview_digest=lambda digest: case.payload_by_preview[digest],
+        clock=lambda: case.now,
+        reviewer_dispatch=lambda: ReviewerDispatch(
+            7,
+            "openrouter",
+            "example/vision",
+            profile,
+            cast("ReviewRunner", reviewer),
+        ),
+        reviewer_identity=lambda: (7, "openrouter", "example/vision", profile),
+        reviewer_revision_current=lambda revision: revision == 7,
+    )
+    case_id = "review_case_" + "7" * 64
+    service.ensure(case_id, case.report.to_json(), case.proposal)
+    case.now += 1
+    service.ensure(case_id, case.report.to_json(), case.proposal, retry=True)
+
+    assert dispatches == ["openrouter", "openrouter"]
+    assert asked == [("automatic_prepared", True), ("owner_retry_prepared", False)]
+
+
 def test_failed_dynamic_dispatch_preserves_current_owner_identity(case: _Case) -> None:
     identity = (7, "openrouter", "example/vision", b"openrouter-profile")
 

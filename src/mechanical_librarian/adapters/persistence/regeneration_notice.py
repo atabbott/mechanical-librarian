@@ -19,12 +19,19 @@ The destinations a build writes for the first time are those a consent
 carry added at any regeneration since the last dismissed one, up to the
 latest (#2184), whatever has happened to the consents since: a later carry
 retires the added row and keeps it.
+
+What the regeneration set aside is its own `regeneration_set_aside` rows, in
+order, each work's title read from the record and its case from the current
+lineage (#2155). `reviewer_requests` is derived, so it counts only what
+preparation asked the reviewer since the regeneration; preparation's stores
+call `count_reviewer_request` in the transaction that records each request.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
+from typing import Literal, cast
 
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
@@ -34,6 +41,8 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.regeneration_notice import (
     RegenerationNotice,
     RegenerationNoticeDismissalInvalid,
+    SetAsideKind,
+    SetAsideWork,
 )
 from mechanical_librarian.domain.question_check import PROVISIONAL_CARRY_OUTCOMES
 
@@ -128,6 +137,42 @@ _ADDED_DESTINATIONS_SQL = (
     "ON dismissal.regeneration_id=regeneration.regeneration_id),0) "
     "AND json_extract(document,'$.basis.derived_epoch')<=:epoch ORDER BY 1"
 )
+# The works the regeneration set aside, in its order, each with the record's
+# title for that field and the work's current case, if any.
+_SET_ASIDE_SQL = (
+    "SELECT aside.kind,aside.connection_name,aside.library_name,aside.item_id,"
+    "aside.destination,record.display_title,lineage.review_case_id "
+    "FROM regeneration_set_aside aside LEFT JOIN owner_field_answers record "
+    "ON record.connection_name=aside.connection_name "
+    "AND record.library_name=aside.library_name "
+    "AND record.item_id=aside.item_id AND record.destination=aside.destination "
+    "LEFT JOIN current_review_case_lineages lineage "
+    "ON lineage.connection_name=aside.connection_name "
+    "AND lineage.library_name=aside.library_name AND lineage.item_id=aside.item_id "
+    "WHERE aside.regeneration_id=:regeneration AND aside.kind<>'policy_settled' "
+    "ORDER BY aside.position"
+)
+_SET_ASIDE_COUNTS_SQL = (
+    "SELECT COALESCE(SUM(kind<>'policy_settled'),0),"
+    "COALESCE(MAX(kind='policy_settled'),0) "
+    "FROM regeneration_set_aside WHERE regeneration_id=:regeneration"
+)
+_REVIEWER_REQUESTS_SQL = "SELECT COALESCE(SUM(requests),0) FROM reviewer_requests"
+ReviewerRequestTask = Literal[
+    "description_rewrite", "cover_observation", "cover_taste_judge"
+]
+
+
+def count_reviewer_request(
+    connection: sqlite3.Connection, task: ReviewerRequestTask
+) -> None:
+    """Count one request preparation sent the reviewer for a question with no
+    kept answer, in the caller's transaction (#2155)."""
+    connection.execute(
+        "INSERT INTO reviewer_requests(task,requests) VALUES(?,1) "
+        "ON CONFLICT(task) DO UPDATE SET requests=requests+1",
+        (task,),
+    )
 
 
 class SQLiteRegenerationNoticeStore(ConnectionScoped):
@@ -157,6 +202,33 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
                         _ADDED_DESTINATIONS_SQL, bounds
                     )
                 )
+                listed = {"regeneration": regeneration_id}
+                set_aside = tuple(
+                    SetAsideWork(
+                        cast(SetAsideKind, kind),
+                        connection,
+                        library,
+                        item_id,
+                        destination,
+                        title,
+                        case,
+                    )
+                    for (
+                        kind,
+                        connection,
+                        library,
+                        item_id,
+                        destination,
+                        title,
+                        case,
+                    ) in self._connection.execute(_SET_ASIDE_SQL, listed).fetchall()
+                )
+                total, settled = self._connection.execute(
+                    _SET_ASIDE_COUNTS_SQL, listed
+                ).fetchone()
+                (requests,) = self._connection.execute(
+                    _REVIEWER_REQUESTS_SQL
+                ).fetchone()
                 notice = RegenerationNotice(
                     regeneration_id=regeneration_id,
                     derived_epoch=epoch,
@@ -166,6 +238,10 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
                     not_yet_checked=not_yet_checked,
                     added_destinations=added,
                     dismissed=bool(dismissed),
+                    set_aside=set_aside,
+                    set_aside_total=total,
+                    policy_check_settled=bool(settled),
+                    reviewer_requests=requests,
                 )
             transaction.commit()
             return notice
@@ -213,4 +289,4 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
             raise MetadataReportError("regeneration notice is unavailable") from error
 
 
-__all__ = ["SQLiteRegenerationNoticeStore"]
+__all__ = ["SQLiteRegenerationNoticeStore", "count_reviewer_request"]

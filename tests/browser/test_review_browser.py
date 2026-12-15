@@ -603,6 +603,9 @@ def _server(
     on_app: Callable[[Any], None] | None = None,
     owner_password: Literal["file", "store"] | None = None,
     write_consent: Callable[[Any], tuple[str, ...]] | None = None,
+    # The generation's clock, with the served lapse of the restore point
+    # composed (#2187); by default the clock reads 1,000 and no lapse runs.
+    restore_point_lapse_at: int | None = None,
 ):
     repository = open_repository(database, create=True, cross_thread=True)
     if (
@@ -1904,7 +1907,8 @@ def _server(
         repository,
         review_configuration,
         session_store=session_store,
-        clock=lambda: 1_000,
+        clock=lambda: restore_point_lapse_at or 1_000,
+        restore_point_lapse=restore_point_lapse_at is not None,
         close_repository=True,
         owner_search=_owner_search(repository),
         policy_libraries=(
@@ -9678,6 +9682,30 @@ def test_sign_in_returns_to_the_requested_page_and_root_opens_library() -> None:
                 page.wait_for_url(re.compile(re.escape(origin) + r"/library(\?.*)?$"))
                 assert errors == []
 
+                # #2109: a link opened from another site, a local file or a
+                # chat is a cross-site top-level navigation, and it opens the
+                # page signed in rather than asking for the password again.
+                # No route on this page: an intercepted request reports none of
+                # the Sec-Fetch headers the browser adds, so the site could not
+                # be read back.
+                linked = context.new_page()
+                linked.on("pageerror", partial(_record_page_error, errors))
+                linked.goto(
+                    "data:text/html,"
+                    + quote(f'<a href="{origin}{deep_link}">Open the book</a>')
+                )
+                with linked.expect_request(origin + deep_link) as link_request:
+                    linked.get_by_role("link", name="Open the book").click()
+                assert (
+                    link_request.value.all_headers()["sec-fetch-site"] == "cross-site"
+                )
+                linked.wait_for_url(re.compile(re.escape(origin) + r"/(review|login)"))
+                assert linked.url == origin + deep_link
+                expect(linked.locator("#main-content")).to_have_attribute(
+                    "data-restored-path", deep_link
+                )
+                assert errors == []
+
             for refused in (
                 "//evil.invalid/library",
                 "https://evil.invalid/library",
@@ -12616,6 +12644,8 @@ def test_preparation_stop_preserves_browse_and_requires_service_restart(
                         "not_matched": 0,
                         "rescan_requested": False,
                         "discovery_failure": None,
+                        # Said only while preparation can run (#2198).
+                        "next_scan_at": 1_900_000_000,
                         "stages": [{"stage": "extracting", "count": 2}],
                     }
                 ]
@@ -12658,6 +12688,7 @@ def test_preparation_stop_preserves_browse_and_requires_service_restart(
                 expect(popover).to_contain_text(
                     "Last saved progress7 of 9 works checked"
                 )
+                expect(popover).not_to_contain_text("automatic scan")
                 for label in ("Scan now", "Retry", "Pause"):
                     expect(
                         popover.get_by_role("button", name=label, exact=True)

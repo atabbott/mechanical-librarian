@@ -38,10 +38,7 @@ from mechanical_librarian.adapters.field_effect_fakes import (
 )
 from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
 from mechanical_librarian.adapters.operational_evidence import SupportBundle
-from mechanical_librarian.adapters.persistence import (
-    retained_covers,
-    review_preparation,
-)
+from mechanical_librarian.adapters.persistence import retained_covers
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.metadata_reports import (
@@ -559,16 +556,17 @@ def test_a_current_covers_save_during_the_first_preparation_requests_the_scan(
         ).fetchone() == ("queued", 20)
 
 
-@pytest.mark.parametrize("kind", ("covers", "scan", "exhausted", "unbound", "kept"))
-def test_a_current_covers_save_during_a_scan_that_ends_with_failures_scans_the_library_again(
+@pytest.mark.parametrize("kind", ("covers", "scan", "exhausted"))
+def test_a_current_covers_save_during_a_scan_with_a_failed_book_scans_the_library_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    """The scan a Current covers save asked for outlives its failures (#2078).
+    """The scan a Current covers save asked for runs although a book failed.
 
-    The scan ends with failures, as before, when no cover waits under the live
-    policy: a scan requested during the run under an unchanged policy, a run
-    past its three rediscoveries, a store with no live policy bound, and a case
-    kept with nothing actionable, which is never prepared again.
+    A failed book no longer ends its scan with failures (#2198), so a scan
+    asked for during the run, by a Current covers save or by a scan request,
+    rediscovers the library within the run's three rediscoveries (#2062), and
+    the rediscovery compares the cover again (#2078). A run past its three
+    rediscoveries completes instead.
     """
     monkeypatch.setattr(
         cover_qualification_policy,
@@ -641,23 +639,19 @@ def test_a_current_covers_save_during_a_scan_that_ends_with_failures_scans_the_l
                 "UPDATE review_preparation_scans SET refresh_count=3 "
                 "WHERE library_name='ebooks'"
             )
-        if kind == "kept":
-            # Item-1's ProposalSet reads as a kept case's does: nothing
-            # actionable, so its stale cover is not compared again.
-            monkeypatch.setattr(review_preparation, "is_actionable", lambda _: False)
         action = repository.claim_review_pipeline_action(21)
         assert action is not None and action.item_id == "item-2"
         repository.fail_review_pipeline_action(action, "failed", False, 22)
-        if kind == "unbound":
-            # No live cover policy is bound, so nothing is known to wait.
+        if kind != "covers":
+            # Settling claims nothing; the scan is queued again or completes.
             assert repository.claim_review_pipeline_action(23) is None
             assert connection.execute(scan_sql).fetchone()[0] == (
-                "completed_with_failures"
+                "completed" if kind == "exhausted" else "queued"
             )
         else:
             configured = _pipeline_configuration()
             assert configured.review is not None
-            protection = "protected" if kind == "scan" else "proposals_only"
+            protection = "proposals_only"
             configuration = replace(
                 configured,
                 review=replace(configured.review, cover_current_protection=protection),
@@ -688,32 +682,26 @@ def test_a_current_covers_save_during_a_scan_that_ends_with_failures_scans_the_l
                     )
                     # Settling the scan claims nothing.
                     assert not pipeline.run_next(1)
-                    if kind != "covers":
-                        assert connection.execute(scan_sql).fetchone()[0] == (
-                            "completed_with_failures"
-                        )
+                    assert connection.execute(scan_sql).fetchone()[0] == "queued"
+                    (progress,), _paused = repository.review_pipeline_status(
+                        (("primary", "ebooks"),)
+                    )
+                    assert progress is not None and progress.state == "queued"
+                    for _ in range(64):
+                        if not pipeline.run_next(1):
+                            break
                     else:
-                        assert connection.execute(scan_sql).fetchone()[0] == "queued"
-                        (progress,), _paused = repository.review_pipeline_status(
-                            (("primary", "ebooks"),)
-                        )
-                        assert progress is not None and progress.state == "queued"
-                        for _ in range(64):
-                            if not pipeline.run_next(1):
-                                break
-                        else:
-                            pytest.fail("cover pipeline did not reach a terminal state")
+                        pytest.fail("cover pipeline did not reach a terminal state")
             finally:
                 supervisor.stop()
                 recovery.close()
-            if kind == "covers":
-                assert connection.execute(scan_sql).fetchall() == [("completed", 0, 2)]
-                after = repository.current_cover_consideration_document(
-                    prepared.review_case_id
-                )
-                assert after is not None
-                assert json.loads(after)["policy_reference"] == reference
-                assert _stage(after)["outcome"] == "suggest"
+            assert connection.execute(scan_sql).fetchall() == [("completed", 0, 2)]
+            after = repository.current_cover_consideration_document(
+                prepared.review_case_id
+            )
+            assert after is not None
+            assert json.loads(after)["policy_reference"] == reference
+            assert _stage(after)["outcome"] == "suggest"
         open_repository(
             tmp_path / "reports.sqlite", create=False, authority=repository.authority
         ).close()

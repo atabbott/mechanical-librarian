@@ -25,6 +25,7 @@ import { normalizePolicySearch } from '../src/router'
 import {
   createHttp,
   createLiveStream,
+  focusSettled,
   idlePreparation,
   inertAudiobookQualification,
   renderRoute,
@@ -3840,6 +3841,7 @@ describe('Policy keyboard focus (#1288)', () => {
       policyCommand: <T,>(path: string) => policyCommand(path) as Promise<T>,
     })
     const retry = await screen.findByRole('button', { name: 'Retry failed works' })
+    await focusSettled()
     retry.focus()
     await user.keyboard('{Enter}')
     await waitFor(() => expect(retry).toHaveAttribute('aria-disabled', 'true'))
@@ -3883,6 +3885,7 @@ describe('Policy keyboard focus (#1288)', () => {
       policyCommand: <T,>() => policyCommand() as Promise<T>,
     })
     const retry = await screen.findByRole('button', { name: 'Retry failed works' })
+    await focusSettled()
     retry.focus()
     await user.keyboard('{Enter}')
     await waitFor(() =>
@@ -3929,6 +3932,7 @@ describe('Policy keyboard focus (#1288)', () => {
       policyCommand: <T,>() => policyCommand() as Promise<T>,
     })
     const retry = await screen.findByRole('button', { name: 'Retry failed works' })
+    await focusSettled()
     retry.focus()
     await user.keyboard('{Enter}')
     const notice = await screen.findByRole('region', { name: 'Policy activation progress' })
@@ -4002,6 +4006,7 @@ describe('Description preferences on an earlier build (#1742)', () => {
       // An ordinary failure keeps its alert and retry.
       const alert = await within(region).findByRole('alert')
       expect(alert).toHaveTextContent('Description preferences could not be loaded.')
+      await focusSettled()
       await user.click(within(alert).getByRole('button', { name: 'Retry preferences' }))
       if (outcome === 'mismatch') {
         const reload = await within(region).findByRole('button', { name: reloadName })
@@ -4033,6 +4038,7 @@ describe('Description preferences on an earlier build (#1742)', () => {
     renderRoute('/policy?section=curation', http)
     const region = await screen.findByRole('region', { name: 'Description advice' })
     const alert = await within(region).findByRole('alert')
+    await focusSettled()
     await user.click(within(alert).getByRole('button', { name: 'Retry preferences' }))
     // A first-read retry renders the loading line in place of the button.
     await within(region).findByText('Loading description preferences…')

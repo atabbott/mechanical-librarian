@@ -63,6 +63,7 @@ from mechanical_librarian.application.owner_settings import (
 from mechanical_librarian.application.regeneration_notice import (
     RegenerationNotice,
     RegenerationNoticeDismissalInvalid,
+    SetAsideWork,
 )
 from mechanical_librarian.application.review_application import (
     REVIEW_PREPARATION_SCHEMA,
@@ -1495,7 +1496,7 @@ def test_session_cookie_lifetime_and_logout_deletion_attributes_match(
     assert "Max-Age=600" in created
     assert "Path=/" in created
     assert "HttpOnly" in created
-    assert "SameSite=strict" in created
+    assert "SameSite=lax" in created
     assert "Secure" in created
     session = web.client.cookies.get("ml_session")
     assert session is not None
@@ -1513,8 +1514,80 @@ def test_session_cookie_lifetime_and_logout_deletion_attributes_match(
     assert "Max-Age=0" in deleted
     assert "Path=/" in deleted
     assert "HttpOnly" in deleted
-    assert "SameSite=strict" in deleted
+    assert "SameSite=lax" in deleted
     assert "Secure" in deleted
+
+
+# A top-level navigation from another site, a local file or a chat, as the
+# browser sends it: no Origin, no page-set header, a foreign Referer.
+_CROSS_SITE_NAVIGATION = {
+    "Sec-Fetch-Site": "cross-site",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Dest": "document",
+    "Referer": "https://chat.elsewhere.invalid/thread",
+}
+
+
+@pytest.mark.parametrize(
+    "path", ["/library", "/review/{case}", "/settings", "/policy", "/activity"]
+)
+def test_a_link_from_another_site_opens_the_workspace_page_signed_in(
+    web: ReviewWebContext[FakeReviewRepository], path: str
+) -> None:
+    # #2109: the session cookie is Lax so the browser sends it on this GET,
+    # and nothing on the server gates a page read on where the link was.
+    # TestClient ignores SameSite, so this guards only against a server-side
+    # site gate; the browser test proves the cookie is sent.
+    web.login()
+    del web.client.headers["x-ml-build-identity"]
+    page = web.client.get(
+        path.format(case=web.case.review_case_id),
+        headers=_CROSS_SITE_NAVIGATION,
+        follow_redirects=False,
+    )
+    assert page.status_code == 200, page.text
+    assert re.search(r'data-csrf-token="[A-Za-z0-9_-]{32,128}"', page.text)
+    root = web.client.get("/", headers=_CROSS_SITE_NAVIGATION, follow_redirects=False)
+    assert (root.status_code, root.headers["location"]) == (303, "/library")
+
+
+@pytest.mark.parametrize(
+    ("origin", "csrf", "build", "refusal"),
+    [
+        ("https://elsewhere.invalid", True, True, (403, "origin")),
+        ("null", True, True, (403, "origin")),
+        ("https://review.test", False, True, (403, "csrf")),
+        ("https://review.test", True, False, (409, "browser_build_mismatch")),
+    ],
+    ids=["foreign-origin", "null-origin", "wrong-csrf", "no-build-identity"],
+)
+def test_a_cross_site_write_carrying_the_session_is_still_refused(
+    web: ReviewWebContext[FakeReviewRepository],
+    origin: str,
+    csrf: bool,
+    build: bool,
+    refusal: tuple[int, str],
+) -> None:
+    # #2109: Lax sends the cookie on a cross-site top-level GET only, and no
+    # forgery defence relies on SameSite: Origin, the CSRF token and the build
+    # identity each refuse a write that does carry the session.
+    login = web.login()
+    del web.client.headers["x-ml-build-identity"]
+    sessions = set(web.repository.sessions)
+    assert len(sessions) == 1
+    refused = web.client.post(
+        "/api/v1/session/logout",
+        headers={
+            **_CROSS_SITE_NAVIGATION,
+            "Sec-Fetch-Mode": "cors",
+            "Origin": origin,
+            "X-CSRF-Token": str(login["csrf_token"]) if csrf else "x" * 32,
+            **({"x-ml-build-identity": TEST_REACT_BUILD_IDENTITY} if build else {}),
+        },
+    )
+    assert (refused.status_code, refused.json()["error"]["code"]) == refusal
+    assert set(web.repository.sessions) == sessions
+    assert web.client.get("/api/v1/library").status_code == 200
 
 
 def test_case_detail_orders_selectable_contexts_before_preservation_contexts(
@@ -2047,6 +2120,14 @@ def test_upgrade_notice_reads_nothing_before_the_first_regeneration(
         repository.close()
 
 
+_NOTHING_SET_ASIDE: dict[str, object] = {
+    "set_aside": [],
+    "set_aside_total": 0,
+    "policy_check_settled": False,
+    "reviewer_requests": 0,
+}
+
+
 @pytest.mark.parametrize(
     ("regeneration", "notice"),
     [
@@ -2059,6 +2140,7 @@ def test_upgrade_notice_reads_nothing_before_the_first_regeneration(
                 "kept": 12,
                 "asked_again": 3,
                 "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
             },
         ),
@@ -2070,6 +2152,7 @@ def test_upgrade_notice_reads_nothing_before_the_first_regeneration(
                 "kept": 0,
                 "asked_again": 0,
                 "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
             },
         ),
@@ -2084,6 +2167,68 @@ def test_upgrade_notice_reads_nothing_before_the_first_regeneration(
                 "kept": 1,
                 "asked_again": 1,
                 "not_yet_checked": 4,
+                **_NOTHING_SET_ASIDE,
+                "added_destinations": [],
+            },
+        ),
+        # What the run set aside, in its order, with the record's title and
+        # the work's case where there are any (#2155).
+        (
+            replace(
+                _regeneration(kept=2, asked_again=1),
+                set_aside=(
+                    SetAsideWork(
+                        "resume_closed",
+                        "primary",
+                        "fiction",
+                        "item-1",
+                        "authors",
+                        "Dune",
+                        "case-1",
+                    ),
+                    SetAsideWork(
+                        "cover_asked",
+                        "primary",
+                        "fiction",
+                        "item-2",
+                        "cover",
+                        None,
+                        None,
+                    ),
+                ),
+                set_aside_total=2,
+                policy_check_settled=True,
+                reviewer_requests=5,
+            ),
+            {
+                "regeneration_id": "7",
+                "preparing": False,
+                "kept": 2,
+                "asked_again": 1,
+                "not_yet_checked": 0,
+                "set_aside": [
+                    {
+                        "kind": "resume_closed",
+                        "connection": "primary",
+                        "library": "fiction",
+                        "item_id": "item-1",
+                        "destination": "authors",
+                        "title": "Dune",
+                        "review_case_id": "case-1",
+                    },
+                    {
+                        "kind": "cover_asked",
+                        "connection": "primary",
+                        "library": "fiction",
+                        "item_id": "item-2",
+                        "destination": "cover",
+                        "title": None,
+                        "review_case_id": None,
+                    },
+                ],
+                "set_aside_total": 2,
+                "policy_check_settled": True,
+                "reviewer_requests": 5,
                 "added_destinations": [],
             },
         ),
@@ -2098,6 +2243,7 @@ def test_upgrade_notice_reads_nothing_before_the_first_regeneration(
                 "kept": 0,
                 "asked_again": 0,
                 "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
                 "added_destinations": ["explicit", "narrators"],
             },
         ),
@@ -4349,9 +4495,7 @@ def test_browser_transport_cookie_hsts_and_session_contract(mode: str) -> None:
         assert response.status_code == 200
         cookie = response.headers["set-cookie"]
         assert ("; Secure" in cookie) is secure
-        assert (
-            "HttpOnly" in cookie and "SameSite=strict" in cookie and "Path=/" in cookie
-        )
+        assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Path=/" in cookie
         assert "Max-Age=600" in cookie
         # A real TLS proxy forwards this Secure cookie to its HTTP backend.
         web.client.headers["cookie"] = cookie.split(";", 1)[0]

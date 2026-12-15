@@ -7,7 +7,7 @@ import {
   createRoute,
   createRouter,
 } from '@tanstack/react-router'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -21,6 +21,7 @@ import type {
 import { BackgroundActivity } from '../src/components/BackgroundActivity'
 import { StatusIcon } from '../src/components/MastheadIcons'
 import { ThemeControl } from '../src/components/ThemeControl'
+import { formatWhen } from '../src/dates'
 import { providerRetryPressKey, useProviderRetry } from '../src/providerThrottling'
 import { createHttp, idlePreparation } from './fixtures'
 import { view as settingsView } from './settingsFixtures'
@@ -53,6 +54,7 @@ const library = (
   not_matched: 0,
   rescan_requested: false,
   discovery_failure: null,
+  next_scan_at: null,
   stages: [{ stage: 'providers', count: 7 }],
   ...overrides,
 })
@@ -773,5 +775,93 @@ describe('BackgroundActivity library reason (#2013)', () => {
     const article = within(popover).getByRole('article')
     expect(article).toHaveTextContent('Complete · some works could not finish')
     expect(within(article).queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+})
+
+describe('BackgroundActivity next automatic scan (#2198)', () => {
+  const start = new Date('2026-11-15T12:00:00Z')
+  // The clock moves only when a test advances it (testing strategy).
+  const fakeClock = () => {
+    const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout }
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: start })
+    onTestFinished(() => {
+      vi.useRealTimers()
+      Object.assign(globalThis, real)
+    })
+  }
+  const openUnderFakeTimers = async () => {
+    const button = await vi.waitFor(() => screen.getByRole('button', { expanded: false }), {
+      interval: 0,
+    })
+    fireEvent.click(button)
+    return vi.waitFor(() => screen.getByRole('region', { name: 'Background activity' }), {
+      interval: 0,
+    })
+  }
+  const retrying = (next: number | null) =>
+    library({ state: 'completed_with_failures', next_scan_at: next })
+
+  it('says when a library that ended with failures is scanned again, as text only', async () => {
+    fakeClock()
+    const next = start.getTime() / 1000 + 7_200
+    const http = {
+      ...createHttp(),
+      getPreparation: vi.fn(async () => preparation(null, { libraries: [retrying(next)] })),
+    }
+    renderActivity(http)
+    const popover = await openUnderFakeTimers()
+    const article = await vi.waitFor(() => within(popover).getByRole('article'), { interval: 0 })
+    const line = within(article).getByText(`Next automatic scan ${formatWhen(next, start)}.`)
+    expect(line.tagName).toBe('SPAN')
+    expect(line.querySelector('a,button,[tabindex]')).toBeNull()
+    expect(within(article).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('turns to due now on one timer, without another preparation read', async () => {
+    fakeClock()
+    const next = start.getTime() / 1000 + 90
+    const http = {
+      ...createHttp(),
+      getPreparation: vi.fn(async () => preparation(null, { libraries: [retrying(next)] })),
+    }
+    renderActivity(http)
+    const popover = await openUnderFakeTimers()
+    const article = await vi.waitFor(() => within(popover).getByRole('article'), { interval: 0 })
+    const reads = http.getPreparation.mock.calls.length
+    // Absent one millisecond early, present on time.
+    await act(() => vi.advanceTimersByTimeAsync(next * 1000 - Date.now() - 1))
+    expect(article).toHaveTextContent('Next automatic scan')
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    expect(article).toHaveTextContent('Automatic scan due now.')
+    expect(article).not.toHaveTextContent('Next automatic scan')
+    expect(http.getPreparation.mock.calls.length).toBe(reads)
+  })
+
+  it.each([
+    ['no time is set', null, {}],
+    ['preparation is paused', 0, { paused: true }],
+    ['preparation needs recovery', 0, { recovery_required: true }],
+  ] as const)('says nothing about it when %s', async (_case, offset, overrides) => {
+    const user = userEvent.setup()
+    const next = offset === null ? null : Math.floor(Date.now() / 1000) + 3_600
+    const http = {
+      ...createHttp(),
+      getPreparation: vi.fn(async () =>
+        preparation(null, { libraries: [retrying(next)], ...overrides }),
+      ),
+    }
+    renderActivity(http)
+    const popover = await openPopover(user)
+    expect(popover).not.toHaveTextContent(/automatic scan/iu)
+  })
+
+  it('says that works which could not finish are tried again', async () => {
+    const user = userEvent.setup()
+    const http = { ...createHttp(), getPreparation: vi.fn(async () => preparation(null)) }
+    renderActivity(http)
+    const popover = await openPopover(user)
+    expect(popover).toHaveTextContent(
+      'Works that could not finish are tried again after an hour, then less often. Scan now tries them at once.',
+    )
   })
 })

@@ -1,13 +1,15 @@
 """A process killed while Settings deletes the restore point (#2164).
 
 The child opens the real repository over a store the real `regenerate-derived`
-left with a restore point, adds a second, newer copy, and runs the
-repository's delete, killing itself with SIGKILL after the older copy is
-unlinked, or after the newest is unlinked and before the folder is removed.
-What remains is the newest copy, whole and byte-identical, or an empty folder
-that keeps nothing: never an older copy without the newer one, which a hand
-restore would trust. The store opens, a later run makes one copy again, and a
-second delete completes.
+left with a restore point and its list, adds a second, newer copy with its
+list, and runs the repository's delete, killing itself with SIGKILL after the
+first copy is unlinked, after the newest list is unlinked (#2187), or after
+the newest copy is unlinked and before the folder is removed. What remains is
+the newest copy, whole and byte-identical, with or without its list, or an
+empty folder that keeps nothing: never an older copy without the newer one,
+which a hand restore would trust. A newest copy without its list keeps every
+cover file. The store opens, a later run makes one copy again, and a second
+delete completes.
 
 The negative control turns the order round, newest first: the same kill then
 leaves the older copy alone, which this test would catch.
@@ -16,6 +18,7 @@ leaves the older copy alone, which this test would catch.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
@@ -26,6 +29,7 @@ from pathlib import Path
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.regeneration_backup import kept_files
 from mechanical_librarian.infrastructure.first_boot import (
     FirstBootMode,
     select_first_boot_mode,
@@ -43,12 +47,18 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 )
 path, moment, order = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 if order == "newest_first":
-    real_copies = regeneration_backup.held_copies
-    regeneration_backup.held_copies = lambda directory: real_copies(directory)[::-1]
+    real_held = regeneration_backup._held
+    def held(directory):
+        copies, lists = real_held(directory)
+        return copies[::-1], lists
+    regeneration_backup._held = held
 real_unlink = os.unlink
 def unlink(name, *, dir_fd=None):
     real_unlink(name, dir_fd=dir_fd)
-    if moment == "after_older":
+    # The first copy, not the first list, or the newest list.
+    if (moment == "after_older" and name.endswith(".sqlite3")) or (
+        moment == "after_newest_list" and name == "epoch-1.files"
+    ):
         os.kill(os.getpid(), signal.SIGKILL)
 regeneration_backup.os.unlink = unlink
 real_rmdir = os.rmdir
@@ -77,15 +87,16 @@ def _sha(path: Path) -> str:
 
 
 def _store(tmp_path: Path) -> Path:
-    """A store the real command left with `epoch-0`, plus a newer verified
-    copy `epoch-1` of the database as it now stands."""
+    """A store the real command left with `epoch-0` and its list, plus a
+    newer verified copy `epoch-1` of the database as it now stands, with a
+    list."""
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
     path = root / "application.sqlite3"
     open_repository(path).close()
     run_regeneration(path)
     folder = root / "regeneration-backup"
-    assert os.listdir(folder) == ["epoch-0.sqlite3"]
+    assert sorted(os.listdir(folder)) == ["epoch-0.files", "epoch-0.sqlite3"]
     source = sqlite3.connect(path)
     copy = sqlite3.connect(folder / "epoch-1.sqlite3")
     try:
@@ -95,6 +106,12 @@ def _store(tmp_path: Path) -> Path:
         copy.close()
         source.close()
     (folder / "epoch-1.sqlite3").chmod(0o600)
+    listed = json.loads((folder / "epoch-0.files").read_bytes())
+    listed["taken_at"] += 1
+    (folder / "epoch-1.files").write_text(
+        json.dumps(listed, sort_keys=True, separators=(",", ":"))
+    )
+    (folder / "epoch-1.files").chmod(0o600)
     return path
 
 
@@ -106,9 +123,10 @@ def _revision(path: Path) -> str | None:
         repository.close()
 
 
-@pytest.mark.parametrize(
-    "moment", ["after_older", "after_newest"], ids=["after_older", "after_newest"]
-)
+_MOMENTS = ["after_older", "after_newest_list", "after_newest"]
+
+
+@pytest.mark.parametrize("moment", _MOMENTS, ids=_MOMENTS)
 def test_a_killed_delete_leaves_the_newest_copy_whole_or_nothing(
     tmp_path: Path, moment: str
 ) -> None:
@@ -123,9 +141,22 @@ def test_a_killed_delete_leaves_the_newest_copy_whole_or_nothing(
     assert killed.returncode == -9, killed.stderr
     # The killed server's binding is recovered at the next start.
     open_repository(path, create=False, recover_stale_bindings=True).close()
-    if moment == "after_older":
-        assert os.listdir(folder) == ["epoch-1.sqlite3"]
+    if moment != "after_newest":
+        assert sorted(os.listdir(folder)) == (
+            ["epoch-1.files", "epoch-1.sqlite3"]
+            if moment == "after_older"
+            else ["epoch-1.sqlite3"]
+        )
         assert _sha(folder / "epoch-1.sqlite3") == newest
+        parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            kept = kept_files(parent, None)
+        finally:
+            os.close(parent)
+        # Without its list the newest copy keeps every cover file.
+        assert kept is not None
+        assert (kept.names is None) is (moment == "after_newest_list")
+        assert opens(path)
         # It is still a restore point: kept, offered under a new revision,
         # and the database as it stood, which opens when put back.
         restored = tmp_path / "restored"
@@ -149,7 +180,7 @@ def test_a_killed_delete_leaves_the_newest_copy_whole_or_nothing(
         )
     # A later run makes one restore point again, and a delete completes.
     assert run_regeneration(path, at=1_700_000_100).kind == "regenerated"
-    assert len(os.listdir(folder)) == 1
+    assert sorted(os.listdir(folder)) == ["epoch-1.files", "epoch-1.sqlite3"]
     repository = open_repository(path, create=False)
     try:
         revision = repository.restore_point_revision()
@@ -168,4 +199,4 @@ def test_newest_first_would_leave_an_older_copy_alone(tmp_path: Path) -> None:
     killed = _child(path, "after_older", "newest_first")
 
     assert killed.returncode == -9, killed.stderr
-    assert os.listdir(folder) == ["epoch-0.sqlite3"]
+    assert sorted(os.listdir(folder)) == ["epoch-0.files", "epoch-0.sqlite3"]

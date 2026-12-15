@@ -661,6 +661,21 @@ def emit_derived_index_update(tables: int | None) -> None:
     _emit_events(_DERIVED_INDEX_EVENT_FIELDS, lambda: (event,), {})
 
 
+# A regeneration, by the command or a container start (#2155), has its own
+# allow-list: that it started, and that it was saved, so `docker logs` says
+# why nothing answers yet. Never a count, path, epoch or value.
+_DERIVED_REGENERATION_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("derived_regeneration"),
+    "outcome": one_of("started", "regenerated"),
+}
+
+
+def emit_derived_regeneration(outcome: str) -> None:
+    """One line when a regeneration starts and one when it is saved."""
+    event = {"event": "derived_regeneration", "outcome": outcome}
+    _emit_events(_DERIVED_REGENERATION_EVENT_FIELDS, lambda: (event,), {})
+
+
 # A container start that shows the waiting page instead of serving (#2163)
 # has its own allow-list: the one reason, as `docker logs` would otherwise
 # show nothing about why. Never a path, size, count or value.
@@ -672,7 +687,7 @@ _UPGRADE_WAITING_EVENT_FIELDS: dict[str, FieldCheck] = {
         "backup_unsafe",
         "in_use",
         "newer_build",
-        "command",
+        "may_have_received",
         "stopped",
     ),
 }
@@ -697,6 +712,21 @@ def emit_restore_point_delete(outcome: str) -> None:
     """One line for one delete the server handled."""
     event = {"event": "restore_point_delete", "outcome": outcome}
     _emit_events(_RESTORE_POINT_EVENT_FIELDS, lambda: (event,), {})
+
+
+# The server's own delete 30 days after the restore point was taken (#2187):
+# one line per attempted delete, none while nothing is due. Never a path or a
+# date.
+_RESTORE_POINT_LAPSE_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("restore_point_lapse"),
+    "outcome": one_of("deleted", "changed", "unsafe", "failed"),
+}
+
+
+def emit_restore_point_lapse(outcome: str) -> None:
+    """One line for one delete the server attempted on its own."""
+    event = {"event": "restore_point_lapse", "outcome": outcome}
+    _emit_events(_RESTORE_POINT_LAPSE_EVENT_FIELDS, lambda: (event,), {})
 
 
 # The reviewer-answer store (#2150, ADR-0112) has its own allow-list: which

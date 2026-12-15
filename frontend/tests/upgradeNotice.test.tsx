@@ -1,17 +1,18 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, CsrfRenewedError } from '../src/api/http'
 import type { ReviewHttp, UpgradeNotice as Notice, UpgradeNoticeView } from '../src/api/http'
 import { SHOW_ALL_KEPT_NOTICE, UpgradeNotice } from '../src/components/UpgradeNotice'
-import { createHttp, loadRouteModules, renderRoute } from './fixtures'
+import { formatDate } from '../src/dates'
+import { activity, consentOf, createHttp, loadRouteModules, renderRoute } from './fixtures'
 
 beforeAll(loadRouteModules)
 
 const view = (notice: Notice | null): UpgradeNoticeView => ({
-  schema_version: 'upgrade-notice-v2',
+  schema_version: 'upgrade-notice-v3',
   notice,
 })
 const notice = (
@@ -26,6 +27,10 @@ const notice = (
   kept,
   asked_again: asked,
   not_yet_checked: unchecked,
+  set_aside: [],
+  set_aside_total: 0,
+  policy_check_settled: false,
+  reviewer_requests: 0,
   added_destinations: added,
 })
 const httpWith = (current: Notice | null) => {
@@ -48,13 +53,17 @@ const renderNotice = (http: ReviewHttp, showAllKept?: boolean, brief?: boolean) 
     ),
   }
 }
-// The notice's sentences, or null once the read settled with nothing to say.
+// The notice's sentences, its paragraphs joined, or null once the read
+// settled with nothing to say.
 const noticeText = async (current: Notice | null, showAllKept?: boolean, brief?: boolean) => {
   const { container, queryClient } = renderNotice(httpWith(current), showAllKept, brief)
   await waitFor(() => expect(queryClient.getQueryState(['upgrade-notice'])?.status).toBe('success'))
   // React Query notifies its observers on the next task, so let that run.
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
-  return container.querySelector('.cm-upgrade-notice p')?.textContent ?? null
+  const paragraphs = [
+    ...container.querySelectorAll('.cm-upgrade-notice > div:first-child > p'),
+  ].map((paragraph) => paragraph.textContent)
+  return paragraphs.length ? paragraphs.join(' ') : null
 }
 
 describe('upgrade notice copy', () => {
@@ -384,5 +393,297 @@ describe('upgrade notice placement', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Activity' })).toBeVisible()
     expect(screen.queryByText(sentence)).toBeNull()
     expect(http.dismissUpgradeNotice).toHaveBeenCalledWith('regeneration_1')
+  })
+})
+
+type Item = Notice['set_aside'][number]
+const item = (kind: Item['kind'], index: number, rest: Partial<Item> = {}): Item => ({
+  kind,
+  connection: 'primary',
+  library: 'fiction',
+  item_id: `item-${String(index)}`,
+  destination:
+    kind === 'description_asked' ? 'description' : kind === 'cover_asked' ? 'cover' : 'authors',
+  title: `Work ${String(index)}`,
+  review_case_id: null,
+  ...rest,
+})
+const setAside = (items: readonly Item[], rest: Partial<Notice> = {}): Notice => ({
+  ...notice(12, 3),
+  set_aside: [...items],
+  set_aside_total: items.length,
+  ...rest,
+})
+const REVISION = 'a'.repeat(64)
+const sectionOf = (node: HTMLElement) => {
+  const section = node.closest('section')
+  if (!section) throw new Error('the notice has no section')
+  return section
+}
+const summary = 'The upgrade set aside 4 things you had started. Each is listed below.'
+const counts =
+  '3 of your answers are asked again after the upgrade. Each one says why. The other 12 were kept.'
+
+describe('what the upgrade set aside (#2155)', () => {
+  const everything = setAside(
+    [
+      item('resume_closed', 1, { review_case_id: 'case-1' }),
+      item('description_asked', 2, { title: null }),
+      item('cover_asked', 3),
+    ],
+    { policy_check_settled: true, reviewer_requests: 2, added_destinations: ['explicit'] },
+  )
+  const fullHttp = () => {
+    const http = httpWith(everything)
+    http.getRestorePoint = vi.fn(async () => ({ revision: REVISION, deletes_at: null }))
+    http.getActivityConsent = vi.fn(async () =>
+      consentOf(
+        activity({
+          lapsed_consents: [
+            { connection: 'primary', library: 'fiction', reason: 'policy_changed' },
+          ],
+        }),
+      ),
+    )
+    return http
+  }
+
+  it('lists each group with its works on Activity, then the other lines', async () => {
+    renderRoute('/activity', fullHttp())
+    const lead = await screen.findByText(`${summary} ${counts}`)
+    const section = sectionOf(lead)
+    // The restore point is read beside the notice. A lapsed permission is
+    // Activity's to say, not the notice's: no upgrade lapses one (#2184).
+    await waitFor(() => expect(section).toHaveTextContent('A copy of the database'))
+    expect(section).not.toHaveTextContent('Write permission for fiction')
+    expect(
+      [...section.querySelectorAll(':scope > div:first-child p')].map((p) => p.textContent),
+    ).toEqual([
+      `${summary} ${counts}`,
+      'Resume automatic handling was closed for these fields, and each is asked again:',
+      'Descriptions you chose before 0.40.0 that were not yet in Audiobookshelf are asked again:',
+      'Originals you put back and larger copies of the current cover that were not yet written are asked again:',
+      'A policy change that was still checking works was stopped. It reads as finished with failures. ' +
+        'Since the upgrade, the reviewer has been asked 2 questions it had not answered before. ' +
+        'Mechanical Librarian now also writes the explicit content in each library with write permission. ' +
+        'A copy of the database from before the upgrade is kept. Delete it in Settings once you are satisfied.',
+    ])
+    expect([...section.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+      'Work 1, Authors',
+      'Description of a work in fiction',
+      'Work 3, Cover',
+    ])
+    // A work with a case links to the field asked again in Library, as
+    // Attention does, the whole line its name; one preparation has not
+    // reached does not.
+    const first = within(section).getByRole('link', { name: 'Work 1, Authors' })
+    expect(first).toHaveAttribute('href', '/library?lens=all&preview=case-1&field=authors')
+    expect(first.closest('li')?.textContent).toBe(first.textContent)
+    expect(within(section).queryByRole('link', { name: /^Work 3/ })).toBeNull()
+    expect(within(section).getByRole('link', { name: 'Delete it in Settings' })).toHaveAttribute(
+      'href',
+      '/settings?group=access',
+    )
+  })
+
+  it.each([
+    [
+      [] as Notice['added_destinations'],
+      'The upgrade set aside 4 things you had started. Activity lists them.',
+    ],
+    [
+      ['explicit'] as Notice['added_destinations'],
+      'Mechanical Librarian now also writes the explicit content in each library with write permission.',
+    ],
+  ])('says one sentence in the Attention rail, the added fields %o first', async (added, said) => {
+    const http = fullHttp()
+    http.getUpgradeNotice = vi.fn(async () => view({ ...everything, added_destinations: added }))
+    renderRoute('/library?lens=all&attention=open', http)
+    const rail = await screen.findByLabelText('Attention queue')
+    const text = await within(rail).findByText(said)
+    const section = sectionOf(text)
+    expect(section.querySelectorAll('p')).toHaveLength(1)
+    expect(section.querySelectorAll('li')).toHaveLength(0)
+  })
+
+  it('shows five works of a group until the owner asks for all of them', async () => {
+    const user = userEvent.setup()
+    const items = Array.from({ length: 7 }, (_, index) => item('cover_asked', index + 1))
+    renderRoute('/activity', httpWith(setAside(items)))
+    const button = await screen.findByRole('button', { name: 'Show all 7' })
+    const section = sectionOf(button)
+    expect(section.querySelectorAll('li')).toHaveLength(5)
+    await user.click(button)
+    expect(section.querySelectorAll('li')).toHaveLength(7)
+    expect(within(section).queryByRole('button', { name: 'Show all 7' })).toBeNull()
+    // The button goes, so focus moves to the first work it revealed.
+    await waitFor(() => expect(section.querySelectorAll('li')[5]).toHaveFocus())
+  })
+
+  it('moves focus to the first revealed link, so the revealed works follow it', async () => {
+    const user = userEvent.setup()
+    const items = Array.from({ length: 7 }, (_, index) =>
+      item('resume_closed', index + 1, { review_case_id: `case-${String(index + 1)}` }),
+    )
+    renderRoute('/activity', httpWith(setAside(items)))
+    await user.click(await screen.findByRole('button', { name: 'Show all 7' }))
+    const sixth = screen.getByRole('link', { name: /^Work 6, / })
+    await waitFor(() => expect(sixth).toHaveFocus())
+    await user.tab()
+    expect(screen.getByRole('link', { name: /^Work 7, / })).toHaveFocus()
+  })
+
+  it('links an untitled work with a case to its field, with the untitled words', async () => {
+    renderRoute(
+      '/activity',
+      httpWith(
+        setAside([
+          item('description_asked', 2, { title: null, review_case_id: 'case-2' }),
+          item('cover_asked', 3, { title: null }),
+        ]),
+      ),
+    )
+    const link = await screen.findByRole('link', { name: 'Description of a work in fiction' })
+    expect(link).toHaveAttribute('href', '/library?lens=all&preview=case-2&field=description')
+    // With no case it stays plain text.
+    expect(screen.getByText('Cover of a work in fiction').closest('a')).toBeNull()
+  })
+
+  it('shows all of a 5,000-work list when asked, the last work included', async () => {
+    const user = userEvent.setup()
+    const items = Array.from({ length: 5_000 }, (_, index) =>
+      item('cover_asked', index + 1, { review_case_id: `case-${String(index + 1)}` }),
+    )
+    renderRoute('/activity', httpWith(setAside(items)))
+    const button = await screen.findByRole('button', { name: 'Show all 5,000' })
+    const section = sectionOf(button)
+    await user.click(button)
+    expect(section.querySelectorAll('li')).toHaveLength(5_000)
+    expect(within(section).getByRole('link', { name: /^Work 5000, / })).toBeVisible()
+  }, 30_000)
+
+  it('counts in Show all the works it will show, never the run total', async () => {
+    const items = Array.from({ length: 7 }, (_, index) => item('cover_asked', index + 1))
+    renderRoute('/activity', httpWith(setAside(items, { set_aside_total: 1_200 })))
+    expect(await screen.findByRole('button', { name: 'Show all 7' })).toBeVisible()
+  })
+
+  it.each([
+    [0, null],
+    [1, 'Since the upgrade, the reviewer has been asked 1 question it had not answered before.'],
+    [
+      1_234,
+      'Since the upgrade, the reviewer has been asked 1,234 questions it had not answered before.',
+    ],
+  ])('says the reviewer line for %i questions only when there are some', async (asked, line) => {
+    const text = await noticeText({ ...notice(0, 0), reviewer_requests: asked })
+    expect(text).toBe(line)
+  })
+
+  it('says the restore point while one is kept, and reads it only while a notice shows', async () => {
+    const kept = httpWith(notice(0, 0))
+    kept.getRestorePoint = vi.fn(async () => ({ revision: REVISION, deletes_at: null }))
+    renderRoute('/activity', kept)
+    expect(
+      await screen.findByText('A copy of the database from before the upgrade is kept.', {
+        exact: false,
+      }),
+    ).toBeVisible()
+    const none = httpWith(null)
+    none.getRestorePoint = vi.fn(async () => ({ revision: REVISION, deletes_at: null }))
+    none.getActivityConsent = vi.fn(none.getActivityConsent)
+    const { queryClient } = renderNotice(none)
+    await waitFor(() =>
+      expect(queryClient.getQueryState(['upgrade-notice'])?.status).toBe('success'),
+    )
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(none.getRestorePoint).not.toHaveBeenCalled()
+    expect(none.getActivityConsent).not.toHaveBeenCalled()
+  })
+
+  describe('the day the restore point is deleted (#2187)', () => {
+    // 1 March 2026 at noon UTC; only Date is faked, so reads still settle.
+    const now = new Date(Date.UTC(2026, 2, 1, 12))
+    const at = (year: number, month: number, day: number) =>
+      Date.UTC(year, month - 1, day, 12) / 1000
+    const keeping = (deletesAt: number | null) => {
+      const http = httpWith(notice(0, 0))
+      http.getRestorePoint = vi.fn(async () => ({ revision: REVISION, deletes_at: deletesAt }))
+      return http
+    }
+    // Settings' day, from the same formatter. Its spaces are no-break; Testing
+    // Library's text match reads them as spaces, so only `noBreak` keeps them.
+    const kept = (deletesAt: number, noBreak = true) => {
+      const day = formatDate(deletesAt, new Date())
+      return `A copy of the database from before the upgrade is kept until ${noBreak ? day.replaceAll(' ', '\u00a0') : day}.`
+    }
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'], now })
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it.each([
+      ['this year', at(2026, 6, 15), false],
+      ['next year', at(2027, 1, 12), true],
+    ])('says the day on Activity, %s, on one line', async (_, deletesAt, withYear) => {
+      expect(formatDate(deletesAt, new Date()).includes(String(withYear ? 2027 : 2026))).toBe(
+        withYear,
+      )
+      renderRoute('/activity', keeping(deletesAt))
+      const line = await screen.findByText(kept(deletesAt, false), { exact: false })
+      expect(line.textContent).toBe(
+        `${kept(deletesAt)} Delete it in Settings once you are satisfied.`,
+      )
+      expect(within(line).getByRole('link', { name: 'Delete it in Settings' })).toHaveAttribute(
+        'href',
+        '/settings?group=access',
+      )
+    })
+
+    it('says the day as the first sentence in the Attention rail', async () => {
+      const http = keeping(at(2026, 6, 15))
+      const { container } = renderNotice(http, false, true)
+      await waitFor(() =>
+        expect(container.querySelector('.cm-upgrade-notice p')?.textContent).toBe(
+          kept(at(2026, 6, 15)),
+        ),
+      )
+    })
+
+    it.each([
+      ['no day is known', null],
+      ['the day has passed', at(2026, 2, 1)],
+      ['the day has come', now.getTime() / 1000],
+    ])('says it is kept, with no day, when %s', async (_, deletesAt) => {
+      renderRoute('/activity', keeping(deletesAt))
+      const line = await screen.findByText(
+        'A copy of the database from before the upgrade is kept.',
+        { exact: false },
+      )
+      expect(line.textContent).toBe(
+        'A copy of the database from before the upgrade is kept. Delete it in Settings once you are satisfied.',
+      )
+    })
+
+    it('drops the day once it passes while the notice stays open', async () => {
+      const http = keeping(now.getTime() / 1000 + 1)
+      const { container } = renderNotice(http, false, true)
+      const first = () => container.querySelector('.cm-upgrade-notice p')?.textContent
+      await waitFor(() => expect(first()).toMatch(/kept until/u))
+      vi.setSystemTime(now.getTime() + 2000)
+      await waitFor(
+        () => expect(first()).toBe('A copy of the database from before the upgrade is kept.'),
+        { timeout: 5000 },
+      )
+      expect(http.getRestorePoint).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('counts one thing set aside in the singular', async () => {
+    expect(
+      await noticeText(setAside([], { ...notice(0, 0), policy_check_settled: true }), true, true),
+    ).toBe('The upgrade set aside 1 thing you had started. Activity lists it.')
   })
 })

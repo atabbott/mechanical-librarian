@@ -19,8 +19,9 @@ In short:
 - Every external input (provider response, media file, sidecar, image, model
   output, stored row) is hostile: bounded, strictly decoded and reduced to
   closed typed facts before use. Failures are value-free.
-- Persisted state is accepted only in its exact current schema; only
-  `regenerate-derived` migrates the ledger.
+- Persisted state is accepted only in its exact current schema. Only
+  `regenerate-derived`, run at each start, migrates: the ledger and plain
+  derived indexes.
 
 ## Assets and actors
 
@@ -85,8 +86,8 @@ visitor who reaches the port first cannot take the workspace
   `409`. The token file is removed. Later steps need a session, and
   kickoff closes setup for good.
 
-Startup admits only the exact seeded predecessor, valid current incomplete
-setup, or
+Startup admits only the exact seeded predecessor, regenerated or not, valid
+current incomplete setup, or
 [kept provider answers](decisions/0101-reuse-stored-provider-answers.md)
 alone; any other non-empty, malformed or store-mode state fails closed.
 Connection setup stores endpoint and key only after one bounded
@@ -98,9 +99,10 @@ to compare with mount mappings, and those checks never read media.
 
 - The password is checked against an owner-only, no-follow Argon2id hash file
   or the settings-store verifier.
-- A session is an opaque HttpOnly, SameSite=Strict cookie, Secure under
+- A session is an opaque HttpOnly, SameSite=Lax cookie, Secure under
   browser HTTPS, with a fixed absolute lifetime (five minutes to 30 days,
-  default 30) that activity never extends.
+  default 30) that activity never extends; Lax lets links from other sites
+  open signed in.
 - Sessions live in `private/review-sessions.sqlite`
   ([ADR-0060](decisions/0060-dedicated-review-session-database.md)): an HMAC
   lookup keyed by the exact verifier, CSRF digests, expiry, revocation and
@@ -116,8 +118,7 @@ to compare with mount mappings, and those checks never read media.
   that page as `next`. Sign-in returns only to a workspace page on this
   origin: the server matches `next` against the workspace routes and a
   URL-safe query, and the page checks the origin again before it navigates.
-  Anything else, including a scheme, host, `//` or backslash, returns to
-  Library.
+  Anything else, `//` and backslashes included, returns to Library.
 
 Sign-in allows five attempts per client in any five minutes, under a global
 ceiling of 100; a refusal is `429 throttled`. A granted session clears only
@@ -141,22 +142,21 @@ verification every three seconds.
 - Exact Host is enforced on every request, exact Origin on every unsafe one.
   Forwarded Host or scheme is honoured only from a trusted proxy, not by
   Uvicorn.
-- Every request but `GET`, `HEAD` and `OPTIONS` has its body bounded before
-  routing, at 2 KiB unless its route needs more (`413 body_too_large`).
+- Every unsafe request body is bounded before routing, at 2 KiB unless its
+  route needs more (`413 body_too_large`).
 - Every unsafe request needs the session, the CSRF token and an
   `x-ml-build-identity` header matching the installed build.
-- The build identity is a non-secret version gate. It is sent only as a
-  response header to owner-authenticated `/api/v1` requests: never on a 401,
-  sign-in, asset recovery, an early Host, Origin or body-size refusal
-  ([ADR-0091](decisions/0091-decode-browser-responses-and-report-uncertain-writes.md)).
-- Serving an authenticated page rotates the CSRF digest. The raw token lives
-  only in that no-store HTML and page memory.
+- The build identity, a non-secret version gate, is sent only as a response
+  header to session-authenticated `/api/v1` requests, never in asset
+  recovery ([ADR-0091](decisions/0091-decode-browser-responses-and-report-uncertain-writes.md)).
+- No `GET` or `HEAD` changes owner state; serving a page rotates only the
+  session's CSRF digest. Its raw token lives only in no-store HTML and page
+  memory. No forgery defence relies on SameSite.
 - After a `403 csrf` the client renews the token and resends once, only a
   side-effect-free or idempotency-keyed request. A `401` goes to sign-in.
   A lost acknowledgement reloads authoritative state and never resubmits.
 - `x-ml-work-class: background` on a `GET` changes only local scheduling,
-  never authentication, CSRF or what a read returns. Mutations are always
-  foreground.
+  never authentication, CSRF or what a read returns.
 
 The React workspace uses no browser storage, inline script, external origin,
 worker or source map. The loader verifies every asset's path, size, digest
@@ -203,9 +203,9 @@ revision check and the settings and secret update are one transaction. A
 secret is 1 to 2,048 printable non-whitespace ASCII characters with no scheme
 prefix; reads show only presence and, from eight characters, the last four.
 Reviewer paths are never browser fields. When `/data/config.json` exists,
-covered writes are refused and the store is not read. Delete restore point
-removes only `regenerate-derived`'s private copies, via the bound `/data`,
-following no link, and writes no database.
+covered writes are refused and the store is not read. Restore point deletes
+(Settings or 30-day) remove only `regenerate-derived`'s copies and their
+cover-file lists, via bound `/data`, following no link, writing no database.
 
 New settings start a dormant successor runtime under one cutover lock. A
 commit failure keeps the predecessor; a fault after commit stops the server
@@ -230,16 +230,17 @@ search sends one request in the source's existing shape
 ([provider egress](provider-egress.md#owner-search)), on a worker thread.
 
 Search state is held only in process memory, keyed by a digest of the session
-token, under a 256-bit random search ID, for 15 minutes. A new search replaces
-it, and logout, a settings change or a restart discards it. Foreign and expired
+token, under a 256-bit random search ID, for 15 minutes. A new search, logout, a
+settings change or a restart discards it. Foreign and expired
 searches get the same `search_not_found`. Results are text only.
-The per-session and per-source limits survive a settings change; only a
-restart clears them.
+The per-session and per-source limits survive a settings change, not a
+restart.
 
 A preview is served only to the session that owns the search, only for a
-position on that search's cards, and refused when `Sec-Fetch-Site` is present
-and not `same-origin`. It is fetched only from the cover URL the source's
-adapter admits, only while the connection's cover switch is on, and
+position on that search's cards, and refused, as the write-plan export is,
+when `Sec-Fetch-Site` is present and not `same-origin`. It is fetched only
+from the cover URL the source's adapter admits, only while the connection's
+cover switch is on, and
 decoded and re-encoded to a bounded PNG in the cover child. It is kept with the
 search, served `private, no-store`, never written to disk or the artifact
 store, and never a cover candidate.
@@ -286,19 +287,18 @@ one connection. No endpoint is arbitrary.
 
 ### Target (Audiobookshelf)
 
-The API key goes only to the configured origin, on the route shapes the
-operation uses: library and item reads, the capability probe, and the
-guarded write and upload. An `http://` endpoint is plaintext, under the
-[transport](#transport) rule. Target TLS, authentication, authorization and
-availability failures become durable connection conditions with a closed
-code only; owner recovery is a CSRF-bound probe that echoes no endpoint or
-transport detail.
+The API key goes only to the configured origin, for library and item reads,
+the capability probe, and the guarded write and upload. An `http://` endpoint
+is plaintext, under the [transport](#transport) rule. Target TLS,
+authentication, authorization and availability failures become durable
+conditions with a closed code, cleared by a probe that echoes no endpoint or
+transport detail: the owner's CSRF-bound check, or a backoff for availability.
 
 ### Providers and recovery
 
-Metadata providers, provider cover admission and recovery are
-specified in [provider egress](provider-egress.md), part of this
-authority: a change there is reviewed exactly as a change here.
+Metadata providers, provider cover admission and recovery are in
+[provider egress](provider-egress.md), part of this authority: a change
+there is reviewed exactly as one here.
 
 ## Parsers and hostile input
 
@@ -598,10 +598,10 @@ proposal, until its own rules qualify (#1479).
 ### Consent and guarded effects
 
 Writes need the owner's library-scoped consent for the destinations Activity
-shows; activation and upgrades carry only current consent, which an upgrade
-extends to its new destinations, each checked for capability at plan and
-claim. An owner's grant must match a fresh capability probe. A policy or
-consent change between the browser's re-read and the grant goes undetected; a capability or library change is
+shows. Activation and upgrades carry only current consent; an upgrade adds
+new destinations, checked for capability at plan and claim. Owner grants must
+match a fresh probe. A policy or consent change between the browser's
+re-read and the grant goes undetected; a capability or library change is
 refused.
 
 Every claim rechecks backup readiness, capability, authority, consent,
@@ -664,9 +664,8 @@ A store fails closed before any mutation on anything
 does not admit. Each accepted gap below needs volume write access:
 
 - The application database reads `ledger_meta` first. The entry point
-  updates plain derived indexes in place; the waiting page names
-  `regenerate-derived` for other derived state or a migratable earlier
-  ledger, and a newer build for its ledger; no record or other format needs a
+  upgrades it as [`regenerate-derived`](#operator-and-maintainer-tools)
+  does; a newer build's ledger waits, and no record or other format needs a
   clean rebuild.
 - `regenerate-derived` checks an earlier ledger's rows only on a migrated
   scratch copy, so a value only the newer format admits is accepted.
@@ -734,17 +733,17 @@ None of these has target-write, media-write or startup authority.
 - The qualification-state bridge (`scripts/qualification_state_bridge.py`)
   is test-state tooling with no credential, network or provider authority,
   and never writes its source.
-- The owner-run `regenerate-derived` command
+- `regenerate-derived`
   ([ADR-0108](decisions/0108-ledger-and-derived-state.md)) alone writes the
-  canonical database. On a stopped volume under the binding's lock,
-  contacting nothing, it keeps a verified backup, then in one transaction
-  replaces only derived state, apart from migrating an
-  earlier ledger, revoking authority, carrying consent, closing
-  unsent writes and, with `--retire-pending`, Resume requests and policy
-  checks. Its report names no title, path, value or credential.
+  canonical database outside the server: each container start runs it with
+  `--retire-pending` first, and owners can run it on the stopped volume. Under the binding's lock, contacting nothing, it
+  keeps a verified backup, then in one transaction updates only plain
+  indexes, or replaces derived state, migrates an earlier ledger, revokes
+  authority, carries consent and closes unsent writes, Resume requests and policy checks. Its report names no
+  title, path, value or credential.
 - [Reviewer cost measurement](../development/reviewer-cost-measurement.md)
-  is read-only by default; paid runs need explicit confirmation and a
-  monitored budget, which an in-flight request may overshoot.
+  is read-only by default; paid runs need confirmation and a monitored
+  budget, which an in-flight request may overshoot.
 - The [model qualifier](../operations/model-qualifier.md) pays only after its
   preflight's confirmation code, under a cap, with the key from an owner-only
   file; its pack and request files stay with the owner, and only counts are

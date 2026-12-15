@@ -684,7 +684,7 @@ def test_setup_surface_exposes_only_health_shell_session_and_redacted_state() ->
     assert login.status_code == 200
     assert "HttpOnly" in login.headers["set-cookie"]
     assert "Secure" in login.headers["set-cookie"]
-    assert "SameSite=strict" in login.headers["set-cookie"]
+    assert "SameSite=lax" in login.headers["set-cookie"]
     assert "Path=/" in login.headers["set-cookie"]
     assert "Max-Age=2592000" in login.headers["set-cookie"]
     state = client.get(
@@ -2313,6 +2313,7 @@ def test_setup_transport_claim_cookie_deletion_and_security(mode: str) -> None:
         nonce_cookie = nonce.headers["set-cookie"]
         assert ("; Secure" in nonce_cookie) is secure
         assert "HttpOnly" not in nonce_cookie
+        assert "SameSite=strict" in nonce_cookie
         login = client.post(
             "/api/setup/session",
             json={
@@ -2332,7 +2333,8 @@ def test_setup_transport_claim_cookie_deletion_and_security(mode: str) -> None:
         assert len(cookies) == 2
         assert all(("; Secure" in cookie) is secure for cookie in cookies)
         assert "Max-Age=0" in cookies[0] and "ml_setup_nonce=" in cookies[0]
-        assert "HttpOnly" in cookies[1] and "SameSite=strict" in cookies[1]
+        assert "SameSite=strict" in cookies[0]
+        assert "HttpOnly" in cookies[1] and "SameSite=lax" in cookies[1]
         client.headers["cookie"] = _session_cookie(login)
         assert client.get("/api/setup/state").status_code == 200
         for path, expected in [("/health/ready", 200), ("/missing", 404)]:

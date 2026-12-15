@@ -37,13 +37,18 @@ tables stay separate is recorded in
   ([ADR-0013](decisions/0013-pre-release-clean-schema.md)), apart from the
   application database's ledger migrations. What open-time admission checks
   is stated once in [Schema admission](security.md#schema-admission).
-  The container entry point updates the application database's plain
-  indexes on derived tables in place before the server opens it. Recovery
-  from a refusal is `regenerate-derived` when only its derived state is
-  from another build, or when its ledger is an earlier format this build
-  migrates; going back to the newer build or its restore point when a newer
-  build upgraded the ledger; and otherwise a clean rebuild. All three are
-  in [Upgrades](../operations/upgrades.md).
+  The container entry point runs `regenerate-derived` before the server
+  opens the application database: it updates plain indexes on derived
+  tables in place, regenerates derived state from another build, and
+  migrates an earlier ledger format. When it cannot, the server shows the
+  waiting page and leaves the database as it was, though an index update
+  may already have replaced the restore point; each reason says how to recover (free
+  space, restore the backup after a failed integrity check, start the
+  previous or newer build), as
+  [Upgrades](../operations/upgrades.md#the-waiting-page) lists. A database
+  with no ledger record, or a ledger format this build cannot convert,
+  instead exits with status 1 and needs a
+  [clean rebuild](../operations/upgrades.md#clean-rebuild).
 - **Owner-only files.** The application, session, provider-response and
   catalogue databases are created `0600` and must be owned by the runtime
   user. The application and catalogue databases refuse a parent directory
@@ -134,7 +139,7 @@ Tables fall into six kinds. The kind decides the table's write rule.
 | Current pointers | Updated in the transaction that publishes or admits their target | `current_metadata_reports`, `current_metadata_report_lineages`, `current_review_case_lineages`, `current_review_packages`, `current_cover_considerations`, `owner_cover_pointers`, `automatic_cover_pointers`, `current_description_advice`, `current_description_decisions`, `review_case_episodes`, `review_case_level_reconciliation` |
 | Derived facts | Written only by triggers, in the same statement or transaction as their source | `review_case_field_facts`, `shadow_outcome_field_facts`, `metadata_report_browse_facts`, `metadata_report_browse_authors`, `metadata_report_value_flags`, `proposal_set_browse_facts`, `review_attention_facts` |
 | Operational and recovery state | Mutable state machines with their own restart rules | `review_preparation_scans`, `review_preparation_work`, `review_preparation_absences`, `review_preparation_connection_conditions`, `review_preparation_presentation`, `description_preparation_pending`, `description_advice_attempts`, `provider_recovery_outbox`, `metadata_policy_transitions`, `metadata_policy_transition_items`, `metadata_policy_resolutions`, `field_effects`, `field_effect_actions`, `field_effect_cleanups`, `review_preparation_control` |
-| Controls, settings and credentials | Singletons or scoped rows changed only by their own command | `metadata_policy_state`, `review_preparation_owner_control`, `automatic_safety_state`, `field_effect_control`, `field_effect_suspensions`, `field_effect_authorities`, `field_effect_consents`, `owner_field_answers`, `owner_answer_ordinal`, `browse_fact_identity`, `library_visit`, `owner_settings`, `owner_setting_secrets`, `reviewer_access`, `reviewer_access_secrets` |
+| Controls, settings and credentials | Singletons or scoped rows changed only by their own command | `metadata_policy_state`, `review_preparation_owner_control`, `automatic_safety_state`, `field_effect_control`, `field_effect_suspensions`, `field_effect_hold_steps`, `field_effect_authorities`, `field_effect_consents`, `owner_field_answers`, `owner_answer_ordinal`, `browse_fact_identity`, `library_visit`, `owner_settings`, `owner_setting_secrets`, `reviewer_access`, `reviewer_access_secrets` |
 
 There is also one view, `review_attention_refresh`, used only to drive
 attention-fact maintenance (see [Derived facts](#derived-facts)).
@@ -179,8 +184,8 @@ What the main aggregates mean, where the table names alone do not say:
   library for one generation; `metadata_policy_transitions` and their items
   run one generation cutover and its per-item settlement.
 - **Preparation.** `review_preparation_work` holds a restartable row per item.
-  `review_preparation_absences` stages missing items so only a fully
-  successful scan can tombstone a lineage.
+  `review_preparation_absences` stages missing items; only a scan without
+  discovery failure or stale work tombstones lineages.
   `review_preparation_connection_conditions` pauses only the work of a failed
   connection.
 - **Guarded field effects.** `field_effects` holds each write plan and its
@@ -679,8 +684,9 @@ cannot see update-only changes or rolled-back work.
   the derived version (`DERIVED_VERSION`) and schema digest, and the derived
   epoch, which proposal identity binds so no case id recurs across a
   regeneration. `derived_regenerations` is the append-only audit of each run,
-  and `regeneration_notice_dismissals` records one dismissal of each run's
-  notice.
+  `regeneration_set_aside` (ledger format 5) lists by key what each run set
+  aside, and `regeneration_notice_dismissals` records one dismissal of each
+  run's notice.
 - The server's open reads `ledger_meta` first. Derived state from another
   build refuses and names the offline `regenerate-derived` command, and an
   earlier ledger format this build's migrations reach also names it, and so
@@ -688,14 +694,12 @@ cannot see update-only changes or rolled-back work.
   tables; a later ledger format refuses and says a newer build upgraded the
   database; a missing record or any other ledger format refuses as needing a
   clean rebuild; any other extra or altered object refuses as before. The
-  server's open never drops, creates, regenerates or migrates. Before it, the
-  container entry point runs the same admission and index update as
-  `regenerate-derived` and shows the waiting page for the cases it cannot
-  handle, apart from a clean rebuild and an altered ledger object, which
-  refuse as before.
+  server's open never drops, creates, regenerates or migrates; the container
+  entry point runs `regenerate-derived --retire-pending` before it.
 - `regenerate-derived` opens the file through the server's binding, so it
   refuses while a server holds it, and validates the ledger alone. It keeps a
-  verified copy in `regeneration-backup/`, then in one `BEGIN EXCLUSIVE`
+  verified copy in `regeneration-backup/`, deleted after 30 days, then in one
+  `BEGIN EXCLUSIVE`
   transaction drops every object outside the ledger, revokes every current
   authority, advances the epoch, recreates the
   derived objects and their seed rows, appends its audit row and runs the
@@ -705,7 +709,7 @@ cannot see update-only changes or rolled-back work.
   `ledger_migrations.py` straight after the drop. A step that changes an owner
   decision, its order, the record or its events, or makes authority current,
   stops the run and leaves the file as it was. The owner's steps are in
-  [Upgrades](../operations/upgrades.md#upgrading-with-a-regeneration).
+  [Upgrades](../operations/upgrades.md#upgrading).
 - When only plain indexes on derived tables differ, `regenerate-derived`,
   or the container entry point when it starts, keeps the same verified copy, then in one `BEGIN EXCLUSIVE` transaction,
   sorting in temporary files, drops the stored plain indexes of each affected
@@ -713,5 +717,5 @@ cannot see update-only changes or rolled-back work.
   validation. It writes no ledger row, keeps the epoch and every table row,
   and appends no audit row. A copy of an earlier epoch is kept until the
   update or the regeneration commits. A full volume or temporary area rolls it back and
-  the run goes on as a regeneration, or the start shows the waiting page
+  the run goes on as a regeneration, on start too
   ([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-plain-indexes-updated-in-place-2149)).

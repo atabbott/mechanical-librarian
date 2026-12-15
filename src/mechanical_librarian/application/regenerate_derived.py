@@ -6,8 +6,9 @@ and the decision rule: admission, nothing to do, the free-space reserve, the
 index update, the gate, the report, the retained backup and the one
 transaction. When only plain indexes on derived tables differ, the run takes
 the retained backup and updates them in place, with no gate and no report, as
-it retires nothing; a full volume or temporary area rolls that back and the
-run goes on as a regeneration, with the backup it already took (#2149). A
+it retires nothing, and once saved deletes that backup and keeps the earlier
+restore point (#2187); a full volume or temporary area rolls that back and
+the run goes on as a regeneration, with the backup it already took (#2149). A
 write that may have reached Audiobookshelf stops the run even with
 `--retire-pending`.
 Without the flag, an open Resume request or policy check stops the run after
@@ -18,11 +19,13 @@ store checks the same reserve before it, and a write that meets a full volume
 later is the same refusal. It returns what happened; the caller prints it and turns it into the
 exit status.
 
-The container entry point runs the same index update when it starts
-(`upgrade_on_start`, #2163): before the server opens the database, it updates
-plain indexes in place and serves, or names the one reason it cannot go ahead
+The container entry point runs the same steps with the flag when it starts
+(`upgrade_on_start`, #2155): before the server opens the database, it updates
+plain indexes, regenerates or migrates exactly as `regenerate-derived
+--retire-pending` does and serves, or names the one reason it cannot go ahead
 so the entry point shows the waiting page. It waits for the lock only, makes
-one attempt per start, and never inspects, gates or regenerates.
+one attempt per start, and prints no report: the notice lists what the run
+set aside.
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ from mechanical_librarian.application.configuration import (
 )
 from mechanical_librarian.application.failure_diagnostics import (
     emit_derived_index_update,
+    emit_derived_regeneration,
     emit_upgrade_waiting,
 )
 from mechanical_librarian.application.metadata_report import (
@@ -198,12 +202,14 @@ class RegenerationSession(Protocol):
 
     def back_up(self, *, keep_earlier: bool = False) -> None:
         """Take the verified restore point; with `keep_earlier`, copies of
-        earlier epochs stay until the run's transaction commits."""
+        earlier epochs stay until a regeneration's transaction commits, and
+        an index update keeps them."""
         ...
 
     def update_indexes(self) -> int | None:
-        """Update the plain indexes in place after the backup; the number of
-        tables updated, or None when a full volume rolled it back."""
+        """Update the plain indexes in place after the backup, then delete
+        the update's own copy; the number of tables updated, or None when a
+        full volume rolled it back and the copy is the regeneration's."""
         ...
 
     def regenerate(self, *, retire_pending: bool, inspection: Inspection) -> None: ...
@@ -312,7 +318,7 @@ def _run(
         )
     indexes_only = session.indexes_only()
     if indexes_only and _update_in_place(session):
-        return Outcome("indexes_updated", backup_held=inspection.backup_held)
+        return Outcome("indexes_updated")
     if inspection.blocking:
         return Outcome("gate", items=inspection.blocking)
     if inspection.retirable and not retire_pending:
@@ -322,9 +328,13 @@ def _run(
             reports=inspection.reports,
             backup_held=inspection.backup_held,
         )
+    # A run can take minutes with nothing listening, so it says when it
+    # starts and when it is done (#2155).
+    emit_derived_regeneration("started")
     if not indexes_only:
         session.back_up()
     session.regenerate(retire_pending=retire_pending, inspection=inspection)
+    emit_derived_regeneration("regenerated")
     return Outcome(
         "regenerated",
         reports=inspection.reports,
@@ -336,8 +346,9 @@ def _update_in_place(session: RegenerationSession) -> bool:
     """Take the restore point and update the plain indexes in place; False
     when a full volume or temporary area rolled the update back.
 
-    The last regeneration's restore point stays until something is saved, as
-    the command's fallback may still stop at the gate or the report (#2149).
+    The last regeneration's restore point stays: a saved update deletes only
+    its own copy (#2187), and the command's fallback may still stop at the
+    gate or the report before its regeneration replaces it (#2149).
     """
     session.back_up(keep_earlier=True)
     tables = session.update_indexes()
@@ -353,7 +364,7 @@ class Waiting(StrEnum):
     BACKUP_UNSAFE = "backup_unsafe"
     IN_USE = "in_use"
     NEWER_BUILD = "newer_build"
-    COMMAND = "command"
+    MAY_HAVE_RECEIVED = "may_have_received"
     STOPPED = "stopped"
 
 
@@ -369,20 +380,34 @@ _ADMISSION: dict[Refusal, Waiting | None] = {
 }
 
 
+# A run's outcome by what the start does with it: what it saved, or nothing
+# to do, serves; a full volume or a write that may have reached Audiobookshelf
+# waits. The report never stops a run with the flag, so it is a failure.
+_OUTCOMES: dict[str, Waiting | None] = {
+    "nothing_to_do": None,
+    "indexes_updated": None,
+    "regenerated": None,
+    "no_space": Waiting.NO_SPACE,
+    "gate": Waiting.MAY_HAVE_RECEIVED,
+}
+
+
 def upgrade_on_start(
     store: RegenerationStore,
     *,
+    configuration: Callable[[], ApplicationConfiguration],
     grace_seconds: float,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Waiting | None:
     """Bring the database up to this build before the server opens it.
 
-    None means go on to today's path: the database is absent or current, its
-    plain indexes were updated, or it is refused there as before. Otherwise
-    the reason the start waits, logged as one `upgrade_waiting` event. Only
-    taking the lock is retried, once a second until `grace_seconds` pass;
-    once held, the start admits once and runs at most one update.
+    None means go on to today's path: the database is absent or current, it
+    was updated, regenerated or migrated, or it is refused there as before.
+    Otherwise the reason the start waits, logged as one `upgrade_waiting`
+    event. Only taking the lock is retried, once a second until
+    `grace_seconds` pass; once held, the start admits once and runs the
+    command's own steps with `--retire-pending` at most once.
     """
     deadline = clock() + grace_seconds
     while True:
@@ -399,7 +424,9 @@ def upgrade_on_start(
         break
     saved = False
     try:
-        reason, saved = _start(session)
+        outcome = _run(session, True, configuration)
+        saved = outcome.kind in {"indexes_updated", "regenerated"}
+        reason = _OUTCOMES.get(outcome.kind, Waiting.STOPPED)
     except (MetadataReportError, OSError) as error:
         reason = _failed(error)
     finally:
@@ -413,21 +440,6 @@ def upgrade_on_start(
             if not saved:
                 reason = Waiting.STOPPED
     return _waiting(reason)
-
-
-def _start(session: RegenerationSession) -> tuple[Waiting | None, bool]:
-    """The reason the start waits, if any, and whether it saved an update."""
-    if session.up_to_date():
-        return None, False
-    free, needed = session.free_space()
-    if free < needed:
-        return Waiting.NO_SPACE, False
-    # Another build's derived state, an earlier ledger or an altered derived
-    # object needs the command's regeneration, which a start never runs.
-    if not session.indexes_only():
-        return Waiting.COMMAND, False
-    saved = _update_in_place(session)
-    return None if saved else Waiting.COMMAND, saved
 
 
 def _refused_at_admission(error: MetadataReportError | OSError) -> Waiting | None:

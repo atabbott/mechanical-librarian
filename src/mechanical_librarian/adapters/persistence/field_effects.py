@@ -68,6 +68,7 @@ from mechanical_librarian.adapters.persistence.retained_covers import (
     schedule_retained_cover_removal,
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
+    make_failed_preparation_work_due,
     mark_preparation_work_fresh,
     requeue_case_projection,
 )
@@ -102,10 +103,12 @@ from mechanical_librarian.domain.description_advice import AuthoredDescriptionDe
 from mechanical_librarian.domain.field_effect import (
     FIELD_EFFECT_EVENT_SCHEMA,
     FIELD_EFFECT_FAILURES,
+    FIELD_HOLD_LAST_STEP,
     EffectConsent,
     FieldEffectError,
     FieldEffectNoChange,
     FieldEffectOperation,
+    field_hold_seconds,
     project_decision_value,
 )
 from mechanical_librarian.domain.field_effect import (
@@ -958,10 +961,11 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 "WHERE scan.scan_id=?",
                 (review_case_id, scan_id),
             ).fetchone()
+            item = self._case_item(review_case_id)
             if scan is None or (
                 request_resume(
                     self._connection,
-                    self._case_item(review_case_id),
+                    item,
                     destination,
                     scan_id,
                     requested_at,
@@ -970,18 +974,50 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             ):
                 transaction.rollback()
                 return False
-            if scan[0] == "completed_with_failures":
+            # The Resume follows its own book (ADR-0108, #2198): a failed
+            # work waiting out its backoff is tried by the requested scan.
+            make_failed_preparation_work_due(self._connection, *item)
+            # A scan that already completed with the book still failed, as
+            # when its discovery ran before this mark, runs again so the
+            # Resume is tried or fails on it (#2198).
+            if scan[0] == "completed_with_failures" or (
+                scan[0] == "completed"
+                and self._connection.execute(
+                    "SELECT 1 FROM review_preparation_work WHERE connection_name=? "
+                    "AND library_name=? AND item_id=? AND state='failed'",
+                    item,
+                ).fetchone()
+                is not None
+            ):
                 requeued = self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',discovery_failure=NULL,"
                     "requested_at=?,updated_at=MAX(?,?),"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
                     "qualification_epoch=NULL,refresh_count=0,rescan_requested=0 WHERE scan_id=? "
-                    "AND state='completed_with_failures'",
-                    (requested_at, requested_at, changed_at, scan_id),
+                    "AND state=?",
+                    (requested_at, requested_at, changed_at, scan_id, scan[0]),
                 ).rowcount
                 if requeued != 1:
                     transaction.rollback()
                     return False
+            elif (
+                scan[0] == "processing"
+                and self._connection.execute(
+                    "SELECT 1 FROM review_preparation_work WHERE connection_name=? "
+                    "AND library_name=? AND item_id=? AND state='failed' "
+                    "AND failed_retry_at=0",
+                    item,
+                ).fetchone()
+                is not None
+            ):
+                # Discovery already carried the book's failure forward, so the
+                # running scan rediscovers once it settles and tries the book
+                # for this Resume (#2198).
+                self._connection.execute(
+                    "UPDATE review_preparation_scans SET rescan_requested=1 "
+                    "WHERE scan_id=? AND state='processing'",
+                    (scan_id,),
+                )
             requeue_case_projection(self._connection, review_case_id, changed_at)
             transaction.commit()
             return True
@@ -1022,8 +1058,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         """Complete the field's open Resume once its scan succeeded, in one
         transaction (ADR-0108, "Completion").
 
-        It waits, completing nothing, while a write of an owner answer the
-        request covers is claimed, applying or reconciling. Otherwise it
+        It waits, completing nothing, while the book's own work could not
+        finish (#2198), or while a write of an owner answer the request
+        covers is claimed, applying or reconciling. Otherwise it
         revokes those answers' authority, closing a planned or retryable
         plan of one as superseded, takes the record's answer back where the
         request covers it, re-arms the active generation's automatic
@@ -1036,7 +1073,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         try:
             transaction.begin()
             over = self._connection.execute(
-                "SELECT over_ordinal FROM owner_field_events WHERE event_id=? "
+                "SELECT over_ordinal,scan_id FROM owner_field_events WHERE event_id=? "
                 "AND kind='resume_requested' AND connection_name=? "
                 "AND library_name=? AND item_id=? AND destination=? AND NOT EXISTS ("
                 "SELECT 1 FROM owner_field_events closing WHERE "
@@ -1044,7 +1081,23 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 "AND closing.kind IN ('resume_completed','resume_superseded'))",
                 (request_id, *key),
             ).fetchone()
-            if over is None:
+            if (
+                over is None
+                # The scan the caller saw completed may have been asked for
+                # again since, queueing a failed book anew (#2198).
+                or self._connection.execute(
+                    "SELECT 1 FROM review_preparation_scans WHERE scan_id=? "
+                    "AND state='completed' AND rescan_requested=0",
+                    (over[1],),
+                ).fetchone()
+                is None
+                or self._connection.execute(
+                    "SELECT 1 FROM review_preparation_work WHERE connection_name=? "
+                    "AND library_name=? AND item_id=? AND state IN ('failed','stale')",
+                    key[:3],
+                ).fetchone()
+                is not None
+            ):
                 transaction.rollback()
                 return False
             covered = [
@@ -1652,7 +1705,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         try:
             transaction.begin()
             existing = self._connection.execute(
-                "SELECT updated_at FROM field_effect_suspensions "
+                "SELECT updated_at,reason FROM field_effect_suspensions "
                 "WHERE scope=? AND connection_name=? AND destination=?",
                 (scope, connection, stored_destination),
             ).fetchone()
@@ -1660,6 +1713,24 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             # the suspension a write in flight records (#1386).
             if existing is not None:
                 changed_at = max(changed_at, existing[0])
+            # A new hold on a field takes the next step, so it lasts twice as
+            # long as the one before it, up to a day, unless a write to the
+            # field was verified since the last one (#2188). An answer while
+            # the field is still held renews that hold at its own step.
+            if (
+                scope == "destination"
+                and reason == "unexpected_effect_behavior"
+                and (existing is None or existing[1] != reason)
+            ):
+                self._connection.execute(
+                    "INSERT INTO field_effect_hold_steps"
+                    "(connection_name,destination,step,written,updated_at) "
+                    "VALUES(?,?,1,0,?) "
+                    "ON CONFLICT(connection_name,destination) DO UPDATE SET "
+                    "step=CASE WHEN written=1 THEN 1 ELSE min(step+1,?) END,"
+                    "written=0,updated_at=max(updated_at,excluded.updated_at)",
+                    (connection, stored_destination, changed_at, FIELD_HOLD_LAST_STEP),
+                )
             document = canonical_effect_json(
                 {
                     "connection": connection,
@@ -1781,6 +1852,78 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             raise FieldEffectError("persistence") from error
 
     @local_operation
+    def lift_field_effect_holds(self, now: int) -> int:
+        """Delete each `unexpected_effect_behavior` hold whose time has passed.
+
+        A hold lasts `field_hold_seconds(step)` from its latest unexpected
+        answer, at its field's step (the first step when none is recorded),
+        rather than for good; no read-only observation lifts it (#2188). The
+        step stays for the next hold. Returns how many were lifted.
+        """
+        if type(now) is not int or now < 0:
+            raise FieldEffectError("invalid_suspension")
+        transaction = self._transaction("lift_field_effect_holds")
+        try:
+            transaction.begin()
+            rows = self._connection.execute(
+                "SELECT held.scope,held.connection_name,held.destination,"
+                "held.updated_at,COALESCE(steps.step,1) "
+                "FROM field_effect_suspensions held "
+                "LEFT JOIN field_effect_hold_steps steps "
+                "ON steps.connection_name=held.connection_name "
+                "AND steps.destination=held.destination "
+                "WHERE held.reason='unexpected_effect_behavior' "
+                "ORDER BY held.scope,held.connection_name,held.destination"
+            ).fetchall()
+            lifted = 0
+            for scope, connection, destination, updated_at, step in rows:
+                if now - updated_at <= field_hold_seconds(step):
+                    continue
+                lifted += self._connection.execute(
+                    "DELETE FROM field_effect_suspensions WHERE scope=? "
+                    "AND connection_name=? AND destination=? "
+                    "AND reason='unexpected_effect_behavior' AND updated_at=?",
+                    (scope, connection, destination, updated_at),
+                ).rowcount
+                # A hold an earlier build recorded has no step: it was the
+                # first, so the next one takes the second. A field written
+                # since keeps its row, so its next hold starts at an hour.
+                if scope == "destination":
+                    self._connection.execute(
+                        "INSERT OR IGNORE INTO field_effect_hold_steps"
+                        "(connection_name,destination,step,written,updated_at) "
+                        "VALUES(?,?,1,0,?)",
+                        (connection, destination, updated_at),
+                    )
+            transaction.commit()
+            return lifted
+        except (sqlite3.Error, FieldEffectError) as error:
+            transaction.rollback()
+            if isinstance(error, FieldEffectError):
+                raise
+            raise FieldEffectError("persistence") from error
+
+    def _forget_field_hold_steps(self, operation: FieldEffectOperation) -> None:
+        """A verified write starts its fields' next hold at an hour (#2188).
+
+        The step itself stays, so a hold still running when the write is
+        verified keeps the length it was recorded with; only the next hold
+        starts again at the first step.
+        """
+        if operation.state != "verified":
+            return
+        for member in (operation.plan, operation.plan.subtitle_plan()):
+            if member is not None:
+                self._connection.execute(
+                    "INSERT INTO field_effect_hold_steps"
+                    "(connection_name,destination,step,written,updated_at) "
+                    "VALUES(?,?,1,1,?) "
+                    "ON CONFLICT(connection_name,destination) DO UPDATE SET "
+                    "written=1,updated_at=max(updated_at,excluded.updated_at)",
+                    (member.connection, member.destination, operation.updated_at),
+                )
+
+    @local_operation
     def transition_field_effect(
         self,
         plan_id: str,
@@ -1817,6 +1960,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             operation = current.transition(state, at=changed_at, failure=failure)
             self._update_field_effect(operation, expected_state)
             self._record_field_effect_event(operation, state, operation.updated_at)
+            self._forget_field_hold_steps(operation)
             self._retire_stale_cover_consideration(operation, state, changed_at)
             self._schedule_field_effect_cleanup(operation, changed_at)
             transaction.commit()
@@ -2096,6 +2240,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             )
             self._update_field_effect(operation, "reconciling")
             self._record_field_effect_event(operation, state, operation.updated_at)
+            self._forget_field_hold_steps(operation)
             self._retire_stale_cover_consideration(operation, state, changed_at)
             action = self._connection.execute(
                 "SELECT attempt FROM field_effect_actions WHERE plan_id=? "

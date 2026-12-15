@@ -8,18 +8,20 @@ the shipped build can write:
 - one work prepared under a qualified Automatic contributor-names policy;
 - the owner's answers of each outcome, one carried to a later case and
   carried `settled` once written, through a write a targeted read confirms;
-- Resume, a suspended destination, Automatic's write and the no-change row
-  of its next decision, with the value it kept;
+- Resume, a suspended destination, a held one and its step, Automatic's
+  write and the no-change row of its next decision, with the value it kept;
 - owner cover choices, one written (its pointer and cleanup), and the taste
   profile built from them;
 - an identifiers file import with its link, and an authored description;
 - Anthropic and OpenAI selected for two tasks, with all three engines' keys;
-- a write waiting to be sent.
+- a write waiting to be sent;
+- an open Resume request and a policy change still checking works (#2155).
 
 It then runs the real `regenerate-derived --retire-pending` over the store,
 which closes the waiting write, keeping its answer, and the unwritten cover
-choices' planned writes, keeping every owner cover pointer (#2154), and
-leaves the ledger at epoch 1 beside an empty derived partition.
+choices' planned writes, keeping every owner cover pointer (#2154), closes
+the Resume request and settles the policy change, listing both as set aside
+(#2155), and leaves the ledger at epoch 1 beside an empty derived partition.
 
 `tests/fixtures/ledger/v<LEDGER_FORMAT_VERSION>.sqlite3` is that store, frozen.
 A ledger change after the cutover is a migration from this file (C6), so the
@@ -111,7 +113,11 @@ from tests.support.description_advice import (
 )
 from tests.support.ledger_documents import DOCUMENTS
 from tests.support.ledger_partition import regenerate
-from tests.support.owner_field_record import assert_record_recomputes, resume
+from tests.support.owner_field_record import (
+    assert_record_recomputes,
+    request_resume,
+    resume,
+)
 from tests.support.prepared_library import (
     PRODUCER,
     Library,
@@ -525,6 +531,33 @@ def _owner_settings(database: Path) -> None:
         repository.close()
 
 
+def _check_the_policy_again(library: Library, at: int) -> None:
+    """Activate the active policy again over the same resolutions, as the
+    owner's reconcile does, so a policy change is still checking the
+    library's works while every consent stays current."""
+    connection = library.root._connection
+    (active, generation) = connection.execute(
+        "SELECT active_policy_id,generation FROM metadata_policy_state"
+    ).fetchone()
+    resolutions = tuple(
+        connection.execute(
+            "SELECT library_name,resolved_policy_id,document "
+            "FROM metadata_policy_resolutions WHERE generation=? "
+            "ORDER BY library_name",
+            (generation,),
+        ).fetchall()
+    )
+    transition = library.root.activate_metadata_policy(
+        active,
+        active,
+        resolutions,
+        at,
+        expected_active_generation=generation,
+        reconcile_current=True,
+    )
+    assert transition is not None and transition.state == "processing"
+
+
 def generate(root: Path) -> Path:
     """Build the fixture's store under ``root``, which must be a private
     folder, and return its database."""
@@ -557,6 +590,15 @@ def generate(root: Path) -> Path:
             connection="primary",
             destination="narrators",
             reason="field_unavailable",
+            changed_at=33,
+        )
+        # Writes to the publisher are held after an unexpected answer, at
+        # their first step (#2188).
+        library.root.suspend_field_effect_capability(
+            scope="destination",
+            connection="primary",
+            destination="publisher",
+            reason="unexpected_effect_behavior",
             changed_at=33,
         )
         # Back under Automatic, its authors write lands. The owner presses
@@ -625,6 +667,19 @@ def generate(root: Path) -> Path:
             "primary", ("ebooks",), ("title",), 901
         )
         _write_pending(library, root / "waiting", 902, send=False)
+        # Resume asked over a new authors answer, still open, and a
+        # policy change still checking works: the run closes and settles
+        # both, and lists them as set aside (#2155).
+        _decide(
+            library,
+            "authors",
+            "owner_entered",
+            "ledger-fixture-authors-resume",
+            903,
+            {"kind": "list", "value": _ENTERED},
+        )
+        assert request_resume(library.root, library.case_id(), "authors", 904)
+        _check_the_policy_again(library, 905)
         assert_record_recomputes(library.root._connection)
         database = library.database
     assert database is not None

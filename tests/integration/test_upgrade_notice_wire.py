@@ -92,6 +92,16 @@ def _owner_client(
         yield client, str(login.json()["csrf_token"])
 
 
+# A regeneration with nothing open sets nothing aside, and nothing has asked
+# the reviewer since (#2155).
+_NOTHING_SET_ASIDE: dict[str, object] = {
+    "set_aside": [],
+    "set_aside_total": 0,
+    "policy_check_settled": False,
+    "reviewer_requests": 0,
+}
+
+
 def _notice(client: TestClient) -> dict[str, object] | None:
     response = client.get("/api/v1/upgrade-notice")
     assert response.status_code == 200, response.text
@@ -134,6 +144,7 @@ def test_the_notice_reads_the_ledger_after_a_real_regeneration(
                 "kept": 0,
                 "asked_again": 0,
                 "not_yet_checked": 1,
+                **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
             }
 
@@ -155,6 +166,7 @@ def test_the_notice_reads_the_ledger_after_a_real_regeneration(
                 "kept": kept,
                 "asked_again": asked_again,
                 "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
             }
 
@@ -290,6 +302,7 @@ def test_an_idle_notice_with_answers_not_yet_checked_sends_their_count(
                 "kept": 1,
                 "asked_again": 1,
                 "not_yet_checked": 4,
+                **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
             }
     finally:
@@ -319,6 +332,7 @@ def test_a_carried_description_after_a_real_regeneration_reads_kept_over_the_wir
                 "kept": 1,
                 "asked_again": 0,
                 "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
             }
 
@@ -350,6 +364,7 @@ def test_a_carried_cover_after_a_real_regeneration_reads_kept_over_the_wire(
                 "kept": 1,
                 "asked_again": 0,
                 "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
             }
         # The case's history projects its cover comparisons, so the served
