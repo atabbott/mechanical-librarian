@@ -2505,10 +2505,10 @@ it('saves description preferences independently next to Cover guidance and keeps
     'aria-pressed',
     'true',
   )
-  // No release records a qualified adviser, so the switch only proposes (ADR-0099).
+  // The switch writes whichever adviser the owner chose (ADR-0115).
   expect(
     within(region).getByText(
-      'Ready advice is only suggested until a release shows, from your decisions, that the adviser is right often enough.',
+      'With automatic application on, the adviser’s text is written without asking and can replace a description you have. If its descriptions are wrong or poor, choose another adviser.',
     ),
   ).toBeVisible()
   expect(within(region).queryByText(/written with your write permission/)).toBeNull()

@@ -52,7 +52,6 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceSettings,
     DescriptionPreferences,
     automatic_description_floor_met,
-    description_advice_qualified,
     description_digest,
     description_document,
     description_qualification_manifest,
@@ -543,14 +542,14 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         """Whether automatic advice may not become the case's description
         decision (17b).
 
-        Automatic application, a shipped record naming the adviser (ADR-0099
-        Decision 10), ready advice above the floor, a choosable field, the
-        Automatic posture and the shared safety row must all hold, and no
-        owner answer Resume has not taken back, nor a pin, may stand: an
-        owner description decision of the case, the owner's chosen advice on
-        it, or a pin on the record (ADR-0085, Amendment 2; ADR-0108). The
-        record's answer alone does not refuse the decision: a later case
-        records it under that answer, and authority_value holds the write.
+        Automatic application, ready advice above the floor from whichever
+        adviser the owner chose (ADR-0115), a choosable field, the Automatic
+        posture and the shared safety row must all hold, and no owner answer
+        Resume has not taken back, nor a pin, may stand: an owner description
+        decision of the case, the owner's chosen advice on it, or a pin on
+        the record (ADR-0085, Amendment 2; ADR-0108). The record's answer
+        alone does not refuse the decision: a later case records it under
+        that answer, and authority_value holds the write.
         """
         safety = self._connection.execute(_AUTOMATIC_SAFETY_ROW_SQL).fetchone()
         posture = self._connection.execute(
@@ -558,7 +557,6 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         ).fetchone()
         return (
             not self.current_settings().automatic_application
-            or not description_advice_qualified(candidate)
             or candidate.output.disposition != "ready"
             or not automatic_description_floor_met(candidate.output.description)
             or self._connection.execute(
@@ -829,9 +827,6 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             choosable = self._description_choosable(decision.review_case_id)
             if (
                 not self.current_settings().automatic_application
-                # A stored automatic decision writes only while a shipped
-                # record names its adviser (ADR-0099 Decision 10).
-                or not description_advice_qualified(candidate)
                 or candidate.output.disposition != "ready"
                 or not automatic_description_floor_met(candidate.output.description)
                 or owner_final is not None

@@ -38,7 +38,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from tests.support.activity_seed import seed_activity
 from tests.support.cover_taste import record_owner_cover_decisions
-from tests.support.description_advice import _prepared, qualify_description_advice
+from tests.support.description_advice import _prepared
 from tests.support.genre_reports import (
     OFFERED_DESCRIPTION_COPY,
     formatted_description_report,
@@ -645,10 +645,9 @@ def test_automatic_rows_copy_no_authors(tmp_path: Path) -> None:
     assert opens(path)
 
 
-def _automatic_no_change(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def _automatic_no_change(root: Path) -> Path:
     """A copy of a store holding Automatic's no-change row: its advised
     description is the text the report already shows."""
-    qualify_description_advice(monkeypatch)
     root.mkdir(mode=0o700)
     repository, store, binding, candidate, _ = _prepared(root, same_current=True)
     try:
@@ -664,13 +663,11 @@ def _automatic_no_change(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         repository.close()
 
 
-def test_an_automatic_no_change_keeps_the_value_it_kept(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_an_automatic_no_change_keeps_the_value_it_kept(tmp_path: Path) -> None:
     """Automatic's no-change row keeps the value its report shows, which
     Activity reads once a regeneration takes the report (ADR-0108); while the
     report is there the copy equals it. The owner's row keeps none."""
-    path = _automatic_no_change(tmp_path / "automatic", monkeypatch)
+    path = _automatic_no_change(tmp_path / "automatic")
     connection = sqlite3.connect(path)
     try:
         assert connection.execute(
@@ -1064,7 +1061,7 @@ def test_accepted_gaps_are_the_listed_ones(
     cannot check; this test edits each and the store still opens."""
     stores = _gap_stores(tmp_path / "stores", owner_cover)
     stores["automatic_no_change"] = _automatic_no_change(
-        tmp_path / "automatic_no_change", monkeypatch
+        tmp_path / "automatic_no_change"
     )
     selection = "UPDATE owner_cover_selections SET "
     case = "review_case_" + _OTHER_DIGEST

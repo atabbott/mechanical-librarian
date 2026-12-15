@@ -912,18 +912,14 @@ def test_a_hold_on_one_field_of_a_bundle_notes_both_choices(
         root.close()
 
 
-def test_an_automatic_description_the_record_keeps_reads_held(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_an_automatic_description_the_record_keeps_reads_held(tmp_path: Path) -> None:
     """Automatic description advice chosen while the record holds the
     owner's description answer waits for Resume like any automatic choice,
     so Activity notes it (ADR-0085, ADR-0108)."""
     from tests.support.description_advice import (
         _prepared,
-        qualify_description_advice,
     )
 
-    qualify_description_advice(monkeypatch)
     repository, store, binding, original, _ = _prepared(tmp_path)
     try:
         store.admit(original.candidate_id, binding, "automatic_policy", "e" * 64, 11)

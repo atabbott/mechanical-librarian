@@ -83,7 +83,7 @@ from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 from tests.support.author_evidence import author_report
 from tests.support.automatic_decisions import _automatic_decisions
-from tests.support.description_advice import _prepared, qualify_description_advice
+from tests.support.description_advice import _prepared
 from tests.support.prepared_library import accept as _accept
 from tests.unit.test_cover_activation import (
     _measured_record,
@@ -519,7 +519,6 @@ def test_description_sites_check_their_declared_sets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """P14b: description advice admission, its authority and its held note."""
-    qualify_description_advice(monkeypatch)
     repository, store, binding, candidate, _ = _prepared(tmp_path)
     connection = repository._connection
     settings = store.current_settings
@@ -535,16 +534,22 @@ def test_description_sites_check_their_declared_sets(
             return False
         return True
 
-    variations: tuple[tuple[str, object, AutomaticCondition], ...] = (
-        (
-            "description_advice_qualified",
-            lambda _candidate: False,
-            C.QUALIFICATION_CURRENT,
-        ),
-        ("automatic_description_floor_met", lambda _text: False, C.DESCRIPTION_FLOOR),
+    floor = (
+        "automatic_description_floor_met",
+        lambda _text: False,
+        C.DESCRIPTION_FLOOR,
+    )
+    manifest = (
+        "description_qualification_manifest",
+        lambda _cleanup: "f" * 64,
+        C.QUALIFICATION_CURRENT,
     )
 
-    def check(site: str, acts: Callable[[], bool]) -> None:
+    def check(
+        site: str,
+        acts: Callable[[], bool],
+        *variations: tuple[str, object, AutomaticCondition],
+    ) -> None:
         assert _mismatches(site, connection, "description", acts) == [], site
         for name, value, condition in variations:
             with monkeypatch.context() as varied:
@@ -558,7 +563,7 @@ def test_description_sites_check_their_declared_sets(
             held = {C.DESCRIPTION_APPLICATION: False}
             assert _mismatches(site, connection, "description", acts, held) == []
 
-    check("description_admission", admits)
+    check("description_admission", admits, floor)
     with monkeypatch.context() as bypassed:
         bypassed.setattr(
             description_advice, "automatic_safety_row_permits", lambda *_: True
@@ -585,19 +590,16 @@ def test_description_sites_check_their_declared_sets(
             return False
         return True
 
-    check("description_authority", resolves)
+    check("description_authority", resolves, floor, manifest)
     assert _edges(connection, resolves) == ["refuses", "refuses", "refuses"]
 
     repository.close()
 
 
-def test_the_held_description_note_checks_its_declared_set(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_held_description_note_checks_its_declared_set(tmp_path: Path) -> None:
     """`held_note_description`: Automatic's advice admitted beside the owner's
     description the record holds reads held exactly while the posture and the
     field's Automatic setting stand (ADR-0108)."""
-    qualify_description_advice(monkeypatch)
     access: list[Any] = []
     repository, store, binding, original, _ = _prepared(
         tmp_path, pipeline_probe=lambda *values: access.append(values[3])
@@ -724,9 +726,7 @@ def test_a_site_that_skips_a_declared_condition_is_caught(
     repository.close()
 
 
-def test_the_description_resume_offer_reads_its_advice_setting(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_description_resume_offer_reads_its_advice_setting(tmp_path: Path) -> None:
     """C0 `resume_offer` for the description: the field is Automatic by the
     owner's Automatic description advice setting, which admits Automatic's
     description, not by the policy's category (C2b-13). Here the policy sets
@@ -734,7 +734,6 @@ def test_the_description_resume_offer_reads_its_advice_setting(
     earlier case, and Automatic's advice is recorded on its next case: Resume
     is offered and taken exactly while Automatic is on and the setting is,
     saved or, before any owner settings are saved, bound."""
-    qualify_description_advice(monkeypatch)
     access: list[Any] = []
     repository, store, binding, _, _ = _prepared(
         tmp_path,

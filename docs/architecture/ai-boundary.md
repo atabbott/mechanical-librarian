@@ -39,9 +39,10 @@ paths or credentials. The reply is one bounded description and `ready` or
 result by reference. Automatic application is off by default; when the owner
 turns it on, only a current `ready` result that passes the description floor,
 on a field that offers the owner a choice, can be admitted, through the normal
-policy and write rules, and only from an adviser a shipped qualification record
-names ([configuration](../reference/configuration.md#description-advice),
-[ADR-0099](decisions/0099-qualify-automatic-description-advice.md)). No release names one yet.
+policy and write rules. Any adviser the owner chose may write; nothing checks
+its text against the sources
+([configuration](../reference/configuration.md#description-advice),
+[ADR-0115](decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).
 
 **Taste profile.** An OpenRouter vision model writes the owner's
 taste profile from up to 50 of their recorded cover choices: up to 100 cover images

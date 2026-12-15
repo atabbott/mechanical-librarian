@@ -837,6 +837,12 @@ brackets are GitHub issues.
   The field reads Optional and stays out of Attention, Keep current undoes
   your choice of the adviser's text, and once an adviser qualifies Automatic
   may write it there too (#1905).
+- Automatically apply ready description advice now writes the text of whichever
+  description adviser you chose, with any model, instead of only suggesting
+  until a release approves one. It can replace a description you have, so read
+  some of your adviser's descriptions first. If the switch was already on,
+  turn it off and save, then on and save, to apply advice already prepared
+  (#2229).
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 

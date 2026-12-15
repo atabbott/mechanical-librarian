@@ -8,7 +8,7 @@
   (operation-bound qualification identity), ADR-0092 Decision 5 (the bar for
   activating a relaxation)
 - Supersedes: none
-- Superseded by: none
+- Superseded by: ADR-0115
 
 ## Context
 
