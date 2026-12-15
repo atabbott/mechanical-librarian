@@ -195,6 +195,7 @@ Accepted by the owner on 2026-12-14 (#2184): no upgrade lapses write consent.
 
 This replaces, for later builds, the lapse ADR-0071 describes when a
 destination is added.
+
 ### Server errors around a write
 
 Amended by #2188, because one `5xx` answer around a write, often a reverse

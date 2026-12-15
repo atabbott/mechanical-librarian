@@ -147,7 +147,7 @@ _COUNT_KEYS = (
     "authorities_revoked",
     # Consents the run carried to this build's envelope, and destinations it
     # granted that this build adds (#2184). An audit row written before
-    # ledger format 5 has neither key.
+    # ledger format 7 has neither key.
     "consents_added",
     "consents_carried",
     # Pointers an earlier build's run deleted or repointed. Since #2154 the

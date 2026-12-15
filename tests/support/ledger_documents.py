@@ -108,7 +108,7 @@ def _names(document: str) -> object:
     return value
 
 
-# An audit row written before ledger format 5 has no consent counts
+# An audit row written before ledger format 7 has no consent counts
 # (#2184), and one written before report list 4 had its count (#2154) no
 # cover count either.
 _BEFORE_CONSENT_COUNTS = set(regeneration._COUNT_KEYS) - {

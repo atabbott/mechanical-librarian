@@ -238,7 +238,7 @@ export const UpgradeNotice = ({
   showAllKept = SHOW_ALL_KEPT_NOTICE,
 }: {
   http: ReviewHttp
-  /** Only the first sentence, so the notice takes one line where width allows (the Attention rail). */
+  /** One sentence, so the notice takes one line where width allows (the Attention rail): the added fields when an upgrade added any, else the first. */
   brief?: boolean
   /** The surface's heading, which takes focus when a dismissal removes the notice. */
   focusAfterDismiss?: RefObject<HTMLElement | null>
