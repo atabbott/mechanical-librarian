@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
 
+import httpx
 import pytest
 import scripts.admission_rule_ledger as ledger
 import scripts.description_advice_labels as labels
@@ -24,6 +25,7 @@ import scripts.hardcover_series_sample as series_sample
 import scripts.relaxation_label_sample as relaxation_sample
 
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.application import reviewer_model_families
 from mechanical_librarian.application.configuration import CONFIG_SCHEMA
 from mechanical_librarian.application.contained_reviewer_contract import (
     canonical_json,
@@ -32,6 +34,10 @@ from mechanical_librarian.application.description_advice import (
     DescriptionAdviceService,
 )
 from mechanical_librarian.application.review_web import RecordHumanDecision
+from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
+from mechanical_librarian.application.reviewer_contracts import (
+    description_reviewer_identity,
+)
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceBinding,
     DescriptionAdviceCandidate,
@@ -56,17 +62,21 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.domain.reviewer_access import ModelFamily
 from tests.support.description_advice import (
     _description_candidate,
     _prepared,
     qualify_description_advice,
 )
+from tests.support.lab_reviewers import KEY, LabCase, build
 from tests.support.proposal_evidence import (
     _report,
     _target_work_candidate,
     _target_work_report,
 )
+from tests.unit.test_anthropic_reviewer import ANTHROPIC
 from tests.unit.test_database_copy import other_unicode
+from tests.unit.test_openai_reviewer import OPENAI
 from tests.unit.test_owner_settings_store import _document
 
 SENTINEL = "Quillwort Vantablack"
@@ -263,6 +273,47 @@ def _store(
     prepared.access = captured["access"]
     if settings:
         prepared.settings()
+    return prepared
+
+
+def _lab_store(tmp_path: Path, lab: LabCase, family: ModelFamily) -> Store:
+    """A store whose owner moved the description adviser to `family`, which
+    advised the same case through the product's own adapter."""
+    prepared = _store(tmp_path)
+    engine = lab.reviewer.engine
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        text = canonical_json({"description": ADVICE, "disposition": "ready"})
+        return httpx.Response(
+            200,
+            json=lab.model_object(lab.model)
+            if request.method == "GET"
+            else lab.reply(text, lab.model, "valid", True),
+        )
+
+    access = ReviewerAccessOperations(
+        prepared.repository.reviewer_access_store(),
+        openrouter_factory=lambda _key, _model: pytest.fail("OpenRouter was asked"),
+        lab_factory=lambda _engine, _key, _model: build(lab, answer),
+    )
+    revision = access.configure_lab(
+        engine, access.read().revision, KEY, family, "description_rewrite"
+    ).revision
+    prepared.access = access
+    prepared.binding = prepared.binding.model_copy(update={"access_revision": revision})
+    prepared.store.bind_identity(description_reviewer_identity)
+    prepared.binding = _advise(
+        prepared,
+        SimpleNamespace(
+            review_case_id=prepared.case,
+            report=_description_report(LIBRARY),
+            proposal_set_id=prepared.binding.proposal_set_id,
+        ),
+    )
+    prepared.candidate = DescriptionAdviceCandidate.model_validate(
+        prepared.store.read(prepared.case)["candidate"]
+    )
+    assert (prepared.candidate.engine, prepared.candidate.model) == (engine, lab.model)
     return prepared
 
 
@@ -832,6 +883,87 @@ def test_changed_cleanup_choices_leave_the_advice_out_of_date(
     prepared = _store(tmp_path)
     prepared.settings(remove_praise=False)
     assert _sample(prepared.copy()) == _sample_lines(out_of_date=1)
+
+
+_LABS = pytest.mark.parametrize(
+    "lab,family,adviser",
+    [
+        (ANTHROPIC, "claude_sonnet", "Anthropic, claude-sonnet-5-5"),
+        (OPENAI, "gpt_luna", "OpenAI, gpt-6-luna"),
+    ],
+    ids=["anthropic", "openai"],
+)
+
+
+@_LABS
+def test_a_lab_adviser_s_advice_is_listed_and_its_label_counts(
+    tmp_path: Path, lab: LabCase, family: ModelFamily, adviser: str
+) -> None:
+    prepared = _lab_store(tmp_path, lab, family)
+    lines = _sample(prepared.copy())
+    assert _counts(lines) == _sample_lines(adviser=adviser, replacing=1)
+    assert len([line for line in lines if _LINK.match(line)]) == 1
+
+
+@_LABS
+def test_a_chosen_lab_adviser_s_text_is_this_adviser_s_label(
+    tmp_path: Path, lab: LabCase, family: ModelFamily, adviser: str
+) -> None:
+    prepared = _lab_store(tmp_path, lab, family)
+    prepared.choose()
+    database = prepared.copy()
+    assert _sample(database) == _sample_lines(
+        adviser=adviser, decided=1, labels=1, right=1, needed=34
+    )
+    [group] = _score(database)["identities"]
+    assert (group["engine"], group["model"]) == (lab.reviewer.engine, lab.model)
+
+
+@_LABS
+def test_a_lab_adviser_s_advice_is_listed_without_its_key(
+    tmp_path: Path, lab: LabCase, family: ModelFamily, adviser: str
+) -> None:
+    """`sample` sends nothing, so a copy whose key was removed still lists."""
+    prepared = _lab_store(tmp_path, lab, family)
+    connection = prepared.repository._connection
+    connection.execute("DELETE FROM reviewer_access_secrets")
+    connection.commit()
+    assert _counts(_sample(prepared.copy())) == _sample_lines(
+        adviser=adviser, replacing=1
+    )
+
+
+@_LABS
+def test_advice_from_another_model_of_the_family_is_out_of_date(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lab: LabCase,
+    family: ModelFamily,
+    adviser: str,
+) -> None:
+    """A checkout that pins a newer model for the family lists none of the
+    older model's advice, and the older model keeps its own label."""
+    prepared = _lab_store(tmp_path, lab, family)
+    prepared.choose()
+    database = prepared.copy()
+    table = reviewer_model_families.model_families()
+    newer = f"{lab.model}-next"
+    moved = table.model_copy(
+        update={
+            "families": tuple(
+                entry.model_copy(update={"model": newer})
+                if entry.family == family
+                else entry
+                for entry in table.families
+            )
+        }
+    )
+    monkeypatch.setattr(reviewer_model_families, "model_families", lambda: moved)
+    assert _sample(database) == _sample_lines(
+        adviser=adviser.replace(lab.model, newer), out_of_date=1
+    )
+    [group] = _score(database)["identities"]
+    assert (group["model"], group["right"]) == (lab.model, 1)
 
 
 def test_chosen_advice_is_already_decided(tmp_path: Path) -> None:

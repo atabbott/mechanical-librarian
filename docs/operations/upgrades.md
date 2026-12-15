@@ -62,6 +62,9 @@ volume before you start the new build. It stops at its report only when one
 of those is listed; otherwise it regenerates at once and prints the report as
 done. It refuses while a server holds the volume.
 
+Each library keeps its write permission, which also covers any field the new
+build writes for the first time. The notice in Activity names those fields.
+
 1. Stop the container and back up `/data`, as in
    [Before every upgrade](#before-every-upgrade).
 2. Build the new image with `docker compose build`.
@@ -282,11 +285,12 @@ with failures; and each description chosen before 0.40.0 and each Put back or
 larger cover copy it asks again. It also says how many writes Audiobookshelf
 may have received just before the upgrade, each checked there as
 [Writes still under way](#writes-still-under-way) describes, how many
-questions the reviewer was asked that it had not answered before, which write
-permissions lapsed, and the day the restore point is deleted, with a link to
-delete it in Settings. A listed work that has been read again links to the
-field it asks again in Library, as Attention does. The Attention rail shows
-its first sentence, never the writes checked in Audiobookshelf.
+questions the reviewer was asked that it had not answered before, which fields
+the new build writes for the first time, and the day the restore point is
+deleted, with a link to delete it in Settings. A listed work that has been
+read again links to the field it asks again in Library, as Attention does.
+The Attention rail shows one sentence, never the writes checked in
+Audiobookshelf: the new fields', when there are any, or else its first.
 
 ## Clean rebuild
 
@@ -397,11 +401,6 @@ one whose `private/` holds kept stores.
 
 ## Changes that need owner action without a rebuild
 
-- **Consent lapses when write destinations change.** Library consent is bound
-  to the whole set of write destinations. A build that changes that set lapses
-  every existing consent. Activity and the Library write notice say why. Grant
-  consent again in Activity; nothing is planned, claimed or scheduled until you
-  do. Activating a new metadata policy does not lapse consent.
 - **A different Python can need a regeneration.** If the new build's Python
   has different Unicode data, the container regenerates when it starts
   ([Compatibility](../reference/compatibility.md#the-clean-state-rule)), as

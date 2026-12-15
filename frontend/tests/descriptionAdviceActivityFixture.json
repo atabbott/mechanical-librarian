@@ -397,7 +397,7 @@
     "total": 0
   },
   "provider_recovery": [],
-  "schema_version": "continuous-field-activity-v6",
+  "schema_version": "continuous-field-activity-v7",
   "suspensions": [],
   "waiting": {
     "applying": 0,

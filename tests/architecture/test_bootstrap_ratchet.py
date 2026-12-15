@@ -143,8 +143,9 @@ CEILING = {
     # was loaded, as before, rather than by its type. 3400 since #2187 asks
     # both served generations to delete the restore point after 30 days: one
     # keyword each, no decision added. 3404 since #2208 hands both served
-    # generations' provider recovery rows to status: one keyword each.
-    "composition.py": 3404,
+    # generations' provider recovery rows to status: one keyword each. 3390
+    # since #2225 moved the description identity to application.
+    "composition.py": 3390,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -157,8 +158,9 @@ DEF_COUNT = {
     # constructor; 118 since #1372 PR 4's _compose_cover_taste_judge and
     # _open_cover_taste_repository, one-call constructors. 103 since #2056
     # removed the Codex bindings, runners and lease. 105 since #2163's
-    # _review_listener and serve_upgrade_waiting.
-    "composition.py": 105,
+    # _review_listener and serve_upgrade_waiting. 104 since #2225 moved the
+    # description identity to application.
+    "composition.py": 104,
 }
 # Set to the measured size only by an owner review; lowered by a refactor
 # stage's own net change; raised only on the owner's instruction.

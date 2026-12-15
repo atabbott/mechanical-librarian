@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 
 from mechanical_librarian.application.contained_reviewer_contract import canonical_json
 from mechanical_librarian.application.cover_observation import Reviewer
@@ -159,6 +160,22 @@ def lab_profile(engine: LabEngine, model: str, task: ReviewerTask) -> bytes:
     ).encode("utf-8")
 
 
+def description_reviewer_identity(
+    engine: str, model: str | None
+) -> tuple[str, str] | None:
+    """The model and profile digest that description advice from `engine` and
+    `model` must carry to be current; none for an engine that no longer runs."""
+    if model is None:
+        return None
+    if engine == "openrouter":
+        profile = openrouter_profile(model)
+    elif engine in {"anthropic", "openai"}:
+        profile = lab_profile(cast("LabEngine", engine), model, "description_rewrite")
+    else:
+        return None
+    return model, hashlib.sha256(profile).hexdigest()
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewerDispatch:
     access_revision: int
@@ -190,6 +207,7 @@ __all__ = [
     "ReviewerDispatch",
     "ReviewerStatus",
     "ReviewerStatusReason",
+    "description_reviewer_identity",
     "lab_profile",
     "openrouter_profile",
     "openrouter_cover_profile",

@@ -10,8 +10,10 @@ workbench tool, not part of the installed product. The revised vocabulary is
 not used anywhere in the app until a later change activates it, and only after
 this smoke and your labels.
 
-Only OpenRouter models are supported. The run uses your saved cover reviewer
-model unless you pass `--model`, and the OpenRouter key saved in the app.
+The run uses the cover reviewer and the key saved in the app: an OpenRouter
+model, or a Claude or GPT family on your Anthropic or OpenAI key. A family runs
+the model your checkout pins for it, as the app does. `--model` runs an
+OpenRouter model instead, on your OpenRouter key.
 
 ## 1. Copy the data
 
@@ -34,7 +36,7 @@ docker compose start
 chmod -R go-rwx "$OUT"
 ```
 
-The copy holds your library's records and your OpenRouter key: keep it
+The copy holds your library's records and your reviewer keys: keep it
 owner-only and delete it after the run. Keep this Terminal window open for the
 next steps, or set `OUT=~/cover-smoke` again in a new one.
 
@@ -47,15 +49,16 @@ uv run python scripts/cover_observation_smoke.py preflight \
 ```
 
 It picks up to 200 works with covers (spread across the library, the same ones
-each time for the same copy), asks OpenRouter only for your key's status and
-the model's prices, and sends no cover. It prints the model, the request count,
+each time for the same copy) and sends no cover. It asks OpenRouter only for
+your key's status and the model's prices, or Anthropic or OpenAI only whether
+your key can use the model, whose prices come from the checkout. It prints the model, the request count,
 the worst case per request and for the whole run, the spending cap and a
 confirmation code, then the command to run.
 
 Three options change the plan. Add them to this command if you want them:
 `--requests N` (at most 1,000), `--spend-cap-usd AMOUNT` ($5 by default, at
-most $100) and `--model vendor/model` to smoke a model other than your saved
-one.
+most $100) and `--model vendor/model` to smoke an OpenRouter model other than
+your saved reviewer.
 
 ## 3. Run
 
@@ -71,10 +74,17 @@ code.
   reviewer's 8,192-token answer limit, with room for each cover at full
   detail. If a request still costs more than its worst case, the run stops,
   because the cap cannot be relied on for that model.
-- A request OpenRouter refuses before the model starts (statuses 400, 401,
+- OpenRouter reports what each request cost. Anthropic and OpenAI report only
+  tokens, so the run works the cost out from them at the checkout's prices,
+  including cached tokens and US-only inference. Those prices are not read from
+  the service, so this spend and the cap are estimates: if the prices the
+  preflight prints differ from the service's price list, do not run. Discounts
+  and taxes on your account are not included.
+- A request the service refuses before the model starts (statuses 400, 401,
   402, 403, 404 and 429) is counted as free. Any other failed request, or one
-  whose charge is not reported, stops the run, and its charge is shown as
-  unknown: check it in your OpenRouter activity.
+  whose charge is not reported or cannot be worked out, such as one your
+  account ran at a priority tier, stops the run. Its charge is shown as
+  unknown: check it in your account with that service.
 - It also stops after five failures in a row.
 
 The last lines say whether the smoke passed and what it spent:
@@ -98,10 +108,10 @@ Failure codes:
 | --- | --- |
 | `output_rejected` | The model answered outside the revised schema: a missing, extra or unknown value, or a wrong cover. |
 | `request_rejected` | The request could not be built from the copy. Copy the data again. |
-| `transport` | The connection to OpenRouter failed. |
-| `invalid_key`, `quota_exhausted`, `rate_limited` | OpenRouter refused the key, the account has no credit, or too many requests were sent. |
+| `transport` | The service failed or refused the request for another reason. |
+| `invalid_key`, `quota_exhausted`, `rate_limited` | The service refused the key, the account has no credit, or too many requests were sent. |
 | `model_unavailable`, `model_text_only`, `data_policy_refused`, `image_limit_exceeded` | The model cannot take this request: it is gone, cannot read images, is not allowed by your privacy settings, or was sent too many images. |
-| `malformed_response`, `response_too_large`, `unreachable`, `timed_out` | OpenRouter's answer was unusable, too large, or did not arrive in time. |
+| `malformed_response`, `response_too_large`, `unreachable`, `timed_out` | The service's answer was unusable, too large, or did not arrive in time. |
 
 ## 4. Label
 
