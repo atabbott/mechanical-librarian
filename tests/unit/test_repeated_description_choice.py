@@ -29,7 +29,6 @@ from tests.support.description_advice import (
     _guarded_application,
     _prepared,
     _preserved_description_report,
-    qualify_description_advice,
 )
 from tests.support.proposal_evidence import _report as _proposal_report
 
@@ -194,10 +193,7 @@ def test_without_current_advice_a_repeated_description_reads_as_before(
     repository.close()
 
 
-def test_keep_current_holds_writes_nothing_and_blocks_automatic(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    qualify_description_advice(monkeypatch)
+def test_keep_current_holds_writes_nothing_and_blocks_automatic(tmp_path: Path) -> None:
     repository, store, binding, candidate, _ = _ask_only(tmp_path, automatic=True)
     case_id = binding.review_case_id
     keep = _decide(repository, case_id, "keep-repeated-description", 20)
@@ -308,11 +304,10 @@ def test_a_retained_keep_stays_valid_after_the_advice_goes(tmp_path: Path) -> No
 @pytest.mark.parametrize("origin", ["human", "automatic_policy"])
 @pytest.mark.parametrize("report", ["offered", "repeated"])
 def test_keep_current_writes_back_after_the_advice_was_written(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report: str, origin: str
+    tmp_path: Path, report: str, origin: str
 ) -> None:
     from tests.support.field_effects import CAPABILITY
 
-    qualify_description_advice(monkeypatch)
     repository, store, binding, candidate, _ = _prepared(
         tmp_path,
         automatic=origin == "automatic_policy",
@@ -386,14 +381,13 @@ def _empty_description_report():
 
 @pytest.mark.parametrize("origin", ["human", "automatic_policy"])
 def test_an_advice_write_over_an_empty_description_has_no_way_back(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin: str
+    tmp_path: Path, origin: str
 ) -> None:
     """The adviser's text written over an empty description is the case's
     write, and a description can't be emptied: the detail says it was
     written, so the screen offers no keep that the store refuses (#1523)."""
     from tests.support.field_effects import CAPABILITY
 
-    qualify_description_advice(monkeypatch)
     repository, store, binding, candidate, _ = _prepared(
         tmp_path,
         automatic=origin == "automatic_policy",
@@ -440,13 +434,12 @@ def test_an_advice_write_over_an_empty_description_has_no_way_back(
 
 @pytest.mark.parametrize("origin", ["human", "automatic_policy"])
 def test_keep_current_is_refused_after_advice_wrote_over_a_formatted_description(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin: str
+    tmp_path: Path, origin: str
 ) -> None:
     """The advice's write follows nothing a restore could write back: the
     description it replaced was stored with formatting (#1424)."""
     from tests.support.field_effects import CAPABILITY
 
-    qualify_description_advice(monkeypatch)
     source, *_ = _automatic_no_change_inputs("description_preserved")
     repository, store, binding, candidate, _ = _prepared(
         tmp_path,
@@ -506,7 +499,7 @@ def test_keep_current_is_refused_after_advice_wrote_over_a_formatted_description
     ],
 )
 def test_a_description_decision_follows_the_write_that_landed_last(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, landed: str
+    tmp_path: Path, landed: str
 ) -> None:
     """Between the case's own owner write and its advice write, the next
     decision follows the one that landed last, by landing order, not by
@@ -520,7 +513,6 @@ def test_a_description_decision_follows_the_write_that_landed_last(
     """
     from tests.support.field_effects import CAPABILITY
 
-    qualify_description_advice(monkeypatch)
     repository, store, binding, candidate, _ = _prepared(tmp_path, automatic=False)
     case_id = binding.review_case_id
     source = _description(repository, case_id)["proposed_values"][0]
@@ -696,13 +688,12 @@ def test_a_keep_on_an_offered_description_reads_no_page(
 
 @pytest.mark.parametrize("origin", ["automatic_policy", "human"])
 def test_accepting_the_adviser_written_text_needs_no_write(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin: str
+    tmp_path: Path, origin: str
 ) -> None:
     """The adviser wrote the text a source offers; accepting that source's
     text records the owner's answer with nothing to write (ADR-0105)."""
     from tests.support.field_effects import CAPABILITY
 
-    qualify_description_advice(monkeypatch)
     offered = "A qualified description."
     repository, store, binding, candidate, _ = _prepared(
         tmp_path, automatic=origin == "automatic_policy", description=offered

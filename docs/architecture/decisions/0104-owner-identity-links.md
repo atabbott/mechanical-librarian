@@ -165,8 +165,8 @@ about the work, and it should steer what preparation reads.
      no ADR-0093 switch and no ADR-0095 automatic mode can bind it. The owner
      may choose either; an anchor match needs the unverified-match
      confirmation.
-   - Automatic description admission (ADR-0099) abstains for a report that
-     holds such a record.
+   - Automatic description admission (ADR-0099, superseded by ADR-0115, which
+     keeps this rule) abstains for a report that holds such a record.
    - ISBN and ASIN proposals never cite such a record. Identifier fields keep
      their own rules.
    - A recording past the tight band (`owner_band_recordings`) counts as kept

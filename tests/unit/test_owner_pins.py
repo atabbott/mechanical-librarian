@@ -677,16 +677,14 @@ def _without_genres(report: MetadataReport) -> MetadataReport:
 # authored decision is Automatic's; the owner's own advice choice refuses a
 # pin (`test_a_pin_never_reopens_a_description_choice`).
 def test_a_pinned_description_keeps_its_pin_over_an_authored_decision(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     from mechanical_librarian.domain.human_decision import HumanDecision
     from mechanical_librarian.domain.review_case import ReviewCase
     from tests.support.description_advice import (
         _prepared,
-        qualify_description_advice,
     )
 
-    qualify_description_advice(monkeypatch)
     repository, store, binding, original, _ = _prepared(tmp_path)
     store.admit(original.candidate_id, binding, "automatic_policy", "e" * 64, 11)
     connection = repository._connection

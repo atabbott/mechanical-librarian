@@ -1,0 +1,121 @@
+"""Automatic writes the chosen adviser's ready description, whatever the model.
+
+ADR-0115: admission and the automatic write read no list of approved advisers.
+The owner's switch, the description floor and every shared write condition
+still decide both; `test_automatic_safety_sites.py` proves the shared ones.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from mechanical_librarian.adapters.field_effect_authority import (
+    PersistedFieldEffectAuthority,
+)
+from mechanical_librarian.application.description_advice import (
+    DescriptionAdviceService,
+    admit_staged_description,
+)
+from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+from mechanical_librarian.domain.description_advice import (
+    AuthoredDescriptionDecision,
+    DescriptionAdviceSettings,
+    description_digest,
+)
+from tests.support import description_advice as support
+from tests.support.description_advice import _prepared
+
+_UNAVAILABLE = "description automatic admission unavailable"
+_WRITTEN = {"kind": "text", "value": "Authored synthetic description."}
+
+
+def _decisions(repository: Any) -> int:
+    return int(
+        repository._connection.execute(
+            "SELECT (SELECT count(*) FROM owner_authored_descriptions)"
+            "+(SELECT count(*) FROM automatic_description_decisions)"
+        ).fetchone()[0]
+    )
+
+
+@pytest.mark.parametrize("model", ["openai/gpt-5.6-sol", "synthetic/owner-model"])
+def test_any_chosen_model_is_admitted_and_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    monkeypatch.setattr(support, "DESCRIPTION_MODEL", model)
+    monkeypatch.setattr(support.select_openrouter_description, "__defaults__", (model,))
+    repository, _, binding, candidate, _ = _prepared(tmp_path)
+    assert candidate.model == model
+    action: Any = SimpleNamespace(review_case_id=binding.review_case_id, report_id=None)
+    admit_staged_description(repository, action)
+    ((document,),) = repository._connection.execute(
+        "SELECT document FROM automatic_description_decisions"
+    ).fetchall()
+    decision = AuthoredDescriptionDecision.from_json(document)
+    assert decision.origin == "automatic_policy"
+    resolved = PersistedFieldEffectAuthority(repository).resolve(decision)
+    assert resolved.decision_value == _WRITTEN
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        {"automatic": False},
+        {"disposition": "needs_review"},
+        {"description": "A description with <b>markup</b>."},
+    ],
+    ids=["switch_off", "needs_review", "below_the_floor"],
+)
+def test_refused_advice_is_only_suggested(
+    tmp_path: Path, refused: dict[str, Any]
+) -> None:
+    repository, store, binding, candidate, _ = _prepared(tmp_path, **refused)
+    case_id = binding.review_case_id
+    with pytest.raises(ValueError, match=_UNAVAILABLE):
+        store.admit(candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11)
+    assert _decisions(repository) == 0
+    description = next(
+        field
+        for field in InspectCurrentReviewCase(repository).run(case_id)["fields"]
+        if field["destination"] == "description"
+    )
+    assert description["editable"] is True
+    assert description["description_advice"]["selection"] is None
+    shown = description["description_advice"]["candidate"]
+    assert shown["candidate_id"] == candidate.candidate_id
+    decision = store.admit(candidate.candidate_id, binding, "human", "b" * 64, 12)
+    assert decision.origin == "human"
+    repository.close()
+
+
+def test_turning_the_switch_on_applies_prepared_advice_without_asking_again(
+    tmp_path: Path,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def probe(_repository, report, _deterministic, access, calls) -> None:
+        captured.update(report=report, access=access, calls=calls)
+
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path, automatic=False, pipeline_probe=probe
+    )
+    asked = len(captured["calls"])
+    settings = DescriptionAdviceSettings(automatic_application=True)
+    store.bind_settings(settings)
+    saved = binding.model_copy(
+        update={"preferences_digest": description_digest(settings.model_dump())}
+    )
+    prepared = DescriptionAdviceService(
+        store, captured["access"], store.current_settings, lambda: 20
+    ).prepare(captured["report"], saved, lambda: store.binding_is_current(saved))
+    assert prepared == candidate
+    assert len(captured["calls"]) == asked
+    action: Any = SimpleNamespace(review_case_id=saved.review_case_id, report_id=None)
+    admit_staged_description(repository, action)
+    assert _decisions(repository) == 1
+    repository.close()

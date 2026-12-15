@@ -33,11 +33,18 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
     validate_owner_field_answers,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.review_web import RecordHumanDecision
 from mechanical_librarian.domain.human_decision import (
     case_question,
     chosen_value_fingerprint,
     field_fingerprint,
     pinned_field_fingerprint,
+)
+from mechanical_librarian.domain.metadata_policy import human_review_destinations
+from mechanical_librarian.domain.metadata_report import (
+    MetadataReport,
+    TargetField,
+    TargetFieldState,
 )
 from mechanical_librarian.domain.owner_field_answer import (
     OWNER_FIELD_EVENT_SCHEMA,
@@ -48,8 +55,10 @@ from mechanical_librarian.domain.owner_field_answer import (
     owner_field_event_id,
     restored_answer,
 )
+from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.cover_taste import record_owner_cover_decisions
-from tests.support.description_advice import _prepared
+from tests.support.description_advice import _description_candidate, _prepared
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_partition import copied_store, opens, regenerate, rewrite
 from tests.support.owner_field_record import (
@@ -57,8 +66,7 @@ from tests.support.owner_field_record import (
     record_recomputes,  # noqa: F401
 )
 from tests.support.owner_values import OwnerStore
-from tests.unit.test_description_advice_labels import _readmit, prepared_report
-from tests.unit.test_description_advice_labels import _store as _labels_store
+from tests.support.proposal_evidence import _report, _target_work_report
 
 _CASE = "review_case_" + "a" * 64
 _OTHER_CASE = "review_case_" + "b" * 64
@@ -1374,6 +1382,55 @@ def test_a_ledger_edit_the_record_disagrees_with_is_refused_once_regenerated(
     assert not opens(path)
 
 
+def _described_work(library: str) -> MetadataReport:
+    """One work whose one source offers a description other than `library`."""
+    base = _target_work_report(
+        (
+            (
+                "catalogue",
+                "hardcover",
+                (
+                    _description_candidate(
+                        "catalogue", "edition-1", "work-1", "A source's description."
+                    ),
+                ),
+                True,
+            ),
+        )
+    )
+    return _report(
+        fields=tuple(
+            TargetField(
+                value.destination, TargetFieldState.VALUE, library, restorable=True
+            )
+            if value.destination.value == "description"
+            else value
+            for value in base.target.fields
+        ),
+        local_claims=base.local_claims,
+        providers=base.providers,
+    )
+
+
+def _readmit(repository, report: MetadataReport) -> str:
+    """Publish the item's rescan as `report` and admit its case."""
+    target = report.target
+    (current,) = repository._connection.execute(
+        "SELECT report_id FROM current_metadata_report_lineages "
+        "WHERE connection_name=? AND library_name=? AND item_id=?",
+        (target.connection, target.library, target.item),
+    ).fetchone()
+    resolved = repository.metadata_policy_resolution_for_preview(target.library)
+    proposal_set = evaluate_report(
+        report, resolved.resolved_id, human_review_destinations(resolved)
+    )
+    repository.publish(
+        report, lambda: True, current if current != report.report_id else None
+    )
+    repository.publish_proposal(proposal_set)
+    return str(json.loads(repository.admit_review_case(proposal_set))["review_case_id"])
+
+
 def test_a_case_admitted_again_after_only_an_authored_description_starts_an_episode(
     tmp_path: Path,
 ) -> None:
@@ -1382,18 +1439,43 @@ def test_a_case_admitted_again_after_only_an_authored_description_starts_an_epis
 
     The owner cannot withdraw a description (UNREVERSIBLE_DESTINATIONS), so
     the withdrawal is the ledger row the store's withdrawal path writes."""
-    prepared = _labels_store(tmp_path)
-    prepared.choose()
-    connection = prepared.repository._connection
+    report = _described_work("The library's own description.")
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path,
+        automatic=False,
+        ask_only_policy=True,
+        automatic_policy=("cover_order", "fixed_source_order"),
+        report_override=report,
+    )
+    case = binding.review_case_id
+    store.admit(candidate.candidate_id, binding, "human", "d" * 64, 101)
+    connection = repository._connection
     ((authored, ordinal),) = connection.execute(
         "SELECT decision_id,ordinal FROM owner_authored_descriptions"
     ).fetchall()
-    assert _readmit(prepared, prepared_report(prepared)) == prepared.case
+    _readmit(repository, _described_work("Another library description."))
+    assert _readmit(repository, report) == case
     assert connection.execute(
         "SELECT decision_floor FROM review_case_episodes WHERE review_case_id=?",
-        (prepared.case,),
+        (case,),
     ).fetchone() == (ordinal,)
-    prepared.decide("keep_current")
+    (document,) = connection.execute(
+        "SELECT document FROM review_cases WHERE review_case_id=?", (case,)
+    ).fetchone()
+    RecordHumanDecision(repository, clock=lambda: 102).run(
+        case,
+        proposal_id=next(
+            str(value["proposal_id"])
+            for value in ReviewCase.from_json(document).proposals
+            if value["destination"] == "description"
+        ),
+        target_fingerprint=binding.target_fingerprint,
+        destination="description",
+        actor="owner",
+        outcome="keep_current",
+        selected_value=None,
+        idempotency_key="description-keep-current",
+    )
     (record,) = stored_answers(connection)
     assert (record.outcome, record.episode, record.previous_answer_id) == (
         "keep_current",
@@ -1408,7 +1490,7 @@ def test_a_case_admitted_again_after_only_an_authored_description_starts_an_epis
             destination="description",
             outcome="withdraw",
             selected="null",
-            case=prepared.case,
+            case=case,
             episode=ordinal,
             key=record.key[:3],
         )
@@ -1420,7 +1502,7 @@ def test_a_case_admitted_again_after_only_an_authored_description_starts_an_epis
         False,
     )
     assert_record_recomputes(connection)
-    prepared.repository.close()
+    repository.close()
 
 
 @pytest.mark.parametrize(

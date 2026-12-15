@@ -843,16 +843,17 @@ brackets are GitHub issues.
   repeat the current text is no longer replaced by the adviser's result,
   which you could not have chosen or reversed there. The result stays shown
   for reference, and the review API refuses choosing it directly too (#1892).
-- Automatically apply ready description advice now only suggests until a
-  release shows, from your decisions, that the adviser is right often enough
-  with those cleanup choices. No release does yet, so the adviser's text is
-  offered on the work's page as with the switch off, and an automatic choice
-  stored before this change is not written (ADR-0099, #1886).
 - A description whose sources all repeat the current text now offers the
   adviser's text and Keep current while description advice is shown for it.
   The field reads Optional and stays out of Attention, Keep current undoes
-  your choice of the adviser's text, and once an adviser qualifies Automatic
-  may write it there too (#1905).
+  your choice of the adviser's text, and Automatic may write it there too
+  (#1905).
+- Automatically apply ready description advice writes the text of whichever
+  description adviser you chose, with any model, and can replace a description
+  you have. If the switch is already on, writing starts as each book is next
+  prepared. Some changes prepare every book with something to review, such as
+  an upgrade that reads the library again or a new adviser. Turn the switch off
+  first if you do not want that (#2229).
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 
@@ -1008,9 +1009,8 @@ brackets are GitHub issues.
 - The policy preview no longer says Automatic will replace an audiobook's
   series when the new list only reorders the current one or adds to it.
   Automatic leaves that to you, and the preview now says so (#2230).
-- The description label list and the cover observation smoke accept a Claude
-  or GPT reviewer on your Anthropic or OpenAI key, not only an OpenRouter
-  model (#2225).
+- The cover observation smoke accepts a Claude or GPT reviewer on your
+  Anthropic or OpenAI key, not only an OpenRouter model (#2225).
 - Clicking a long description's text, or any empty part of a choice, now
   chooses it. Before, only the line under the description did. Dragging over
   the text still selects it, and Read full description, Evidence and the pin

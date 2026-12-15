@@ -634,7 +634,7 @@ def test_cover_resume_is_asked_before_it_releases_anything(
 
 @pytest.mark.parametrize("source", ("authored", "human"), ids=("authored", "human"))
 def test_automatic_description_waits_for_resume_under_either_owner_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+    tmp_path: Path, source: str
 ) -> None:
     """P11, planning: the owner's description answer, an authored
     description or a decision, is the record's. A later reading's automatic
@@ -650,10 +650,8 @@ def test_automatic_description_waits_for_resume_under_either_owner_source(
     from tests.support.description_advice import (
         _prepared as _description_prepared,
     )
-    from tests.support.description_advice import qualify_description_advice
     from tests.unit.test_description_advice_persistence import _publish_successor
 
-    qualify_description_advice(monkeypatch)
     access: list[Any] = []
     repository, store, binding, original, _ = _description_prepared(
         tmp_path,
@@ -1854,7 +1852,7 @@ def test_a_pin_in_force_follows_the_cases_field_with_no_stored_flag(
 
 @pytest.mark.parametrize("source", ("authored", "human"), ids=("authored", "human"))
 def test_a_later_description_case_asks_and_a_failed_resume_keeps_asking(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+    tmp_path: Path, source: str
 ) -> None:
     """P11, the asked parts: the owner's description answer, authored or a
     decision, given on the work's earlier case; Automatic's advice is
@@ -1868,10 +1866,8 @@ def test_a_later_description_case_asks_and_a_failed_resume_keeps_asking(
     from tests.support.description_advice import (
         _prepared as _description_prepared,
     )
-    from tests.support.description_advice import qualify_description_advice
     from tests.unit.test_description_advice_persistence import _publish_successor
 
-    qualify_description_advice(monkeypatch)
     access: list[Any] = []
     repository, store, binding, original, _ = _description_prepared(
         tmp_path,

@@ -152,7 +152,7 @@ class AutomaticCondition(StrEnum):
     NOT_SUSPENDED = "not_suspended"
     CATEGORY_NOT_SUSPENDED = "category_not_suspended"
     # Evaluated per kind where it is read: field manifest, cover recorded
-    # identity, or description adviser record and manifest.
+    # identity, or the manifest a stored description decision names.
     QUALIFICATION_CURRENT = "qualification_current"
     FIELD_AUTOMATIC = "field_automatic"
     DESCRIPTION_APPLICATION = "description_application"
@@ -166,7 +166,7 @@ AUTOMATIC_SAFETY = frozenset(
     {_C.NOT_PAUSED, _C.NOT_SUSPENDED, _C.CATEGORY_NOT_SUSPENDED}
 )
 _DESCRIPTION = AUTOMATIC_SAFETY | {
-    _C.POSTURE, _C.QUALIFICATION_CURRENT, _C.DESCRIPTION_APPLICATION, _C.DESCRIPTION_FLOOR
+    _C.POSTURE, _C.DESCRIPTION_APPLICATION, _C.DESCRIPTION_FLOOR
 }
 # Each site's declared set. A missing or malformed state row is answered per
 # site, outside these sets. Attention shows a field held when its set fails.
@@ -186,9 +186,10 @@ AUTOMATIC_SITE_CONDITIONS: Mapping[str, frozenset[AutomaticCondition]] = Mapping
     "deferred": frozenset({_C.POSTURE}),
     # _require_review_case_authority; qualification is not read for a cover.
     "claim": AUTOMATIC_SAFETY | {_C.QUALIFICATION_CURRENT},
-    # Description advice admission and its authority_value.
+    # Description advice admission, which records the manifest, and its
+    # authority_value, which checks it.
     "description_admission": _DESCRIPTION,
-    "description_authority": _DESCRIPTION,
+    "description_authority": _DESCRIPTION | {_C.QUALIFICATION_CURRENT},
     "cover_admission": AUTOMATIC_SAFETY | {_C.POSTURE, _C.COVER_ORDER},
     # _AUTOMATIC_SAFETY_ATTENTION_SQL and _automatic_attention_destinations.
     "attention": AUTOMATIC_SAFETY | {_C.FIELD_AUTOMATIC},

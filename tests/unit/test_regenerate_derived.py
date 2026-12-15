@@ -2666,15 +2666,14 @@ def test_the_ledger_references_the_owners_covers() -> None:
 
 @pytest.mark.parametrize("earlier", [False, True], ids=["chosen", "chosen_earlier"])
 def test_an_unwritten_authored_description_no_longer_needs_the_flag(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, earlier: bool
+    tmp_path: Path, earlier: bool
 ) -> None:
     """An unwritten chosen description is listed and kept, and the run goes
     ahead without the flag (#2153). One chosen before ledger format 3, with
     no question, as the earlier producer left it, is listed apart: it is
     asked again."""
-    from tests.support.description_advice import _prepared, qualify_description_advice
+    from tests.support.description_advice import _prepared
 
-    qualify_description_advice(monkeypatch)
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
     repository, store, binding, candidate, _ = _prepared(root)

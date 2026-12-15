@@ -625,12 +625,11 @@ result and Keep current while the result is shown, as an optional choice that
 is not in Attention. Automatic may write the result there too, under the same
 rules as any other field (#1905).
 
-Automatic admission also needs a shipped qualification record that names the
-result's adviser: its engine, model, instruction and output schema digests and
-cleanup choices ([ADR-0099](../architecture/decisions/0099-qualify-automatic-description-advice.md)).
-No release has such a record yet, so with the setting on each result is only
-suggested, as with it off, and an automatic decision stored before this check
-is not written.
+Any description adviser the owner chose may write
+([ADR-0115](../architecture/decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).
+Nothing checks a result against its sources, so an owner who finds the
+descriptions wrong or poor chooses another model. The work's page can put a
+replaced description back only until a later scan opens a new case for the work.
 
 - An owner's final choice wins, and in-flight effects are not raced.
 - Identical text records no change and sends no PATCH or Attention item.
