@@ -1230,7 +1230,7 @@ export default function CoversView() {
   const switched = useSwitchedShow(works)
   // A Show that leaves out the open row closes it (#2194).
   const hidden =
-    selected !== undefined && works.includes(selected) && !switched.rows.includes(selected)
+    tab === 'switched' && selected && works.includes(selected) && !switched.rows.includes(selected)
   useEffect(() => {
     if (hidden) select(undefined, true)
   })

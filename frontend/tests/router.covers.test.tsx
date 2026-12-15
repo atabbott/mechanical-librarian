@@ -1648,9 +1648,10 @@ describe('Measured cover rules (#1363)', () => {
       switchedFor('case-3', 'below_floor'),
       switchedFor('case-4', 'sharper_copy'),
     ])
+    const all = page('all', [...switched.items])
     const { router } = renderRoute(
       '/library?lens=all&view=covers&tab=switched&cover=case-1',
-      coversHttp({ switched }),
+      coversHttp({ switched, all }),
     )
     await shownSwitched()
     await user.click(screen.getByRole('combobox', { name: 'Show' }))
@@ -1661,6 +1662,16 @@ describe('Measured cover rules (#1363)', () => {
     // Keep moves to the next row Show lists, past the one it leaves out.
     await user.click(within(row).getByRole('button', { name: 'Keep' }))
     await waitFor(() => expect(router.state.location.search.cover).toBe('case-4'))
+    // Show belongs to Switched: All opens a book Show would leave out.
+    const tabs = screen.getByRole('navigation', { name: 'Cover views' })
+    await user.click(within(tabs).getByRole('button', { name: /^All/u }))
+    await waitFor(() => expect(document.querySelector('.covers-wall')).not.toBeNull())
+    const wall = document.querySelector<HTMLElement>('.covers-wall')
+    if (!wall) throw new Error('the All wall is required')
+    await user.click(within(wall).getByRole('button', { name: /First Book/u }))
+    await waitFor(() => expect(router.state.location.search.cover).toBe('case-1'))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(router.state.location.search).toMatchObject({ tab: 'all', cover: 'case-1' })
   })
 
   it('moves focus to the next switch after a Keep on the row shown with nothing open', async () => {
