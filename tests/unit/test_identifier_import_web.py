@@ -86,6 +86,11 @@ FILE = (
 ).encode()
 
 
+# An open case says whether its options still stand, so every one is read again
+# as a file's links change (#2219).
+_ANNOUNCED = {("library", None), ("case", None), ("activity", None)}
+
+
 @dataclass
 class _Live:
     client: TestClient
@@ -413,8 +418,7 @@ def test_an_import_links_every_will_link_row_and_asks_for_the_scan(
     assert live.preparation.requests == [
         (CONNECTION, LIBRARY, PreparationTrigger.BOOK_LINKED)
     ]
-    assert ("library", None) in live.published
-    assert ("activity", None) in live.published
+    assert set(live.published) >= _ANNOUNCED
     status = live.client.get(f"/api/v1/identifier-previews/{preview['preview_id']}")
     assert status.json() == {
         "state": "imported",
@@ -495,6 +499,7 @@ def test_a_refused_scan_still_records_the_import(live: _Live) -> None:
 def test_withdraw_ends_the_imports_current_links_and_replays(live: _Live) -> None:
     imported = _imported(live)
     import_id = imported["import_id"]
+    live.published.clear()
     status = live.client.get(f"/api/v1/identifier-imports/{import_id}")
     assert status.json() == {
         "import_id": import_id,
@@ -512,6 +517,7 @@ def test_withdraw_ends_the_imports_current_links_and_replays(live: _Live) -> Non
         "scan_requested": True,
         "schema_version": "identifier-import-withdrawal-v1",
     }
+    assert set(live.published) >= _ANNOUNCED
     assert live.withdraw(import_id).json() == answer.json()
     again = live.withdraw(import_id, key="withdraw-request-0002")
     assert (again.status_code, _code(again)) == (409, "import_withdrawn")

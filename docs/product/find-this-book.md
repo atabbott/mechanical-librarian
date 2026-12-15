@@ -134,11 +134,29 @@ leaves Not matched once the linked source, or another source asked about the
 linked book, returns records. The preparation panel says the run started
 when a book link changed.
 
-Until a preparation reads the link, a decision on the work's case is refused
-with "Not recorded. The book link changed. Choose again when preparation has
-used the link." That covers choosing, pinning, withdrawing and the description
-choice. It holds while preparation is paused. After a preparation that could
-not finish, a refusal in Library says so instead and gives the row's next step.
+Until a preparation reads a new, changed or withdrawn link, the open work in
+Library shows no new values to choose. Each field shows its current value, or
+your own answer, beside one line; what Automatic chose is not shown:
+
+| Line | When |
+|---|---|
+| "Finding options for Dune from Hardcover…" | Preparation is to read the link. A link from a file names its ISBN or ASIN. |
+| "Link withdrawn. Finding options again…" | Preparation is to run without the link. |
+| "Options will appear when preparation resumes." | Preparation is paused, or stopped until you act. |
+| "Preparation could not finish, so …" | The last preparation could not finish. The line gives the next step. |
+
+Tabs of fields you have not answered say "Finding options", "Paused" or "No
+options yet". The link can still be opened, changed and withdrawn, and the
+work keeps its place in Attention. When preparation has read the link, the new
+options appear on the field you are viewing. A work that had nothing to
+decide keeps its page until then; if the link gives it fields to review, they
+replace that page without reopening the work.
+
+Until then, a decision on the work's case is refused with "Not recorded. The
+book link changed. Choose again when preparation has used the link." That
+covers choosing, pinning, withdrawing and the description choice. It holds
+while preparation is paused. After a preparation that could not finish, a
+refusal in Library says so instead and gives the row's next step.
 
 Evidence that only the link supports never decides a field automatically.
 Such a value is left to you, with "Only the book you linked supports this

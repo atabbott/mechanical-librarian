@@ -24,6 +24,7 @@ import {
   staleCopy,
   uncheckedCopy,
 } from '../identifierImport'
+import { invalidateForegroundQueries } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
 import { useReviewContext } from '../router'
 import { Button } from './Button'
@@ -71,7 +72,7 @@ function IdentifierImportFlow({
   library: string
   onBusy: (busy: boolean) => void
 }) {
-  const { http } = useReviewContext()
+  const { http, queryClient } = useReviewContext()
   const [step, setStep] = useState<Step>({ kind: 'file' })
   const [file, setFile] = useState<File | null>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -88,6 +89,9 @@ function IdentifierImportFlow({
   const busy = step.kind === 'checking' || step.kind === 'linking'
   useEffect(() => onBusy(busy), [busy, onBusy])
   const show = (next: Step) => {
+    // A work opened before its link changed is read again (#2219).
+    if (next.kind === 'done')
+      void invalidateForegroundQueries(queryClient, { queryKey: ['review-case'] })
     focusNext.current = 'line'
     setStep(next)
   }

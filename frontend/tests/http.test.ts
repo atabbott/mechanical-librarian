@@ -3986,6 +3986,22 @@ it('binds a choice to the offer the field showed (#1355)', async () => {
   })
 })
 
+it('reads the book link a case has not used, a withdrawn one and a used one apart (#2219)', async () => {
+  const { default: payload } = await import('./descriptionAdviceFixture.json')
+  const link = { identifier: null, provider: 'hardcover', scope: 'work', title: 'Dune' }
+  const read = async (pending: unknown) =>
+    (await readCase({ ...payload, link_pending: pending })).linkPending
+  expect(await read(null)).toBeNull()
+  expect(await read({ link, recovery: null })).toEqual({
+    link,
+    recovery: null,
+  })
+  expect(await read({ link: null, recovery: 'Replace the file.' })).toEqual({
+    link: null,
+    recovery: 'Replace the file.',
+  })
+})
+
 it('reads a case waiting for its check and a value offered for title and author (#1355)', async () => {
   const { default: payload } = await import('./descriptionAdviceFixture.json')
   const changed = {

@@ -403,6 +403,10 @@ brackets are GitHub issues.
 - A book link whose next preparation could not finish now says "Link not used
   yet", and its link view gives the work's next step, instead of saying it is
   being prepared (#1941).
+- After you link a book, change the link or withdraw it, the open work in
+  Library no longer offers the old options. It says it is finding new ones,
+  or that preparation is paused or could not finish, and shows them in place
+  when they are ready (#2219).
 
 ## 0.37.0 — Provider economy (in progress)
 

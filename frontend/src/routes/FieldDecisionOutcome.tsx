@@ -3,9 +3,9 @@
 // the route-size rule (#1571).
 import { displayValue, isClear } from '../api/http'
 import {
-  authoredOwnerRecorded,
   completionOutcome,
   decisionValue,
+  recordedAnswer,
   sameSelectedValue,
   valueText,
 } from '../fieldDecision'
@@ -294,21 +294,7 @@ export function RecordedOutcome({
   const combinedTags = combinedAutomaticTags(field, mediaKind)
   const evidenceId = `recorded-evidence-${field.destination}`
   const valueId = `recorded-value-${field.destination}`
-  const pinned = pin && field.pin?.state === 'in_force' ? ' · Pinned' : ''
-  const accepted = decision.outcome === 'accept' || decision.outcome === 'candidate'
-  // A recorded description shows the formatted copy it is written with, in
-  // place of its visible text, which names and sentences keep (#1995).
-  const recordedFormatted =
-    field.destination !== 'description'
-      ? null
-      : authoredOwnerRecorded(field) && field.descriptionAdvice?.selected_advice
-        ? (field.descriptionAdvice.selected_advice.formatted ?? null)
-        : selectedProposed
-          ? (field.proposedFormatted?.[proposed] ?? null)
-          : decision.outcome === 'keep_current'
-            ? (field.currentFormatted ?? null)
-            : null
-  const recordedDescription = recordedFormatted ?? decisionValue(field)
+  const answer = recordedAnswer(field, pin !== undefined)
   const evidenceToggle = (
     <button
       type="button"
@@ -333,37 +319,16 @@ export function RecordedOutcome({
         </strong>
       </p>
       <dl>
-        {accepted ? (
-          <div>
-            <dt>Chosen value{pinned}</dt>
-            <dd id={valueId}>
-              {field.destination === 'description' ? (
-                <DescriptionText key={recordedDescription} value={recordedDescription} />
-              ) : (
-                decisionValue(field)
-              )}
-            </dd>
-          </div>
-        ) : (
-          <div>
-            <dt>
-              {decision.outcome === 'keep_current'
-                ? `Kept value${pinned}`
-                : decision.outcome === 'owner_entered'
-                  ? field.pin && field.pin.state !== 'changed'
-                    ? 'Your value · Pinned'
-                    : 'Your value'
-                  : `Current value${pinned}`}
-            </dt>
-            <dd id={valueId}>
-              {field.destination === 'description' ? (
-                <DescriptionText key={recordedDescription} value={recordedDescription} />
-              ) : (
-                decisionValue(field)
-              )}
-            </dd>
-          </div>
-        )}
+        <div>
+          <dt>{answer.label}</dt>
+          <dd id={valueId}>
+            {field.destination === 'description' ? (
+              <DescriptionText key={answer.value} value={answer.value} />
+            ) : (
+              answer.value
+            )}
+          </dd>
+        </div>
       </dl>
       {selectedAutomaticLanguageForm(field) ? (
         <p>Automatic chose this way of writing the same language.</p>

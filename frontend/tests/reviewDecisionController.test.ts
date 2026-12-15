@@ -202,7 +202,10 @@ describe('a pin after a value command', () => {
   const mount = async (
     http: ReviewHttp,
     caseId = 'case-1',
-    shown: { fields: Field[]; active: () => boolean } = { fields: [offered], active: () => true },
+    shown: { fields: Field[]; active: () => boolean; linkPending?: boolean } = {
+      fields: [offered],
+      active: () => true,
+    },
   ) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     context.value = { http, queryClient }
@@ -235,6 +238,21 @@ describe('a pin after a value command', () => {
     })
   const sent = (record: ReturnType<typeof store>['record']) =>
     record.mock.calls.map(([, value]) => value)
+
+  it('sends nothing while no preparation has read the book link (#2219)', async () => {
+    const { http, record } = store(ordinary)
+    const { hook } = await mount(http, 'case-1', {
+      fields: [offered],
+      active: () => true,
+      linkPending: true,
+    })
+    for (const outcome of ['accept', 'keep_current', 'pin', 'unpin', 'withdraw'] as const)
+      press(hook, outcome)
+    act(() => hook.result.current.retry())
+    expect(hook.result.current.canRetry).toBe(false)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(record).not.toHaveBeenCalled()
+  })
 
   it('posts the value, then the pin, under two keys and one binding', async () => {
     const { http, record } = store(ordinary)

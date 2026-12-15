@@ -296,6 +296,8 @@ class CaseDetailView:
     checking: bool = False
     # That check gave up; saving again, or a restart, retries it (#1355).
     check_given_up: bool = False
+    # No preparation has read the work's current book link state (#2219).
+    link_pending: dict[str, object] | None = None
 
     @classmethod
     def from_data(cls, value: dict[str, object]) -> "CaseDetailView":
@@ -324,6 +326,7 @@ class CaseDetailView:
             else dict(cast("dict[str, object]", value["recording_admission_basis"])),
             value.get("checking") is True,
             value.get("check_given_up") is True,
+            cast("dict[str, object] | None", value.get("link_pending")),
         )
 
     def to_data(self) -> dict[str, object]:
@@ -341,6 +344,7 @@ class CaseDetailView:
             "recording_admission_basis": self.recording_admission_basis,
             "checking": self.checking,
             "check_given_up": self.check_given_up,
+            "link_pending": self.link_pending,
         }
 
 
@@ -1121,7 +1125,10 @@ class ReviewApplication:
 
     def _identifier_scan(self, recorded: IdentifierImportRecord) -> bool:
         """Ask for the library's scan after an import write, a replay
-        included, and announce it; a refused request is only reported."""
+        included, and announce it; a refused request is only reported.
+
+        An open case says whether its options still stand, and a file names
+        too many works to list, so every open one is read again (#2219)."""
         try:
             self._preparation_request(
                 "request",
@@ -1133,6 +1140,7 @@ class ReviewApplication:
         except Exception:
             scan_requested = False
         self._updates.publish("library")
+        self._updates.publish("case")
         self._updates.publish("activity")
         return scan_requested
 

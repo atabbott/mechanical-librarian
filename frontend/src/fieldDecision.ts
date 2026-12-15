@@ -299,6 +299,46 @@ export const decisionValue = (field: ReviewField) => {
         : displayValue(selected.value),
   )
 }
+
+// What a recorded answer is called and its value: the recorded outcome's own
+// reading, and all a field shows while its options are gone.
+export const recordedAnswer = (field: ReviewField, pinShown: boolean) => {
+  const authored = authoredOwnerRecorded(field)
+  const decision = field.humanDecision ?? field.automaticDecision
+  const pinned = pinShown && field.pin?.state === 'in_force' ? ' · Pinned' : ''
+  // The owner's choice of the adviser's description stands over any decision
+  // recorded before it, and may have none beside it.
+  const accepted = authored || decision?.outcome === 'accept' || decision?.outcome === 'candidate'
+  const proposed =
+    decision && accepted
+      ? field.proposedValues.findIndex((value) => sameSelectedValue(value, decision.selected_value))
+      : -1
+  // A recorded description shows the formatted copy it is written with, in
+  // place of its visible text, which names and sentences keep (#1995).
+  const formatted =
+    field.destination !== 'description'
+      ? null
+      : authored && field.descriptionAdvice?.selected_advice
+        ? field.descriptionAdvice.selected_advice.formatted
+        : proposed >= 0
+          ? field.proposedFormatted?.[proposed]
+          : decision?.outcome === 'keep_current'
+            ? field.currentFormatted
+            : null
+  return {
+    label: accepted
+      ? `Chosen value${pinned}`
+      : decision?.outcome === 'keep_current'
+        ? `Kept value${pinned}`
+        : decision?.outcome === 'owner_entered'
+          ? field.pin && field.pin.state !== 'changed'
+            ? 'Your value · Pinned'
+            : 'Your value'
+          : `Current value${pinned}`,
+    value: formatted ?? decisionValue(field),
+  }
+}
+
 export const completionOutcome = (field: ReviewField) =>
   authoredOwnerRecorded(field)
     ? 'Adviser’s description chosen'
