@@ -17270,8 +17270,9 @@ def test_measured_cover_rules_keep_or_suggest_through_covers(
 
                     # #1866: a held row with an unreadable cover, read from the
                     # real list with the hold and state set on its first row.
-                    # At 1440 the hold's pill takes one line of its own row, and
-                    # the state is written beside the empty 48 px frame.
+                    # At 1440 the hold's pill sits in the pills row under the
+                    # title, wrapping in Works' 300 px list column (#2194), and
+                    # the state is written beside the empty frame.
                     def held_unreadable(route: Any) -> None:
                         listed = route.fetch().json()
                         first = listed["items"][0]

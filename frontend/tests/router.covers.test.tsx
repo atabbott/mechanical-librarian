@@ -4811,6 +4811,39 @@ describe("Covers in Works' frame (#2194)", () => {
     expect(router.state.location.search.cursor).toBeUndefined()
   })
 
+  it('keeps focus and every typed letter in the search box while a wide screen opens the first match', async () => {
+    wideScreen()
+    const user = userEvent.setup()
+    const http = coversHttp({ decide })
+    http.getCovers.mockImplementation(async (view, at) => {
+      if (view !== 'decide') return page(view, [])
+      const rows = [work('case-1', 'proposal'), work('case-2', 'choice')]
+      const titles: Record<string, string> = { 'case-1': 'First Book', 'case-2': 'Second Book' }
+      const wanted = (at?.q ?? '').toLowerCase()
+      return page(
+        view,
+        rows.filter((row) => titles[row.review_case_id]?.toLowerCase().includes(wanted)),
+      )
+    })
+    const { router } = renderRoute('/library?lens=all&view=covers', http)
+    await screen.findByRole('heading', { level: 2, name: 'First Book' })
+    const box = screen.getByRole('searchbox', { name: 'Search title or author' })
+    await user.click(box)
+    await user.type(box, 'Sec')
+    await user.type(box, 'ond')
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'Second' }))
+    await waitFor(() => expect(router.state.location.search.cover).toBe('case-2'))
+    expect(await screen.findByRole('heading', { level: 2, name: 'Second Book' })).toBeVisible()
+    expect(box).toHaveValue('Second')
+    expect(box).toHaveFocus()
+    // The box's own clear button opens the first book again, focus staying put.
+    await user.click(within(side()).getByRole('button', { name: 'Clear search text' }))
+    await waitFor(() => expect(router.state.location.search.q).toBeUndefined())
+    await waitFor(() => expect(router.state.location.search.cover).toBe('case-1'))
+    expect(await screen.findByRole('heading', { level: 2, name: 'First Book' })).toBeVisible()
+    expect(within(side()).getByRole('searchbox', { name: 'Search title or author' })).toHaveFocus()
+  })
+
   it('lists Switched beside one open row, and opens the row picked from the list', async () => {
     const user = userEvent.setup()
     const switched = page('switched', [switchedWork('case-1'), switchedWork('case-2')])

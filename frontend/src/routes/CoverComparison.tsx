@@ -85,9 +85,15 @@ export function CoverComparison({
   const [failure, setFailure] = useState<Failure | null>(null)
   const [evidence, setEvidence] = useState<ReadonlySet<string>>(new Set())
   const heading = useRef<HTMLHeadingElement>(null)
-  // An open walkthrough keeps focus until it closes (#1372 R7).
+  // An open walkthrough keeps focus until it closes (#1372 R7), and a book
+  // that opens while the owner types a search leaves focus in the box (#2194).
   useEffect(() => {
-    if (focusTitle && !document.querySelector('dialog[open]')) heading.current?.focus()
+    if (
+      focusTitle &&
+      !document.querySelector('dialog[open]') &&
+      !document.activeElement?.matches('input[type="search"]')
+    )
+      heading.current?.focus()
   }, [work.review_case_id, focusTitle])
   // Reload keeps this book: a rescan that replaced its case is followed to
   // the successor, otherwise the same case is read again.

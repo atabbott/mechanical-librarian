@@ -390,6 +390,10 @@ def cover_page(
             before=key if direction == "before" else None,
             search=search,
         )
+        if direction == "before" and not snapshot.rows:
+            # Every work before this page has left the tab since: Previous
+            # starts again from the first page rather than an empty one.
+            snapshot = store.read_review_covers(view, size, None, None, search=search)
         page = snapshot.rows[:size]
         items = [_cover_item(row) for row in page]
     except ReviewWebError:
@@ -398,17 +402,19 @@ def cover_page(
         # The store is bound by composition and declares no error type; a page
         # this view cannot render fails whole rather than dropping a work.
         raise ReviewWebError("unavailable") from error
+    # One book read on its own sits on no page of the tab.
+    paged = cover is None
     return {
         "counts": dict(snapshot.counts),
         "items": items,
         "next_cursor": _encode_cover_cursor(page[-1].key, view, search, "after")
-        if page and snapshot.matched - snapshot.before - len(page) > 0
+        if paged and page and snapshot.matched - snapshot.before - len(page) > 0
         else None,
         # The page holding the works before this one; after decisions it may
         # hold fewer than a page (#1633 B1 keeps Next from skipping).
-        "page": math.ceil(snapshot.before / size) + 1,
+        "page": math.ceil(snapshot.before / size) + 1 if paged else 1,
         "previous_cursor": _encode_cover_cursor(page[0].key, view, search, "before")
-        if page and snapshot.before > 0
+        if paged and page and snapshot.before > 0
         else None,
         "query": search,
         "schema_version": REVIEW_COVERS_SCHEMA,

@@ -682,6 +682,29 @@ def test_pages_hold_twenty_five_works_and_read_forward_and_back(
         _page(library.repository, "everything", None)
 
 
+def test_previous_starts_again_from_the_first_page_once_the_works_before_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(COVER_PAGE_SIZE, "kept", 2)
+    with _library(tmp_path, tuple(f"item-{index}" for index in range(1, 6))) as library:
+        named = {case: item for item, case in library.cases.items()}
+        first = _page(library.repository, "kept", None)
+        second = _page(library.repository, "kept", first["next_cursor"])
+        # Both books on the first page are decided and leave Kept.
+        for index, shown in enumerate(first["items"], start=1):
+            _switch(
+                library,
+                named[shown["review_case_id"]],
+                plan=str(index),
+                at=100 * index,
+                original=None,
+            )
+        back = _page(library.repository, "kept", second["previous_cursor"])
+    assert back["items"] == second["items"]
+    assert (back["page"], back["previous_cursor"]) == (1, None)
+    assert isinstance(back["next_cursor"], str)
+
+
 def test_switched_reads_back_newest_first_and_counts_the_works_before(
     tmp_path: Path,
 ) -> None:
@@ -762,7 +785,12 @@ def test_a_linked_book_is_read_on_its_own_wherever_it_falls(tmp_path: Path) -> N
         )["items"][-1]
         page = _page(library.repository, "all", None, last["review_case_id"])
         assert page["items"] == [last]
-        assert page["next_cursor"] is None
+        # It sits on no page of the tab: no number past the first, no cursors.
+        assert (page["page"], page["next_cursor"], page["previous_cursor"]) == (
+            1,
+            None,
+            None,
+        )
         assert page["counts"]["all"] == COVER_PAGE_SIZE["all"] + 2
         # Only under a tab that holds it, and never with a cursor.
         assert (

@@ -754,7 +754,12 @@ function CoverTabs({
  * One tab's books: its pages, its counts read again after each decision, the
  * open book, and the decided books kept where they were.
  */
-function useCoverQueue(tab: CoverTab, inList: boolean, setNotice: (notice: string | null) => void) {
+function useCoverQueue(
+  tab: CoverTab,
+  inList: boolean,
+  setNotice: (notice: string | null) => void,
+  searching: { pending: boolean; automatic: (search: object) => void },
+) {
   const search = libraryRoute.useSearch()
   const navigate = useNavigate({ from: '/library' })
   const router = useRouter()
@@ -836,7 +841,7 @@ function useCoverQueue(tab: CoverTab, inList: boolean, setNotice: (notice: strin
       listed: at >= 0,
     })
   }
-  const select = (id: string | undefined, replace = false) =>
+  const select = (id: string | undefined, replace = false, automatic = false) =>
     void navigate({
       replace,
       resetScroll: false,
@@ -844,6 +849,8 @@ function useCoverQueue(tab: CoverTab, inList: boolean, setNotice: (notice: strin
         const next = { ...current }
         if (id) next.cover = id
         else delete next.cover
+        // The page's own choice leaves a search on its way, as Works' does.
+        if (automatic) searching.automatic(next)
         return next
       },
     })
@@ -940,17 +947,19 @@ function useCoverQueue(tab: CoverTab, inList: boolean, setNotice: (notice: strin
   })
   // On a wide screen To decide and Kept open their first undecided book
   // beside the list, so the first tap already chooses. While another page
-  // or search reads, the list shown is the last one's, so it waits (#2194).
+  // or search reads, or a typed search waits for the address, the list shown
+  // is the last one's, so it waits (#2194).
   useEffect(() => {
     if (
       inList &&
       !selectedId &&
+      !searching.pending &&
       !pages.isPlaceholderData &&
       (tab === 'decide' || tab === 'kept') &&
       firstOpen &&
       wide()
     )
-      select(firstOpen.review_case_id, true)
+      select(firstOpen.review_case_id, true, true)
   })
   // A page move drops the open book. Once the new page is on screen the
   // list column starts at its top with focus on its first book, as Works'
@@ -1161,7 +1170,23 @@ export default function CoversView() {
   const q = search.q ?? ''
   // The switched row whose Others comparison is open.
   const [othersFor, setOthersFor] = useState<string>()
-  const queue = useCoverQueue(tab, inList, setNotice)
+  // The search box works as Works' does: the address follows each keystroke,
+  // and a new search starts at the first page (#2194).
+  const searchInput = useRef<HTMLInputElement>(null)
+  const revealWorkspace = useRef(false)
+  const { queryText, runSearch, submitSearch, searchPending, expectAutomaticSelection } =
+    useLibrarySearchNavigation({
+      urlQuery: search.q ?? '',
+      searchIdentity: librarySearchIdentity(search),
+      navigate,
+      revealWorkspace,
+      // A new search closes the open book: it may not match (#2194).
+      dropOnSearch: ['cover'],
+    })
+  const queue = useCoverQueue(tab, inList, setNotice, {
+    pending: searchPending,
+    automatic: expectAutomaticSelection,
+  })
   const { pages, works, selectedId, listed, linked, selected, select, ordered, marked } = queue
   // While no taste profile exists, To decide offers 25 picks (#1372 S9).
   const tasteRead = useQuery(tasteQuery(http))
@@ -1181,18 +1206,6 @@ export default function CoversView() {
       search: { lens: 'all', view: 'covers', tab: next, ...(search.q ? { q: search.q } : {}) },
     })
   }
-  // The search box works as Works' does: the address follows each keystroke,
-  // and a new search starts at the first page (#2194).
-  const searchInput = useRef<HTMLInputElement>(null)
-  const revealWorkspace = useRef(false)
-  const { queryText, runSearch, submitSearch } = useLibrarySearchNavigation({
-    urlQuery: search.q ?? '',
-    searchIdentity: librarySearchIdentity(search),
-    navigate,
-    revealWorkspace,
-    // A new search closes the open book: it may not match (#2194).
-    dropOnSearch: ['cover'],
-  })
   const switched = useSwitchedShow(works)
   const endPicks = (end: CalibrationEnd) => {
     if (end.kind === 'done') {
