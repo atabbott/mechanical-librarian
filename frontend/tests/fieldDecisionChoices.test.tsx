@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChoiceContextView } from '../src/api/http'
 import { choiceRadios } from '../src/choiceGroup'
@@ -192,5 +193,163 @@ describe('a metadata choice card’s accessible description', () => {
     )
     expect(radio).not.toHaveAccessibleDescription(/Choose/u)
     expect(radio).not.toHaveAccessibleDescription(/complete description/u)
+  })
+})
+
+// Hover anywhere on the card previews its choice, so all of it chooses, except
+// its other controls and the evidence it opened (#2217).
+describe('a click on a metadata choice card', () => {
+  const description = 'A full description of the book. '.repeat(20).trim()
+  const open = (over: Partial<Props> = {}) => {
+    const onChoose = vi.fn()
+    const toggle = vi.fn()
+    const onPress = vi.fn()
+    render(
+      <MetadataChoice
+        {...card({
+          context: context({
+            evidence: [
+              {
+                language: null,
+                observation: 'Description: What the source says.',
+                role: 'external_corroboration',
+                source: 'Hardcover',
+              },
+            ],
+          }),
+          evidenceName: 'Evidence for proposed description 1',
+          expanded: true,
+          longDescription: true,
+          onChoose,
+          pin: { on: false, busy: false, onPress },
+          toggle,
+          value: description,
+          ...over,
+        })}
+      />,
+    )
+    const radio = screen.getByRole('radio')
+    const article = radio.closest('article')
+    if (!article) throw new Error('the choice is expected in its card')
+    const part = (selector: string) => {
+      const found = article.querySelector(selector)
+      if (!found) throw new Error(`${selector} is expected in the card`)
+      return found
+    }
+    return { article, onChoose, onPress, part, radio, toggle }
+  }
+  afterEach(() => getSelection()?.removeAllRanges())
+
+  it.each<[string, Partial<Props>]>([
+    ['proposed', {}],
+    ['current', { current: true }],
+    ['advised', { label: 'Description adviser' }],
+    ['before-your-change', { beforeChange: true, current: true }],
+    ['formatted', { formatted: `<p>${description}</p>` }],
+  ])('chooses a long %s description from its text', async (_, over) => {
+    const { onChoose, part, radio } = open(over)
+    await userEvent.click(part('.description-value p'))
+    expect(onChoose).toHaveBeenCalledTimes(1)
+    // As a press on the choice itself leaves it.
+    expect(radio).toHaveFocus()
+  })
+
+  it.each(['.description-choice-content', '.choice-foot'])(
+    'chooses from the empty space in %s, once',
+    async (selector) => {
+      const { onChoose, part } = open()
+      await userEvent.click(part(selector))
+      expect(onChoose).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('chooses once from the choice itself', async () => {
+    const { onChoose, radio } = open()
+    await userEvent.click(radio)
+    expect(onChoose).toHaveBeenCalledTimes(1)
+  })
+
+  it('chooses nothing from the second click of a double-click', async () => {
+    const { onChoose, part, radio } = open()
+    await userEvent.dblClick(part('.description-value p'))
+    expect(onChoose).toHaveBeenCalledTimes(1)
+    await userEvent.dblClick(radio)
+    expect(onChoose).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves every other control and the open evidence to their own job', async () => {
+    const { onChoose, onPress, part, toggle } = open()
+    await userEvent.click(screen.getByRole('button', { name: 'Read full description' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Show less description' }))
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Evidence for proposed description 1' }),
+    )
+    expect(toggle).toHaveBeenCalledTimes(1)
+    await userEvent.click(screen.getByRole('button', { name: 'Pin this value' }))
+    expect(onPress).toHaveBeenCalledTimes(1)
+    await userEvent.click(part('.choice-evidence li p'))
+    expect(onChoose).not.toHaveBeenCalled()
+  })
+
+  it.each(['begun', 'let go'])(
+    'does not choose when a press dragged across the card is %s on another control',
+    async (end) => {
+      const { article, onChoose, part } = open()
+      const pin = screen.getByRole('button', { name: 'Pin this value' })
+      const foot = part('.choice-foot')
+      const user = userEvent.setup()
+      await user.pointer({ keys: '[MouseLeft>]', target: end === 'begun' ? pin : foot })
+      await user.pointer({ keys: '[/MouseLeft]', target: end === 'begun' ? foot : pin })
+      // A browser sends the click to what the press and the release share.
+      article.click()
+      expect(onChoose).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not choose while text is selected by dragging', async () => {
+    const { onChoose, part } = open()
+    const text = part('.description-value p')
+    await userEvent.pointer([
+      { keys: '[MouseLeft>]', target: text, offset: 2, coords: { clientX: 10, clientY: 10 } },
+      { target: text, offset: 12, coords: { clientX: 90, clientY: 10 } },
+      { keys: '[/MouseLeft]', target: text, coords: { clientX: 90, clientY: 10 } },
+    ])
+    expect(getSelection()?.toString()).toBe('full descr')
+    expect(onChoose).not.toHaveBeenCalled()
+    await userEvent.click(text)
+    expect(onChoose).toHaveBeenCalledTimes(1)
+  })
+
+  it('still chooses when an unsteady click selects a letter', async () => {
+    const { onChoose, part } = open()
+    const target = part('.description-value p')
+    const user = userEvent.setup()
+    await user.pointer([
+      { keys: '[MouseLeft>]', target, offset: 2, coords: { clientX: 10, clientY: 10 } },
+      { target, offset: 3, coords: { clientX: 13, clientY: 10 } },
+    ])
+    expect(getSelection()?.toString()).toBe('f')
+    await user.pointer({ keys: '[/MouseLeft]', target, coords: { clientX: 13, clientY: 10 } })
+    expect(onChoose).toHaveBeenCalledTimes(1)
+  })
+
+  it.each<[string, Partial<Props>]>([
+    ['an unavailable', { disabled: true }],
+    ['a pinned', { pinned: true }],
+  ])('records nothing from %s card, nor shows it can', async (_, over) => {
+    const { article, onChoose, part } = open(over)
+    await userEvent.click(part('.description-value p'))
+    await userEvent.click(part('.choice-foot'))
+    expect(onChoose).not.toHaveBeenCalled()
+    expect(article).not.toHaveClass('is-choosable')
+  })
+
+  it('keeps one radio and no control inside another', () => {
+    const { article, radio } = open()
+    expect(article).toHaveClass('is-choosable')
+    expect(article).not.toHaveAttribute('role')
+    expect(article).not.toHaveAttribute('tabindex')
+    expect(screen.getAllByRole('radio')).toEqual([radio])
+    expect(article.querySelector('button button, button a, a button')).toBeNull()
   })
 })
