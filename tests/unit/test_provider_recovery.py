@@ -2461,6 +2461,11 @@ def test_a_fifth_attempt_that_interrupts_an_answered_fanout_is_given_up(
         "SELECT member_id,state,attempt FROM provider_recovery_jobs "
         "WHERE member_id<>'a' ORDER BY member_id"
     ).fetchall()
+    # Its event records the fifth attempt it used.
+    assert [("completed", 1), ("transient", 5)] == store._connection.execute(
+        "SELECT outcome,job_attempt FROM provider_recovery_events "
+        "WHERE job_attempt IS NOT NULL ORDER BY sequence"
+    ).fetchall()
     due = store.snapshot()[0].next_eligible_at
     assert due is not None
     # "c" answers the next check; "b" gets no further try.

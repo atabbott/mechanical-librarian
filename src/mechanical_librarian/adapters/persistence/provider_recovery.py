@@ -107,8 +107,14 @@ def _append_attempt(
     job: ProviderRecoveryJob,
     now: int,
     evidence: RecoveryAttemptEvidence,
+    *,
+    given_up: bool = False,
 ) -> None:
-    """Append once after lease settlement, inside its existing transaction."""
+    """Append once after lease settlement, inside its existing transaction.
+
+    A member ``_give_up`` just ended is recorded at the fifth attempt it used,
+    not the lower one it is stored at.
+    """
     if (
         type(recovery) is not ProviderRecovery
         or recovery.state not in {"checking", "fanout"}
@@ -138,7 +144,7 @@ def _append_attempt(
             recovery.attempt,
             now,
             evidence.outcome,
-            row[0],
+            MAX_RECOVERY_ATTEMPT if given_up else row[0],
             evidence.physical_requests,
             evidence.request_count_status,
         ),
@@ -3015,10 +3021,11 @@ class SQLiteProviderRecoveryStore:
                     != 1
                 ):
                     raise ProviderRecoveryStoreError("provider recovery claim is owned")
-                if failure in TRANSIENT_RECOVERY_FAILURES:
-                    # The canary answered, so a member that spent its fifth
-                    # attempt here failed while its source answered: given up.
-                    _give_up(self._connection, job, state="queued")
+                # The canary answered, so a member that spent its fifth attempt
+                # here failed while its source answered: given up.
+                given_up = failure in TRANSIENT_RECOVERY_FAILURES and _give_up(
+                    self._connection, job, state="queued"
+                )
                 scopes = self._shared_failure_scopes(
                     recovery=recovery,
                     cohort_epoch=state[4],
@@ -3176,6 +3183,7 @@ class SQLiteProviderRecoveryStore:
                     evidence
                     if evidence is not None
                     else RecoveryAttemptEvidence(failure),
+                    given_up=given_up,
                 )
                 self._connection.execute("COMMIT")
                 return owner_successor
@@ -3183,17 +3191,27 @@ class SQLiteProviderRecoveryStore:
 
 def _give_up(
     connection: sqlite3.Connection, job: ProviderRecoveryJob, *, state: str
-) -> None:
+) -> bool:
     """End a member that spent its fifth attempt, for good (#2206).
 
     It is failed below that attempt, so no rule that queues spent members
     again picks it up; its events keep the attempt it used.
     """
-    connection.execute(
-        "UPDATE provider_recovery_jobs SET state='failed',attempt=4 WHERE connection=? "
-        "AND adapter=? AND scope=? AND generation=? AND member_id=? AND state=? "
-        "AND attempt>=5",
-        (job.connection, job.adapter, job.scope, job.generation, job.member_id, state),
+    return (
+        connection.execute(
+            "UPDATE provider_recovery_jobs SET state='failed',attempt=4 WHERE connection=? "
+            "AND adapter=? AND scope=? AND generation=? AND member_id=? AND state=? "
+            "AND attempt>=5",
+            (
+                job.connection,
+                job.adapter,
+                job.scope,
+                job.generation,
+                job.member_id,
+                state,
+            ),
+        ).rowcount
+        == 1
     )
 
 
