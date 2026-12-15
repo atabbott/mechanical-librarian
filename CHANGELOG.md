@@ -980,6 +980,17 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** Sources that list the same series in
+  different orders now give one option, in the order most of them give. Where
+  only the order held it back, Automatic can now fill an empty series, and add
+  to or replace an audiobook's series if your policy says so. A field whose
+  options merged is asked again, with that book's title and subtitle, and your
+  earlier answers are kept on record (#2216).
+- Review keys 1 to 9 choose the value with that number; they stopped at 3
+  (#2216).
+- The policy preview no longer says Automatic will replace an audiobook's
+  series when the new list only reorders the current one or adds to it.
+  Automatic leaves that to you, and the preview now says so (#2230).
 - The description label list and the cover observation smoke accept a Claude
   or GPT reviewer on your Anthropic or OpenAI key, not only an OpenRouter
   model (#2225).

@@ -135,7 +135,10 @@ from tests.support.metadata_report_doubles import audio_result
 from tests.support.ports import ReservedPort, bind_loopback
 from tests.support.proposal_evidence import _fields as _bibliographic_fields
 from tests.support.review_proxy import review_tls_proxy
-from tests.support.review_web_doubles import FakeActivityApplication
+from tests.support.review_web_doubles import (
+    FakeActivityApplication,
+    _seeded_projection,
+)
 from tests.support.setup_server import real_setup_server
 from tests.unit.review_app_fixture import create_transport_test_app
 from tests.unit.test_bibliographic_bundles import (
@@ -159,6 +162,12 @@ _CLAIM_TOKEN = "synthetic-browser-claim-token-0123456789"
 
 
 class _BrowserActivityApplication(FakeActivityApplication):
+    def __init__(self) -> None:
+        super().__init__()
+        # Library waits for the consent read, so the first page of a process
+        # would otherwise sit on "Loading library…" while this is built (#2215).
+        _seeded_projection()
+
     def wake(self) -> None:
         return None
 
