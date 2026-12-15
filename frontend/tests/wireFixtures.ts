@@ -348,6 +348,7 @@ export const scanProgress = (overrides: Overrides = {}) => ({
   discovery_failure: null,
   library: 'Books',
   library_id: 'books',
+  next_scan_at: null,
   not_matched: 0,
   ready: 0,
   recorded: 0,

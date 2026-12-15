@@ -2274,6 +2274,9 @@ class ReviewApplication:
                 else [
                     {"stage": stage, "count": count} for stage, count in progress.stages
                 ],
+                "next_scan_at": None
+                if paused
+                else self._preparation.next_scan_at(connection, library, progress),
             }
             for (connection, library, library_id), progress in zip(
                 self._preparation.libraries, progress_values, strict=True
@@ -2334,9 +2337,9 @@ class ReviewApplication:
             paused,
             not recovery_required
             and any(item["state"] in _PREPARATION_RUNNING for item in libraries),
-            # A library whose only failures are books Audiobookshelf has no
-            # file for ends `completed` so its automatic scans go on (#2013),
-            # but those books still need the owner.
+            # A library whose failed books stayed listed as could not finish
+            # ends `completed` so its automatic scans go on (#2198), but those
+            # books still need the owner.
             recovery_required
             or any(
                 item["state"] == "completed_with_failures"

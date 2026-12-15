@@ -133,9 +133,13 @@ where the active policy and safety posture qualify them
 decision, plan, write or deletion.
 
 - **When it runs.** On first start, then
-  `review.library_polling_interval_seconds` (default 900) after each
-  successful scan. **Scan now** and **Retry** start a new cycle for one
-  library. Repeated requests coalesce.
+  `review.library_polling_interval_seconds` (default 900) after each scan
+  that completes. A library whose scan ends with failures, because its
+  discovery failed or its works were still changing after three
+  rediscoveries, is scanned again by itself 1 hour later, then 2, 4, 8 and
+  16 hours apart, then every 24 hours, never sooner than the polling
+  interval. Background activity says when. **Scan now** and **Retry** start a
+  new cycle for one library at once. Repeated requests coalesce.
 - **Concurrency.** Two fixed lanes let ready work pass a slow item. They
   serialize catalogue publication and share provider pacing.
 - **Reuse.** An unchanged work is reused; a changed source or producer
@@ -154,7 +158,8 @@ decision, plan, write or deletion.
 - **New libraries.** A library added in Settings joins scans once the new
   runtime is published, and waits visibly while preparation is paused.
 - **Absences.** Missing or ineligible items retire current lineages only if
-  the whole scan completes and a confirming discovery agrees. An item
+  a confirming discovery agrees and the scan ends with no discovery failure
+  and no work still changing. A failed item is present. An item
   Audiobookshelf lists but cannot give is present, never absent
   ([catalogue](catalogue.md#items-that-cannot-be-read)). The catalogue
   baseline builds one library at a time, so an unavailable library does not
@@ -166,22 +171,24 @@ decision, plan, write or deletion.
   other evidence or delaying other work
   ([provider recovery](provider-recovery.md)).
 - **Failures.** An item that fails before a package exists appears in Library
-  only, with recovery guidance and no automatic retry. An unread item is
-  enrolled as such a failure: `item_no_media`, `item_unreadable` or
-  `item_oversized`, or `stale` for a changed one, which rediscovers. Any other
-  failed item ends its library's scan with failures, which stops polling that
-  library until Retry or Scan now. An `item_no_media` failure does not, so the
-  library keeps polling and Background activity still says it needs
-  attention; adding the file in Audiobookshelf and the next scan recover it. A library whose
-  discovery fails keeps its reason, shown in Background activity. Requesting
-  description advice, or resuming preparation while advice waits, starts a scan
-  that also retries that library's failed items. Advice requested while a scan
-  runs, or left waiting by a Book matching check, gets one more scan once that
-  scan ends, even one that ended with failures, as long as the run has not
-  already scanned the library three times. So does a Current covers save made
-  while a scan runs, while a finished book's cover still waits to be compared
-  under the new setting. Fix the cause and use Retry;
-  never edit SQLite.
+  only, with recovery guidance. An unread item is enrolled as such a failure:
+  `item_no_media`, `item_unreadable` or `item_oversized`, or `stale` for a
+  changed one, which rediscovers. A failed item does not stop its library:
+  the scan completes and keeps polling, and Background activity still says
+  the library needs attention. An unchanged failed item is tried again 1 hour
+  after it failed, then 2, 4, 8 and 16 hours after each later failure, then
+  every 24 hours. A changed file, source or producer tries it at once, and
+  Scan now or Retry tries every failed item of the library at once; pressed
+  after the run has scanned the library three times, they take effect at the
+  next scan. An item whose source refused its key or settings
+  (`authentication`, `configuration`) is not tried again by itself. A library
+  whose discovery fails keeps its reason, shown in Background activity.
+  Requesting description advice, or resuming preparation while advice waits,
+  starts a scan. Advice requested while a scan runs, or left waiting by a
+  Book matching check, gets one more scan once that scan ends, as long as the
+  run has not already scanned the library three times. So does a Current
+  covers save made while a scan runs. Fix the cause and use Scan now; never
+  edit SQLite.
 - **Pause** stops new admissions without cancelling committed work.
 
 A target connection failure (TLS, authentication, authorization or

@@ -1356,6 +1356,18 @@ listed file stays; a restore point is not deleted one second before its
 day and is deleted at it, in both modes; an index update over an earlier
 copy leaves it byte-identical.
 
+## Amendment: a Resume follows its own book's work (#2198)
+
+Status: accepted (accepted by the owner on 2026-12-14) (#2198)
+
+A requested scan that ends with failures used to write `resume_failed` for
+every open Resume on it. Since ADR-0031's #2198 amendment a scan with failed
+works completes, so a Resume now follows its own book: it writes
+`resume_failed` when that book's work on the scan fails, and completes only
+once that work completes. A scan that still ends `completed_with_failures` (a
+discovery failure, or works still changing after three rediscoveries) fails
+every open Resume on it, as before.
+
 ## Amendment: three stores set aside on start (#2202)
 
 - Status: accepted (2026-12-15, the owner's own answer), as drafted.

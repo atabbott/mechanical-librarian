@@ -567,6 +567,8 @@ describe('review keys', () => {
     const http = store(() => [title], { works: twoWorks })
     const { router } = renderRoute('/library?lens=all', http)
     await screen.findByRole('button', { name: /^Second Book\./u })
+    // The route's deferred focus lands first, or it can take the key (#2201).
+    await focusSettled()
     await press('k')
     expect(router.state.location.search.preview).toBeUndefined()
     await press('j')
@@ -892,6 +894,7 @@ describe('review keys', () => {
     http.getCaseDetail = vi.fn(() => new Promise<CaseDetailView>(() => undefined))
     const { router } = renderRoute('/library?lens=all&preview=case-1', http)
     await screen.findByText('Loading selected work…')
+    await focusSettled()
     await press('j')
     expect(router.state.location.search.preview).toBe('case-1')
   })
