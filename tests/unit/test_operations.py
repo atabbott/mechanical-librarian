@@ -489,8 +489,6 @@ _NOT_OWNER_STOPS = (
     ("field_suspended", "automatic_pause"),
     ("field_suspended", "owner_suspension"),
     ("category_suspended", "owner_suspension"),
-    ("field_suspended", "automatic_suspension"),
-    ("category_suspended", "automatic_suspension"),
     ("field_suspended", "authority_unavailable"),
     ("owner_action_required", "currentness_conflict"),
     ("authentication_failure", "provider_authentication"),
@@ -513,6 +511,8 @@ def test_needs_owner_names_each_owner_stop_and_nothing_else() -> None:
         ("owner_action_required", "provider_recovery"),
         ("field_suspended", "write_permission"),
         ("field_suspended", "write_field_unavailable"),
+        ("field_suspended", "automatic_suspension"),
+        ("category_suspended", "automatic_suspension"),
     }
     for kind, cause in NEEDS_OWNER:
         assert needs_owner([_incident(kind, cause)]), (kind, cause)

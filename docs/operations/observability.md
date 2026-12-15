@@ -22,7 +22,8 @@ The container's own health check reads `/health/ready`; see
 Work waits on you when Audiobookshelf refused a connection's certificate, key
 or access; a book failed on a refused key or setting and waits for Scan now or
 Retry; a source's lookups wait for Retry now; Audiobookshelf refused a field
-you allowed writes to; or preparation stopped. A book or connection that is
+you allowed writes to; Automatic was suspended because a decision could not be
+recorded; or preparation stopped. A book or connection that is
 tried again by itself, your own pause or suspension, and fields to review do
 not count. A server whose word could not be checked for five minutes answers
 `503 needs_owner`. The word says nothing else

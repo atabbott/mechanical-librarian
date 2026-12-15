@@ -4926,7 +4926,8 @@ def test_pauses_and_suspensions_name_whose_choice_they_were(
     effects: _EffectEnvironment,
 ) -> None:
     """#2208: Automatic's pause and the Writes pause are two causes; a
-    suspension is the owner's unless recording a decision set it."""
+    suspension is the owner's unless recording a decision set it. Only a
+    suspension recording set waits on the owner: Recover alone clears it."""
     effects.repository.set_automatic_safety_state(
         AutomaticSafetyState(
             True,
@@ -4941,8 +4942,17 @@ def test_pauses_and_suspensions_name_whose_choice_they_were(
         for value in effects.repository.operational_snapshot()["signals"]
         if value["kind"] in {"field_suspended", "category_suspended"}
     )
+    recording = aggregate_incidents(
+        effects.repository.operational_snapshot()["signals"]
+    )
     effects.repository.set_automatic_safety_state(
-        AutomaticSafetyState(False, "owner", ()), effects.clock()
+        AutomaticSafetyState(False, None, (("cover", "automatic_admission_failed"),)),
+        effects.clock(),
+    )
+    category = aggregate_incidents(effects.repository.operational_snapshot()["signals"])
+    effects.repository.set_automatic_safety_state(
+        AutomaticSafetyState(False, "owner", (("title_layout", "owner"),)),
+        effects.clock(),
     )
     owner = [
         (value["kind"], value["cause"])
@@ -4964,7 +4974,10 @@ def test_pauses_and_suspensions_name_whose_choice_they_were(
         ("field_suspended", "owner_pause"),
         ("field_suspended", "owner_suspension"),
     ]
-    # The owner's own choices never ask a monitor for them.
+    # A suspension set because recording failed waits on the owner, global
+    # or for one category; the owner's own choices never ask a monitor.
+    assert needs_owner(recording)
+    assert needs_owner(category)
     assert not needs_owner(incidents)
 
 

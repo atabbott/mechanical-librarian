@@ -67,6 +67,10 @@ NEEDS_OWNER: Final = frozenset(
         # A consented field Audiobookshelf will not let the key write.
         ("field_suspended", "write_permission"),
         ("field_suspended", "write_field_unavailable"),
+        # Automatic stopped, for every field or one category, because an
+        # automatic decision could not be recorded: only Recover clears it.
+        ("field_suspended", "automatic_suspension"),
+        ("category_suspended", "automatic_suspension"),
     }
 )
 # The anonymous owner word is refreshed this often, and a word older than
