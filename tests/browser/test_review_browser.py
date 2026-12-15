@@ -5322,6 +5322,15 @@ def test_a_long_description_is_chosen_from_anywhere_on_its_card(touch) -> None:
             page.mouse.down()
             page.mouse.move(words["x"] + 40, words["y"] + 12, steps=4)
             page.mouse.up()
+            # So is one begun beside the pin and let go on it.
+            pin = card.locator(".choice-pin").bounding_box()
+            assert pin
+            page.mouse.move(pin["x"] - 8, pin["y"] + pin["height"] / 2)
+            page.mouse.down()
+            page.mouse.move(
+                pin["x"] + pin["width"] / 2, pin["y"] + pin["height"] / 2, steps=4
+            )
+            page.mouse.up()
             assert page.evaluate("getSelection().type") != "Range"
             # Dragging over the text selects it.
             page.mouse.move(words["x"] + 4, words["y"] + 12)

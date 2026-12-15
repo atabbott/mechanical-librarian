@@ -360,8 +360,9 @@ export function MetadataChoice({
   const hasEvidence = Boolean(context && (context.evidence.length || context.limitations.length))
   const valueId = useId()
   const choice = useRef<HTMLButtonElement>(null)
-  // Where a press on the card began. One begun on Evidence or the pin and let
-  // go on the card is a press taken back, not a choice.
+  // Where a press on the card began. One begun or let go on Evidence or the
+  // pin is not a choice: the click of a press dragged between two of the
+  // card's parts goes to the card itself.
   const pressed = useRef<{ x: number; y: number } | null>(null)
   const kind = advice ? 'advised' : current ? 'current' : 'proposed'
   const choiceName = beforeChange
@@ -405,9 +406,13 @@ export function MetadataChoice({
       onMouseDown={(event) => {
         pressed.current = onCard(event.target) ? { x: event.clientX, y: event.clientY } : null
       }}
+      onMouseUp={(event) => {
+        if (!onCard(event.target)) pressed.current = null
+      }}
       onClick={(event) => {
         const from = pressed.current
         if (!from || !onCard(event.target) || event.detail > 1) return
+        // Less than a character's width is a click by an unsteady hand.
         const moved = Math.hypot(event.clientX - from.x, event.clientY - from.y) > 5
         if (moved && getSelection()?.type === 'Range') return
         choice.current?.focus({ preventScroll: true })

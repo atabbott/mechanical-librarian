@@ -291,18 +291,20 @@ describe('a click on a metadata choice card', () => {
     expect(onChoose).not.toHaveBeenCalled()
   })
 
-  it('does not choose when a press on another control is let go elsewhere on the card', async () => {
-    const { article, onChoose } = open()
-    const user = userEvent.setup()
-    await user.pointer({
-      keys: '[MouseLeft>]',
-      target: screen.getByRole('button', { name: 'Pin this value' }),
-    })
-    // A browser sends the click to what the press and the release share.
-    await user.pointer({ keys: '[/MouseLeft]', target: article })
-    article.click()
-    expect(onChoose).not.toHaveBeenCalled()
-  })
+  it.each(['begun', 'let go'])(
+    'does not choose when a press dragged across the card is %s on another control',
+    async (end) => {
+      const { article, onChoose, part } = open()
+      const pin = screen.getByRole('button', { name: 'Pin this value' })
+      const foot = part('.choice-foot')
+      const user = userEvent.setup()
+      await user.pointer({ keys: '[MouseLeft>]', target: end === 'begun' ? pin : foot })
+      await user.pointer({ keys: '[/MouseLeft]', target: end === 'begun' ? foot : pin })
+      // A browser sends the click to what the press and the release share.
+      article.click()
+      expect(onChoose).not.toHaveBeenCalled()
+    },
+  )
 
   it('does not choose while text is selected by dragging', async () => {
     const { onChoose, part } = open()
@@ -315,6 +317,19 @@ describe('a click on a metadata choice card', () => {
     expect(getSelection()?.toString()).toBe('full descr')
     expect(onChoose).not.toHaveBeenCalled()
     await userEvent.click(text)
+    expect(onChoose).toHaveBeenCalledTimes(1)
+  })
+
+  it('still chooses when an unsteady click selects a letter', async () => {
+    const { onChoose, part } = open()
+    const target = part('.description-value p')
+    const user = userEvent.setup()
+    await user.pointer([
+      { keys: '[MouseLeft>]', target, offset: 2, coords: { clientX: 10, clientY: 10 } },
+      { target, offset: 3, coords: { clientX: 13, clientY: 10 } },
+    ])
+    expect(getSelection()?.toString()).toBe('f')
+    await user.pointer({ keys: '[/MouseLeft]', target, coords: { clientX: 13, clientY: 10 } })
     expect(onChoose).toHaveBeenCalledTimes(1)
   })
 
