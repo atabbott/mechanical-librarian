@@ -29,8 +29,9 @@ permission, or the upgrade waiting page.
 The signed-in status (`operational-status-v2`) does not say this either. It
 shows every failed book as needing the owner, although most are now tried
 again; it leaves out a refused Audiobookshelf connection, a source whose key
-was refused, and a write permission Audiobookshelf took away; and it labels
-the owner's own Automatic suspension as automatic.
+was refused, and a write permission Audiobookshelf took away; and it gives
+an Automatic suspension the owner set the same label as one Automatic set
+itself after it could not record a decision.
 
 The observability page says the product "raises no external alerts", and
 notifications sent from the product are planned after the first release
@@ -47,8 +48,8 @@ the product sends nothing.
      Retry;
    - a metadata source whose key, permission or setting was refused, or
      whose lookups ended with books still waiting, waits for Retry now;
-   - Audiobookshelf no longer lets a consented field be written (missing
-     permission or field);
+   - Audiobookshelf's key no longer has permission to write a field the
+     owner consented to;
    - Automatic suspended itself because it could not record a decision,
      and waits for Recover in Policy;
    - preparation stopped and needs a restart;
