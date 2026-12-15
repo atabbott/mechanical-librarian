@@ -58,7 +58,6 @@ from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS
 from tests.integration import test_authored_description_carry as carry
 from tests.integration.test_owner_field_record import _write_all, _writes
 from tests.support import consent_upgrade, ledger_partition
-from tests.support.description_advice import qualify_description_advice
 from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
 from tests.support.ledger_partition import opens, rewrite
 from tests.support.owner_values import OwnerStore, rewritten
@@ -615,7 +614,6 @@ def test_an_answer_whose_library_is_no_longer_configured_stops_counting(
 )
 def test_a_carried_description_counts_as_kept(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     sources: str,
     kept: int,
     asked_again: int,
@@ -624,7 +622,6 @@ def test_a_carried_description_counts_as_kept(
     checked after the run; its work's first new case carries it, so it
     counts as kept, or, where the sources offer another description, as
     asked again (#2153)."""
-    qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         carry._store(library)
         carry._choose(library, carry._book())

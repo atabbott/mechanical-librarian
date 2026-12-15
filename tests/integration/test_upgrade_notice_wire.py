@@ -39,7 +39,6 @@ from tests.integration.test_screens_across_regeneration import (
     _client as _screens_client,
 )
 from tests.integration.test_screens_across_regeneration import _store as _screens_store
-from tests.support.description_advice import qualify_description_advice
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import prepared, regenerate
 from tests.support.review_web_doubles import idle_preparation
@@ -311,12 +310,11 @@ def test_an_idle_notice_with_answers_not_yet_checked_sends_their_count(
 
 
 def test_a_carried_description_after_a_real_regeneration_reads_kept_over_the_wire(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """An owner's chosen description not yet written, carried at its work's
     first new case after the real `regenerate-derived`, reads over HTTP as
     one answer not yet checked and then as one kept (#2153)."""
-    qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         carry._store(library)
         carry._choose(library, carry._book())

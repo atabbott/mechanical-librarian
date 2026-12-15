@@ -570,18 +570,14 @@ def test_description_advice_activity(tmp_path) -> None:
     _expect_wire("get-attention", attention, placeholders)
 
 
-def test_description_advice_preservation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_description_advice_preservation(tmp_path: Path) -> None:
     """Retained automatic advice on a preservation-only field during a retry.
 
     Every source repeats the current description, so the field offers the
     adviser's text and Keep current while its advice is shown (#1905): the
     retained selection keeps both available during the retry.
     """
-    from tests.support.description_advice import qualify_description_advice
 
-    qualify_description_advice(monkeypatch)
     with _description_case(
         tmp_path, report_override=_preserved_description_report()
     ) as (live, binding):

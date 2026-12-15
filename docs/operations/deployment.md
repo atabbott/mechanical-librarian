@@ -398,11 +398,12 @@ but has no effect.
 
 1. Open Policy → Curation → Description advice. Review the three cleanup
    choices (all on by default) and press **Save description preferences**.
-   Automatic application is off by default and has its own switch; it only
-   suggests until a release shows, from your decisions, that the adviser is
-   right often enough
-   ([description advice qualification](description-advice-qualification.md)).
-   Saving a
+   Automatic application is off by default and has its own switch. On, it
+   writes the adviser's text without asking and can replace a description you
+   have. Read some of your adviser's descriptions in Library before turning it
+   on, and turn it off before you change adviser. The work's page can put a
+   replaced description back only until a later scan opens a new case for the
+   work, and never one with a link or formatting the app cannot write. Saving a
    policy draft does not save these preferences. In file mode, set the
    `review.description_*` fields instead.
 2. In Settings → Reviewer, choose the Description adviser's model: a Claude or
