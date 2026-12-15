@@ -633,19 +633,24 @@ def mark_preparation_work_fresh(
 
 
 def make_failed_preparation_work_due(
-    connection: sqlite3.Connection, connection_name: str, library: str
+    connection: sqlite3.Connection,
+    connection_name: str,
+    library: str,
+    item_id: str | None = None,
 ) -> None:
-    """Make the next discovery try every failed work of a library (#2198).
+    """Make the next discovery try failed works of a library (#2198).
 
-    The owner's Scan now and Retry run this in the transaction that requests
+    The owner's Scan now and Retry run this for every work of the library,
+    and a Resume for its own book's work, in the transaction that requests
     the scan, so a failed work waits for no backoff and a refused key or
     setting is tried again. A scan already past its last rediscovery leaves
     the marks for the next one.
     """
     connection.execute(
         "UPDATE review_preparation_work SET failed_retry_at=0 "
-        "WHERE connection_name=? AND library_name=? AND state='failed'",
-        (connection_name, library),
+        "WHERE connection_name=? AND library_name=? AND state='failed' "
+        "AND (? IS NULL OR item_id=?)",
+        (connection_name, library, item_id, item_id),
     )
 
 

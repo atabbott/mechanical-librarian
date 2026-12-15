@@ -935,7 +935,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                         "report_id=NULL,recovery_source_report_id=NULL,"
                         "proposal_set_id=NULL,review_case_id=NULL,failure_code=NULL,"
                         # A fresh start, not a scheduled search (ADR-0102).
-                        "failure_root=NULL,outcome=NULL,research_not_before=NULL "
+                        "failure_root=NULL,outcome=NULL,research_not_before=NULL,"
+                        # A new producer starts each book's backoff again (#2198).
+                        "failure_count=0,failed_retry_at=0 "
                         "WHERE scan_id=?",
                         (library_id, producer_fingerprint, row[0]),
                     )

@@ -68,6 +68,7 @@ from mechanical_librarian.adapters.persistence.retained_covers import (
     schedule_retained_cover_removal,
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
+    make_failed_preparation_work_due,
     mark_preparation_work_fresh,
     requeue_case_projection,
 )
@@ -874,10 +875,11 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 "WHERE scan.scan_id=?",
                 (review_case_id, scan_id),
             ).fetchone()
+            item = self._case_item(review_case_id)
             if scan is None or (
                 request_resume(
                     self._connection,
-                    self._case_item(review_case_id),
+                    item,
                     destination,
                     scan_id,
                     requested_at,
@@ -886,6 +888,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             ):
                 transaction.rollback()
                 return False
+            # The Resume follows its own book (ADR-0108, #2198): a failed
+            # work waiting out its backoff is tried by the requested scan.
+            make_failed_preparation_work_due(self._connection, *item)
             if scan[0] == "completed_with_failures":
                 requeued = self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',discovery_failure=NULL,"

@@ -8887,6 +8887,30 @@ def test_third_crashed_stage_is_terminal_instead_of_overflowing_claim(
     repository.close()
 
 
+def test_recovery_rebinding_a_new_producer_starts_each_backoff_again(
+    application_path: Path,
+) -> None:
+    """S6 (#2198): a scan rebound to a changed producer tries each book
+    afresh, so a later failure waits an hour again."""
+    repository = open_repository(application_path)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    repository.complete_review_discovery(
+        discovery, 1, "a" * 64, (_entry("rebound", "9" * 64),), 12
+    )
+    with repository._connection:
+        repository._connection.execute(
+            "UPDATE review_preparation_work SET state='failed',failure_code='failed',"
+            "failure_count=3,failed_retry_at=99999"
+        )
+    repository.recover_review_pipeline((("primary", "fiction", "lib-1", "e" * 64),))
+    assert repository._connection.execute(
+        "SELECT state,failure_count,failed_retry_at FROM review_preparation_work"
+    ).fetchone() == ("queued", 0, 0)
+    repository.close()
+
+
 def test_complete_scan_tombstones_only_confirmed_absence(
     application_path: Path,
 ) -> None:
@@ -10257,9 +10281,6 @@ def test_report_publication_rolls_back_f32_callback_baseexception(
 class _ConcurrentRepository:
     def bind_review_pipeline_owner(self, owner, publication_guard=None) -> None:
         self.owner = owner
-
-    def bind_review_pipeline_cover_policy(self, reference) -> None:
-        return None
 
     def __init__(self, actions: list[PipelineAction]) -> None:
         self.actions = actions

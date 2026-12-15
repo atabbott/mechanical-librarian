@@ -423,6 +423,27 @@ def test_completion_waits_while_the_books_own_work_could_not_finish(
     assert_record_recomputes(root._connection)
 
 
+def test_resume_makes_only_its_own_books_failed_work_due(library: Library) -> None:
+    """A Resume on a book waiting out its backoff has the requested scan try
+    that book (#2198, ADR-0108); another book keeps its own wait."""
+    root = library.root
+    owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+    root.record_human_decision(owner)
+    _copy_work_as(root, "another-book", "review_work_" + "e" * 64)
+    with root._connection:
+        root._connection.execute(
+            "UPDATE review_preparation_work SET state='failed',failure_code='failed',"
+            "outcome=NULL,failure_count=1,failed_retry_at=3620"
+        )
+
+    assert request_resume(root, library.case_id(), "authors", 12) is not None
+    assert dict(
+        root._connection.execute(
+            "SELECT item_id='another-book',failed_retry_at FROM review_preparation_work"
+        ).fetchall()
+    ) == {0: 0, 1: 3620}
+
+
 @pytest.mark.parametrize("plan", (False, True), ids=("unplanned", "planned"))
 def test_resume_with_nothing_to_rearm_settles_nothing(
     preview_library: Library, tmp_path: Path, plan: bool
