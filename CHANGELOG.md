@@ -959,6 +959,9 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Opening many tabs no longer leaves a new tab on "Loading library…" or a
+  choice on "Recording choice…": a tab in the background no longer holds a
+  connection, and catches up when you return to it (#2213).
 - Focus stays on Save after description, matching or current-cover
   preferences are saved, and Show more covers moves it to the first book it
   adds while you stay on that tab (#2199).

@@ -17,6 +17,7 @@ import {
   invalidationKeys,
   libraryRefreshMilliseconds,
   ownerIdleMilliseconds,
+  preparationInvalidationDebtKey,
   startLiveInvalidation,
 } from '../src/liveInvalidation'
 import { createLiveUpdateStream, readLiveUpdate } from '../src/liveUpdates'
@@ -808,16 +809,20 @@ class FakeEventSource {
   onopen: (() => void) | null = null
   onerror: (() => void) | null = null
   closed = false
-  private readonly handlers = new Map<string, ((event: { data: string }) => void)[]>()
-  addEventListener(name: string, handler: (event: { data: string }) => void) {
+  private readonly handlers = new Map<
+    string,
+    ((event: { data: string; lastEventId: string }) => void)[]
+  >()
+  addEventListener(name: string, handler: (event: { data: string; lastEventId: string }) => void) {
     this.handlers.set(name, [...(this.handlers.get(name) ?? []), handler])
   }
   close() {
     this.closed = true
     this.readyState = 2
   }
-  emit(name: string, data: unknown) {
-    for (const handler of this.handlers.get(name) ?? []) handler({ data: JSON.stringify(data) })
+  emit(name: string, data: unknown, lastEventId = '') {
+    for (const handler of this.handlers.get(name) ?? [])
+      handler({ data: JSON.stringify(data), lastEventId })
   }
 }
 
@@ -921,6 +926,242 @@ describe('live update frames', () => {
     timers[0]?.()
     expect(sources).toHaveLength(2)
     expect(first.closed).toBe(true)
+  })
+})
+
+// A tab whose visibility the test controls, with a stream that records what it opened.
+const openBackgroundableStream = (options: { after?: string; hidden?: boolean } = {}) => {
+  const sources: FakeEventSource[] = []
+  const paths: string[] = []
+  const timers = new Map<number, () => void>()
+  let hidden = options.hidden ?? false
+  const visibilityListeners = new Set<() => void>()
+  // The same seams a bridge on this tab is given, so one flip reaches both.
+  const visibility = {
+    visible: () => !hidden,
+    observeVisibility: (listener: () => void) => {
+      visibilityListeners.add(listener)
+      return () => visibilityListeners.delete(listener)
+    },
+  }
+  const stream = createLiveUpdateStream({
+    ...(options.after === undefined ? {} : { after: options.after }),
+    open: (path) => {
+      paths.push(path)
+      const source = new FakeEventSource()
+      sources.push(source)
+      return source as unknown as EventSource
+    },
+    schedule: (run) => {
+      const handle = timers.size + 100
+      timers.set(handle, run)
+      return handle
+    },
+    cancel: (handle) => timers.delete(handle),
+    ...visibility,
+  })
+  const setHidden = (next: boolean) => {
+    hidden = next
+    for (const listener of [...visibilityListeners]) listener()
+  }
+  return { stream, sources, paths, timers, setHidden, visibility, visibilityListeners }
+}
+
+describe('a tab in the background (#2213)', () => {
+  it('opens nothing while hidden at load and presents the page position once shown', () => {
+    const { stream, sources, paths, setHidden } = openBackgroundableStream({
+      after: 'e-12',
+      hidden: true,
+    })
+
+    expect(sources).toHaveLength(0)
+    expect(stream.state).toBe('connecting')
+    setHidden(true)
+    expect(sources).toHaveLength(0)
+
+    setHidden(false)
+    // A repeated visible event must not open a second stream on one tab.
+    setHidden(false)
+    expect(paths).toEqual(['/api/v1/updates?after=e-12'])
+  })
+
+  it('gives the connection back when hidden and resumes from the last frame it accepted', () => {
+    const { stream, sources, paths, timers, setHidden } = openBackgroundableStream({
+      after: 'e-3',
+    })
+    const received: LiveUpdate[] = []
+    stream.subscribe((update) => received.push(update))
+    const first = sources[0]
+    first?.onopen?.()
+    expect(stream.state).toBe('live')
+
+    first?.emit('library', { sequence: 6, subject: null, topic: 'library' }, 'e-6')
+    // A refused frame and an already-seen one name no position this tab saw.
+    first?.emit('library', { sequence: 9, subject: null, topic: 'library', ready: 1 }, 'e-9')
+    first?.emit('library', { sequence: 6, subject: null, topic: 'library' }, 'e-60')
+    setHidden(true)
+    expect(first?.closed).toBe(true)
+    expect(stream.state).toBe('connecting')
+    expect(stream.hasBeenLive).toBe(true)
+    // A late error from the stream it gave back is no outage and no refusal.
+    first?.onerror?.()
+    expect(stream.state).toBe('connecting')
+    expect(timers.size).toBe(0)
+    expect(sources).toHaveLength(1)
+
+    setHidden(false)
+    expect(paths).toEqual(['/api/v1/updates?after=e-3', '/api/v1/updates?after=e-6'])
+
+    // A resync is a frame like any other: a restarted server's position is the
+    // one presented next.
+    sources[1]?.emit('resync', { sequence: 0, subject: null, topic: 'resync' }, 'f-0')
+    setHidden(true)
+    setHidden(false)
+    expect(paths.at(-1)).toBe('/api/v1/updates?after=f-0')
+    expect(received.map((update) => update.sequence)).toEqual([6, 0])
+  })
+
+  it('presents no position when neither the page nor a frame named one', () => {
+    const { paths, setHidden } = openBackgroundableStream()
+
+    setHidden(true)
+    setHidden(false)
+    expect(paths).toEqual(['/api/v1/updates', '/api/v1/updates'])
+  })
+
+  it('URL-encodes the position it presents', () => {
+    const { paths } = openBackgroundableStream({ after: 'a b&c=d' })
+
+    expect(paths).toEqual(['/api/v1/updates?after=a%20b%26c%3Dd'])
+  })
+
+  it('cancels a pending refusal retry when hidden, and retries from the latest position', () => {
+    const { stream, sources, paths, timers, setHidden } = openBackgroundableStream({
+      after: 'e-1',
+    })
+    const first = sources[0]
+    first?.emit('case', { sequence: 4, subject: CASE, topic: 'case' }, 'e-4')
+    if (first) first.readyState = 2
+    first?.onerror?.()
+    expect(stream.state).toBe('degraded')
+    expect(timers.size).toBe(1)
+
+    setHidden(true)
+    expect(timers.size).toBe(0)
+    expect(stream.state).toBe('connecting')
+    expect(sources).toHaveLength(1)
+
+    // Shown again, it connects at once rather than waiting out the retry.
+    setHidden(false)
+    expect(paths).toEqual(['/api/v1/updates?after=e-1', '/api/v1/updates?after=e-4'])
+
+    const second = sources[1]
+    second?.emit('activity', { sequence: 8, subject: null, topic: 'activity' }, 'e-8')
+    if (second) second.readyState = 2
+    second?.onerror?.()
+    for (const run of [...timers.values()]) run()
+    expect(paths.at(-1)).toBe('/api/v1/updates?after=e-8')
+  })
+
+  it('stops observing visibility on close and opens nothing afterwards', () => {
+    const { stream, sources, setHidden, visibilityListeners } = openBackgroundableStream({
+      hidden: true,
+    })
+    const [listener] = visibilityListeners
+
+    stream.close()
+    expect(visibilityListeners.size).toBe(0)
+    setHidden(false)
+    listener?.()
+    expect(sources).toHaveLength(0)
+  })
+
+  // A real stream on a tab, bridged to a query client by the real invalidation.
+  const bridgeTab = (queryClient: QueryClient) => {
+    const tab = openBackgroundableStream({ after: 'e-2' })
+    const timers: (() => void)[] = []
+    const stop = startOwnedLiveInvalidation(tab.stream, queryClient, {
+      schedule: (run) => {
+        timers.push(run)
+        return timers.length
+      },
+      cancel: () => undefined,
+      ...tab.visibility,
+    })
+    tab.sources[0]?.onopen?.()
+    expect(tab.stream.state).toBe('live')
+    onTestFinished(() => {
+      stop()
+      tab.stream.close()
+    })
+    return { ...tab, timers }
+  }
+
+  it('reads every surface on return without treating the pause as an outage', () => {
+    const queryClient = new QueryClient()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined)
+    const cancelQueries = vi.spyOn(queryClient, 'cancelQueries')
+    const { stream, sources, setHidden, timers } = bridgeTab(queryClient)
+
+    setHidden(true)
+    expect(stream.state).toBe('connecting')
+    for (const run of timers.splice(0)) run()
+    expect(cancelQueries).not.toHaveBeenCalled()
+    expect(queryClient.getQueryData(preparationInvalidationDebtKey)).toBe(false)
+    expect(invalidate).not.toHaveBeenCalled()
+
+    // The foreground resync reads every surface before the stream reopens. That
+    // read is as good as a live one, because the reopened stream replays from
+    // the last position this tab saw, so nothing reads as an outage.
+    setHidden(false)
+    expect(sources).toHaveLength(2)
+    expect(stream.state).toBe('connecting')
+    for (const run of timers.splice(0)) run()
+    const read = invalidate.mock.calls.map(([argument]) => argument?.queryKey)
+    expect(read).toContainEqual(['review-preparation'])
+    expect(read).toContainEqual(['library'])
+    expect(queryClient.getQueryData(preparationInvalidationDebtKey)).toBe(false)
+    sources[1]?.onopen?.()
+    expect(stream.state).toBe('live')
+    expect(queryClient.getQueryData(preparationInvalidationDebtKey)).toBe(false)
+    expect(cancelQueries).not.toHaveBeenCalled()
+  })
+
+  it('keeps a preparation read begun while resuming when the stream goes live', async () => {
+    const queryClient = new QueryClient()
+    const cancelQueries = vi.spyOn(queryClient, 'cancelQueries')
+    const { sources, setHidden } = bridgeTab(queryClient)
+    setHidden(true)
+    setHidden(false)
+
+    let answer: (value: string) => void = () => undefined
+    const read = queryClient.query({
+      queryKey: ['review-preparation'],
+      queryFn: () => new Promise<string>((resolve) => (answer = resolve)),
+    })
+    sources[1]?.onopen?.()
+    answer('current')
+
+    await expect(read).resolves.toBe('current')
+    expect(cancelQueries).not.toHaveBeenCalled()
+    expect(queryClient.getQueryData(preparationInvalidationDebtKey)).toBe(false)
+  })
+
+  it('still owes preparation when a tab that was live has lost its stream', () => {
+    const queryClient = new QueryClient()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined)
+    const { stream, sources, timers } = bridgeTab(queryClient)
+    const first = sources[0]
+    first?.onerror?.()
+    expect(stream.state).toBe('degraded')
+    queryClient.setQueryData(preparationInvalidationDebtKey, false)
+
+    first?.emit('preparation', { sequence: 3, subject: null, topic: 'preparation' }, 'e-3')
+    for (const run of timers.splice(0)) run()
+    expect(invalidate.mock.calls.map(([argument]) => argument?.queryKey)).not.toContainEqual([
+      'review-preparation',
+    ])
+    expect(queryClient.getQueryData(preparationInvalidationDebtKey)).toBe(true)
   })
 })
 

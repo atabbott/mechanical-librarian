@@ -334,9 +334,10 @@ The sign-in page links here.
 
 ## Live updates
 
-Each open browser tab holds one long-lived `text/event-stream` response on the
-same listener. The server accepts at most 100 concurrent connections in all,
-and at most 32 live-update streams. Each stream:
+Each visible browser tab holds one long-lived `text/event-stream` response on
+the same listener; a tab in the background holds none. The server accepts at
+most 100 concurrent connections in all, and at most 32 live-update streams.
+Each stream:
 
 - sends `X-Accel-Buffering: no` and a heartbeat comment every 15 seconds;
 - ends after at most 10 minutes, after which the browser reconnects;
@@ -344,8 +345,9 @@ and at most 32 live-update streams. Each stream:
 
 A page names the stream position it was served at, so its first connect
 replays only what changed since, or asks for a full re-read when that position
-is gone. The browser's own reconnect resumes from the last frame it saw; a
-stream reopened after a refusal presents the page's position again.
+is gone. The browser's own reconnect resumes from the last frame it saw. A tab
+shown again, or a stream reopened after a refusal, presents the last position
+it saw.
 
 A proxy that buffers or times out idle responses turns live pages into polling
 ones; the pages say so. Freshness suffers but correctness does not. Shutdown

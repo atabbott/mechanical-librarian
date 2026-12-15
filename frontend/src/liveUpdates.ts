@@ -1,5 +1,5 @@
 /**
- * One authenticated stream per tab, carrying invalidation and never state.
+ * One authenticated stream per visible tab, carrying invalidation and never state.
  *
  * A frame says which topic changed, which identity inside it changed, and where
  * in the server's total order it changed. It never says what the new value is,
@@ -7,11 +7,14 @@
  * surface that was already the truth. Push decides *when* to look; HTTP remains
  * the truth of *what is there* (#641).
  *
- * The transport is `EventSource`, whose own reconnect presents `Last-Event-ID`,
- * so resume needs no machinery here. What this module owns is narrower: proving
- * a frame is a frame, refusing one that carries anything else, discarding a
- * position already seen, and reporting honestly when the stream is down so the
- * surfaces fall back to polling and say so.
+ * The transport is `EventSource`, whose own reconnect presents `Last-Event-ID`.
+ * A browser caps plain-HTTP connections per server at about six, so a tab in the
+ * background holds none: hiding it closes the stream and showing it opens a new
+ * one presenting the last position it saw as `after`, which the server replays
+ * from. The pause reads as `connecting`, which no surface shows. Beyond that,
+ * this module proves a frame is a frame, refuses one that carries anything
+ * else, discards a position already seen, and reports honestly when the stream
+ * is down so the surfaces fall back to polling and say so.
  */
 
 export const liveTopics = ['activity', 'case', 'library', 'preparation'] as const
@@ -26,9 +29,9 @@ export interface LiveUpdate {
 }
 
 /**
- * `connecting` before the first open, `live` while the server is pushing, and
- * `degraded` whenever it is not — which is the only state a surface has to show
- * and the only one that turns polling back on.
+ * `connecting` before an open and while the tab is in the background, `live`
+ * while the server is pushing, and `degraded` whenever it is not — which is the
+ * only state a surface has to show and the only one that turns polling back on.
  */
 export type LiveStreamState = 'connecting' | 'live' | 'degraded'
 
@@ -42,10 +45,16 @@ export interface LiveUpdateStream {
 
 export interface LiveUpdateStreamOptions {
   readonly path?: string
+  /** The position the page was served at, presented until a frame names a later one. */
+  readonly after?: string
   readonly open?: (path: string) => EventSource
   readonly retryMilliseconds?: number
   readonly schedule?: (run: () => void, delay: number) => number
   readonly cancel?: (handle: number) => void
+  /** Test seam for the browser visibility boundary. */
+  readonly visible?: () => boolean
+  /** Test seam for the browser visibility listener. */
+  readonly observeVisibility?: (listener: () => void) => () => void
 }
 
 const caseIdPattern = /^review_case_[0-9a-f]{64}$/
@@ -84,6 +93,16 @@ export const createLiveUpdateStream = (options: LiveUpdateStreamOptions = {}): L
   const schedule =
     options.schedule ?? ((run, delay) => globalThis.setTimeout(run, delay) as unknown as number)
   const cancel = options.cancel ?? ((handle) => globalThis.clearTimeout(handle))
+  const visible =
+    options.visible ??
+    (() => typeof document === 'undefined' || document.visibilityState !== 'hidden')
+  const observeVisibility =
+    options.observeVisibility ??
+    ((listener) => {
+      if (typeof document === 'undefined') return () => undefined
+      document.addEventListener('visibilitychange', listener)
+      return () => document.removeEventListener('visibilitychange', listener)
+    })
   const open =
     options.open ??
     (typeof globalThis.EventSource === 'function'
@@ -95,6 +114,7 @@ export const createLiveUpdateStream = (options: LiveUpdateStreamOptions = {}): L
   let source: EventSource | null = null
   let retryHandle: number | null = null
   let lastSequence = -1
+  let position = options.after
   let closed = false
   let state: LiveStreamState = 'connecting'
   let hasBeenLive = false
@@ -106,7 +126,7 @@ export const createLiveUpdateStream = (options: LiveUpdateStreamOptions = {}): L
     for (const listener of [...stateListeners]) listener(next)
   }
 
-  const deliver = (raw: unknown) => {
+  const deliver = (raw: unknown, id: string) => {
     const update = readLiveUpdate(raw)
     if (update === null) return
     if (update.topic === 'resync') {
@@ -120,6 +140,7 @@ export const createLiveUpdateStream = (options: LiveUpdateStreamOptions = {}): L
       if (update.sequence <= lastSequence) return
       lastSequence = update.sequence
     }
+    if (id) position = id
     for (const listener of [...listeners]) listener(update)
   }
 
@@ -128,10 +149,12 @@ export const createLiveUpdateStream = (options: LiveUpdateStreamOptions = {}): L
       if (open === null) setState('degraded')
       return
     }
-    const stream = open(path)
+    if (!visible()) return
+    const stream = open(position ? `${path}?after=${encodeURIComponent(position)}` : path)
     source = stream
     stream.onopen = () => setState('live')
     stream.onerror = () => {
+      if (source !== stream) return
       setState('degraded')
       // `EventSource` reconnects on its own while the connection merely broke.
       // A closed one is a refusal -- an expired session, a build the server no
@@ -147,10 +170,24 @@ export const createLiveUpdateStream = (options: LiveUpdateStreamOptions = {}): L
     }
     for (const name of [...liveTopics, 'resync'] as const) {
       stream.addEventListener(name, (event) => {
-        deliver(event.data)
+        deliver(event.data, event.lastEventId)
       })
     }
   }
+
+  const stopObservingVisibility = observeVisibility(() => {
+    if (closed || open === null) return
+    if (visible()) {
+      if (source === null && retryHandle === null) connect()
+      return
+    }
+    // Hidden: give the connection back and wait, silently, to be shown again.
+    if (retryHandle !== null) cancel(retryHandle)
+    retryHandle = null
+    source?.close()
+    source = null
+    setState('connecting')
+  })
 
   connect()
 
@@ -171,6 +208,7 @@ export const createLiveUpdateStream = (options: LiveUpdateStreamOptions = {}): L
     },
     close() {
       closed = true
+      stopObservingVisibility()
       if (retryHandle !== null) cancel(retryHandle)
       retryHandle = null
       source?.close()
