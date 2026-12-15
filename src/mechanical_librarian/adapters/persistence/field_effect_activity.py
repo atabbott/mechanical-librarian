@@ -80,6 +80,9 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _validate_automatic_decision_authority,
     cover_pre_value,
 )
+from mechanical_librarian.adapters.persistence.field_effects import (
+    readback_waiting_sql,
+)
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     stored_level_offer_documents,
 )
@@ -3788,6 +3791,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 for state, count in self._connection.execute(
                     "SELECT state,count(*) FROM field_effects effect WHERE "
                     + _FIELD_EFFECT_NOT_DEFERRED_SQL
+                    # A read-back waiting for its lost connection is not
+                    # applying: the connection's suspension counts it as held
+                    # for recovery (#2200).
+                    + " AND NOT "
+                    + readback_waiting_sql("effect")
                     + " GROUP BY state"
                 ).fetchall()
             }

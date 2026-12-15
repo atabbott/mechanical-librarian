@@ -141,11 +141,16 @@ _TRANSITIONS = {
     "claimed": frozenset({"applying", "reconciling", "retryable", "stale"}),
     "applying": frozenset({"verified", "reconciling", "retryable", "stale"}),
     "reconciling": frozenset({"verified", "retryable", "stale"}),
-    # `verified` only from an unknown outcome a pre-read shows landed, and
-    # `superseded` only when its authority or consent is withdrawn (#1402).
-    "retryable": frozenset({"claimed", "verified", "stale", "superseded", "abandoned"}),
-    # Only a connection stale, which waits on its authority and consent (#1402).
-    "stale": frozenset({"superseded"}),
+    # `verified` only from an unknown outcome a pre-read shows landed,
+    # `superseded` only when its authority or consent is withdrawn (#1402),
+    # and `reconciling` only when an upgrade keeps a write that may have been
+    # sent for its read-back (`restart_readback`, ADR-0108, #2200).
+    "retryable": frozenset(
+        {"claimed", "verified", "stale", "superseded", "abandoned", "reconciling"}
+    ),
+    # Only a connection stale, which waits on its authority and consent
+    # (#1402), or is kept for its read-back across an upgrade (#2200).
+    "stale": frozenset({"superseded", "reconciling"}),
 }
 _HEX = re.compile(r"[0-9a-f]{64}")
 _IDENTITY = re.compile(r"[a-z][a-z0-9_-]{0,127}")
@@ -848,6 +853,11 @@ class FieldEffectOperation:
                 (self.state, state)
                 in {("retryable", "superseded"), ("stale", "superseded")}
                 and failure not in {"authority_superseded", "consent_revoked"}
+            )
+            or (
+                self.state in {"retryable", "stale"}
+                and state == "reconciling"
+                and failure != "restart_readback"
             )
             or (self.state == "stale" and self.failure != "connection")
             or type(at) is not int

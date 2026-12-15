@@ -8,7 +8,7 @@ build's, so nothing here reads a derived table. Canonical ledger content is
 proved on a private scratch copy that holds the ledger beside this build's
 empty derived partition, the state the next startup validates.
 
-The gate and the report read ledger rows only. The
+Admission's inspection and the report read ledger rows only. The
 retained backup is a verified `VACUUM INTO` copy renamed into
 `regeneration-backup`, then its list of the cover files that exist (#2187).
 On a short volume, a held copy of the same epoch whose ledger matches the
@@ -144,6 +144,9 @@ _COUNT_KEYS = (
     "derived_objects_dropped",
     "derived_objects_recreated",
     "stopped_for_owner",
+    # Writes that may have reached Audiobookshelf, kept for their read-back
+    # (#2200). An audit row written before it has no such key.
+    "writes_kept_for_readback",
     *_CLOSURE_KEYS,
     *_FLAG_KEYS,
 )
@@ -632,11 +635,11 @@ def _indexes_only(connection: sqlite3.Connection) -> bool:
     )
 
 
-# --- The gate and the report (ledger rows only) ------------------------------
+# --- The report (ledger rows only) ------------------------------------------
 
 # A plan that sent a write at some point. Retried after it, as `retryable`,
 # `claimed` again, or `stale` while its connection is down, the earlier
-# outcome is still unknown (the previous build settles it by read-back).
+# outcome is still unknown, so every run keeps it for its read-back (#2200).
 _SENT_ONCE = (
     "EXISTS (SELECT 1 FROM field_effect_events applying WHERE "
     "applying.plan_id=plan.plan_id AND applying.kind='applying')"
@@ -654,12 +657,21 @@ _RETIRABLE_SQL = (
     + _RETIRABLE_PLAN
     + " ORDER BY plan.rowid"
 )
-# A plan that may have reached Audiobookshelf: only the previous build can
-# settle it, so it blocks every run.
-_SENT_SQL = (
-    "SELECT plan.connection_name,plan.library_name,plan.work_id,plan.destination "
+# A retry or connection wait after a send, which every run moves to its
+# read-back before any authority is revoked (ADR-0108 step 4, #2200).
+_KEEP_SQL = (
+    "SELECT plan.document FROM field_effects plan WHERE "
+    + _RETRIED
+    + " AND "
+    + _SENT_ONCE
+    + " ORDER BY plan.rowid"
+)
+# A plan that may have reached Audiobookshelf: the server reads each back
+# from Audiobookshelf when it starts, and none stops a run (#2200).
+_READBACK_SQL = (
+    "SELECT plan.connection_name,plan.library_name "
     "FROM field_effects plan WHERE plan.state IN ('applying','reconciling') "
-    "OR (" + _RETRIED + " AND " + _SENT_ONCE + ") ORDER BY plan.rowid"
+    "OR (" + _RETRIED + " AND " + _SENT_ONCE + ")"
 )
 # An open Resume request is one with no completion or supersession whose
 # latest event is not its failure: a failed request is not open (ADR-0108).
@@ -868,19 +880,6 @@ class SQLiteRegenerationSession:
     def _inspect(self, configured: Libraries | None) -> Inspection:
         connection = self._connection
         causes = self._causes(configured)
-        blocking = [
-            BlockingItem(
-                Reason.MAY_HAVE_RECEIVED,
-                causes(name, library, destination),
-                name,
-                library,
-                item,
-                destination,
-            )
-            for name, library, item, destination in connection.execute(
-                _SENT_SQL
-            ).fetchall()
-        ]
         retirable: list[BlockingItem] = []
         for name, library, item, destination in connection.execute(
             _OPEN_RESUME_SQL
@@ -903,7 +902,6 @@ class SQLiteRegenerationSession:
             )
             retirable.append(BlockingItem(Reason.POLICY, policy_causes))
         return Inspection(
-            tuple(blocking),
             tuple(retirable),
             self._reports(),
             backup_held(self._binding.parent_descriptor),
@@ -918,6 +916,7 @@ class SQLiteRegenerationSession:
         covers: dict[tuple[str, str], list[WorkField]] = {}
         covers_asked: dict[tuple[str, str], list[WorkField]] = {}
         stopped: dict[tuple[str, str], list[WorkField]] = {}
+        readback: dict[tuple[str, str], int] = {}
         for (
             name,
             library,
@@ -950,6 +949,8 @@ class SQLiteRegenerationSession:
             _STOPPED_SQL
         ).fetchall():
             stopped.setdefault((name, library), []).append(WorkField(item, destination))
+        for name, library in connection.execute(_READBACK_SQL).fetchall():
+            readback[name, library] = readback.get((name, library), 0) + 1
         keys = sorted(
             {
                 *unwritten,
@@ -959,6 +960,7 @@ class SQLiteRegenerationSession:
                 *covers,
                 *covers_asked,
                 *stopped,
+                *readback,
             }
         )
         return tuple(
@@ -972,6 +974,7 @@ class SQLiteRegenerationSession:
                 covers=tuple(covers.get((name, library), ())),
                 covers_asked=tuple(covers_asked.get((name, library), ())),
                 stopped=tuple(stopped.get((name, library), ())),
+                readback=readback.get((name, library), 0),
             )
             for name, library in keys
         )
@@ -1012,12 +1015,11 @@ class SQLiteRegenerationSession:
         rename it to `regeneration-backup/epoch-<n>.sqlite3`, replacing any
         earlier copy (ADR-0108 step 5), then write its list beside it
         (#2187). With `keep_earlier` the copies of earlier epochs stay until
-        the run's transaction commits, so a run that then stops at the gate
-        or the report still holds them (#2149); a copy of the current epoch
-        is replaced as before. A full volume is the free-space refusal; any
-        other error before the rename stops the run with nothing changed,
-        and a list that cannot be written leaves a copy that keeps every
-        file."""
+        the run's transaction commits, so a run that then stops at the report
+        still holds them (#2149); a copy of the current epoch is replaced as
+        before. A full volume is the free-space refusal; any other error
+        before the rename stops the run with nothing changed, and a list that
+        cannot be written leaves a copy that keeps every file."""
         with self._named_failures():
             self._back_up(keep_earlier)
 
@@ -1213,7 +1215,10 @@ class SQLiteRegenerationSession:
            is in, so nothing a migration rewrites is dropped before it runs;
         2. ledger writes from ledger rows only. Each pending migration runs
            first (`migrate_ledger`, from the ledger's format to this
-           build's, as admission's dry run ran it); then every run's closure
+           build's, as admission's dry run ran it); then every run keeps
+           each retry or connection wait after a send for its read-back
+           (`_keep_for_readback`, #2200), before anything revokes its
+           authority; then every run's closure
            of the plans never sent (`_close_unsent`) and, with the flag, of
            open Resume requests and a processing policy change
            (`_close_flagged`); then every current authority is revoked
@@ -1242,6 +1247,7 @@ class SQLiteRegenerationSession:
         migrate_ledger(connection, before[0], LEDGER_FORMAT_VERSION)
         at = self._clock()
         effects = _field_effects(connection, self._binding)
+        _keep_for_readback(connection, effects, at)
         counts.update(_close_unsent(connection, effects, at))
         closed: tuple[_Key, ...] = ()
         if retire_pending:
@@ -1263,6 +1269,7 @@ class SQLiteRegenerationSession:
             )
             counts["covers_unwritten"] += len(report.covers) + len(report.covers_asked)
             counts["stopped_for_owner"] += len(report.stopped)
+            counts["writes_kept_for_readback"] += report.readback
         (hwm,) = connection.execute(
             "SELECT ordinal FROM owner_answer_ordinal WHERE singleton=1"
         ).fetchone()
@@ -1458,6 +1465,25 @@ def _field_effects(
     return effects
 
 
+def _keep_for_readback(
+    connection: sqlite3.Connection, effects: SQLiteFieldEffectRepository, at: int
+) -> None:
+    """Every run's keeping of the writes that may have reached Audiobookshelf
+    (ADR-0108 step 4, #2200): each retry, claim or connection wait after a
+    send moves to `reconciling` (`restart_readback`) with its targeted read
+    pending, keeping its attempt, claim token and history, as the server's
+    restart does for a plan found `applying`. It runs before any revocation,
+    which closes a retry or a connection wait but never a read-back, so the
+    write is never closed unread and never sent again. A plan already
+    `applying` or `reconciling` is left as it is."""
+    for (document,) in connection.execute(_KEEP_SQL).fetchall():
+        operation = FieldEffectOperation.from_json(document)
+        kept = operation.transition("reconciling", at=at, failure="restart_readback")
+        effects._update_field_effect(kept, operation.state)
+        effects._append_field_effect_event(kept, "reconciling", kept.updated_at)
+        effects._upsert_field_effect_action(kept, "targeted_read", "pending", 0, at)
+
+
 def _close_unsent(
     connection: sqlite3.Connection, effects: SQLiteFieldEffectRepository, at: int
 ) -> dict[str, int]:
@@ -1579,10 +1605,11 @@ def _revoke_authorities(
     connection: sqlite3.Connection, effects: SQLiteFieldEffectRepository, at: int
 ) -> int:
     """Revoke every current authority through the existing revocation, which
-    writes the column and the document together. The gate and every run's
+    writes the column and the document together. Every run's keeping and
     closures leave no plan waiting on one, so no derived reader is reached;
-    one that is fails. A plan stopped for the owner keeps its state and
-    event history: only its authority is revoked."""
+    one that is fails. A plan stopped for the owner, or kept for its
+    read-back, keeps its state and event history: only its authority is
+    revoked."""
     current = connection.execute(
         "SELECT decision_id FROM field_effect_authorities WHERE current=1 ORDER BY rowid"
     ).fetchall()
