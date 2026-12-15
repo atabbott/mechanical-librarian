@@ -95,6 +95,54 @@ def _require_bound_name(
         raise CatalogueError("catalogue database pathname changed while opening")
 
 
+# The objects this build's catalogue holds, as `sqlite_master` lists them.
+_EXPECTED_OBJECTS: Final = sorted(
+    (
+        ("index", "catalogue_one_current", _SQL[2]),
+        ("index", "sqlite_autoindex_catalogue_entries_1", None),
+        ("index", "sqlite_autoindex_catalogue_schema_1", None),
+        ("table", "catalogue_entries", _SQL[3]),
+        ("table", "catalogue_generations", _SQL[1]),
+        ("table", "catalogue_schema", _SQL[0]),
+    )
+)
+
+
+def _canonical(value: str) -> str:
+    return " ".join(value.replace(";", "").split()).lower()
+
+
+def _other_schema(
+    connection: sqlite3.Connection, rows: list[tuple[str, str, str | None]]
+) -> bool:
+    return (
+        len(rows) != len(_EXPECTED_OBJECTS)
+        or any(
+            actual[:2] != expected_item[:2]
+            or (actual[2] is None) != (expected_item[2] is None)
+            or actual[2] is not None
+            and _canonical(actual[2]) != _canonical(cast(str, expected_item[2]))
+            for actual, expected_item in zip(rows, _EXPECTED_OBJECTS, strict=True)
+        )
+        or connection.execute("SELECT version FROM catalogue_schema").fetchall()
+        != [(CATALOGUE_SCHEMA,)]
+    )
+
+
+def other_schema(connection: sqlite3.Connection) -> bool:
+    """Whether the catalogue's objects or version row are not this build's.
+
+    Shared by the opener and the container's check before the server starts
+    (#2202). A failed read raises `sqlite3.Error`.
+    """
+    return _other_schema(
+        connection,
+        connection.execute(
+            "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
+        ).fetchall(),
+    )
+
+
 def _validate_schema(
     connection: sqlite3.Connection,
     rows: list[tuple[str, str, str | None]] | None = None,
@@ -109,32 +157,8 @@ def _validate_schema(
             "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
         ).fetchall()
     )
-    expected = sorted(
-        (
-            ("index", "catalogue_one_current", _SQL[2]),
-            ("index", "sqlite_autoindex_catalogue_entries_1", None),
-            ("index", "sqlite_autoindex_catalogue_schema_1", None),
-            ("table", "catalogue_entries", _SQL[3]),
-            ("table", "catalogue_generations", _SQL[1]),
-            ("table", "catalogue_schema", _SQL[0]),
-        )
-    )
-
-    def canonical(value: str) -> str:
-        return " ".join(value.replace(";", "").split()).lower()
-
-    if (
-        len(rows) != len(expected)
-        or any(
-            actual[:2] != expected_item[:2]
-            or (actual[2] is None) != (expected_item[2] is None)
-            or actual[2] is not None
-            and canonical(actual[2]) != canonical(cast(str, expected_item[2]))
-            for actual, expected_item in zip(rows, expected, strict=True)
-        )
-        or connection.execute("SELECT version FROM catalogue_schema").fetchall()
-        != [(CATALOGUE_SCHEMA,)]
-        or full
+    if _other_schema(connection, rows) or (
+        full
         and (
             connection.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
             or connection.execute("PRAGMA foreign_key_check").fetchall()
@@ -142,7 +166,9 @@ def _validate_schema(
     ):
         raise CatalogueError("catalogue schema is unsupported")
     # A `mode=ro` integrity check skips CHECK constraints (#1401).
-    if read_only and (table := _check_constraint_violation(connection, expected)):
+    if read_only and (
+        table := _check_constraint_violation(connection, _EXPECTED_OBJECTS)
+    ):
         raise CatalogueError(
             f"catalogue schema is unsupported: CHECK constraint failed in {table}"
         )

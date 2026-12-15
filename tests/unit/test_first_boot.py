@@ -742,11 +742,16 @@ def test_any_other_probe_failure_still_fails_closed(tmp_path: Path) -> None:
         select_first_boot_mode(tmp_path, complete_store=fail, resumable_setup=fail)
 
 
-def test_the_private_regeneration_backup_does_not_block_setup_resume(
-    tmp_path: Path,
+# The restore point (ADR-0108) and the stores a start set aside (#2202).
+_KEPT_FOLDERS = ["regeneration-backup", "set-aside"]
+
+
+@pytest.mark.parametrize("name", _KEPT_FOLDERS)
+def test_a_private_kept_folder_does_not_block_setup_resume(
+    tmp_path: Path, name: str
 ) -> None:
     (tmp_path / "application.sqlite3").touch()
-    backup = tmp_path / "regeneration-backup"
+    backup = tmp_path / name
     backup.mkdir(mode=0o700)
     (backup / "epoch-1.sqlite3").touch(mode=0o600)
     assert _select(tmp_path, resume=True) is FirstBootMode.RESUME_SETUP
@@ -767,15 +772,16 @@ def _directory_link(path: Path) -> None:
     path.symlink_to(target.name)
 
 
+@pytest.mark.parametrize("name", _KEPT_FOLDERS)
 @pytest.mark.parametrize(
     "make",
     [_wide_directory, _regular_file, _directory_link],
     ids=["wide_directory", "regular_file", "link"],
 )
-def test_an_unsafe_regeneration_backup_entry_fails_closed(
-    tmp_path: Path, make: Callable[[Path], None]
+def test_an_unsafe_kept_folder_entry_fails_closed(
+    tmp_path: Path, make: Callable[[Path], None], name: str
 ) -> None:
     (tmp_path / "application.sqlite3").touch()
-    make(tmp_path / "regeneration-backup")
+    make(tmp_path / name)
     with pytest.raises(FirstBootError):
         _select(tmp_path, resume=True)
