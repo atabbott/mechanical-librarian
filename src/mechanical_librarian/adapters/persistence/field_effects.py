@@ -189,6 +189,35 @@ _READBACK_PENDING_SQL = (
 )
 
 
+def _unserved_readback_sql(
+    served: frozenset[tuple[str, str]] | None,
+) -> tuple[str, tuple[str, ...]]:
+    """`plan` is a write kept for its read-back, its decision withdrawn, in a
+    library outside `served`, which no worker there can read (#2200).
+
+    Applied before a page's limit, so such writes never hide the plans
+    behind them. `None` serves every library.
+    """
+    if served is None:
+        return "0", ()
+    pairs = sorted(served)
+    outside = (
+        " AND (plan.connection_name,plan.library_name) NOT IN (VALUES "
+        + ",".join("(?,?)" for _ in pairs)
+        + ")"
+        if pairs
+        else ""
+    )
+    return (
+        "(plan.state='reconciling' AND NOT EXISTS (SELECT 1 FROM "
+        "field_effect_authorities authority WHERE "
+        "authority.decision_id=plan.decision_id AND authority.current=1)"
+        + outside
+        + ")",
+        tuple(value for pair in pairs for value in pair),
+    )
+
+
 class SQLiteFieldEffectRepository(ConnectionScoped):
     """Plan, claim, transition, suspend and retire one library's field effects."""
 
@@ -1225,9 +1254,12 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             raise FieldEffectError("persistence") from error
 
     @local_operation
-    def pending_field_effect_action_plan_ids(self, limit: int) -> tuple[str, ...]:
+    def pending_field_effect_action_plan_ids(
+        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+    ) -> tuple[str, ...]:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise FieldEffectError("invalid_limit")
+        unserved, parameters = _unserved_readback_sql(served)
         try:
             return tuple(
                 row[0]
@@ -1235,9 +1267,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                     "SELECT DISTINCT action.plan_id FROM field_effect_actions action "
                     "WHERE action.state IN ('pending','claimed') AND NOT EXISTS "
                     "(SELECT 1 FROM field_effects plan WHERE plan.plan_id=action.plan_id "
-                    "AND " + _READBACK_WAITING_SQL + ") "
+                    "AND (" + _READBACK_WAITING_SQL + " OR " + unserved + ")) "
                     "ORDER BY action.updated_at,action.plan_id LIMIT ?",
-                    (limit,),
+                    (*parameters, limit),
                 ).fetchall()
             )
         except sqlite3.Error as error:
@@ -2357,17 +2389,20 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         )
 
     @local_operation
-    def pending_field_effect_plan_ids(self, limit: int) -> tuple[str, ...]:
+    def pending_field_effect_plan_ids(
+        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+    ) -> tuple[str, ...]:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise FieldEffectError("invalid_limit")
+        unserved, parameters = _unserved_readback_sql(served)
         return tuple(
             row[0]
             for row in self._connection.execute(
                 "SELECT plan.plan_id FROM field_effects plan "
                 "WHERE plan.state IN ('claimed','applying','reconciling') "
-                "AND NOT " + _READBACK_WAITING_SQL + " "
+                "AND NOT " + _READBACK_WAITING_SQL + " AND NOT " + unserved + " "
                 "ORDER BY plan.updated_at,plan.plan_id LIMIT ?",
-                (limit,),
+                (*parameters, limit),
             ).fetchall()
         )
 

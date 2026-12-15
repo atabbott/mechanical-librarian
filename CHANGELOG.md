@@ -23,10 +23,10 @@ brackets are GitHub issues.
 
 - An upgrade no longer waits on a page when Audiobookshelf may have received a
   write the previous build sent. The new build reads that field back first:
-  the change is recorded as written or not, or stops for you on another
-  value, and nothing is sent again. While Audiobookshelf can't be reached,
-  only that field waits. The command's report and the upgrade notice count
-  these writes (#2200).
+  the change is recorded as written or not, as not confirmed if Audiobookshelf
+  refuses the read, or stops for you on another value, and nothing is sent
+  again. While Audiobookshelf can't be reached, only that field waits. The
+  command's report and the upgrade notice count these writes (#2200).
 - `/health/owner` tells an outside monitor, without a sign-in, when work has
   stopped until you act: a refused key, connection or write, a book or source
   that will not be tried again, or the upgrade waiting page. The container's
@@ -45,7 +45,9 @@ brackets are GitHub issues.
   whole upgrade. When the database needs a regeneration or a ledger
   migration, the container runs it before the server starts, keeping a
   restore point, and lists in Activity what it set aside. `regenerate-derived`
-  still reads the report first (#2155).
+  stops at its report only while a Resume request or a policy check is open;
+  otherwise it runs and prints the report after. A write whose outcome is
+  unknown does not stop it; the report counts it (#2155, #2200).
 - **Derived regeneration required.** The upgrade notice says how many
   questions the reviewer was asked that it had not answered before, only when
   there are some (#2155).

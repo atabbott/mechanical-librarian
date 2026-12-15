@@ -1703,7 +1703,8 @@ def test_a_reached_refusal_settles_a_withdrawn_read_back(
 ) -> None:
     """A capability check that reaches the service and is refused, for the
     field or the account's permission, settles a withdrawn read-back whose
-    read lost its connection: `stale` (`restart_readback`), with no loss
+    read lost its connection: `stale` (`restart_readback`). The refusal
+    holds the field as the claim records it, and no connection loss is
     recorded (#2200). An allowed check proves nothing about the read, so the
     write waits for its connection as before. Nothing is sent."""
     kept = _withdrawn_read_back(effects)
@@ -1717,7 +1718,7 @@ def test_a_reached_refusal_settles_a_withdrawn_read_back(
     if closed:
         assert (result.state, result.failure) == ("stale", "restart_readback")
         assert _read_action(effects, plan_id) == ("completed",)
-        assert _suspensions(effects) == []
+        assert _suspensions(effects) == [("destination", "title", category)]
     else:
         assert (result.state, result.failure) == ("reconciling", "restart_readback")
         assert _read_action(effects, plan_id) == ("claimed",)
@@ -1850,6 +1851,65 @@ def test_a_kept_read_back_in_a_library_no_longer_configured_waits_quietly(
     assert (waiting.state, waiting.failure) == ("reconciling", "restart_readback")
     assert _read_action(effects, plan_id) == ("pending",)
     assert reads == [] and sent == []
+
+
+def test_unserved_read_backs_never_fill_a_page_ahead_of_served_work(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write kept for its read-back in a library this server no longer
+    serves is left out before a page's limit, so a page full of them never
+    hides a served read-back behind it, at startup or on a pass (#2200)."""
+    unserved = _withdrawn_read_back(effects).plan.plan_id
+    lane, kept = _lane_read_back(effects)
+    plan_id = kept.plan.plan_id
+    repository = effects.repository
+    lane._applications.pop(("primary", "books"), None)
+    assert ("primary", "books") not in lane._applications
+    # Unfiltered, the unserved write comes first and fills a page of one.
+    assert repository.pending_field_effect_plan_ids(1) == (unserved,)
+    assert repository.pending_field_effect_action_plan_ids(1) == (unserved,)
+    for name in (
+        "pending_field_effect_plan_ids",
+        "pending_field_effect_action_plan_ids",
+    ):
+        selector = getattr(repository, name)
+        monkeypatch.setattr(
+            repository,
+            name,
+            lambda _limit, selector=selector, **served: selector(1, **served),
+        )
+    effects.target._values[effects.target._key(kept.plan)] = kept.plan.desired_value
+    reads = _reads(effects)
+    sent = _sent(effects)
+    assert lane._recover_startup()[:2] == (1, 0)
+    assert reads == [plan_id]
+    lane._run_until_idle()
+    assert unserved not in reads
+    assert repository.get_field_effect(plan_id).state == "verified"
+    waiting = repository.get_field_effect(unserved)
+    assert (waiting.state, waiting.failure) == ("reconciling", "restart_readback")
+    assert plan_id not in sent and unserved not in sent
+
+
+@pytest.mark.parametrize(
+    "selector",
+    ["pending_field_effect_plan_ids", "pending_field_effect_action_plan_ids"],
+)
+def test_the_pending_selectors_leave_unserved_read_backs_out_before_the_limit(
+    effects: _EffectEnvironment, selector: str
+) -> None:
+    """Both restart selectors leave a withdrawn read-back in a library
+    outside the served ones out before their limit (#2200); one whose
+    decision stands, or with no served set given, is selected as before."""
+    unserved = _withdrawn_read_back(effects).plan.plan_id
+    _lane, kept = _lane_read_back(effects)
+    pending = getattr(effects.repository, selector)
+    served = frozenset({("primary", "ebooks")})
+    assert pending(1) == (unserved,)
+    assert pending(1, served=served) == (kept.plan.plan_id,)
+    assert pending(100, served=frozenset()) == ()
+    _restore_authority(effects, kept.plan.authority.decision_id)
+    assert pending(100, served=frozenset()) == (kept.plan.plan_id,)
 
 
 def test_the_lane_observes_a_waiting_read_back_and_plans_nothing_on_its_field(

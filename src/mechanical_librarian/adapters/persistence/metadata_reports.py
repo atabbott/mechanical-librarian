@@ -1204,8 +1204,12 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_deferred(self, plan_id: str) -> bool:
         return self._field_effects.field_effect_deferred(plan_id)
 
-    def pending_field_effect_action_plan_ids(self, limit: int) -> tuple[str, ...]:
-        return self._field_effects.pending_field_effect_action_plan_ids(limit)
+    def pending_field_effect_action_plan_ids(
+        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+    ) -> tuple[str, ...]:
+        return self._field_effects.pending_field_effect_action_plan_ids(
+            limit, served=served
+        )
 
     def field_effect_authority_held(self, decision_id: str) -> bool:
         return self._field_effects.field_effect_authority_held(decision_id)
@@ -1452,8 +1456,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def pending_field_effect_cleanups(self, limit: int) -> tuple[str, ...]:
         return self._field_effects.pending_field_effect_cleanups(limit)
 
-    def pending_field_effect_plan_ids(self, limit: int) -> tuple[str, ...]:
-        return self._field_effects.pending_field_effect_plan_ids(limit)
+    def pending_field_effect_plan_ids(
+        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+    ) -> tuple[str, ...]:
+        return self._field_effects.pending_field_effect_plan_ids(limit, served=served)
 
     def complete_field_effect_cleanup(self, plan_id: str, changed_at: int) -> None:
         self._field_effects.complete_field_effect_cleanup(plan_id, changed_at)

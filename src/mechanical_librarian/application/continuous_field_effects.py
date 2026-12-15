@@ -143,8 +143,12 @@ class ContinuousFieldEffectRepository(Protocol):
 
     """Complete application-owned persistence contract for guarded work."""
 
-    def pending_field_effect_plan_ids(self, limit: int) -> tuple[str, ...]: ...
-    def pending_field_effect_action_plan_ids(self, limit: int) -> tuple[str, ...]: ...
+    def pending_field_effect_plan_ids(
+        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+    ) -> tuple[str, ...]: ...
+    def pending_field_effect_action_plan_ids(
+        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+    ) -> tuple[str, ...]: ...
     def field_effect_backup_ready(self, *, fresh: bool = False) -> bool: ...
 
     def field_effect_permission_readiness_snapshot(
@@ -539,34 +543,19 @@ class ContinuousGuardedApplication:
         return recovered, actions, cleanups
 
     def _served(
-        self, pending: Callable[[int], tuple[str, ...]]
+        self,
+        pending: Callable[..., tuple[str, ...]],
     ) -> Callable[[int], tuple[str, ...]]:
         """`pending` without the read-backs no worker here can perform.
 
         A write kept for its read-back across an upgrade in a library no
         longer configured waits, recording nothing, until the library is
         configured again; it is never an error that stops recovery (#2200).
-        The paging seam takes no cursor, so a full page of such writes still
-        hides the plans behind it, as a full page of withheld plans does.
+        The store leaves such writes out before a page's limit, so they
+        never hide the plans behind them.
         """
-
-        def served(limit: int) -> tuple[str, ...]:
-            return tuple(
-                plan_id
-                for plan_id in pending(limit)
-                if not self._unserved_readback(plan_id)
-            )
-
-        return served
-
-    def _unserved_readback(self, plan_id: str) -> bool:
-        plan = self._repository.get_field_effect(plan_id).plan
-        return (
-            plan.connection,
-            plan.library,
-        ) not in self._applications and self._repository.field_effect_readback_pending(
-            plan.connection, plan.library, plan.work_id, plan.destination
-        )
+        served = frozenset(self._applications)
+        return lambda limit: pending(limit, served=served)
 
     def _drain_recovery(
         self,

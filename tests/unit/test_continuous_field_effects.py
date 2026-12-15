@@ -95,10 +95,10 @@ class _Repository:
     def field_effect_revision(self):
         return (0, 0)
 
-    def pending_field_effect_plan_ids(self, limit):
+    def pending_field_effect_plan_ids(self, limit, served=None):
         return ()
 
-    def pending_field_effect_action_plan_ids(self, limit):
+    def pending_field_effect_action_plan_ids(self, limit, served=None):
         return ()
 
     def next_field_effect_plan_id(self, last_library):
@@ -154,10 +154,10 @@ class _RecoveryRepository(_Repository):
             for plan_id in self.plans + self.actions
         }
 
-    def pending_field_effect_plan_ids(self, limit):
+    def pending_field_effect_plan_ids(self, limit, served=None):
         return tuple(self.plans[:limit])
 
-    def pending_field_effect_action_plan_ids(self, limit):
+    def pending_field_effect_action_plan_ids(self, limit, served=None):
         return tuple(self.actions[:limit])
 
     def next_field_effect_plan_id(self, last_library):
@@ -205,10 +205,10 @@ class _StuckRecoveryRepository(_Repository):
             for plan_id in self.plans
         }
 
-    def pending_field_effect_plan_ids(self, limit):
+    def pending_field_effect_plan_ids(self, limit, served=None):
         return tuple(self.plans[:limit])
 
-    def pending_field_effect_action_plan_ids(self, limit):
+    def pending_field_effect_action_plan_ids(self, limit, served=None):
         return tuple(self.actions[:limit])
 
     def next_field_effect_plan_id(self, last_library):
@@ -1331,7 +1331,7 @@ def test_a_cover_revive_refused_for_pending_cleanup_is_scheduled_once_it_complet
             assert plan_id == "plan-cover"
             return pending[0]
 
-        def pending_field_effect_action_plan_ids(self, _limit):
+        def pending_field_effect_action_plan_ids(self, _limit, served=None):
             return ()
 
         def next_field_effect_plan_id(self, _last_library):
@@ -2820,7 +2820,7 @@ class _WalkRepository(_PagedRepository):
         self.afters.append(after)
         return super().pending_field_effect_decision_documents(limit, after)
 
-    def pending_field_effect_action_plan_ids(self, limit):
+    def pending_field_effect_action_plan_ids(self, limit, served=None):
         return ()
 
     def next_field_effect_plan_id(self, _last_library):
@@ -3411,7 +3411,7 @@ def test_running_loop_reports_a_queued_read_failure_after_the_cycle() -> None:
             raise FieldEffectError("persistence")
 
     class _QueuedRepository(_Repository):
-        def pending_field_effect_action_plan_ids(self, limit):
+        def pending_field_effect_action_plan_ids(self, limit, served=None):
             return ("plan-a1",)
 
     repository = _QueuedRepository()

@@ -986,7 +986,21 @@ class GuardedFieldApplication:
                         plan, error, affected_review_case_ids
                     ),
                 )
-            affected: tuple[str, ...] = ()
+            # A refused field or permission holds the field, as the claim
+            # records it; a refused book holds nothing, and the connection
+            # was reached, so no loss is recorded.
+            affected: tuple[str, ...] = (
+                self._suspend_field_effect_capability(
+                    scope="destination",
+                    connection=plan.connection,
+                    destination=plan.destination,
+                    reason=observed.category,
+                    changed_at=self._clock(),
+                    affected_review_case_ids=affected_review_case_ids,
+                )
+                if observed.category != "connection_unavailable"
+                else ()
+            )
         else:
             affected = self._persist_target_suspension(
                 plan, error, affected_review_case_ids
