@@ -628,7 +628,8 @@ rules as any other field (#1905).
 Any description adviser the owner chose may write
 ([ADR-0115](../architecture/decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).
 Nothing checks a result against its sources, so an owner who finds the
-descriptions wrong or poor chooses another model.
+descriptions wrong or poor chooses another model. The work's page can put a
+replaced description back only until a later scan opens a new case for the work.
 
 - An owner's final choice wins, and in-flight effects are not raced.
 - Identical text records no change and sends no PATCH or Attention item.

@@ -827,19 +827,14 @@ brackets are GitHub issues.
   repeat the current text is no longer replaced by the adviser's result,
   which you could not have chosen or reversed there. The result stays shown
   for reference, and the review API refuses choosing it directly too (#1892).
-- Automatically apply ready description advice now only suggests until a
-  release shows, from your decisions, that the adviser is right often enough
-  with those cleanup choices. No release does yet, so the adviser's text is
-  offered on the work's page as with the switch off, and an automatic choice
-  stored before this change is not written (ADR-0099, #1886).
 - A description whose sources all repeat the current text now offers the
   adviser's text and Keep current while description advice is shown for it.
   The field reads Optional and stays out of Attention, Keep current undoes
-  your choice of the adviser's text, and once an adviser qualifies Automatic
-  may write it there too (#1905).
-- Automatically apply ready description advice now writes the text of whichever
-  description adviser you chose, with any model, instead of only suggesting
-  until a release approves one. It can replace a description you have, so read
+  your choice of the adviser's text, and Automatic may write it there too
+  (#1905).
+- Automatically apply ready description advice writes the text of whichever
+  description adviser you chose, with any model, but nothing prepared before
+  you changed the book's link. It can replace a description you have, so read
   some of your adviser's descriptions first. If the switch was already on,
   turn it off and save, then on and save, to apply advice already prepared
   (#2229).

@@ -1,4 +1,5 @@
-"""A changed book link refuses every owner write that binds the case's report (#1477 L9).
+"""A changed book link refuses every owner write that binds the case's report (#1477 L9),
+and Automatic's description advice (ADR-0115).
 
 The case's report was prepared under one link (or none). Once the owner links,
 replaces or withdraws, that report no longer says what the work is, so an
@@ -15,12 +16,16 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.field_effect_authority import (
+    PersistedFieldEffectAuthority,
+)
 from mechanical_librarian.adapters.persistence import decisions
 from mechanical_librarian.adapters.persistence.owner_links import (
     OwnerLinkItem,
     owner_link_bound,
     record_owner_link,
 )
+from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.human_decision import HumanDecisionError
 from mechanical_librarian.domain.owner_link import (
     OwnerLinkAction,
@@ -193,3 +198,33 @@ def test_an_owner_description_choice_is_refused_after_a_link_change(
         ).fetchone()
         == count
     )
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["link-changed", "control"])
+def test_automatic_advice_is_not_admitted_after_a_link_change(
+    tmp_path: Path, linked: bool
+) -> None:
+    repository, store, binding, candidate, _ = _prepared(tmp_path)
+    if linked:
+        _link(repository._connection, binding.review_case_id)
+    admitted = (candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11)
+    if not linked:
+        assert store.admit(*admitted).origin == "automatic_policy"
+        return
+    with pytest.raises(ValueError, match="automatic admission unavailable"):
+        store.admit(*admitted)
+
+
+def test_admitted_automatic_advice_does_not_write_after_a_link_change(
+    tmp_path: Path,
+) -> None:
+    repository, store, binding, candidate, _ = _prepared(tmp_path)
+    decision = store.admit(
+        candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
+    )
+    authority = PersistedFieldEffectAuthority(repository)
+    assert authority.resolve(decision).decision_value is not None
+    _link(repository._connection, binding.review_case_id)
+    with pytest.raises(FieldEffectError) as error:
+        authority.resolve(decision)
+    assert error.value.code == "authority_binding"

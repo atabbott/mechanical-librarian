@@ -543,8 +543,9 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         decision (17b).
 
         Automatic application, ready advice above the floor from whichever
-        adviser the owner chose (ADR-0115), a choosable field, the Automatic
-        posture and the shared safety row must all hold, and no owner answer
+        adviser the owner chose (ADR-0115), a choosable field, the book link
+        the case's report was prepared with, the Automatic posture and the
+        shared safety row must all hold, and no owner answer
         Resume has not taken back, nor a pin, may stand: an owner description
         decision of the case, the owner's chosen advice on it, or a pin on
         the record (ADR-0085, Amendment 2; ADR-0108). The record's answer
@@ -564,6 +565,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             ).fetchone()
             is not None
             or not choosable
+            or not owner_link_bound(self._connection, case_id)
             or posture != (AUTOMATIC_POSTURE,)
             or safety is None
             or not automatic_safety_row_permits(safety, "description")
@@ -831,6 +833,8 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 or not automatic_description_floor_met(candidate.output.description)
                 or owner_final is not None
                 or not choosable
+                # The book link changed since the case's report (#1477 L9).
+                or not owner_link_bound(self._connection, decision.review_case_id)
                 or posture != (AUTOMATIC_POSTURE,)
                 or safety is None
                 or not automatic_safety_row_permits(safety, "description")

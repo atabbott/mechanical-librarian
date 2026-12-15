@@ -39,10 +39,12 @@ model.
      floor: valid plain text with no markup or visible cut-off, not a
      placeholder and not mostly quoted praise;
    - the field offers the owner a choice, and no owner answer or pin stands;
-   - the case, library description, policy, cleanup choices, reviewer access
-     revision and model are the ones the advice was made for.
+   - the case, library description, book link, policy, cleanup choices,
+     reviewer access revision and model are the ones the advice was made for.
    The write also needs the stored decision's manifest to match this version's
-   instruction, output schema and cleanup choices.
+   instruction, output schema and cleanup choices. The book link condition is
+   new for Automatic: until now only the owner's own choice was refused after
+   the link changed.
 3. **The write path is unchanged.** Consent, backup readiness, plan
    validation, optimistic concurrency, read-back and the audit record apply as
    to any automatic write. The adviser has no credentials or write authority,
@@ -67,12 +69,17 @@ model.
 
 - Text that invents, changes or leaves out something can be written without
   anyone reading it first, over a description the library already had. A
-  weaker model makes this more likely. For 30 days after the write the work's
-  page can put back the description it replaced, unless that one held a link
-  or formatting the app cannot write
-  ([ADR-0105](0105-going-back-after-a-write.md),
-  [ADR-0107](0107-write-description-formatting.md)); the owner can also choose
-  a source's description.
+  weaker model makes this more likely.
+- The way back is often short. The work's page can put the replaced
+  description back only while the work keeps the case that wrote it. A later
+  scan opens a new case whenever a source still offers a different
+  description, which is usual after a rewrite; the case lasts up to 30 days
+  only when nothing is left to decide
+  ([ADR-0105](0105-going-back-after-a-write.md)). A description that held a
+  link or formatting the app cannot write has no way back there
+  ([ADR-0107](0107-write-description-formatting.md)). After that the owner can
+  choose a source's description or the adviser's, but the replaced text is
+  only in a backup of the library service.
 - Nothing here can tell that a source was matched to the wrong book. The
   work-matching rules own that.
 
@@ -109,5 +116,10 @@ look for mistakes the owner expects to be rare.
 `tests/unit/test_automatic_description_adviser.py` proves that any chosen
 model's ready advice is admitted and written, and that advice is only
 suggested with the switch off, when it is not ready and when it is below the
-floor. `tests/unit/test_automatic_safety_sites.py` proves each remaining
-condition at admission and at the write.
+floor. `tests/unit/test_automatic_safety_sites.py` proves the posture, pause,
+suspension, switch, floor and manifest conditions, and
+`tests/unit/test_owner_link_decision_refusal.py` the book link.
+`tests/unit/test_description_advice_activation.py`,
+`tests/unit/test_description_advice_persistence.py` and
+`tests/unit/test_repeated_description_choice.py` cover owner answers, pins,
+the offered choice and stale advice.

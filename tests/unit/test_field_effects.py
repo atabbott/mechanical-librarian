@@ -1601,8 +1601,6 @@ def test_description_advice_is_planned_naming_no_sources(
         _prepared,
     )
 
-    # Automatic advice is admitted only once a record names its adviser (#1901).
-
     repository, store, binding, candidate, _ = _prepared(tmp_path)
     try:
         decision = store.admit(candidate.candidate_id, binding, origin, "a" * 64, 11)

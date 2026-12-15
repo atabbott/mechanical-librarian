@@ -175,7 +175,8 @@ def description_qualification_manifest(preferences: DescriptionPreferences) -> s
     """The qualification manifest an authored description decision records.
 
     It binds this checkout's instruction, output schema and the cleanup
-    choices, never the engine or model, and gates no write (ADR-0115).
+    choices, never the engine or model. An automatic write is refused when
+    it no longer matches (ADR-0115).
     """
     return description_digest(
         {
