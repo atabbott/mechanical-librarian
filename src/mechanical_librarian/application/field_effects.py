@@ -185,6 +185,7 @@ class FieldEffectRepository(Protocol):
         changed_at: int,
         reevaluate: bool = False,
     ) -> FieldEffectOperation: ...
+    def field_effect_authority_held(self, decision_id: str) -> bool: ...
     def field_effect_cleanup_pending(self, plan_id: str) -> bool: ...
     def complete_field_effect_cleanup(self, plan_id: str, changed_at: int) -> None: ...
     def fail_field_effect_cleanup(self, plan_id: str, changed_at: int) -> None: ...
@@ -874,10 +875,24 @@ class GuardedFieldApplication:
         operation = self._repository.get_field_effect(plan_id)
         if operation.state != "reconciling":
             return operation
+        # A write whose decision was withdrawn while its outcome was unknown,
+        # as an upgrade withdraws every decision's, is never sent again: its
+        # read alone decides it (ADR-0039, ADR-0108, #2200). Withdrawn is the
+        # ledger's revocation, not a posture or a new case, which leave the
+        # authority held and the write waiting as before.
+        withdrawn = not all(
+            self._repository.field_effect_authority_held(member.authority.decision_id)
+            for member in (operation.plan, operation.plan.subtitle_plan())
+            if member is not None
+        )
         try:
             with self._timing.measure("reconciliation", "recovery"):
                 observed = self._target.read(operation.plan)
         except Exception as error:
+            if withdrawn:
+                return self._withdrawn_read_failed(
+                    operation, error, affected_review_case_ids
+                )
             # Same undeclared target seam as ``_execute_claimed``: the failure
             # is recorded on the operation as ``target_failure`` and the action
             # is completed, so the reconciliation obligation is never stranded.
@@ -899,6 +914,14 @@ class GuardedFieldApplication:
                 self._cover_rescan(operation.plan.connection, operation.plan.library)
             return result
         if observed.matches(operation.plan, desired=False):
+            if withdrawn:
+                # Not written: an owner answer stays unwritten and carried,
+                # and Automatic decides the field again from the next read.
+                result = self._repository.complete_field_effect_reconciliation(
+                    plan_id, "stale", "not_applied", self._clock()
+                )
+                self._recover_cleanup(result)
+                return result
             if (
                 all(
                     self._authority.current(member.authority)
@@ -925,6 +948,68 @@ class GuardedFieldApplication:
         )
         self._recover_cleanup(result)
         return result
+
+    def _withdrawn_read_failed(
+        self,
+        operation: FieldEffectOperation,
+        error: Exception,
+        affected_review_case_ids: set[str] | None,
+    ) -> FieldEffectOperation:
+        """Settle a withdrawn write's read that failed, guessing nothing.
+
+        A lost connection records nothing about the outcome: the plan keeps
+        its claimed read and waits for the connection, which its observation
+        clears, with no attempt limit, as it sends nothing. The capability
+        check tells a book, permission or field the service refused from a
+        service not reached. A refusal it reaches, a field refusal (held as
+        any other) or any other
+        failure closes it `stale` (`restart_readback`): not confirmed,
+        assumed neither written nor not (#2200).
+        """
+        plan = operation.plan
+        if isinstance(error, TargetServiceUnavailable) and (
+            error.scope,
+            error.reason,
+        ) == ("connection", "connection_unavailable"):
+            try:
+                observed = self._capabilities.observe(plan)
+                # Reached and refused: the book, the account's permission or
+                # the field. An allowed check proves nothing about the read.
+                refused = observed.connection_reached and observed.category != "allowed"
+            except Exception:
+                # An observation that did not arrive proves nothing reached.
+                refused = False
+            if not refused:
+                return self._with_affected_review_cases(
+                    operation,
+                    self._persist_target_suspension(
+                        plan, error, affected_review_case_ids
+                    ),
+                )
+            # A refused field or permission holds the field, as the claim
+            # records it; a refused book holds nothing, and the connection
+            # was reached, so no loss is recorded.
+            affected: tuple[str, ...] = (
+                self._suspend_field_effect_capability(
+                    scope="destination",
+                    connection=plan.connection,
+                    destination=plan.destination,
+                    reason=observed.category,
+                    changed_at=self._clock(),
+                    affected_review_case_ids=affected_review_case_ids,
+                )
+                if observed.category != "connection_unavailable"
+                else ()
+            )
+        else:
+            affected = self._persist_target_suspension(
+                plan, error, affected_review_case_ids
+            )
+        result = self._repository.complete_field_effect_reconciliation(
+            plan.plan_id, "stale", "restart_readback", self._clock()
+        )
+        self._recover_cleanup(result)
+        return self._with_affected_review_cases(result, affected)
 
     def supersede(self, decision_id: str) -> int:
         count = self._repository.revoke_field_effect_authority(

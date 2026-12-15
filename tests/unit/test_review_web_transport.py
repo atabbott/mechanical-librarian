@@ -2254,7 +2254,11 @@ def test_preparation_dismissal_is_authenticated_guarded_and_stale_safe(
 
 
 def _regeneration(
-    *, kept: int, asked_again: int, not_yet_checked: int = 0
+    *,
+    kept: int,
+    asked_again: int,
+    not_yet_checked: int = 0,
+    added_destinations: tuple[str, ...] = (),
 ) -> RegenerationNotice:
     return RegenerationNotice(
         regeneration_id=7,
@@ -2264,6 +2268,7 @@ def _regeneration(
         asked_again=asked_again,
         not_yet_checked=not_yet_checked,
         dismissed=False,
+        added_destinations=added_destinations,
     )
 
 
@@ -2287,6 +2292,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
     "set_aside_total": 0,
     "policy_check_settled": False,
     "reviewer_requests": 0,
+    "writes_kept_for_readback": 0,
 }
 
 
@@ -2303,6 +2309,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "asked_again": 3,
                 "not_yet_checked": 0,
                 **_NOTHING_SET_ASIDE,
+                "added_destinations": [],
             },
         ),
         (
@@ -2314,6 +2321,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "asked_again": 0,
                 "not_yet_checked": 0,
                 **_NOTHING_SET_ASIDE,
+                "added_destinations": [],
             },
         ),
         # Answers not yet checked can stay so for good, so they never make it
@@ -2328,6 +2336,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "asked_again": 1,
                 "not_yet_checked": 4,
                 **_NOTHING_SET_ASIDE,
+                "added_destinations": [],
             },
         ),
         # What the run set aside, in its order, with the record's title and
@@ -2358,6 +2367,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 set_aside_total=2,
                 policy_check_settled=True,
                 reviewer_requests=5,
+                writes_kept_for_readback=4,
             ),
             {
                 "regeneration_id": "7",
@@ -2388,6 +2398,23 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "set_aside_total": 2,
                 "policy_check_settled": True,
                 "reviewer_requests": 5,
+                "writes_kept_for_readback": 4,
+                "added_destinations": [],
+            },
+        ),
+        # The fields the upgrade's build writes for the first time (#2184).
+        (
+            _regeneration(
+                kept=0, asked_again=0, added_destinations=("explicit", "narrators")
+            ),
+            {
+                "regeneration_id": "7",
+                "preparing": False,
+                "kept": 0,
+                "asked_again": 0,
+                "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
+                "added_destinations": ["explicit", "narrators"],
             },
         ),
         (replace(_regeneration(kept=2, asked_again=1), dismissed=True), None),

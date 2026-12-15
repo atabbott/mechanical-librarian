@@ -26,7 +26,12 @@ from pathlib import Path
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import ledger_migrations, schema
+from mechanical_librarian.adapters.persistence import (
+    field_effect_activity,
+    ledger_migrations,
+    schema,
+)
+from mechanical_librarian.domain import field_effect, metadata_policy
 from tests.support import ledger_documents
 
 ROOT = Path(__file__).parents[2]
@@ -39,6 +44,7 @@ PINNED: dict[int, tuple[str, int]] = {
     4: ("0570e3c66076d5f4e1c00b096da12967d3fb22f6e85fe284242293833519e797", 2154),
     5: ("deccc9f4b08a07e552e80adef29d283c1a15dbc09be684504bc64010fd8927d0", 2155),
     6: ("c7c40d244cafddf99c1822b9e95db1360e3cbd2f53824516cd621868acadcd36", 2188),
+    7: ("d17f7a2417efcca195fe804d900f668cbe40829e9b416aca763029bfab93b369", 2184),
 }
 
 
@@ -92,6 +98,56 @@ def test_every_ledger_document_column_is_registered() -> None:
         assert ledger_documents.missing_documents(connection) == []
     finally:
         connection.close()
+
+
+def test_the_consent_envelope_probe_is_this_builds() -> None:
+    assert (
+        ledger_documents.VOCABULARIES["CONSENT_ENVELOPE"]
+        == ledger_documents.consent_envelope_probe()
+    )
+
+
+@pytest.mark.parametrize(
+    ("module", "name", "value"),
+    [
+        (
+            field_effect,
+            "SUPPORTED_DESTINATIONS",
+            field_effect.SUPPORTED_DESTINATIONS - {"explicit"},
+        ),
+        (
+            field_effect_activity,
+            "FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA",
+            "field-effect-consent-envelope-v0",
+        ),
+        (metadata_policy, "POLICY_SCHEMA_VERSION", "metadata-policy-profile-v0"),
+    ],
+    ids=["destination_set", "envelope_schema", "resolution_shape"],
+)
+def test_the_pin_moves_with_each_consent_envelope_input(
+    monkeypatch: pytest.MonkeyPatch, module: object, name: str, value: object
+) -> None:
+    """Negative control: the destination set, the envelope schema and the
+    first generation's resolution each move the probe, so a build that
+    changes one takes a new format, whose run carries consent (#2184)."""
+    before = ledger_digest()
+    monkeypatch.setattr(module, name, value)
+    monkeypatch.setitem(
+        ledger_documents.VOCABULARIES,
+        "CONSENT_ENVELOPE",
+        ledger_documents.consent_envelope_probe(),
+    )
+    assert ledger_digest() != before
+
+
+def test_each_format_names_its_consent_envelope_and_this_one_is_this_builds() -> None:
+    assert sorted(ledger_migrations.CONSENT_ENVELOPES) == list(
+        range(1, schema.LEDGER_FORMAT_VERSION + 1)
+    )
+    assert ledger_migrations.CONSENT_ENVELOPES[schema.LEDGER_FORMAT_VERSION] == (
+        field_effect_activity.FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
+        tuple(sorted(field_effect.SUPPORTED_DESTINATIONS)),
+    )
 
 
 @pytest.mark.parametrize(
@@ -216,4 +272,5 @@ def test_a_migrated_format_needs_the_ledger_migration_marker(
         (4, "Clean rebuild required", 2154),
         (5, "Clean rebuild required", 2155),
         (6, "Clean rebuild required", 2188),
+        (7, "Clean rebuild required", 2184),
     ]

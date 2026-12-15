@@ -2,7 +2,8 @@
 
 The latest `derived_regenerations` row names the regeneration, its epoch and
 `decision_ordinal_hwm`: an owner answer at or below that ordinal was given
-before it. Each such answer's first final `carry_outcomes` row of that epoch
+before it, and its audit counts the writes it kept for their read-back
+(#2200). Each such answer's first final `carry_outcomes` row of that epoch
 is its book's first new case: carried is kept, the other final outcomes are
 asked again where the field has decision actions there. A record answer from
 before with no final row of that epoch is not yet checked while a new case
@@ -15,6 +16,10 @@ that ended without a case (nothing to decide, only evidence, or a failure it
 does not retry), has no new case to check, so the answer stops counting; a
 later scan that makes a case runs the check then, and its outcome is final.
 The one dismissal per regeneration is `regeneration_notice_dismissals`.
+The destinations a build writes for the first time are those a consent
+carry added at any regeneration since the last dismissed one, up to the
+latest (#2184), whatever has happened to the consents since: a later carry
+retires the added row and keeps it.
 
 What the regeneration set aside is its own `regeneration_set_aside` rows, in
 order, each work's title read from the record and its case from the current
@@ -47,7 +52,11 @@ _PROVISIONAL = ",".join(
 )
 _LATEST_SQL = (
     "SELECT regeneration.regeneration_id,regeneration.derived_epoch_after,"
-    "regeneration.finished_at,regeneration.decision_ordinal_hwm,EXISTS("
+    "regeneration.finished_at,regeneration.decision_ordinal_hwm,"
+    # An audit row written before the run kept sent writes for their
+    # read-back has no such count (#2200).
+    "COALESCE(json_extract(regeneration.counts_document,"
+    "'$.writes_kept_for_readback'),0),EXISTS("
     "SELECT 1 FROM regeneration_notice_dismissals dismissal "
     "WHERE dismissal.regeneration_id=regeneration.regeneration_id) "
     "FROM derived_regenerations regeneration "
@@ -120,6 +129,19 @@ _NOT_YET_CHECKED_SQL = (
 )
 
 
+# The destinations granted because a build added them, by any regeneration
+# after the last dismissed one, up to the latest.
+_ADDED_DESTINATIONS_SQL = (
+    "SELECT DISTINCT json_extract(document,'$.consent.destination') "
+    "FROM field_effect_consents "
+    "WHERE json_extract(document,'$.basis.kind')='upgrade_added' "
+    "AND json_extract(document,'$.basis.derived_epoch')>COALESCE(("
+    "SELECT MAX(regeneration.derived_epoch_after) "
+    "FROM derived_regenerations regeneration "
+    "JOIN regeneration_notice_dismissals dismissal "
+    "ON dismissal.regeneration_id=regeneration.regeneration_id),0) "
+    "AND json_extract(document,'$.basis.derived_epoch')<=:epoch ORDER BY 1"
+)
 # The works the regeneration set aside, in its order, each with the record's
 # title for that field and the work's current case, if any.
 _SET_ASIDE_SQL = (
@@ -170,7 +192,7 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
             latest = self._connection.execute(_LATEST_SQL).fetchone()
             notice = None
             if latest is not None:
-                regeneration_id, epoch, finished_at, hwm, dismissed = latest
+                regeneration_id, epoch, finished_at, hwm, readback, dismissed = latest
                 bounds = {"epoch": epoch, "hwm": hwm}
                 kept, asked_again = self._connection.execute(
                     _FIRST_CASES_SQL, bounds
@@ -179,6 +201,12 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
                     _NOT_YET_CHECKED_SQL,
                     {**bounds, "configured": json.dumps(sorted(configured))},
                 ).fetchone()
+                added = tuple(
+                    destination
+                    for (destination,) in self._connection.execute(
+                        _ADDED_DESTINATIONS_SQL, bounds
+                    )
+                )
                 listed = {"regeneration": regeneration_id}
                 set_aside = tuple(
                     SetAsideWork(
@@ -213,11 +241,13 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
                     kept=kept,
                     asked_again=asked_again,
                     not_yet_checked=not_yet_checked,
+                    added_destinations=added,
                     dismissed=bool(dismissed),
                     set_aside=set_aside,
                     set_aside_total=total,
                     policy_check_settled=bool(settled),
                     reviewer_requests=requests,
+                    writes_kept_for_readback=readback,
                 )
             transaction.commit()
             return notice

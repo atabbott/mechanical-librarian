@@ -75,9 +75,10 @@ from mechanical_librarian.domain.validation import prefixed_hex_identity
 # v4: a description fact's formatted copy (#2003).
 # v5: an automatic choice an owner hold keeps unwritten reads `held` (ADR-0085).
 # v6: the record's answer asked again says why in its note (#2039).
-ContinuousFieldActivitySchemaVersion = Literal["continuous-field-activity-v6"]
+# v7: a lapsed consent's reason is never `destinations_changed` (#2184).
+ContinuousFieldActivitySchemaVersion = Literal["continuous-field-activity-v7"]
 CONTINUOUS_FIELD_ACTIVITY_SCHEMA: Final[ContinuousFieldActivitySchemaVersion] = (
-    "continuous-field-activity-v6"
+    "continuous-field-activity-v7"
 )
 
 
@@ -143,8 +144,12 @@ class ContinuousFieldEffectRepository(Protocol):
 
     """Complete application-owned persistence contract for guarded work."""
 
-    def pending_field_effect_plan_ids(self, limit: int) -> tuple[str, ...]: ...
-    def pending_field_effect_action_plan_ids(self, limit: int) -> tuple[str, ...]: ...
+    def pending_field_effect_plan_ids(
+        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+    ) -> tuple[str, ...]: ...
+    def pending_field_effect_action_plan_ids(
+        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+    ) -> tuple[str, ...]: ...
     def field_effect_backup_ready(self, *, fresh: bool = False) -> bool: ...
 
     def field_effect_permission_readiness_snapshot(
@@ -240,6 +245,10 @@ class ContinuousFieldEffectRepository(Protocol):
     def next_field_effect_connection_replan(
         self, connection: str, library: str, after: str | None
     ) -> tuple[str, str, str] | None: ...
+    def field_effect_readback_pending(
+        self, connection: str, library: str, work_id: str, destination: str
+    ) -> bool: ...
+    def field_effect_readbacks_waiting(self) -> frozenset[tuple[str, str]]: ...
     def next_field_effect_plan_id(
         self, last_library: str | None
     ) -> tuple[str, str] | None: ...
@@ -509,10 +518,12 @@ class ContinuousGuardedApplication:
         cleanups = 0
         failures: list[Exception] = []
         recovered = self._drain_recovery(
-            self._repository.pending_field_effect_plan_ids, self.apply, failures
+            self._served(self._repository.pending_field_effect_plan_ids),
+            self.apply,
+            failures,
         )
         actions = self._drain_recovery(
-            self._repository.pending_field_effect_action_plan_ids,
+            self._served(self._repository.pending_field_effect_action_plan_ids),
             self.reconcile,
             failures,
         )
@@ -531,6 +542,21 @@ class ContinuousGuardedApplication:
         if failures:
             raise ExceptionGroup("startup recovery failures", failures)
         return recovered, actions, cleanups
+
+    def _served(
+        self,
+        pending: Callable[..., tuple[str, ...]],
+    ) -> Callable[[int], tuple[str, ...]]:
+        """`pending` without the read-backs no worker here can perform.
+
+        A write kept for its read-back across an upgrade in a library no
+        longer configured waits, recording nothing, until the library is
+        configured again; it is never an error that stops recovery (#2200).
+        The store leaves such writes out before a page's limit, so they
+        never hide the plans behind them.
+        """
+        served = frozenset(self._applications)
+        return lambda limit: pending(limit, served=served)
 
     def _drain_recovery(
         self,
@@ -609,6 +635,16 @@ class ContinuousGuardedApplication:
         self._restart_schedule("wake")
         self._wake.set()
 
+    def _wake_once_settled(self, plan_id: str) -> None:
+        """Start the schedule over if a kept read-back's outcome committed."""
+        try:
+            settled = self._repository.get_field_effect(plan_id).state != "reconciling"
+        except Exception:
+            # A read that did not arrive proves nothing committed.
+            return
+        if settled:
+            self.wake()
+
     def case_changed(self, review_case_id: str | None) -> None:
         """Look again at one case's pending decisions once its change commits.
 
@@ -680,8 +716,11 @@ class ContinuousGuardedApplication:
         decides, using one of its bounded attempts; a decision with no plan is
         planned for the first time and spends none.
         """
+        # A read-back waiting for its connection is observed the same way,
+        # through its own work (#2200).
+        readbacks = self._repository.field_effect_readbacks_waiting()
         with self._schedule_lock:
-            waiting = sorted(self._replans_waiting)
+            waiting = sorted(self._replans_waiting | readbacks)
         affected_review_case_ids: set[str] = set()
         try:
             for key in waiting:
@@ -966,6 +1005,14 @@ class ContinuousGuardedApplication:
     def reconcile(self, plan_id: str) -> FieldEffectOperation:
         operation = self._repository.get_field_effect(plan_id)
         application = self._application(operation)
+        plan = operation.plan
+        # A field whose kept read-back settles has decisions the schedule
+        # passed over while it waited, so it starts over (#2200).
+        kept = operation.state == "reconciling" and (
+            self._repository.field_effect_readback_pending(
+                plan.connection, plan.library, plan.work_id, plan.destination
+            )
+        )
         affected_review_case_ids: set[str] = set()
         completed = False
         delegated_error: BaseException | None = None
@@ -978,6 +1025,9 @@ class ContinuousGuardedApplication:
             delegated_error = error
             raise
         finally:
+            # Once its outcome commits, even when its cleanup then fails.
+            if kept:
+                self._wake_once_settled(plan_id)
             try:
                 self._flush_application_updates(affected_review_case_ids, completed)
             except BaseException:
@@ -1170,6 +1220,20 @@ class ContinuousGuardedApplication:
         application = self._applications.get(key)
         capability = self._capabilities.get(key)
         if application is None or capability is None:
+            return False
+        # A field whose write is kept for its read-back across an upgrade
+        # plans nothing until the read settles it, as under a field hold;
+        # the settled read starts the schedule over (ADR-0108, #2200).
+        if any(
+            self._repository.field_effect_readback_pending(
+                snapshot.connection, snapshot.library, snapshot.work_id, destination
+            )
+            for destination in (
+                (snapshot.destination, "subtitle")
+                if snapshot.paired_bundle_id is not None
+                else (snapshot.destination,)
+            )
+        ):
             return False
         try:
             consent = self._repository.current_field_effect_consent(
@@ -2469,9 +2533,9 @@ class ContinuousGuardedApplication:
             # next pass takes. A failure is reported after the cycle runs.
             failures: list[Exception] = []
             if not self._stop.is_set():
-                for plan_id in self._repository.pending_field_effect_action_plan_ids(
-                    100
-                ):
+                for plan_id in self._served(
+                    self._repository.pending_field_effect_action_plan_ids
+                )(100):
                     try:
                         self.reconcile(plan_id)
                     except Exception as error:

@@ -10,8 +10,8 @@ operation. The report decides nothing; the
 
 ## Running and reopening a report
 
-There is no installed command or container entrypoint. Contributors run the
-operation only through the `report-observe`, `report-inspect` and
+Contributors run the operation only through the `report-observe`,
+`report-inspect` and
 `cover-inspect` scenarios of the
 [contributor workbench](../development/contributor-workbench.md), against
 disposable state. Its `ReportRequest` actions are `observe` (build a report
@@ -469,12 +469,12 @@ and rate-limit holds are in
   asks with one to four distinct EPUB package creators that have no role or an
   author role, and the lane records that basis. A WORK lane keeps no overflow
   witness ([ADR-0056](../architecture/decisions/0056-edition-overflow-work-witness.md)).
-- **Google Books.** The work relation is `unresolved`; none is invented.
+- **Google Books.** The work relation is `unresolved`.
   Descriptions use the inert Google Books visible-text projection. The
   optional API key appears in no report, log or artifact.
 - **Open Library.** A closed allowlist of rich evidence is kept; subjects stay
   neutral, not genres.
-- **AudioSilo.** A 404 is `empty_no_match`, not a failure.
+- **AudioSilo.** A 404 is `empty_no_match`.
 - **Audnexus.** A product missing from one region is diagnosed
   `region_unavailable`, not `unknown`, while the walk tries the next region.
 
@@ -493,10 +493,9 @@ before it sends a request
 ([ADR-0101](../architecture/decisions/0101-reuse-stored-provider-answers.md)).
 An answer held for the same request is read exactly as a live one: it counts
 against the same attempt, retry and byte ceilings and passes the same decoder
-and parser. Only the pacing wait and the request are skipped. A miss asks the
-provider. The provider's `accessed_at` is set by its first request:
-the fetch time of the held answer that served it, or now when that request
-goes live.
+and parser. Only the pacing wait and the request are skipped. The provider's
+`accessed_at` is set by its first request: the fetch time of the held answer
+that served it, or now when that request goes live.
 
 - An answer is kept only when the provider's observation and every lane of it
   ended `candidates`, `no_match` or `insufficient_input`, and only a 200 body
@@ -515,10 +514,11 @@ goes live.
 
 - Dates keep their exact lexical, precision, event and scope; precision is
   never filled in. Only `Z` or `±HH:MM` offsets become typed claims.
-- On an audiobook title-and-author lane, Hardcover's book states its release
-  date as the work's first publication (`work_first_publication`, work
-  scope), last among the book's claims. It is offered only while no recording
-  is admitted; an ebook lane states none
+- A Hardcover January 1 is its year alone, kept beside the supplied date:
+  Hardcover uses it for an unknown month and day. No other source's is.
+- On an audiobook title-and-author lane, Hardcover's release date is the
+  work's first publication (`work_first_publication`, work scope), last among
+  the book's claims and offered only while no recording is admitted
   ([ADR-0061](../architecture/decisions/0061-audiobook-provider-posture.md)).
 - A provider date counts for this edition only when a checksum-valid local and
   provider ISBN family match exactly. Other dates stay visible as incompatible.

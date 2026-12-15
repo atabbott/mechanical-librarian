@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import threading
@@ -156,6 +157,7 @@ from tests.support.ledger_partition import (
     copied_store,
     opens,
     reopen_without_derived_rows,
+    rewrite,
     run_regeneration,
 )
 from tests.support.owner_field_record import (
@@ -427,6 +429,15 @@ def test_a_library_resolved_again_reports_its_lapse_as_a_policy_change(
             },
         },
         lambda raw: {**raw, "basis": {"kind": "owner_grant", "transition_id": None}},
+        lambda raw: {**raw, "basis": {"kind": "upgrade", "derived_epoch": 1}},
+        lambda raw: {
+            **raw,
+            "basis": {
+                "derived_epoch": True,
+                "held_by": raw["consent"]["consent_id"],
+                "kind": "upgrade_added",
+            },
+        },
     ),
 )
 def test_a_consent_without_a_closed_basis_rejects_the_store(
@@ -4277,11 +4288,13 @@ def test_cover_cleanup_separates_a_vanished_row_from_a_storage_fault(
 
 
 @pytest.mark.parametrize("added", ("narrators", "explicit"))
-def test_a_new_write_destination_lapses_every_existing_library_consent(
+def test_a_consent_bound_to_another_envelope_is_never_current(
     effects: _EffectEnvironment,
     added: str,
 ) -> None:
-    """A newly supported field lapses prior grants; no field inherits consent."""
+    """A grant bound to another destination set is not current: planning
+    refuses it and Activity names the lapse. Only an upgrade run carries one
+    across a set change (#2184)."""
     prior_destinations = frozenset(SUPPORTED_DESTINATIONS - {added})
     assert added in SUPPORTED_DESTINATIONS
     with patch.object(
@@ -4303,9 +4316,7 @@ def test_a_new_write_destination_lapses_every_existing_library_consent(
     activity = effects.repository.field_effect_activity_data(1, include_events=False)
     assert [] == activity["consented_destinations"]
     assert [] == activity["consented_libraries"]
-    lapsed = [
-        {"connection": "primary", "library": "books", "reason": "destinations_changed"}
-    ]
+    lapsed = [{"connection": "primary", "library": "books", "reason": "policy_changed"}]
     assert lapsed == activity["lapsed_consents"]
     # Activating a policy carries only what is current, so the lapse survives
     # it with the same reason and no row is written (#1370).
@@ -6722,6 +6733,76 @@ def test_audiobook_pair_live_plan_closes_with_its_companion_in_a_regeneration(
     assert audiobook_pair.service.apply(plan_id).state == "verified"
     decoded = reopen_without_derived_rows(audiobook_pair.repo, tmp_path / "verified")
     assert decoded["field_effects"] == 1
+
+
+@pytest.mark.parametrize(
+    ("landed", "outcome"),
+    [("pre", ("stale", "not_applied")), ("desired", ("verified", None))],
+    ids=["holds_the_value_from_before", "holds_the_change"],
+)
+def test_audiobook_pair_sent_before_a_regeneration_is_read_back_with_its_companion(
+    audiobook_pair, tmp_path, landed, outcome
+):
+    """A pair sent once and retried, its outcome unknown, is kept for its
+    read-back by the run with its subtitle companion (#2200). The new
+    build's read of the title and subtitle alone decides it, both of its
+    decisions withdrawn, and nothing is sent again."""
+    lane = ContinuousGuardedApplication(
+        audiobook_pair.repo,
+        {("primary", "audio"): audiobook_pair.service},
+        {("primary", "audio"): audiobook_pair.env.capabilities},
+        audiobook_pair.authority,
+        (("primary", "audio"),),
+        audiobook_pair.env.clock,
+        lambda *_: None,
+    )
+    assert lane.schedule() == 1
+    repo = audiobook_pair.repo
+    (plan_id,) = repo._connection.execute(
+        "SELECT plan_id FROM field_effects"
+    ).fetchone()
+    clock = audiobook_pair.env.clock
+    repo.claim_field_effect(plan_id, "planned", "1" * 64, clock())
+    repo.transition_field_effect(plan_id, "claimed", "applying", clock())
+    repo.transition_field_effect(
+        plan_id, "applying", "retryable", clock(), "target_failure"
+    )
+    copy = copied_store(repo, tmp_path / "sent")
+    ran = run_regeneration(copy)
+    assert ran.kind == "regenerated", ran
+    # Negative control: a live pair whose authority were current still needs
+    # its decisions, which the run dropped.
+    current = tmp_path / "current" / "copy.sqlite3"
+    current.parent.mkdir(mode=0o700)
+    shutil.copyfile(copy, current)
+    assert (
+        rewrite(
+            current,
+            "UPDATE field_effect_authorities SET current=1,"
+            "document=json_set(document,'$.current',json('true'))",
+        )
+        == 2
+    )
+    assert not opens(current)
+    after = open_repository(copy, create=False)
+    try:
+        kept = after.get_field_effect(plan_id)
+        assert (kept.state, kept.failure) == ("reconciling", "restart_readback")
+        assert kept.plan.subtitle_companion is not None
+        if landed == "desired":
+            audiobook_pair.case.detail["media"]["metadata"].update(
+                title="Synthetic Journey", subtitle="A Tale of Courage"
+            )
+        service = audiobook_pair.env.persisted_service(
+            after, audiobook_pair.case.target, PersistedFieldEffectAuthority(after)
+        )
+        assert service.recover_startup()[0] == 1
+        read = after.get_field_effect(plan_id)
+        assert (read.state, read.failure) == outcome
+        assert read.plan.subtitle_companion == kept.plan.subtitle_companion
+        assert audiobook_pair.patches() == []
+    finally:
+        after.close()
 
 
 def test_audiobook_pair_keep_on_the_companion_subtitle_writes_it_back(

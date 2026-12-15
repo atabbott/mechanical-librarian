@@ -13,6 +13,7 @@ import { useId, useMemo, useRef, useState } from 'react'
 import { BuildMismatchError } from '../api/http'
 import type { ChoiceContextView, EvidenceView } from '../api/http'
 import { StaleBuildRead } from '../components/StaleBuildRead'
+import { firstClick } from '../choiceGroup'
 import type { choiceRadios } from '../choiceGroup'
 import { focusAfterRetry, retryInPlace } from '../focusAfterRetry'
 import {
@@ -278,6 +279,10 @@ export function RecordedFieldObservations({
     </section>
   )
 }
+// Whether a press lands on the card itself, not on a control of its own or the
+// evidence it opened.
+const onCard = (target: EventTarget) =>
+  target instanceof Element && !target.closest('button, a, .choice-evidence')
 export function MetadataChoice({
   advice,
   automatic = false,
@@ -354,6 +359,11 @@ export function MetadataChoice({
         : ''
   const hasEvidence = Boolean(context && (context.evidence.length || context.limitations.length))
   const valueId = useId()
+  const choice = useRef<HTMLButtonElement>(null)
+  // Where a press on the card began. One begun or let go on Evidence or the
+  // pin is not a choice: the click of a press dragged between two of the
+  // card's parts goes to the card itself.
+  const pressed = useRef<{ x: number; y: number } | null>(null)
   const kind = advice ? 'advised' : current ? 'current' : 'proposed'
   const choiceName = beforeChange
     ? `Choose the ${longDescription ? 'description before your change' : `value before your change: ${value}`}`
@@ -387,7 +397,27 @@ export function MetadataChoice({
       .join(' ') || undefined
   return (
     <article
-      className={`metadata-choice${current ? ' is-current' : ''}${context?.recommendation === 'recommended' ? ' is-recommended' : ''}${selected || pinned ? ' is-selected' : ''}${expanded ? ' is-evidence-open' : ''}`}
+      className={`metadata-choice${current ? ' is-current' : ''}${context?.recommendation === 'recommended' ? ' is-recommended' : ''}${selected || pinned ? ' is-selected' : ''}${expanded ? ' is-evidence-open' : ''}${disabled || pinned ? '' : ' is-choosable'}`}
+      // Hover anywhere on the card previews its choice, so a click anywhere on
+      // it presses that choice (#2217). A long description's text cannot sit
+      // inside the button, as it has one of its own. Dragging over the text
+      // only selects it; a click inside words already selected still reports
+      // them here, so the selection alone does not tell the two apart.
+      onMouseDown={(event) => {
+        pressed.current = onCard(event.target) ? { x: event.clientX, y: event.clientY } : null
+      }}
+      onMouseUp={(event) => {
+        if (!onCard(event.target)) pressed.current = null
+      }}
+      onClick={(event) => {
+        const from = pressed.current
+        if (!from || !onCard(event.target) || event.detail > 1) return
+        // Less than a character's width is a click by an unsteady hand.
+        const moved = Math.hypot(event.clientX - from.x, event.clientY - from.y) > 5
+        if (moved && getSelection()?.type === 'Range') return
+        choice.current?.focus({ preventScroll: true })
+        choice.current?.click()
+      }}
     >
       {longDescription ? (
         <div className="description-choice-content">
@@ -400,6 +430,7 @@ export function MetadataChoice({
         </div>
       ) : null}
       <button
+        ref={choice}
         type="button"
         className="value-choice choice-select"
         aria-label={choiceName}
@@ -407,7 +438,7 @@ export function MetadataChoice({
         {...radio}
         disabled={disabled}
         // Choosing the pinned value again would record a new decision and end the pin.
-        onClick={pinned ? undefined : onChoose}
+        onClick={pinned ? undefined : firstClick(onChoose)}
       >
         <KeyBadge position={radio['aria-posinset']} />
         <small>

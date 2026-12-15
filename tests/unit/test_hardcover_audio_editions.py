@@ -315,11 +315,19 @@ def _dated_observation(
 
 
 @pytest.mark.parametrize(
-    ("release_date", "precision"),
-    (("1999-05-01", "day"), ("1999-05", "month"), ("1999", "year")),
+    ("release_date", "value", "precision"),
+    (
+        ("1999-05-01", "1999-05-01", "day"),
+        ("1999-05", "1999-05", "month"),
+        ("1999", "1999", "year"),
+        # January 1 states the year alone, and keeps its text (#2218).
+        ("1999-01-01", "1999", "year"),
+        ("1999-01-02", "1999-01-02", "day"),
+        ("1999-02-01", "1999-02-01", "day"),
+    ),
 )
 def test_an_audiobook_work_states_its_first_publication_last(
-    release_date: str, precision: str
+    release_date: str, value: str, precision: str
 ) -> None:
     """The book's release date is the audiobook work's first publication (#1642)."""
     (work,) = _dated_observation(release_date, _plan()).candidates
@@ -328,7 +336,7 @@ def test_an_audiobook_work_states_its_first_publication_last(
     # Every claim the work already stated keeps its place.
     assert tuple(earlier) == without.claims
     assert (ClaimKind.PUBLICATION_DATE, ClaimScope.WORK) == (date.kind, date.scope)
-    assert (date.value, date.date_lexical) == (release_date, release_date)
+    assert (date.value, date.date_lexical) == (value, release_date)
     assert DateEvent.WORK_FIRST_PUBLICATION is date.date_event
     assert precision == date.date_precision.value  # type: ignore[union-attr]
     assert DateLinkConfidence.EXPLICIT is date.date_confidence

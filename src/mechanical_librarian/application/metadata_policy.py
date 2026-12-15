@@ -61,6 +61,7 @@ from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from mechanical_librarian.domain.shadow_outcome import (
     CONFLICT_REASONS,
     ShadowOutcomeSet,
+    audiobook_effect_route,
 )
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 
@@ -736,29 +737,52 @@ def _kept_without_alternative(
     return replace(preview, fields=tuple(map(owner_reading, preview.fields)))
 
 
-def _left_without_a_recording(
-    preview: RichMetadataPreview,
-    report: MetadataReport,
+def _owner_reading(
     policy: ResolvedMetadataPolicy,
+    report: MetadataReport,
+    proposal: ProposalSet,
 ) -> RichMetadataPreview:
-    """Read a write as left to the owner where no recording may decide it.
-
-    An audiobook with no admitted recording, or one only the owner's link keeps
-    (#2220), has no value written for it. The compiled preview stays as it is,
-    because the stored outcome reads its projected value to name it.
-    """
-    if report.audio is None or recording_identity_decides(report):
+    """One work's rich preview as the owner reads it."""
+    preview = _kept_without_alternative(
+        compile_rich_metadata_preview(policy, report, proposal), proposal
+    )
+    if proposal.media_kind != "audiobook":
         return preview
-    settings = dict(policy.destinations)
     return replace(
         preview,
-        fields=tuple(
-            replace(field, outcome="suggested", reason=None)
-            if field.outcome == "projected" and settings[field.field] == "automatic"
-            else field
-            for field in preview.fields
-        ),
+        fields=tuple(_left_to_owner(field, policy, report) for field in preview.fields),
     )
+
+
+def _left_to_owner(
+    field: RichFieldPreview, policy: ResolvedMetadataPolicy, report: MetadataReport
+) -> RichFieldPreview:
+    """Read a recording's write as left to the owner where its outcome is.
+
+    No value is written for an audiobook with no admitted recording, or one
+    only the owner's link keeps (#2220). Automatic never writes some series
+    changes either, such as one that only reorders the current list (#2230).
+    """
+    setting = dict(policy.destinations)[field.field]
+    if field.outcome != "projected" or setting != "automatic":
+        return field
+    if not recording_identity_decides(report):
+        return replace(field, outcome="suggested", reason=None)
+    if (
+        field.field != "series"
+        or audiobook_effect_route(
+            report,
+            "series",
+            "series",
+            field.option,
+            field.current_value,
+            field.desired_value,
+            setting,
+        )[0]
+        == "automatic"
+    ):
+        return field
+    return replace(field, outcome="suggested", reason="automatic_unqualified")
 
 
 def _library_impact(
@@ -810,24 +834,11 @@ def _library_impact(
         for report, proposal in pairs
     )
     active_cases = tuple(
-        _left_without_a_recording(
-            _kept_without_alternative(
-                compile_rich_metadata_preview(active, report, compiled[0]), compiled[0]
-            ),
-            report,
-            active,
-        )
+        _owner_reading(active, report, compiled[0])
         for (report, _), compiled in zip(pairs, compiled_pairs, strict=True)
     )
     cases = tuple(
-        _left_without_a_recording(
-            _kept_without_alternative(
-                compile_rich_metadata_preview(resolved, report, compiled[1]),
-                compiled[1],
-            ),
-            report,
-            resolved,
-        )
+        _owner_reading(resolved, report, compiled[1])
         for (report, _), compiled in zip(pairs, compiled_pairs, strict=True)
     )
     covers = captured.covers or (None,) * len(pairs)

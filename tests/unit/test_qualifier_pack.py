@@ -723,7 +723,7 @@ def test_description_import_refuses_unusable_terms(
     sheet = _description_sheet_answers(pack)
     case = _lighthouse_case(pack)
     sheet["answers"][case] = {"disposition": "either", "keep": keep, "remove": remove}
-    # The sheet numbers cases in id order, which moves with the report version.
+    # Cases are in id order, and an id moves with the report schema.
     section = qp.read_description_section(pack)
     assert section is not None
     number = list(section.cases).index(case) + 1

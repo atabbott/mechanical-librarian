@@ -7,6 +7,8 @@ admission carries a work's active hold to its successor case, and its
 Amendment 1 has every owner answer but a withdrawal set a hold.
 Issue #1370 amends consent across an owner's policy activation: see
 [Consent across policy activation](#consent-across-policy-activation).
+Issue #2184 amends consent across upgrades: see
+[Consent across upgrades](#consent-across-upgrades).
 Issue #1402 amends recovery: a stranded claim returns unsent, and a plan a lost
 connection staled is planned again within a bound. Issue #1415 extends that to
 cover plans.
@@ -14,6 +16,8 @@ Issues #1599 and #1657 amend policy activation for waiting plans, and #1658
 amends preparation.
 Issue #2188 amends capability suspension: see
 [Server errors around a write](#server-errors-around-a-write).
+Issue #2200 amends reconciliation for a write kept across an upgrade: see
+[Read-back across an upgrade](#read-back-across-an-upgrade).
 
 ## Context
 
@@ -149,11 +153,13 @@ library's write permission and the product then showed writes as calm.
    resolutions, so a consented library holding no current work keeps its
    consent.
 2. Consent is still never inferred from a decision, configuration, a canary or
-   any other policy path, and a carry never widens it.
-3. A changed destination set or envelope schema, or a library the active policy
-   does not resolve, still lapses consent. Activity and Library state the
-   lapse with its reason, and Activity never reads as calm while no library
-   holds consent.
+   any other policy path. Only an owner's grant, a policy activation or an
+   upgrade run creates it. A carry never widens it, except that an upgrade run
+   adds each destination its build adds, for a library that held consent
+   before the run.
+3. Revoking consent, or a library the active policy does not resolve, still
+   lapses it. Activity and Library state the lapse with its reason, and
+   Activity never reads as calm while no library holds consent.
 4. Ready plans are not rewritten. A plan made under the replaced consent goes
    stale at its claim, and current work is planned under the carried consent.
    A plan waiting for its connection whose case the activation retires for
@@ -169,6 +175,28 @@ library's write permission and the product then showed writes as calm.
    current one, since such a case can return only as a new episode (#1658).
    A waiting plan whose case returns as itself keeps waiting and is planned
    again into the same plan.
+
+### Consent across upgrades
+
+Accepted by the owner on 2026-12-14 (#2184): no upgrade lapses write consent.
+
+1. Every upgrade run carries each library's consent that was current before
+   it to the new build's envelope, in the run's own transaction, as an
+   activation does. The consent records the run's epoch and the consent it
+   replaced. At an unbound generation 1, whose resolution is this build's
+   code, every consent current for a resolved library carries.
+2. A destination the new build adds is granted to each library that held
+   consent before the run, under the same connection. Its first write still
+   needs a capability observation at plan and at claim, and a refusal
+   suspends it.
+3. A consent that had lapsed before the run is not carried, and a library
+   that held none gets none.
+4. Each ledger format records its destination set and envelope schema, and
+   the ledger pin covers them, so a build that changes either ships a
+   migration and therefore a run.
+
+This replaces, for later builds, the lapse ADR-0071 describes when a
+destination is added.
 
 ### Server errors around a write
 
@@ -211,6 +239,15 @@ nothing lifted it.
    hour after its last answer, on the first pass after the upgrade. A plan
    that a hold had already made stale before this amendment stays stale.
 7. Activity says the field waits before trying again.
+
+### Read-back across an upgrade
+
+A write kept for read-back across an upgrade (ADR-0108, #2200) is reconciled
+with its authority withdrawn. Its read alone decides it: `verified`, not
+written (`not_applied`), or a third value. A lost connection keeps it waiting
+for its connection with no attempt limit and nothing recorded, and
+withdrawing authority or consent never closes it unread. It is never sent
+again.
 
 ## Consequences
 

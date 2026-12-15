@@ -74,6 +74,7 @@ from tests.integration.test_screens_across_regeneration import (
     _proposed_title,
     _store,
 )
+from tests.support import consent_upgrade
 from tests.support.ledger_partition import regenerate
 from tests.support.owner_field_record import request_resume
 from tests.support.ports import ReservedPort
@@ -420,6 +421,100 @@ def test_an_idle_notice_with_answers_not_yet_checked_says_no_total(
             on_activity.get_by_role("button", name="Dismiss", exact=True).click()
             expect(on_activity).to_have_count(0)
             expect(page.locator("header[data-route-focus]")).to_be_focused()
+
+
+@pytest.mark.parametrize("width", (1440, 390))
+def test_the_notice_names_a_field_the_upgrade_allowed_on_activity_and_in_the_rail(
+    width: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An upgrade from a format that did not write `explicit` carries the
+    library's write permission and allows it (#2184). With no answers to
+    count, Activity says the sentence that names it, before the restore
+    point's, and the rail says it alone, beside Dismiss, with no sideways
+    scroll."""
+    sentence = (
+        "Mechanical Librarian now also writes the explicit content in each "
+        "library with write permission."
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        path = root / "owner.sqlite"
+        open_repository(path).close()
+        consent_upgrade.earlier_consents(path, monkeypatch)
+        consent_upgrade.from_the_earlier_format(monkeypatch)
+        regenerate(path)
+        with _served(root) as origin, _page(width) as page:
+            _login(page, origin)
+            page.goto(f"{origin}/activity")
+            expect(
+                page.get_by_role("heading", name="Activity", level=1)
+            ).to_be_visible()
+            on_activity = page.locator(".cm-upgrade-notice")
+            # Its paragraph goes on to the restore point the run kept.
+            expect(on_activity.locator("p")).to_contain_text(sentence)
+            assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
+
+            page.goto(f"{origin}/library?lens=all&attention=open")
+            rail = page.get_by_label("Attention queue", exact=True)
+            in_rail = rail.locator(".cm-upgrade-notice")
+            expect(in_rail.locator("p")).to_have_text(sentence)
+            assert in_rail.evaluate(_BESIDE_DISMISS), width
+            assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
+
+
+# The rail notice's sentence, measured: its width, the room the notice has
+# for it, the root text size, its line count, and whether Dismiss sits
+# beside it or under it.
+_BRIEF_LAYOUT = """(notice) => {
+  const text = notice.querySelector('p')
+  const box = text.getBoundingClientRect()
+  const button = notice.querySelector('button').getBoundingClientRect()
+  const style = getComputedStyle(notice)
+  return {
+    width: box.width,
+    room: notice.clientWidth - parseFloat(style.paddingLeft)
+      - parseFloat(style.paddingRight),
+    rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
+    lines: Math.round(box.height / parseFloat(getComputedStyle(text).lineHeight)),
+    beside: button.top < box.bottom && button.left >= box.right,
+    under: button.top >= box.bottom,
+  }
+}"""
+
+
+@pytest.mark.parametrize(("width", "size"), ((320, "200%"), (1440, "150%")))
+def test_the_rail_notice_reads_whole_at_enlarged_text(
+    width: int, size: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At enlarged text the rail's notice keeps a readable column: Dismiss
+    wraps under the sentence rather than squeezing it to a few letters a
+    line, and the sentence stays a short paragraph."""
+    sentence = (
+        "Mechanical Librarian now also writes the explicit content in each "
+        "library with write permission."
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        path = root / "owner.sqlite"
+        open_repository(path).close()
+        consent_upgrade.earlier_consents(path, monkeypatch)
+        consent_upgrade.from_the_earlier_format(monkeypatch)
+        regenerate(path)
+        with _served(root) as origin, _page(width) as page:
+            _login(page, origin)
+            page.goto(f"{origin}/library?lens=all&attention=open")
+            in_rail = page.get_by_label("Attention queue", exact=True).locator(
+                ".cm-upgrade-notice"
+            )
+            expect(in_rail.locator("p")).to_have_text(sentence)
+            set_root_text(page, size)
+            layout = in_rail.evaluate(_BRIEF_LAYOUT)
+            assert layout["width"] >= min(10 * layout["rem"], layout["room"] - 1), (
+                layout
+            )
+            assert layout["beside"] or layout["under"], layout
+            assert layout["lines"] <= 12, layout
+            assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
 
 
 def _with_set_aside(

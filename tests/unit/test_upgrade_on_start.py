@@ -22,7 +22,14 @@ from typing import Any
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import regeneration, schema
+from mechanical_librarian.adapters.persistence import (
+    ledger_migrations,
+    regeneration,
+    schema,
+)
+from mechanical_librarian.adapters.persistence.field_effect_activity import (
+    FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
@@ -46,7 +53,10 @@ from mechanical_librarian.application.regenerate_derived import (
     Waiting,
     upgrade_on_start,
 )
+from mechanical_librarian.domain.field_effect import FieldEffectOperation
+from tests.support import consent_upgrade
 from tests.support.genre_reports import genre_report
+from tests.support.ledger_chain import chain
 from tests.support.ledger_partition import opens, rewrite
 from tests.support.owner_values import OwnerStore
 from tests.unit.test_regenerate_derived import (
@@ -124,7 +134,6 @@ def _volume(path: Path) -> tuple[str, list[str]]:
 # --- The decision rule, over fakes ------------------------------------------
 
 
-_SENT = BlockingItem(Reason.MAY_HAVE_RECEIVED, (), "home", "Books", "item-1", "genres")
 _RESUME = BlockingItem(Reason.RESUME, (), "home", "Books", "item-2", "title")
 
 
@@ -140,7 +149,6 @@ class _Session:
         free: int = 1,
         plain_only: bool = True,
         updated: int | None = 1,
-        blocking: tuple[BlockingItem, ...] = (),
         fail: str | None = None,
         error: BaseException | None = None,
     ) -> None:
@@ -148,7 +156,7 @@ class _Session:
         self.free = free
         self.plain_only = plain_only
         self.updated = updated
-        self.inspection = Inspection(blocking, (_RESUME,), (), False)
+        self.inspection = Inspection((_RESUME,), (), False)
         self.fail = fail
         self.error = error
         self.calls: list[str] = []
@@ -241,27 +249,6 @@ _UPDATED = [{"event": "derived_index_update", "outcome": "updated", "tables": 1}
             [*_READ, "indexes_only", *_UPDATE, "regenerate"],
             [{"event": "derived_index_update", "outcome": "full"}, *_REGENERATED],
         ),
-        (
-            _Session(plain_only=False, blocking=(_SENT,)),
-            Waiting.MAY_HAVE_RECEIVED,
-            [*_READ, "indexes_only"],
-            [_waiting("may_have_received")],
-        ),
-        (
-            _Session(updated=None, blocking=(_SENT,)),
-            Waiting.MAY_HAVE_RECEIVED,
-            [*_READ, "indexes_only", *_UPDATE],
-            [
-                {"event": "derived_index_update", "outcome": "full"},
-                _waiting("may_have_received"),
-            ],
-        ),
-        (
-            _Session(updated=2, blocking=(_SENT,)),
-            None,
-            [*_READ, "indexes_only", *_UPDATE],
-            [{"event": "derived_index_update", "outcome": "updated", "tables": 2}],
-        ),
     ],
     ids=[
         "current",
@@ -269,9 +256,6 @@ _UPDATED = [{"event": "derived_index_update", "outcome": "updated", "tables": 1}
         "another_build",
         "updated",
         "full",
-        "gate",
-        "full_then_the_gate",
-        "updated_beside_a_sent_write",
     ],
 )
 def test_the_decision_rule(
@@ -283,10 +267,9 @@ def test_the_decision_rule(
 ) -> None:
     """The start runs the command's own steps with the flag (#2155): a
     current database serves; a short volume waits; plain indexes are updated
-    in place, with no gate; anything else, and an update a full volume
-    rolled back, is regenerated with the flag's closures, after the gate; a
-    write that may have reached Audiobookshelf waits. The open Resume
-    request never stops it."""
+    in place; anything else, and an update a full volume rolled back, is
+    regenerated with the flag's closures. The open Resume request never
+    stops it, and no write does (#2200)."""
     store = _Store(session)
     assert _upgrade(store, grace_seconds=0) is expected
     assert session.calls == [*calls, "close"]
@@ -467,15 +450,9 @@ def test_a_failure_after_admission_waits(
     "session",
     [
         _Session(current=True, fail="close", error=OSError("cleanup failed")),
-        _Session(
-            plain_only=False,
-            blocking=(_SENT,),
-            fail="close",
-            error=MetadataReportError("cleanup failed"),
-        ),
         _Session(free=0, fail="close", error=OSError("cleanup failed")),
     ],
-    ids=["current_store", "gate", "no_space"],
+    ids=["current_store", "no_space"],
 )
 def test_a_failed_close_with_nothing_saved_waits(
     capsys: pytest.CaptureFixture[str], session: _Session
@@ -817,32 +794,127 @@ def test_a_start_regenerates_and_migrates_then_serves(
     assert _events(capsys) == []
 
 
-@pytest.mark.parametrize(
-    "state",
-    ["applying", "retryable-after-applying"],
-    ids=["applying", "retryable_after_applying"],
-)
-def test_a_write_that_may_have_reached_audiobookshelf_waits_unchanged(
-    owner: OwnerStore, capsys: pytest.CaptureFixture[str], state: str
-) -> None:
-    """Over another build's derived state, a write sent once stops the run
-    with the flag: the start waits with `may_have_received`, the database is
-    byte for byte as it was and no restore point is taken (AC2)."""
+def _sent_before_the_upgrade(owner: OwnerStore, state: str) -> FieldEffectOperation:
+    """A write the previous build sent and did not confirm, left `state`."""
     operation = owner.plan(owner.decide("accept", GENRES, destination="genres"))
+    plan_id = operation.plan.plan_id
     if state == "applying":
-        _stage(owner, operation.plan.plan_id, "applying")
+        _stage(owner, plan_id, "applying")
     else:
         owner.target.fail_next = True
-        assert owner.service.apply(operation.plan.plan_id).state == "retryable"
+        assert owner.service.apply(plan_id).state == "retryable"
+        if state == "claimed":
+            owner.repository.claim_field_effect(
+                plan_id, "retryable", "d" * 64, owner.clock()
+            )
+        elif state == "connection":
+            owner.repository.transition_field_effect(
+                plan_id, "retryable", "stale", owner.clock(), "connection"
+            )
     owner.close()
+    return operation
+
+
+def _effect(path: Path) -> list[tuple[Any, ...]]:
+    return _rows(
+        path,
+        "SELECT effect.state,json_extract(effect.document,'$.failure'),"
+        "answer.carry_eligible FROM field_effects effect "
+        "JOIN owner_field_answers answer ON answer.answer_id=effect.decision_id",
+    )
+
+
+@pytest.mark.parametrize(
+    ("landed", "outcome"),
+    [
+        ("desired", ("verified", None)),
+        ("pre", ("stale", "not_applied")),
+        ("third", ("stale", "third_value")),
+    ],
+    ids=["holds_the_change", "holds_the_value_from_before", "holds_a_third_value"],
+)
+@pytest.mark.parametrize(
+    "state",
+    ["applying", "retryable", "claimed", "connection"],
+    ids=["applying", "retryable_after_applying", "claimed", "connection_wait"],
+)
+def test_a_write_that_may_have_reached_audiobookshelf_is_read_back_after_the_start(
+    owner: OwnerStore,
+    capsys: pytest.CaptureFixture[str],
+    state: str,
+    landed: str,
+    outcome: tuple[str, str | None],
+) -> None:
+    """Over another build's derived state, a write sent once stops nothing:
+    the start goes ahead and keeps it for its read-back (#2200). The new
+    build's restart reads each back, its decision withdrawn by the run: the
+    change is recorded written, the value from before not written with the
+    owner's answer still unwritten and carried, and a third value stops it
+    for the owner. Nothing is sent again."""
+    operation = _sent_before_the_upgrade(owner, state)
     path = owner.root / "owner.sqlite"
     _another_build(path)
-    before = _volume(path)
     capsys.readouterr()
-    assert _start(path) is Waiting.MAY_HAVE_RECEIVED
-    assert _volume(path) == before
-    assert not (path.parent / _BACKUP).exists()
-    assert _events(capsys) == [_waiting("may_have_received")]
+    assert _start(path) is None
+    assert _events(capsys) == _REGENERATED
+    assert _effect(path) == [
+        ("applying", None, 1)
+        if state == "applying"
+        else ("reconciling", "restart_readback", 1)
+    ]
+    after = OwnerStore(owner.root, None)
+    try:
+        after.target.seed(operation.plan)
+        key = after.target._key(operation.plan)
+        if landed == "desired":
+            after.target._values[key] = operation.plan.desired_value
+        elif landed == "third":
+            after.target._values[key] = ["Something else"]
+            after.target._versions[key] = "f" * 64
+        assert after.service.recover_startup()[0] == 1
+        assert after.patches == []
+    finally:
+        after.close()
+    assert _effect(path) == [(*outcome, 1)]
+
+
+def test_a_read_back_waits_while_audiobookshelf_cannot_be_reached(
+    owner: OwnerStore,
+) -> None:
+    """When Audiobookshelf is down as the new build starts, the write's read
+    records nothing and the plan waits for its connection rather than being
+    closed unread: once the connection is observed again, its read decides
+    it (#2200)."""
+    operation = _sent_before_the_upgrade(owner, "retryable")
+    path = owner.root / "owner.sqlite"
+    _another_build(path)
+    assert _start(path) is None
+    after = OwnerStore(owner.root, None)
+    try:
+        after.target.seed(operation.plan)
+        after.target.unavailable_scope_next = "connection"
+        after.target.unavailable_reason_next = "connection_unavailable"
+        # The store's observer is the fake, set here to a service not reached.
+        after.service._capabilities.category = "connection_unavailable"
+        after.service.recover_startup()
+        assert _effect(path) == [("reconciling", "restart_readback", 1)]
+        # A later apply neither reads nor closes it while the loss stands.
+        assert after.service.apply(operation.plan.plan_id).state == "reconciling"
+        after.repository.clear_field_effect_capability_suspension(
+            scope="connection",
+            connection=operation.plan.connection,
+            destination="",
+            reason="connection_unavailable",
+            observed_at=after.clock() + 1,
+        )
+        after.target._values[after.target._key(operation.plan)] = (
+            operation.plan.desired_value
+        )
+        assert after.service.apply(operation.plan.plan_id).state == "verified"
+        assert after.patches == []
+    finally:
+        after.close()
+    assert _effect(path) == [("verified", None, 1)]
 
 
 def test_a_running_server_makes_the_start_wait(
@@ -959,3 +1031,69 @@ def test_the_start_contacts_no_network(
         assert json.loads(counts)["resume_requests_closed"] == 1
     for session in (_Session(), _Session(plain_only=False), _Session(updated=None)):
         _upgrade(_Store(session), grace_seconds=0)
+
+
+def _current_consents(path: Path, library: str) -> list[tuple[str, str]]:
+    return sorted(
+        (document["consent"]["destination"], document["basis"]["kind"])
+        for (text,) in _rows(
+            path, "SELECT document FROM field_effect_consents WHERE current=1"
+        )
+        for document in (json.loads(text),)
+        if document["consent"]["library"] == library
+    )
+
+
+def test_a_start_that_regenerates_carries_write_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A start runs the command's own carry: consents move to this build
+    and the field it adds is granted and named in the notice (#2184)."""
+    path = _fresh(tmp_path / "data")
+    consent_upgrade.earlier_consents(path, monkeypatch)
+    consent_upgrade.from_the_earlier_format(monkeypatch)
+    assert _start(path) is None
+    assert _current_consents(path, "audiobooks") == [
+        ("explicit", "upgrade_added"),
+        ("narrators", "upgrade"),
+        ("title", "upgrade"),
+    ]
+    assert consent_upgrade.consent_counts(path)[-1] == (2, 1)
+    repository = open_repository(path, create=False)
+    try:
+        notice = repository.regeneration_notice_store().read_regeneration_notice(
+            frozenset()
+        )
+    finally:
+        repository.close()
+    assert notice is not None and notice.added_destinations == ("explicit",)
+
+
+def test_a_start_that_cannot_carry_a_consent_waits_and_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that would leave a consenting library unresolved rolls back,
+    and the start waits with the store as it was (#2184)."""
+    path = _fresh(tmp_path / "data")
+    consent_upgrade.earlier_consents(path, monkeypatch)
+    earlier = schema.LEDGER_FORMAT_VERSION
+
+    def unresolve(connection: sqlite3.Connection) -> None:
+        connection.execute("DELETE FROM metadata_policy_resolutions")
+
+    chain(
+        monkeypatch,
+        ledger_migrations.LedgerMigration(earlier, unresolve),
+        current=earlier + 1,
+    )
+    monkeypatch.setitem(
+        ledger_migrations.CONSENT_ENVELOPES,
+        earlier,
+        (
+            FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
+            tuple(sorted(consent_upgrade.EARLIER)),
+        ),
+    )
+    before = path.read_bytes()
+    assert _start(path) == Waiting.STOPPED
+    assert path.read_bytes() == before

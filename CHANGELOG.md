@@ -21,6 +21,12 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command (in progress)
 
+- An upgrade no longer waits on a page when Audiobookshelf may have received a
+  write the previous build sent. The new build reads that field back first:
+  the change is recorded as written or not, as not confirmed if Audiobookshelf
+  refuses the read, or stops for you on another value, and nothing is sent
+  again. While Audiobookshelf can't be reached, only that field waits. The
+  command's report and the upgrade notice count these writes (#2200).
 - `/health/owner` tells an outside monitor, without a sign-in, when work has
   stopped until you act: a refused key, connection or write, a book or source
   that will not be tried again, or the upgrade waiting page. The container's
@@ -38,9 +44,10 @@ brackets are GitHub issues.
 - **Ledger migration.** Building the new release and starting it is the
   whole upgrade. When the database needs a regeneration or a ledger
   migration, the container runs it before the server starts, keeping a
-  restore point, and lists in Activity what it set aside. A write that may have reached
-  Audiobookshelf makes it wait on a page instead. `regenerate-derived` still
-  reads the report first (#2155).
+  restore point, and lists in Activity what it set aside. `regenerate-derived`
+  stops at its report only while a Resume request or a policy check is open;
+  otherwise it runs and prints the report after. A write whose outcome is
+  unknown does not stop it; the report counts it (#2155, #2200).
 - **Derived regeneration required.** The upgrade notice says how many
   questions the reviewer was asked that it had not answered before, only when
   there are some (#2155).
@@ -57,6 +64,11 @@ brackets are GitHub issues.
   kept. Unused cover files are then removed as usual: released originals
   within seconds, other unused files at the next start or, in store mode,
   settings save (#2164).
+- **Ledger migration.** An upgrade keeps each library's write permission. A
+  field the new version writes for the first time is allowed in every library
+  that had permission, and the notice after the upgrade names it. Permission
+  still ends when you remove it, or when the active policy no longer covers
+  the library (#2184).
 - The running server deletes the restore point in `/data/regeneration-backup`
   30 days after its newest copy was taken; Settings and the upgrade notice show
   the day, and the waiting page and setup delete nothing. While it is kept,
@@ -969,6 +981,30 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** A Hardcover date of January 1 now counts
+  as the year only, because Hardcover gives it when the month and day are
+  unknown. An offered date no longer shows a day no source knows, and a day
+  other sources agree on is no longer held back. Evidence still shows the
+  date Hardcover gave (#2218).
+- **Derived regeneration required.** Sources that list the same series in
+  different orders now give one option, in the order most of them give. Where
+  only the order held it back, Automatic can now fill an empty series, and add
+  to or replace an audiobook's series if your policy says so. A field whose
+  options merged is asked again, with that book's title and subtitle, and your
+  earlier answers are kept on record (#2216).
+- Review keys 1 to 9 choose the value with that number; they stopped at 3
+  (#2216).
+- The policy preview no longer says Automatic will replace an audiobook's
+  series when the new list only reorders the current one or adds to it.
+  Automatic leaves that to you, and the preview now says so (#2230).
+- The description label list and the cover observation smoke accept a Claude
+  or GPT reviewer on your Anthropic or OpenAI key, not only an OpenRouter
+  model (#2225).
+- Clicking a long description's text, or any empty part of a choice, now
+  chooses it. Before, only the line under the description did. Dragging over
+  the text still selects it, and Read full description, Evidence and the pin
+  still do only their own job. The second click of a double-click no longer
+  chooses a value on the next field (#2217).
 - Opening many tabs no longer leaves a new tab on "Loading library…" or a
   choice on "Recording choice…": a tab in the background no longer holds a
   connection, and catches up when you return to it (#2213).

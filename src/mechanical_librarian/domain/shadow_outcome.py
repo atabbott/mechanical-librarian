@@ -462,6 +462,35 @@ def _audiobook_destination(identity: str | None, policy_destination: str) -> str
     return "automatic" if identity is not None and identity in passing else "ask"
 
 
+def audiobook_effect_route(
+    report: MetadataReport,
+    destination: str,
+    category: str,
+    option: str,
+    current: object,
+    desired: object,
+    policy_destination: str,
+    *,
+    link_withheld: bool = False,
+) -> tuple[str, str | None]:
+    """Where a recording's effect goes, and the identity it would go under.
+
+    Beside a recording only the owner's band keeps, an effect is asked, except
+    one the caller withholds as the link's alone: that keeps its route (#2220).
+
+    The stored outcome and the policy preview both read this, so a preview
+    never shows Automatic writing what it leaves to the owner (#2230).
+    """
+    identity = _audiobook_policy_identity(
+        destination, category, option, current, desired
+    )
+    decides = link_withheld or recording_identity_decides(report)
+    return (
+        _audiobook_destination(identity if decides else None, policy_destination),
+        identity,
+    )
+
+
 def _withdrawn_audiobook_identity(
     identity: str | None,
     carried_subtitle: object,
@@ -783,24 +812,20 @@ def _rich_routing(
     # except one only the link reached: that keeps its route, and
     # `_rich_field_outcome` withholds it naming the link (#2220).
     owner_band = bool(owner_band_recordings(report))
-    decides = recording_identity_decides(report)
     rich_routes: dict[str, tuple[str, str | None]] = {}
     for rich_category, rich_field in rich_fields:
         rich_destination = destinations[rich_category]
         rich_option: str | None = None
         if media_kind == "audiobook":
-            identity = _audiobook_policy_identity(
+            rich_destination, identity = audiobook_effect_route(
+                report,
                 rich_field,
                 rich_category,
                 options[rich_category],
                 current_values[rich_field],
                 rich[rich_category].desired_value,
-            )
-            rich_destination = _audiobook_destination(
-                identity
-                if decides or (owner_band and rich_category in link_only)
-                else None,
                 rich_destination,
+                link_withheld=owner_band and rich_category in link_only,
             )
             rich_option = None if identity is None else identity.split(":", 1)[1]
         rich_routes[rich_category] = (rich_destination, rich_option)
@@ -1434,4 +1459,5 @@ __all__ = [
     "ShadowFieldOutcome",
     "ShadowOutcomeError",
     "ShadowOutcomeSet",
+    "audiobook_effect_route",
 ]
