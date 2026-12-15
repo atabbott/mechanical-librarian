@@ -147,6 +147,7 @@ def test_the_wide_view_counts_compares_keeps_and_copies_the_paths_not_kept(
     context = _context(browser, 1440)
     try:
         page = _open(context, f"{_ORIGIN}/library?lens=all")
+        expect(page.locator(".library-works")).to_be_visible()
         works = page.evaluate(_FRAME)
         page.get_by_role("group", name="Library views").get_by_role(
             "button", name="Duplicates"
