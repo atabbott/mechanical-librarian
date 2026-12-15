@@ -74,7 +74,7 @@ from mechanical_librarian.domain.cover_evidence import (
     cover_source_id,
 )
 from mechanical_librarian.domain.cover_rules import COVER_FLOOR_SHORT_EDGE
-from mechanical_librarian.domain.epub_inspection import DateEvent
+from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
@@ -2314,13 +2314,33 @@ def _collapse_canonical_books(
     ]
 
 
+def _release_precision(lexical: str) -> DatePrecision:
+    """The precision a release date states: January 1 states its year alone.
+
+    Hardcover gives only full dates and mostly uses January 1 where the month
+    and day are unknown (#2218).
+    """
+    normalized, precision = normalize_date_value(lexical)
+    if precision is DatePrecision.DAY and normalized.endswith("-01-01"):
+        return DatePrecision.YEAR
+    return precision
+
+
+def _release_context(value: object) -> CoverContext:
+    """A cover's release date at the precision it states."""
+    lexical = _text(value, MAX_SCALAR_CHARACTERS)
+    if _release_precision(lexical) is DatePrecision.YEAR:
+        lexical = lexical[:4]
+    return CoverContext(CoverContextField.PUBLICATION_DATE, lexical)
+
+
 def _work_first_publication_claim(
     provider: str, identity: str, value: object, raw_order: int
 ) -> ProviderClaim | None:
     """State an audiobook work's first publication from the book's release date.
 
-    Only an audiobook's work candidate states it, at the precision Hardcover
-    gives (#1642, ADR-0061 clause 9); an ebook's book keeps the claims its
+    Only an audiobook's work candidate states it, at the precision the date
+    states (#1642, #2218, ADR-0061 clause 9); an ebook's book keeps the claims its
     edition rows carried before books-first search (#1380). It comes last, after every claim the work already
     stated, so no earlier claim changes its place.
     """
@@ -2337,14 +2357,14 @@ def _work_first_publication_claim(
         "date_confidence": DateLinkConfidence.EXPLICIT,
     }
     try:
-        date, precision = normalize_date_value(_text(value, MAX_SCALAR_CHARACTERS))
+        date, _ = normalize_date_value(_text(value, MAX_SCALAR_CHARACTERS))
     except ValueError:
         return ProviderClaim.create(**fields, value=None, state=FieldState.MALFORMED)
     return ProviderClaim.create(
         **fields,
         value=date,
         state=FieldState.VALID,
-        date_precision=precision,
+        date_precision=_release_precision(date),
         date_lexical=date,
     )
 
@@ -2646,13 +2666,11 @@ def _work_cover_context(
     if book["release_date"] is None:
         return ()
     try:
-        value = _text(book["release_date"], MAX_SCALAR_CHARACTERS)
-        normalize_date_value(value)
+        return (_release_context(book["release_date"]),)
     except ValueError:
         if rejected:
             rejected.reject()
         return ()
-    return (CoverContext(CoverContextField.PUBLICATION_DATE, value),)
 
 
 def _edition_cover_context(
@@ -2692,9 +2710,7 @@ def _edition_cover_context(
         values.add(CoverContext(CoverContextField.PUBLISHER, publisher))
     if row["release_date"] is not None:
         try:
-            value = _text(row["release_date"], MAX_SCALAR_CHARACTERS)
-            normalize_date_value(value)
-            values.add(CoverContext(CoverContextField.PUBLICATION_DATE, value))
+            values.add(_release_context(row["release_date"]))
         except ValueError:
             if rejected:
                 rejected.reject()
@@ -3076,7 +3092,7 @@ def _work_evidence(book: dict[str, Any]) -> tuple[ProviderEvidence, ...]:
     if release_date is not None:
         try:
             value = _text(release_date, MAX_SCALAR_CHARACTERS)
-            normalize_date_value(value)
+            precision = _release_precision(value)
         except ValueError:
             # Work release dates are optional supporting evidence.  Their
             # malformed lexical form cannot safely enter evidence and cannot
@@ -3088,6 +3104,7 @@ def _work_evidence(book: dict[str, Any]) -> tuple[ProviderEvidence, ...]:
                     ProviderEvidenceKind.FIRST_PUBLICATION_DATE,
                     value,
                     ClaimScope.WORK,
+                    date_precision=precision,
                 )
             )
     contributions, overflow, _invalid = _optional_bounded_list(
@@ -3330,6 +3347,11 @@ def _claim(
     rejected: _OptionalRejections | None = None,
 ) -> ProviderClaim:
     state, text = _field(kind, value, rejected)
+    precision = (
+        _release_precision(text)
+        if kind is ClaimKind.PUBLICATION_DATE and text is not None
+        else None
+    )
     bare = ProviderClaim.create(
         provider=provider,
         candidate=identity,
@@ -3340,6 +3362,7 @@ def _claim(
         applicability=applicability,
         role=role,
         raw_order=raw_order,
+        date_precision=precision,
     )
     return ProviderClaim.create(
         provider=provider,
@@ -3352,6 +3375,7 @@ def _claim(
         role=role,
         raw_order=raw_order,
         links=comparison_links(bare, local),
+        date_precision=precision,
     )
 
 
