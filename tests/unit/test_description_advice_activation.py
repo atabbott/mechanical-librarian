@@ -12,6 +12,7 @@ from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.application import reviewer_contracts
 from mechanical_librarian.application.contained_reviewer_contract import (
     canonical_json,
 )
@@ -670,7 +671,7 @@ def test_real_projection_hook_prepares_and_admits_description(tmp_path: Path) ->
                     )
                     # The composed identity reads the current profile bytes.
                     with patch.object(
-                        composition,
+                        reviewer_contracts,
                         "openrouter_profile",
                         lambda _model: b"changed-synthetic-profile",
                     ):
@@ -1513,7 +1514,7 @@ def test_primary_and_independent_activity_bind_passive_profile_after_reopen(
                 is True
             )
             with patch.object(
-                composition,
+                reviewer_contracts,
                 "openrouter_profile",
                 lambda _model: b"changed-synthetic-profile",
             ):
@@ -2255,7 +2256,7 @@ def test_guarded_runtime_composition_binds_its_reopened_description_store(
             is True
         )
         with patch.object(
-            composition,
+            reviewer_contracts,
             "openrouter_profile",
             lambda _model: b"changed-synthetic-profile",
         ):
