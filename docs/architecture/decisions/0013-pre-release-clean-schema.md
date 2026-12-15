@@ -23,7 +23,7 @@
   rebuild required** stays only for a database with no `ledger_meta` or an
   altered object; its
   [three-stores amendment](0108-ledger-and-derived-state.md#amendment-three-stores-set-aside-on-start-2202)
-  (#2202, proposed) has the container move the catalogue, provider-recovery
+  (#2202, accepted 2026-12-15) has the container move the catalogue, provider-recovery
   and session databases aside on start when their schema is another build's,
   while the server's own open still refuses them
 

@@ -22,7 +22,8 @@
   (#2155, accepted 2026-12-11); [the restore point is deleted after 30
   days](#amendment-the-restore-point-is-deleted-after-30-days-2187) (#2187,
   accepted 2026-12-14); [three stores set aside on
-  start](#amendment-three-stores-set-aside-on-start-2202) (#2202, proposed)
+  start](#amendment-three-stores-set-aside-on-start-2202) (#2202,
+  accepted 2026-12-15)
 
 ## Owner answers this record rests on
 
@@ -1357,8 +1358,7 @@ copy leaves it byte-identical.
 
 ## Amendment: three stores set aside on start (#2202)
 
-- Status: proposed, for the owner's choice of 2026-12-14 to build all eight
-  unattended-running fixes in 0.40.0.
+- Status: accepted (2026-12-15, the owner's own answer), as drafted.
 
 A build that changed the schema of the catalogue, the provider-recovery
 database or the session database stopped the container until the owner moved
