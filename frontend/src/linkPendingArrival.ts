@@ -12,6 +12,7 @@ import type { RefObject } from 'react'
 
 import { ApiError } from './api/http'
 import type { CaseDetailView, LibraryWorkView, ReviewHttp, WorkAddress } from './api/http'
+import { ownerLinkKey } from './findThisBook'
 import { coalesceMilliseconds, libraryRefreshMilliseconds } from './liveInvalidation'
 import { invalidateBackgroundQueries } from './queryWork'
 import { detailQuery } from './router'
@@ -109,23 +110,26 @@ export const useLinkPendingArrival = ({
     (preview !== undefined && (following || openedAs !== preview)
       ? works.find((item) => item.workId === knownWork)
       : undefined)
-  // A work with no case is followed while its link is unread, and as soon as
-  // Library lists its case.
-  const workRow = work === undefined ? undefined : works.find((item) => item.workId === work)
-  const listedCase = workRow?.reviewCaseId
-  const followedWork =
-    caseless !== undefined && (listedCase || unread(workRow ?? caseless)) ? work : undefined
+  // An open work with no case is followed whatever its row says: the row can be
+  // out of date, hidden by a search or gone from the lens.
+  const listedCase = works.find((item) => work !== undefined && item.workId === work)?.reviewCaseId
   // Frames about other works keep coming through a scan, and a search reads the
   // whole library. So the work's own link says first whether it has been read;
-  // its case is recorded with that, so one search finds it or there is none.
+  // a case is recorded with that, so one search settles each state it reaches.
   const searched = useRef<string | null>(null)
   const firstCase = useEffectEvent(async () => {
     if (listedCase) return listedCase
     const address = caseless && addressOf(caseless)
     if (!address) return undefined
-    const view = await http.getOwnerLinkView(address, undefined, 'background')
-    const read = `${work ?? ''} ${view.link?.link_row_id ?? ''}`
-    if (unread(view) || searched.current === read) return undefined
+    // Kept where the case's own pill reads it, so it is there to take the focus.
+    const view = await queryClient.query({
+      queryKey: ownerLinkKey(address),
+      queryFn: ({ signal }) => http.getOwnerLinkView(address, signal, 'background'),
+      staleTime: 0,
+    })
+    if (!view.link || unread(view)) return undefined
+    const read = `${work ?? ''} ${view.link.link_row_id} ${view.link.state}`
+    if (searched.current === read) return undefined
     // Library's search takes this much of an item, in any lens.
     const q = address.item.slice(0, 128)
     const found = await http.getLibrary({ lens: 'all', q }, undefined, 'background')
@@ -145,15 +149,15 @@ export const useLinkPendingArrival = ({
   // Focus lost with either goes to the case's own pill, or to the work's header.
   const focused = useRef<{ element: Element; openedAs: string } | null>(null)
   useEffect(() => {
-    if (followedWork === undefined) return
+    if (work === undefined) return
     const hold = () => {
       if (document.activeElement && document.activeElement !== document.body)
-        focused.current = { element: document.activeElement, openedAs: followedWork }
+        focused.current = { element: document.activeElement, openedAs: work }
     }
     hold()
     document.addEventListener('focusin', hold)
     return () => document.removeEventListener('focusin', hold)
-  }, [followedWork])
+  }, [work])
   useLayoutEffect(() => {
     const last = focused.current
     if (last === null || last.element.isConnected) return
@@ -192,7 +196,7 @@ export const useLinkPendingArrival = ({
   // Asks again now; `news` asks only when the last ask ran out of retries.
   const ask = useRef<((news?: 'news') => void) | null>(null)
   useEffect(() => {
-    const from = followedWork ?? (following ? preview : undefined)
+    const from = work ?? (following ? preview : undefined)
     if (from === undefined) return
     let stopped = false
     // Read through a call: the cleanup sets it while a read waits.
@@ -215,11 +219,11 @@ export const useLinkPendingArrival = ({
       // Replaced again meanwhile: asked again, the server names the newest.
       if (!next.current) throw new Error('replaced')
       if (ended()) return
-      if (followedWork !== undefined && linkDialog()) request(true)
+      if (work !== undefined && linkDialog()) request(true)
       else await arrive(from, successor)
     }
     const settle = async (readCase: boolean) => {
-      if (followedWork !== undefined) {
+      if (work !== undefined) {
         // The dialog is the replaced page's own, so the owner finishes there first.
         if (linkDialog()) return request(true)
         const first = await firstCase()
@@ -328,7 +332,7 @@ export const useLinkPendingArrival = ({
       document.removeEventListener('visibilitychange', shown)
       window.removeEventListener('focus', news)
     }
-  }, [followedWork, following, http, preview, queryClient, updates])
+  }, [work, following, http, preview, queryClient, updates])
   // A refused read is asked about at once, the page's own Try again included,
   // and so is each poll without a stream.
   useEffect(() => {
