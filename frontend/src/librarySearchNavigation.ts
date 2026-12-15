@@ -15,6 +15,7 @@ export const useLibrarySearchNavigation = ({
   searchIdentity,
   navigate,
   revealWorkspace,
+  dropOnSearch = [],
 }: {
   /** The URL's query text. */
   urlQuery: string
@@ -22,6 +23,8 @@ export const useLibrarySearchNavigation = ({
   navigate: UseNavigateResult<'/library'>
   /** Whether the next selection reveals the compact workspace instead of resetting scroll. */
   revealWorkspace: RefObject<boolean>
+  /** Address fields a new search clears beside the page, as Covers' open book (#2194). */
+  dropOnSearch?: readonly string[]
 }) => {
   const pendingSearchQuery = useRef<{ q: string | null; attention?: boolean } | null>(null)
   const searchNavigation = useRef<Promise<void> | null>(null)
@@ -91,6 +94,7 @@ export const useLibrarySearchNavigation = ({
                   delete next.cursor
                   delete next.attentionCursor
                   delete next.page
+                  for (const field of dropOnSearch) Reflect.deleteProperty(next, field)
                   if (pending.q) next.q = pending.q
                   else delete next.q
                 }

@@ -118,7 +118,8 @@ const coverTab = (value: unknown) =>
     : 'decide'
 export const normalizeLibrarySearch = (search: Record<string, unknown>): LibrarySearch => {
   const lens = libraryLens(search.lens)
-  // The Covers view keeps its own tab and open book; Works ignores both.
+  // The Covers view keeps its own tab, open book, search and page; Works
+  // ignores the tab and the book.
   // Duplicates keeps its open group, a match level other than the default,
   // its search and its page after the first.
   if (search.view === 'duplicates') {
@@ -136,7 +137,21 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
   }
   if (search.view === 'covers') {
     const cover = bounded(search.cover)
-    return { lens, view: 'covers', tab: coverTab(search.tab), ...(cover ? { cover } : {}) }
+    const q = bounded(search.q)
+    // A Covers cursor carries a row key with its title, up to the server's
+    // 6,144 characters (#2194).
+    const cursor =
+      typeof search.cursor === 'string' && search.cursor.length > 0 && search.cursor.length <= 6144
+        ? search.cursor
+        : undefined
+    return {
+      lens,
+      view: 'covers',
+      tab: coverTab(search.tab),
+      ...(cover ? { cover } : {}),
+      ...(q ? { q } : {}),
+      ...(cursor ? { cursor } : {}),
+    }
   }
   const q = bounded(search.q)
   const cursor = bounded(search.cursor)

@@ -73,7 +73,7 @@ export function ListPager({
   page: number
   previous?: PagerMove | undefined
   next?: PagerMove | undefined
-  /** A read for this page is still on its way. */
+  /** A read for this page is still on its way: the moves wait for it. */
   busy?: boolean
 }) {
   return (
@@ -83,7 +83,7 @@ export function ListPager({
           type="button"
           className="library-pager-previous"
           aria-disabled={busy || undefined}
-          onClick={previous.go}
+          onClick={busy ? undefined : previous.go}
           onPointerEnter={previous.intent}
           onFocus={previous.intent}
         >
@@ -96,7 +96,7 @@ export function ListPager({
           type="button"
           className="library-pager-next"
           aria-disabled={busy || undefined}
-          onClick={next.go}
+          onClick={busy ? undefined : next.go}
           onPointerEnter={next.intent}
           onFocus={next.intent}
         >

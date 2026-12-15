@@ -6233,6 +6233,10 @@ def test_switched_row_puts_back_the_replaced_original(refused: bool) -> None:
                     # The row reflows at 390 and 320 px, and at 320 px with
                     # 200% text: nothing scrolls sideways or is cut off, the
                     # text keeps a readable width and no image runs into it.
+                    # A narrow screen shows the row once it is picked from
+                    # the list, as Works shows a work (#2194).
+                    page.locator(".covers-side [data-cover-case]").first.click()
+                    expect(page).to_have_url(re.compile(r"[?&]cover="))
                     for width, text in ((390, ""), (320, ""), (320, "200%")):
                         page.set_viewport_size({"width": width, "height": 900})
                         set_root_text(page, text)
@@ -17265,8 +17269,9 @@ def test_measured_cover_rules_keep_or_suggest_through_covers(
 
                     # #1866: a held row with an unreadable cover, read from the
                     # real list with the hold and state set on its first row.
-                    # At 1440 the hold's pill takes one line of its own row, and
-                    # the state is written beside the empty 48 px frame.
+                    # At 1440 the hold's pill sits in the pills row under the
+                    # title, wrapping in Works' 300 px list column (#2194), and
+                    # the state is written beside the empty frame.
                     def held_unreadable(route: Any) -> None:
                         listed = route.fetch().json()
                         first = listed["items"][0]
@@ -17306,9 +17311,10 @@ def test_measured_cover_rules_keep_or_suggest_through_covers(
                                   && hold.parentElement.classList.contains('covers-queue-pills') ? 1 : 0,
                                 frame: frame.textContent.length,
                                 stateWidth: state.getBoundingClientRect().width,
-                                // The pill sits just under the text, not
-                                // under the taller thumbnail.
-                                gap: hold.getBoundingClientRect().top
+                                // The pills sit just under the text, not
+                                // under the taller thumbnail; in the list
+                                // column the hold follows the status pill.
+                                gap: hold.parentElement.getBoundingClientRect().top
                                   - item.querySelector(':scope > span:not(.covers-image-missing, .covers-queue-pills)').getBoundingClientRect().bottom,
                                 radius: parseFloat(getComputedStyle(hold).borderTopLeftRadius),
                                 height: hold.getBoundingClientRect().height,
@@ -17316,13 +17322,18 @@ def test_measured_cover_rules_keep_or_suggest_through_covers(
                             }"""
                         ),
                     )
-                    assert held["lines"] == 1, held
+                    # In Works' 300 px list column (#2194) the longest hold
+                    # wraps to two lines and keeps the wrapped pill's shape.
+                    assert held["lines"] <= 2, held
                     assert held["parent"] == 1, held
                     assert held["frame"] == 0, held
                     assert held["stateWidth"] > 1, held
                     assert held["gap"] <= 16, held
-                    # One line keeps its round ends.
-                    assert held["radius"] * 2 >= held["height"], held
+                    if held["lines"] == 1:
+                        # One line keeps its round ends.
+                        assert held["radius"] * 2 >= held["height"], held
+                    else:
+                        assert held["radius"] * 2 < held["height"], held
                     # Wrapped on a phone at 200% text, the pill keeps a
                     # readable shape instead of an oval.
                     page.set_viewport_size({"width": 390, "height": 900})

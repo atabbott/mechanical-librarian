@@ -799,6 +799,9 @@ class ReviewLibraryStore(Protocol):
         limit: int,
         after: CoverKey | None,
         review_case_id: str | None = None,
+        *,
+        before: CoverKey | None = None,
+        search: str | None = None,
     ) -> CoverPageSnapshot: ...
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]: ...
     def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None: ...

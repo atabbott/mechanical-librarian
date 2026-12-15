@@ -450,7 +450,10 @@ export const createHttp = (): ReviewHttp => ({
     counts: { decide: 0, kept: 0, switched: 0, all: 0 },
     items: [],
     next_cursor: null,
-    schema_version: 'review-covers-v3' as const,
+    page: 1,
+    previous_cursor: null,
+    query: null,
+    schema_version: 'review-covers-v4' as const,
     view,
   })),
   getDuplicates: vi.fn(async (match: DuplicatesMatch) => ({

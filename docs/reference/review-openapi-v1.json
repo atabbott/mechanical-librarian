@@ -6412,8 +6412,36 @@
             ],
             "title": "Next Cursor"
           },
+          "page": {
+            "minimum": 1.0,
+            "title": "Page",
+            "type": "integer"
+          },
+          "previous_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Cursor"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Query"
+          },
           "schema_version": {
-            "const": "review-covers-v3",
+            "const": "review-covers-v4",
             "title": "Schema Version",
             "type": "string"
           },
@@ -6432,6 +6460,9 @@
           "counts",
           "items",
           "next_cursor",
+          "page",
+          "previous_cursor",
+          "query",
           "schema_version",
           "view"
         ],
@@ -17692,7 +17723,7 @@
     },
     "/api/v1/covers": {
       "get": {
-        "description": "Read-only: one page of 50 books under a Covers tab, with each count.\n\nWith ``cover``, the page holds only that book, wherever it falls in\nthe tab, so a link opens it without reading the pages before it.",
+        "description": "Read-only: one page under a Covers tab, with each tab's count: 25\nworks, or 50 under All, with cursors to the pages either side.\n\n``q`` keeps the works whose title or an author holds it. With\n``cover``, the page holds only that book, wherever it falls in the\ntab, so a link opens it without reading the pages before it.",
         "operationId": "covers_api_v1_covers_get",
         "parameters": [
           {
@@ -17743,6 +17774,23 @@
                 }
               ],
               "title": "Cover"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
             }
           }
         ],
