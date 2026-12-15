@@ -27,6 +27,11 @@ brackets are GitHub issues.
   value, and nothing is sent again. While Audiobookshelf can't be reached,
   only that field waits. The command's report and the upgrade notice count
   these writes (#2200).
+- `/health/owner` tells an outside monitor, without a sign-in, when work has
+  stopped until you act: a refused key, connection or write, a book or source
+  that will not be tried again, or the upgrade waiting page. The container's
+  own health check is unchanged. Status no longer shows a failed book that is
+  tried again by itself as needing you (#2208).
 - **Ledger migration.** An unexpected answer from Audiobookshelf around a
   write no longer stops writes to that field for good. A `5xx`, `408` or `429`
   answer is waited out as Audiobookshelf being unavailable, like a lost

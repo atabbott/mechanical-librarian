@@ -66,7 +66,7 @@ _GUIDE = (
     "upgrades.md#the-waiting-page"
 )
 
-_HEALTH = frozenset({"/health/live", "/health/ready"})
+_HEALTH = frozenset({"/health/live", "/health/ready", "/health/owner"})
 # The sign-in stylesheet, plus the reason's body text. A path such as
 # /data/regeneration-backup is wider than the card at 320 px and 200% text,
 # so the reason may break inside a word.
@@ -153,6 +153,9 @@ def create_upgrade_waiting_app(
         routes=[
             Route("/health/live", _answer("ok\n", "text/plain")),
             Route("/health/ready", _answer("upgrade_waiting\n", "text/plain", 503)),
+            # Every reason waits on the owner: the page is never checked
+            # again until they act and restart (#2208).
+            Route("/health/owner", _answer("needs_owner\n", "text/plain", 503)),
             # A route, not inline: the security headers allow `style-src 'self'`.
             Route("/assets/waiting.css", _answer(WAITING_CSS, "text/css")),
             Route(

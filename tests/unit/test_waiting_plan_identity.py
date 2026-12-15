@@ -191,9 +191,14 @@ def test_retiring_a_consent_closes_the_field_plan_waiting_on_it(
         (waiting_id, "superseded", "consent_revoked")
     ]
     # Neither state holds the decision, so the pending count is unchanged;
-    # nothing is left reporting a recovery in progress.
+    # nothing is left reporting a recovery in progress. The lost connection
+    # itself is still observed again by itself (#2208).
     assert effects.repository.pending_field_effect_decision_counts() == pending
-    assert all(kind != "automatic_recovery" for kind, _ in _signals(effects.repository))
+    assert [
+        signal
+        for signal in _signals(effects.repository)
+        if signal[0] == "automatic_recovery"
+    ] == [("automatic_recovery", "write_connection")]
     if site in {"library_revoke", "matrix_drop"}:
         # With no consent for tags at all, nothing plans it again. The envelope
         # sites are left out: their new consent carries the test's patched

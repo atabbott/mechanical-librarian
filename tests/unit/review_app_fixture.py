@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import cast
 from unittest.mock import patch
@@ -125,6 +125,7 @@ def create_transport_test_app(
     first_boot: bool = False,
     acknowledge_first_boot: Callable[[], None] | None = None,
     provider_throttling: Callable[[], dict[str, object]] | None = None,
+    provider_recovery_rows: Callable[[], Iterable[Mapping[str, object]]] | None = None,
     owner_password: StoreOwnerPassword | None = None,
     owner_search: OwnerSearchService | None = None,
     mount_paths: dict[str, str] | None = None,
@@ -182,6 +183,7 @@ def create_transport_test_app(
         first_boot=first_boot,
         acknowledge_first_boot=acknowledge_first_boot,
         provider_throttling=provider_throttling,
+        provider_recovery_rows=provider_recovery_rows,
         owner_search=owner_search,
         mount_paths=mount_paths,
         restore_point_lapse=restore_point_lapse,

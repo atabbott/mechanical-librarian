@@ -417,8 +417,9 @@ what to do. A start that stopped during an index update or a regeneration may al
 taken the [restore point](#the-restore-point), replacing a copy of the same
 database, or removed that copy to make room for it. It
 needs no sign-in and shows nothing from your library. `/health/ready` answers
-`503 upgrade_waiting`, so Docker reports the container unhealthy, and the log
-has one `upgrade_waiting` line naming the reason
+`503 upgrade_waiting`, so Docker reports the container unhealthy,
+`/health/owner` answers `503 needs_owner`, and the log has one
+`upgrade_waiting` line naming the reason
 ([Observability](observability.md)). Each start makes one attempt; if another
 container holds `/data`, it waits up to 10 minutes first, and nothing answers
 at the address until that wait ends. After you act, restart the container:
