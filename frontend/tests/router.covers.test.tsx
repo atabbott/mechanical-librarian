@@ -170,7 +170,10 @@ const page = (
   counts: pageCounts,
   items,
   next_cursor,
-  schema_version: 'review-covers-v3',
+  page: 1,
+  previous_cursor: null,
+  query: null,
+  schema_version: 'review-covers-v4',
   view,
 })
 
@@ -221,6 +224,24 @@ const chooseOther = async (user: ReturnType<typeof userEvent.setup>) => {
   const group = await screen.findByRole('radiogroup', { name: 'Which cover should this work use?' })
   await user.click(within(group).getByRole('radio', { name: /Open Library cover/u }))
 }
+// Switched lists its works beside one open row (#2194): the row shown first,
+// or, given a title, the row of that work once picked from the list.
+const shownSwitched = async (title?: string) => {
+  if (title) {
+    const side = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('.covers-side')
+      if (!found) throw new Error('the Covers list is required')
+      return found
+    })
+    fireEvent.click(await within(side).findByRole('button', { name: new RegExp(`^${title}`, 'u') }))
+  }
+  return waitFor(() => {
+    const row = document.querySelector<HTMLElement>('li.covers-switched-row')
+    if (!row || (title !== undefined && !within(row).queryByRole('link', { name: title })))
+      throw new Error('the switched row is required')
+    return row
+  })
+}
 // A wide screen, where an open book sits beside the list.
 const wideScreen = () =>
   vi.stubGlobal(
@@ -252,11 +273,14 @@ describe('Covers view (#1633)', () => {
     await waitFor(() =>
       expect(router.state.location.search).toEqual({ lens: 'all', view: 'covers', tab: 'decide' }),
     )
-    // Covers keeps the one "Library" page title, with the switch beside it, and
-    // has no "Covers" heading of its own.
+    // Covers keeps the one "Library" page title, with the switch beside it; like
+    // Works, its only "Covers" heading names the list column (#2194).
     const heading = await screen.findByRole('heading', { level: 1, name: 'Library' })
     await waitFor(() => expect(heading).toHaveFocus())
-    expect(screen.queryByRole('heading', { name: 'Covers' })).toBeNull()
+    expect(screen.queryByRole('heading', { level: 1, name: 'Covers' })).toBeNull()
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Covers' }).closest('.library-works'),
+    ).not.toBeNull()
     const moved = screen.getByRole('group', { name: 'Library views' })
     expect(within(moved).getByRole('button', { name: 'Covers' })).toHaveAttribute(
       'aria-pressed',
@@ -273,7 +297,7 @@ describe('Covers view (#1633)', () => {
     expect(within(tabs).getByRole('button', { name: 'Switched 2' })).toBeVisible()
     expect(within(tabs).getByRole('button', { name: 'All 5' })).toBeVisible()
     // Suggestions come before choices, each under its group with its count.
-    const headings = screen.getAllByRole('heading', { level: 2 }).map((node) => node.textContent)
+    const headings = screen.getAllByRole('heading', { level: 3 }).map((node) => node.textContent)
     expect(headings).toEqual(['Switch suggested 1', 'Choose 1'])
     // Queue thumbnails are decorative: each book is named once.
     expect(screen.getByRole('button', { name: /^First BookAn Author/u })).toBeVisible()
@@ -688,13 +712,13 @@ describe('Covers view (#1633)', () => {
       switchedRow('case-2', { cover: null }),
     ])
     renderRoute('/library?lens=all&view=covers&tab=switched', coversHttp({ switched }))
-    const [unreadable, empty] = await screen.findAllByRole('listitem')
-    if (!unreadable || !empty) throw new Error('two switched rows are required')
+    const unreadable = await shownSwitched()
     expect(
       within(unreadable).getByRole('img', { name: 'Previous cover unavailable' }),
     ).toBeVisible()
     expect(within(unreadable).getByRole('img', { name: 'Current cover unavailable' })).toBeVisible()
     expect(within(unreadable).queryByRole('img', { name: 'Cover now' })).toBeNull()
+    const empty = await shownSwitched('Second Book')
     expect(within(empty).getByRole('img', { name: 'No cover' })).toHaveTextContent('No cover')
   })
 
@@ -716,8 +740,7 @@ describe('Covers view (#1633)', () => {
       }),
     ])
     renderRoute('/library?lens=all&view=covers&tab=switched', coversHttp({ switched }))
-    const [row] = await screen.findAllByRole('listitem')
-    if (!row) throw new Error('a switched row is required')
+    const row = await shownSwitched()
     await user.click(within(row).getByRole('button', { name: 'Others' }))
     const group = await screen.findByRole('radiogroup', {
       name: 'Which cover should this work use?',
@@ -763,9 +786,13 @@ describe('Covers view (#1633)', () => {
     ])
     const http = coversHttp({ switched })
     renderRoute('/library?lens=all&view=covers&tab=switched', http)
-    const rows = await screen.findAllByRole('listitem')
-    const first = rows[0]
-    if (!first) throw new Error('a switched row is required')
+    const fill = await shownSwitched('Second Book')
+    // A fill says "No cover" once, as its Before caption.
+    expect(within(fill).getAllByText('No cover')).toHaveLength(1)
+    expect(within(fill).queryByRole('img', { name: 'Previous cover' })).toBeNull()
+    // A fill replaced nothing, so there is nothing to put back.
+    expect(within(fill).queryByRole('button', { name: 'Put back' })).toBeNull()
+    const first = await shownSwitched('First Book')
     expect(within(first).getByRole('img', { name: 'Previous cover' })).toBeVisible()
     expect(within(first).getByText('500 × 500 px')).toBeVisible()
     expect(within(first).getByRole('img', { name: 'Cover now' })).toBeVisible()
@@ -782,13 +809,6 @@ describe('Covers view (#1633)', () => {
     expect(within(first).getByRole('button', { name: 'Others' })).toHaveAccessibleDescription(
       'First Book',
     )
-    // A fill says "No cover" once, as its Before caption.
-    const fill = rows[1]
-    if (!fill) throw new Error('a fill row is required')
-    expect(within(fill).getAllByText('No cover')).toHaveLength(1)
-    expect(within(fill).queryByRole('img', { name: 'Previous cover' })).toBeNull()
-    // A fill replaced nothing, so there is nothing to put back.
-    expect(within(fill).queryByRole('button', { name: 'Put back' })).toBeNull()
     await user.click(within(first).getByRole('button', { name: 'Keep' }))
     await waitFor(() => expect(http.recordDecision).toHaveBeenCalledOnce())
     expect(http.recordDecision.mock.calls[0]?.[1]).toMatchObject({
@@ -798,8 +818,12 @@ describe('Covers view (#1633)', () => {
       considerationId: 'cover_consideration_case-1',
     })
     expect(await screen.findByText('Kept First Book.')).toBeVisible()
-    expect(within(first).getByText('Kept')).toBeVisible()
-    await waitFor(() => expect(within(first).getByRole('button', { name: 'Change' })).toHaveFocus())
+    // The next switch opens with focus on its title (#2194).
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Second Book' })).toHaveFocus())
+    // Back on the kept book, Change is its one remaining control.
+    const kept = await shownSwitched('First Book')
+    expect(within(kept).getByText('Kept')).toBeVisible()
+    expect(within(kept).getByRole('button', { name: 'Change' })).toBeVisible()
   })
 
   it('says Image unavailable when a replaced cover has no stored preview', async () => {
@@ -819,8 +843,7 @@ describe('Covers view (#1633)', () => {
       }),
     ])
     renderRoute('/library?lens=all&view=covers&tab=switched', coversHttp({ switched }))
-    const [row] = await screen.findAllByRole('listitem')
-    if (!row) throw new Error('a switched row is required')
+    const row = await shownSwitched()
     expect(within(row).getByText('Image unavailable')).toBeVisible()
     expect(within(row).queryByText('No cover')).toBeNull()
     // The frame is named for what is missing, not as the picture (#1866).
@@ -922,8 +945,7 @@ describe('Covers view (#1633)', () => {
       )
     })
     renderRoute('/library?lens=all&view=covers&tab=switched', http)
-    const [row] = await screen.findAllByRole('listitem')
-    if (!row) throw new Error('a switched row is required')
+    const row = await shownSwitched()
     await user.click(within(row).getByRole('button', { name: 'Keep' }))
     await user.click(await within(row).findByRole('button', { name: 'Change' }))
     await chooseOther(user)
@@ -979,37 +1001,56 @@ describe('Covers view (#1633)', () => {
     )
   })
 
-  it('shows more after a decision without skipping a book, and focuses the first added', async () => {
+  it('pages on after a decision without skipping a book, and focuses the first on the page (#2194)', async () => {
     const user = userEvent.setup()
     const http = coversHttp({})
     const first = page('decide', [work('case-1', 'choice'), work('case-2', 'choice')], 'cursor-2')
-    const second = page('decide', [work('case-3', 'choice')])
+    const second = {
+      ...page('decide', [work('case-3', 'choice')]),
+      page: 2,
+      previous_cursor: 'cursor-1',
+    }
     http.getCovers.mockImplementation(async (view, at) =>
-      at?.cursor === 'cursor-2' ? second : view === 'decide' ? first : page(view, []),
+      at?.cursor === 'cursor-2'
+        ? second
+        : at?.cursor === 'cursor-1'
+          ? first
+          : view === 'decide'
+            ? first
+            : page(view, []),
     )
-    renderRoute('/library?lens=all&view=covers&cover=case-1', http)
+    const { router } = renderRoute('/library?lens=all&view=covers&cover=case-1', http)
     await chooseOther(user)
     expect(await screen.findByText('Switched First Book.')).toBeVisible()
     // The next book opens and takes focus first, as the owner sees it, so
-    // Show more's focus is not raced by that book's read on a slow runner.
+    // the pager's focus is not raced by that book's read on a slow runner.
     const next = await screen.findByRole('heading', { level: 2, name: 'Second Book' })
     await waitFor(() => expect(next).toHaveFocus())
-    await user.click(screen.getByRole('button', { name: 'Show more covers' }))
-    const added = await screen.findByRole('button', { name: /^Third Book/u })
+    const side = document.querySelector<HTMLElement>('.covers-side')
+    if (!side) throw new Error('the Covers list is required')
+    expect(within(side).getByText('Page 1')).toBeVisible()
+    await user.click(within(side).getByRole('button', { name: /Next/u }))
+    const added = await within(side).findByRole('button', { name: /^Third Book/u })
     // The next page resumes after the last book shown, wherever decisions moved
-    // the books before it (#1633 review B1).
+    // the books before it (#1633 review B1), and the address keeps its cursor.
     expect(http.getCovers).toHaveBeenCalledWith(
       'decide',
       { cursor: 'cursor-2' },
       expect.anything(),
       'foreground',
     )
+    expect(router.state.location.search).toMatchObject({ cursor: 'cursor-2' })
+    expect(router.state.location.search.cover).toBeUndefined()
     await waitFor(() => expect(added).toHaveFocus())
-    expect(screen.getByRole('button', { name: /^First Book.*Reviewed$/u })).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Show more covers' })).toBeNull()
+    expect(within(side).getByText('Page 2')).toBeVisible()
+    expect(within(side).queryByRole('button', { name: /Next/u })).toBeNull()
+    await user.click(within(side).getByRole('button', { name: /Previous/u }))
+    const back = await within(side).findByRole('button', { name: /^First Book/u })
+    await waitFor(() => expect(back).toHaveFocus())
+    expect(router.state.location.search).toMatchObject({ cursor: 'cursor-1' })
   })
 
-  it('gives no book focus when the tab changes before Show more covers answers', async () => {
+  it('gives no book focus when the tab changes before the next page answers', async () => {
     const user = userEvent.setup()
     const http = coversHttp({})
     let release: () => void = () => undefined
@@ -1023,10 +1064,10 @@ describe('Covers view (#1633)', () => {
       if (at?.cursor !== 'cursor-2')
         return view === 'kept' ? kept : view === 'all' ? all : page(view, [])
       await new Promise<void>((resolve) => (release = resolve))
-      return page('kept', [work('case-4', 'kept')])
+      return { ...page('kept', [work('case-4', 'kept')]), page: 2 }
     })
     renderRoute('/library?lens=all&view=covers&tab=kept', http)
-    await user.click(await screen.findByRole('button', { name: 'Show more covers' }))
+    await user.click(await screen.findByRole('button', { name: /Next/u }))
     const tabs = screen.getByRole('navigation', { name: 'Cover views' })
     await user.click(within(tabs).getByRole('button', { name: /^All/u }))
     const second = await screen.findByRole('button', { name: /Second Book/u })
@@ -1036,21 +1077,24 @@ describe('Covers view (#1633)', () => {
     })
     await act(() => new Promise((resolve) => requestAnimationFrame(resolve)))
     expect(second).not.toHaveFocus()
-    expect(document.activeElement?.closest('.covers-list')).toBeNull()
+    expect(document.activeElement?.closest('[data-cover-index]')).toBeNull()
   })
 
-  it('counts from the newest page after Show more covers', async () => {
+  it('counts from the newest page after a page move', async () => {
     const user = userEvent.setup()
     const http = coversHttp({})
     const first = page('all', [work('case-1', 'kept')], 'cursor-2')
-    const second = page('all', [work('case-2', 'kept')], null, { ...counts, kept: 3, all: 7 })
+    const second = {
+      ...page('all', [work('case-2', 'kept')], null, { ...counts, kept: 3, all: 7 }),
+      page: 2,
+    }
     http.getCovers.mockImplementation(async (view, at) =>
       at?.cursor === 'cursor-2' ? second : view === 'all' ? first : page(view, []),
     )
     renderRoute('/library?lens=all&view=covers&tab=all', http)
     const tabs = await screen.findByRole('navigation', { name: 'Cover views' })
     expect(await within(tabs).findByRole('button', { name: 'All 5' })).toBeVisible()
-    await user.click(screen.getByRole('button', { name: 'Show more covers' }))
+    await user.click(screen.getByRole('button', { name: /Next/u }))
     expect(await within(tabs).findByRole('button', { name: 'All 7' })).toBeVisible()
     expect(within(tabs).getByRole('button', { name: 'Kept 3' })).toBeVisible()
   })
@@ -1191,17 +1235,17 @@ describe('Covers view (#1633)', () => {
     const http = coversHttp({ all: page('all', [work('case-1', 'kept')]) })
     renderRoute('/library?lens=all&view=covers&tab=all', http, updates)
     await screen.findByText('First Book')
-    const image = document.querySelector('.covers-list img')
+    const image = document.querySelector('.covers-wall img')
     if (!image) throw new Error('a cover image is required')
     fireEvent.error(image)
-    expect(document.querySelector('.covers-list img')).toBeNull()
+    expect(document.querySelector('.covers-wall img')).toBeNull()
     http.getCovers.mockResolvedValue(page('all', [work('case-1', 'kept', { cover: preview('c') })]))
     await act(async () => {
       updates.announce({ sequence: 5, subject: 'case-1', topic: 'library' })
       await new Promise((resolve) => setTimeout(resolve, coalesceMilliseconds + 20))
     })
     await waitFor(() =>
-      expect(document.querySelector('.covers-list img')).toHaveAttribute('src', preview('c').url),
+      expect(document.querySelector('.covers-wall img')).toHaveAttribute('src', preview('c').url),
     )
   })
 
@@ -1308,8 +1352,7 @@ describe('Put back (#1363)', () => {
       withRetained(coverDetail(id, titles[id] ?? id)),
     )
     renderRoute('/library?lens=all&view=covers&tab=switched', http)
-    const [row] = await screen.findAllByRole('listitem')
-    if (!row) throw new Error('a switched row is required')
+    const row = await shownSwitched()
     await user.click(within(row).getByRole('button', { name: 'Put back' }))
     await waitFor(() => expect(http.recordDecision).toHaveBeenCalledOnce())
     expect(http.recordDecision.mock.calls[0]?.[1]).toMatchObject({
@@ -1366,8 +1409,7 @@ describe('Put back (#1363)', () => {
       }
     })
     renderRoute('/library?lens=all&view=covers&tab=switched', http)
-    const [row] = await screen.findAllByRole('listitem')
-    if (!row) throw new Error('a switched row is required')
+    const row = await shownSwitched()
     expect(within(row).getByRole('img', { name: 'Previous cover unavailable' })).toHaveTextContent(
       'Image unavailable',
     )
@@ -1389,8 +1431,7 @@ describe('Put back (#1363)', () => {
       withRetained(coverDetail(id, titles[id] ?? id), false),
     )
     renderRoute('/library?lens=all&view=covers&tab=switched', http)
-    const [row] = await screen.findAllByRole('listitem')
-    if (!row) throw new Error('a switched row is required')
+    const row = await shownSwitched()
     await user.click(within(row).getByRole('button', { name: 'Put back' }))
     expect(
       await within(row).findByText(
@@ -1404,8 +1445,7 @@ describe('Put back (#1363)', () => {
     // The comparison has no original yet, so Put back could not be recorded.
     const http = coversHttp({ switched: switchedRow(null, false) })
     renderRoute('/library?lens=all&view=covers&tab=switched', http)
-    const [row] = await screen.findAllByRole('listitem')
-    if (!row) throw new Error('a switched row is required')
+    const row = await shownSwitched()
     expect(within(row).queryByRole('button', { name: 'Put back' })).toBeNull()
     expect(within(row).getByRole('button', { name: 'Keep' })).toBeVisible()
     expect(within(row).getByRole('button', { name: 'Others' })).toBeVisible()
@@ -1414,8 +1454,7 @@ describe('Put back (#1363)', () => {
   it('reads a running Put back as put back', async () => {
     const http = coversHttp({ switched: switchedRow({ state: 'applying', failure: null }) })
     renderRoute('/library?lens=all&view=covers&tab=switched', http)
-    const [row] = await screen.findAllByRole('listitem')
-    if (!row) throw new Error('a switched row is required')
+    const row = await shownSwitched()
     expect(within(row).getByText('Put back')).toBeVisible()
     expect(within(row).queryByRole('button', { name: 'Put back' })).toBeNull()
     expect(within(row).queryByRole('button', { name: 'Keep' })).toBeNull()
@@ -1427,8 +1466,7 @@ describe('Put back (#1363)', () => {
       switched: switchedRow({ state: 'stale', failure: 'target_changed' }),
     })
     renderRoute('/library?lens=all&view=covers&tab=switched', http)
-    const [row] = await screen.findAllByRole('listitem')
-    if (!row) throw new Error('a switched row is required')
+    const row = await shownSwitched()
     const refusal = within(row).getByText(
       'The cover was changed in Audiobookshelf, so it was not put back.',
     )
@@ -1447,8 +1485,7 @@ describe('Put back (#1363)', () => {
       withRetained(coverDetail(id, titles[id] ?? id)),
     )
     renderRoute('/library?lens=all&view=covers&tab=switched', http, updates)
-    const [row] = await screen.findAllByRole('listitem')
-    if (!row) throw new Error('a switched row is required')
+    const row = await shownSwitched()
     await user.click(within(row).getByRole('button', { name: 'Put back' }))
     expect(await screen.findByText('Put back First Book.')).toBeVisible()
     expect(within(row).getByRole('button', { name: 'Change' })).toBeVisible()
@@ -1458,8 +1495,7 @@ describe('Put back (#1363)', () => {
       updates.announce({ sequence: 5, subject: 'case-1', topic: 'library' })
       await new Promise((resolve) => setTimeout(resolve, coalesceMilliseconds + 20))
     })
-    const [refusedRow] = await screen.findAllByRole('listitem')
-    if (!refusedRow) throw new Error('a switched row is required')
+    const refusedRow = await shownSwitched()
     expect(
       await within(refusedRow).findByText(
         'The cover was changed in Audiobookshelf, so it was not put back.',
@@ -1480,8 +1516,7 @@ describe('Put back (#1363)', () => {
       withRetained(coverDetail(id, titles[id] ?? id)),
     )
     renderRoute('/library?lens=all&view=covers&tab=switched', http)
-    const [row] = await screen.findAllByRole('listitem')
-    if (!row) throw new Error('a switched row is required')
+    const row = await shownSwitched()
     await user.click(within(row).getByRole('button', { name: 'Others' }))
     const group = await screen.findByRole('radiogroup', {
       name: 'Which cover should this work use?',
@@ -1526,12 +1561,12 @@ describe('Measured cover rules (#1363)', () => {
       switchedFor('case-2', 'wrong_shape', { media_kind: 'm4b' }),
     ])
     renderRoute('/library?lens=all&view=covers&tab=switched', coversHttp({ switched }))
-    const [first, second] = await screen.findAllByRole('listitem')
-    if (!first || !second) throw new Error('two switched rows are required')
+    const first = await shownSwitched()
     expect(within(first).getByText('Under 300 px')).toBeVisible()
     expect(
       within(first).getByText('The cover was 200 × 300 px, under 300 px on its short side.'),
     ).toBeVisible()
+    const second = await shownSwitched('Second Book')
     // The shape fault names the medium it is wrong for.
     expect(within(second).getByText('Book shape on an audiobook')).toBeVisible()
     expect(
@@ -1547,8 +1582,11 @@ describe('Measured cover rules (#1363)', () => {
       switchedFor('case-3', 'sharper_copy'),
     ])
     renderRoute('/library?lens=all&view=covers&tab=switched', coversHttp({ switched }))
-    expect(await screen.findAllByRole('listitem')).toHaveLength(3)
+    const list = () => document.querySelectorAll('.covers-side-list > li')
+    await waitFor(() => expect(list()).toHaveLength(3))
+    // Show sits under the search, in the list column (#2194).
     const show = screen.getByRole('combobox', { name: 'Show' })
+    expect(show.closest('.covers-side')).not.toBeNull()
     expect(show).toHaveTextContent('All')
     await user.click(show)
     // Only the faults present, in the copy table's order; a fill has none.
@@ -1558,10 +1596,9 @@ describe('Measured cover rules (#1363)', () => {
       'Under 300 px',
     ])
     await user.click(screen.getByRole('option', { name: 'Sharper copy available' }))
-    const [only, ...rest] = screen.getAllByRole('listitem')
-    if (!only) throw new Error('a shown row is required')
-    expect(rest).toHaveLength(0)
-    expect(within(only).getByRole('link', { name: 'Third Book' })).toBeVisible()
+    await waitFor(() => expect(list()).toHaveLength(1))
+    expect(list()[0]).toHaveTextContent(/^Third Book/u)
+    expect(within(await shownSwitched()).getByRole('link', { name: 'Third Book' })).toBeVisible()
   })
 
   it('shows a suggestion To decide with its fault and no filter', async () => {
@@ -1587,7 +1624,7 @@ describe('Measured cover rules (#1363)', () => {
     ])
     renderRoute('/library?lens=all&view=covers&tab=decide', coversHttp({ decide: decidePage }))
     const [row] = await screen.findAllByRole('listitem')
-    if (!row) throw new Error('a hold row is required')
+    if (!row) throw new Error('a queue row is required')
     expect(within(row).getByText("Cover's source names another book")).toBeVisible()
     // The pill is its own row of the item, under the title and status, so it
     // is not squeezed into the title column (#1866).
@@ -1605,8 +1642,7 @@ describe('Measured cover rules (#1363)', () => {
       switchedFor('case-2', 'below_floor'),
     ])
     renderRoute('/library?lens=all&view=covers&tab=switched', coversHttp({ switched }))
-    const [first] = await screen.findAllByRole('listitem')
-    if (!first) throw new Error('a switched row is required')
+    const first = await shownSwitched()
     expect(within(first).getByText('Unreadable image')).toBeVisible()
     // A replaced cover was unreadable; a fill had nothing to read (#1866).
     expect(
@@ -1636,8 +1672,7 @@ describe('Measured cover rules (#1363)', () => {
       }),
     ])
     renderRoute('/library?lens=all&view=covers&tab=switched', coversHttp({ switched }))
-    const [row] = await screen.findAllByRole('listitem')
-    if (!row) throw new Error('a switched row is required')
+    const row = await shownSwitched()
     expect(within(row).getByText('Audiobookshelf had no image for the cover.')).toBeVisible()
     expect(within(row).queryByText(/could not read/u)).toBeNull()
   })
@@ -4631,19 +4666,19 @@ describe('Switching by taste (#1372 part 5)', () => {
       measured,
     ])
     renderRoute('/library?lens=all&view=covers&tab=switched', coversHttp({ switched }))
-    const rows = await screen.findAllByRole('listitem')
-    const [one, three, rule] = rows.filter((row) => row.matches('.covers-switched-row'))
-    if (!one || !three || !rule) throw new Error('three switched rows are required')
+    const one = await shownSwitched()
     expect(within(one).getByText('Taste profile version 2')).toBeVisible()
     expect(within(one).getByRole('list', { name: 'What you’re drawn to' })).toHaveTextContent(
       '1Rule text 1.',
     )
+    const three = await shownSwitched('Second Book')
     expect(within(three).getByText('Taste profile version 1')).toBeVisible()
     expect(within(three).getByText('Square on an ebook')).toBeVisible()
     expect(within(three).getByRole('list', { name: 'What you avoid' })).toHaveTextContent(
       '3Rule text 3.',
     )
     // A measured row is unchanged: no version, no rules.
+    const rule = await shownSwitched('Third Book')
     expect(within(rule).queryByText(/Taste profile/u)).toBeNull()
     expect(within(rule).queryByRole('list')).toBeNull()
     const show = screen.getByRole('combobox', { name: 'Show' })
@@ -4655,25 +4690,15 @@ describe('Switching by taste (#1372 part 5)', () => {
       'Square on an ebook',
     ])
     await user.click(screen.getByRole('option', { name: 'Taste profile version\u00a01' }))
-    await waitFor(() =>
-      expect(
-        screen.getAllByRole('listitem').filter((row) => row.matches('.covers-switched-row')),
-      ).toHaveLength(1),
-    )
-    const [left] = screen
-      .getAllByRole('listitem')
-      .filter((row) => row.matches('.covers-switched-row'))
-    expect(left).toHaveTextContent('Taste profile version 1')
+    await waitFor(() => expect(document.querySelectorAll('.covers-side-list > li')).toHaveLength(1))
+    expect(await shownSwitched('Second Book')).toHaveTextContent('Taste profile version 1')
   })
 
   it('hides a taste row’s rules while Others is open and keeps its version (D2)', async () => {
     const user = userEvent.setup()
     const switched = page('switched', [tasteSwitch('case-1', 2, [1, 2, 3])])
     renderRoute('/library?lens=all&view=covers&tab=switched', coversHttp({ switched }))
-    const [row] = (await screen.findAllByRole('listitem')).filter((item) =>
-      item.matches('.covers-switched-row'),
-    )
-    if (!row) throw new Error('a switched row is required')
+    const row = await shownSwitched()
     expect(within(row).getByText('Rule text 2.')).toBeVisible()
     await user.click(within(row).getByRole('button', { name: 'Others' }))
     await screen.findByRole('radiogroup', { name: 'Which cover should this work use?' })
@@ -4692,10 +4717,7 @@ describe('Switching by taste (#1372 part 5)', () => {
       tasteSwitch('case-1', 2, [1], { reason: 'wrong_shape', before: preview('b', 300, 300) }),
     ])
     renderRoute('/library?lens=all&view=covers&tab=switched', coversHttp({ switched }))
-    const [row] = (await screen.findAllByRole('listitem')).filter((item) =>
-      item.matches('.covers-switched-row'),
-    )
-    if (!row) throw new Error('a switched row is required')
+    const row = await shownSwitched()
     const reason = 'Book-shaped art for an ebook whose cover was square.'
     expect(within(row).getByText(reason)).toBeVisible()
     await user.click(within(row).getByRole('button', { name: 'Others' }))
@@ -4703,5 +4725,111 @@ describe('Switching by taste (#1372 part 5)', () => {
     expect(within(row).queryByText(reason)).toBeNull()
     expect(within(row).getByText('Square on an ebook')).toBeVisible()
     expect(within(row).getByText('Taste profile version 2')).toBeVisible()
+  })
+})
+
+describe("Covers in Works' frame (#2194)", () => {
+  const side = () => {
+    const found = document.querySelector<HTMLElement>('.covers-side')
+    if (!found) throw new Error('the Covers list is required')
+    return found
+  }
+  const switchedWork = (id: string) =>
+    work(id, 'auto', {
+      switched: {
+        at: Math.floor(Date.now() / 1000) - 600,
+        before: preview('b', 500, 500),
+        filled: false,
+        put_back: null,
+        put_back_offered: false,
+        language: null,
+        reason: null,
+        taste: null,
+      },
+    })
+
+  it("counts the whole tab beside the list's heading, as Works does", async () => {
+    renderRoute(
+      '/library?lens=all&view=covers&tab=all',
+      coversHttp({ all: page('all', [work('case-1', 'kept')]) }),
+    )
+    const heading = await screen.findByRole('heading', { level: 2, name: 'Covers' })
+    await waitFor(() =>
+      expect(heading.closest('.library-works-heading')).toHaveTextContent('Covers5 works'),
+    )
+    cleanup()
+    renderRoute(
+      '/library?lens=all&view=covers&tab=all',
+      coversHttp({ all: page('all', [work('case-1', 'kept')], null, { ...counts, all: 1 }) }),
+    )
+    const again = await screen.findByRole('heading', { level: 2, name: 'Covers' })
+    await waitFor(() =>
+      expect(again.closest('.library-works-heading')).toHaveTextContent('Covers1 work'),
+    )
+  })
+
+  it('searches title or author through the address, keeps the search across tabs, and clears it', async () => {
+    const user = userEvent.setup()
+    const http = coversHttp({ decide })
+    http.getCovers.mockImplementation(async (view, at) =>
+      at?.q === 'nothing' ? page(view, []) : view === 'decide' ? decide : page(view, []),
+    )
+    const { router } = renderRoute('/library?lens=all&view=covers', http)
+    const box = await screen.findByRole('searchbox', { name: 'Search title or author' })
+    expect(side()).toContainElement(box)
+    await user.type(box, 'nothing{Enter}')
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'nothing' }))
+    expect(http.getCovers).toHaveBeenCalledWith(
+      'decide',
+      { q: 'nothing' },
+      expect.anything(),
+      'foreground',
+    )
+    expect(await within(side()).findByText('No works match this search.')).toBeVisible()
+    // The tab's count is the whole tab's, whatever the search.
+    expect(within(side()).getByText('2 to decide')).toBeVisible()
+    const tabs = screen.getByRole('navigation', { name: 'Cover views' })
+    await user.click(within(tabs).getByRole('button', { name: /^Kept/u }))
+    await waitFor(() =>
+      expect(router.state.location.search).toMatchObject({ tab: 'kept', q: 'nothing' }),
+    )
+    await user.click(await within(side()).findByRole('button', { name: 'Clear search' }))
+    await waitFor(() => expect(router.state.location.search.q).toBeUndefined())
+    expect(within(side()).getByRole('searchbox', { name: 'Search title or author' })).toHaveFocus()
+  })
+
+  it('lists Switched beside one open row, and opens the row picked from the list', async () => {
+    const user = userEvent.setup()
+    const switched = page('switched', [switchedWork('case-1'), switchedWork('case-2')])
+    const { router } = renderRoute(
+      '/library?lens=all&view=covers&tab=switched',
+      coversHttp({ switched }),
+    )
+    await waitFor(() => expect(side().querySelectorAll('.covers-side-list > li')).toHaveLength(2))
+    const detail = document.querySelector<HTMLElement>('.workspace-detail')
+    if (!detail) throw new Error('the main area is required')
+    // The first switch shows without taking focus from the page.
+    expect(detail.querySelectorAll('.covers-switched-row')).toHaveLength(1)
+    expect(within(detail).getByRole('link', { name: 'First Book' })).not.toHaveFocus()
+    await user.click(within(side()).getByRole('button', { name: /^Second Book/u }))
+    await waitFor(() => expect(router.state.location.search.cover).toBe('case-2'))
+    await waitFor(() =>
+      expect(within(detail).getByRole('link', { name: 'Second Book' })).toHaveFocus(),
+    )
+    expect(detail.querySelectorAll('.covers-switched-row')).toHaveLength(1)
+    await user.click(within(detail).getByRole('button', { name: 'Back to works' }))
+    await waitFor(() => expect(router.state.location.search.cover).toBeUndefined())
+  })
+
+  it("shows All's wall in the main area, with the tabs and pager in the list column", async () => {
+    const all = page('all', [work('case-1', 'kept'), work('case-2', 'kept')], 'cursor-2')
+    renderRoute('/library?lens=all&view=covers&tab=all', coversHttp({ all }))
+    const tile = await screen.findByRole('button', { name: /First Book/u })
+    expect(tile.closest('.workspace-detail .covers-wall')).not.toBeNull()
+    expect(within(side()).getByRole('navigation', { name: 'Cover views' })).toBeVisible()
+    expect(within(side()).getByText('Page 1')).toBeVisible()
+    expect(within(side()).getByRole('button', { name: /Next/u })).toBeVisible()
+    expect(within(side()).queryByRole('button', { name: /Previous/u })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Show more covers' })).toBeNull()
   })
 })

@@ -1987,11 +1987,14 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         limit: int,
         after: CoverKey | None,
         review_case_id: str | None = None,
+        *,
+        before: CoverKey | None = None,
+        search: str | None = None,
     ) -> CoverPageSnapshot:
         try:
             with self.browse_observation():
                 return self._review_projections.read_review_covers(
-                    view, limit, after, review_case_id
+                    view, limit, after, review_case_id, before=before, search=search
                 )
         except sqlite3.Error as error:
             raise MetadataReportError("review covers are unavailable") from error

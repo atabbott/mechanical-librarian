@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -33,9 +33,12 @@ import {
   queryWorkClass,
   useRequiredQuery as useQuery,
 } from '../queryWork'
+import { librarySearchIdentity } from '../libraryPreparation'
+import { useLibrarySearchNavigation } from '../librarySearchNavigation'
 import { routeFailureCopy } from '../routeFailure'
 import { detailQuery, libraryRoute, usePreparation, useReviewContext } from '../router'
 import { Dropdown } from '../components/Dropdown'
+import { ListPager, ListSearch } from '../components/ListControls'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { StatusPill } from '../components/StatusPill'
 import { CoverCalibration } from './CoverCalibration'
@@ -73,6 +76,16 @@ const tabLabels = {
   switched: 'Switched',
   all: 'All',
 } satisfies Record<CoverTab, string>
+// The list column's count, under its Covers heading: the whole tab, whatever
+// the search (#2194).
+const countWords = {
+  decide: 'to decide',
+  kept: 'kept',
+  switched: 'switched',
+  all: 'works',
+} satisfies Record<CoverTab, string>
+const countLine = (tab: CoverTab, count: number) =>
+  tab === 'all' && count === 1 ? '1 work' : `${count.toLocaleString('en-US')} ${countWords[tab]}`
 const emptyCopy = {
   decide: 'No covers to decide.',
   kept: 'No kept covers with other choices.',
@@ -345,6 +358,7 @@ function SwitchedRow({
   index,
   done,
   open,
+  focusTitle,
   onOpen,
   onRecorded,
   onReplaced,
@@ -353,6 +367,7 @@ function SwitchedRow({
   index: number
   done: Outcome | undefined
   open: boolean
+  focusTitle: boolean
   onOpen: () => void
   onRecorded: (outcome: Outcome) => void
   onReplaced: (reviewCaseId: string) => void
@@ -361,7 +376,13 @@ function SwitchedRow({
   const [failure, setFailure] = useState<Failure | null>(null)
   const [keeping, setKeeping] = useState(false)
   const change = useRef<HTMLButtonElement>(null)
+  const title = useRef<HTMLAnchorElement>(null)
   const recorded = useRef(done)
+  // A row opened from the list, or the next one after a decision, takes
+  // focus on its title, as an opened comparison does (#2194).
+  useEffect(() => {
+    if (focusTitle) title.current?.focus()
+  }, [work.review_case_id, focusTitle])
   // Once Keep or a choice under Others is recorded, focus lands on Change,
   // the row's one remaining control.
   useEffect(() => {
@@ -433,7 +454,12 @@ function SwitchedRow({
       <SwitchedFrames work={work} switched={switched} />
       <div className="covers-switched-text">
         <h3 id={titleId}>
-          <Link to="/library" search={bookSearch(work.review_case_id)} data-cover-index={index}>
+          <Link
+            ref={title}
+            to="/library"
+            search={bookSearch(work.review_case_id)}
+            data-cover-index={index}
+          >
             {work.title}
           </Link>
         </h3>
@@ -615,9 +641,11 @@ function CoverWall({
   )
 }
 
-/** A decided book kept on its tab's list, after the book it followed. */
+/** A decided book kept on its tab's page, after the book it followed. */
 interface Retained {
   tab: CoverTab
+  /** The page it was decided on: its search and cursor (#2194). */
+  page: string
   work: CoverWorkView
   after: string | null
 }
@@ -626,7 +654,7 @@ interface Retained {
  * after the book it followed, or first when it led the list. A book whose
  * predecessor was decided too follows it wherever that one was put back.
  */
-const withRetained = (listed: CoverWorkView[], retained: readonly Retained[]) => {
+const withRetained = (listed: readonly CoverWorkView[], retained: readonly Retained[]) => {
   const ids = new Set(listed.map((work) => work.review_case_id))
   const missing = retained.filter((row) => !ids.has(row.work.review_case_id))
   if (missing.length === 0) return listed
@@ -732,17 +760,21 @@ function useCoverQueue(tab: CoverTab, inList: boolean, setNotice: (notice: strin
   const router = useRouter()
   const { http } = useReviewContext()
   const queryClient = useQueryClient()
-  const pages = useInfiniteQuery({
-    queryKey: ['covers', tab] as const,
+  // One page of the tab, as the address names it: its search and cursor. The
+  // page on screen stays while the next one reads (#2194).
+  const q = search.q ?? ''
+  const cursor = search.cursor ?? ''
+  const pageId = `${q}\u0000${cursor}`
+  const pages = useQuery({
+    queryKey: ['covers', tab, q, cursor] as const,
     queryFn: (context) =>
       http.getCovers(
         tab,
-        context.pageParam ? { cursor: context.pageParam } : {},
+        { ...(cursor ? { cursor } : {}), ...(q ? { q } : {}) },
         context.signal,
         queryWorkClass(context),
       ),
-    initialPageParam: null as string | null,
-    getNextPageParam: (page) => page.next_cursor,
+    placeholderData: (previous, query) => (query?.queryKey[1] === tab ? previous : undefined),
     staleTime: 15_000,
     retry: false,
   })
@@ -765,15 +797,20 @@ function useCoverQueue(tab: CoverTab, inList: boolean, setNotice: (notice: strin
   const [held, setHeld] = useState<(Retained & { listed: boolean }) | null>(null)
   const selectedId = search.cover
   const keep =
-    held !== null && held.tab === tab && held.work.review_case_id === selectedId ? held : null
-  const works = withRetained(pages.data?.pages.flatMap((page) => page.items) ?? [], [
-    ...retained.filter((row) => row.tab === tab),
+    held !== null &&
+    held.tab === tab &&
+    held.page === pageId &&
+    held.work.review_case_id === selectedId
+      ? held
+      : null
+  const works = withRetained(pages.data?.items ?? [], [
+    ...retained.filter((row) => row.tab === tab && row.page === pageId),
     ...(keep?.listed ? [keep] : []),
   ])
   const counts =
     (liveCounts?.tab === tab && liveCounts.pageAt === pages.dataUpdatedAt
       ? liveCounts.counts
-      : undefined) ?? pages.data?.pages.at(-1)?.counts
+      : undefined) ?? pages.data?.counts
   const listed = works.find((work) => work.review_case_id === selectedId)
   // A linked book past the loaded pages is read on its own.
   const linked = useQuery({
@@ -788,11 +825,12 @@ function useCoverQueue(tab: CoverTab, inList: boolean, setNotice: (notice: strin
   if (
     selected !== undefined &&
     selected.review_case_id === selectedId &&
-    (held?.work !== selected || held.tab !== tab)
+    (held?.work !== selected || held.tab !== tab || held.page !== pageId)
   ) {
     const at = works.indexOf(selected)
     setHeld({
       tab,
+      page: pageId,
       work: selected,
       after: at > 0 ? (works[at - 1]?.review_case_id ?? null) : null,
       listed: at >= 0,
@@ -862,19 +900,25 @@ function useCoverQueue(tab: CoverTab, inList: boolean, setNotice: (notice: strin
         ...current.filter(
           (row) => row.tab !== tab || row.work.review_case_id !== work.review_case_id,
         ),
-        { tab, work, after: at > 0 ? (works[at - 1]?.review_case_id ?? null) : null },
+        {
+          tab,
+          page: pageId,
+          work,
+          after: at > 0 ? (works[at - 1]?.review_case_id ?? null) : null,
+        },
       ])
       void queryClient.invalidateQueries({ queryKey: ['library'] })
       recordCounts()
     }
     if (!stillShown(work)) return
-    if (tab === 'switched' || tab === 'all') {
+    if (tab === 'all') {
       select(undefined)
       return
     }
     const index = ordered.indexOf(work)
     const next = ordered.slice(index + 1).find((item) => marked[item.review_case_id] === undefined)
-    select(next?.review_case_id)
+    // Switched keeps its last book open, with focus on Change, once none is left.
+    select(next?.review_case_id ?? (tab === 'switched' ? work.review_case_id : undefined))
   }
   const replaced = (reviewCaseId: string) => {
     setNotice(null)
@@ -900,31 +944,42 @@ function useCoverQueue(tab: CoverTab, inList: boolean, setNotice: (notice: strin
     if (inList && !selectedId && (tab === 'decide' || tab === 'kept') && firstOpen && wide())
       select(firstOpen.review_case_id, true)
   })
-  // The first book Show more added takes focus once the list holds it: the
-  // fetch can settle before the new page reaches the list. Another tab, a
-  // failed fetch or an empty page drops it, so no other book takes focus.
-  const focusAdded = useRef<{ tab: CoverTab; index: number } | null>(null)
-  useEffect(() => {
-    const pending = focusAdded.current
-    if (pending === null) return
-    if (pending.tab !== tab) {
-      focusAdded.current = null
-      return
-    }
-    if (works.length <= pending.index) return
-    focusAdded.current = null
-    focusLater(() =>
-      document.querySelector<HTMLElement>(
-        `.covers-list [data-cover-index="${String(pending.index)}"]`,
-      ),
-    )
-  }, [tab, works.length])
-  const showMore = () => {
-    focusAdded.current = { tab, index: works.length }
-    void pages.fetchNextPage().then((result) => {
-      if (result.isError || !result.data?.pages.at(-1)?.items.length) focusAdded.current = null
+  // A page move drops the open book. Once the new page is on screen the
+  // list column starts at its top with focus on its first book, as Works'
+  // pager does; the button that moved may be gone (#2194). A tab change
+  // before the page answers cancels it, so no book takes focus.
+  const turning = useRef<{ tab: CoverTab; page: string } | null>(null)
+  const turn = (to: string | null) => {
+    turning.current = { tab, page: `${q}\u0000${to ?? ''}` }
+    void navigate({
+      resetScroll: false,
+      search: (current) => {
+        const next = { ...current }
+        delete next.cover
+        if (to) next.cursor = to
+        else delete next.cursor
+        return next
+      },
     })
   }
+  const { isPlaceholderData: placeholder, isSuccess: read, isError: failed } = pages
+  useEffect(() => {
+    const wanted = turning.current
+    if (!wanted) return
+    if (wanted.tab !== tab || failed) {
+      turning.current = null
+      return
+    }
+    if (wanted.page !== pageId || placeholder || !read) return
+    turning.current = null
+    const column = document.querySelector<HTMLElement>('.covers-side')
+    if (column) column.scrollTop = 0
+    focusLater(() =>
+      document.querySelector<HTMLElement>(
+        '.covers-side [data-cover-index], .covers-wall [data-cover-index]',
+      ),
+    )
+  }, [tab, pageId, placeholder, read, failed])
   return {
     pages,
     works,
@@ -938,11 +993,11 @@ function useCoverQueue(tab: CoverTab, inList: boolean, setNotice: (notice: strin
     marked,
     advance,
     replaced,
-    showMore,
+    turn,
   }
 }
 
-/** To decide and Kept: the list beside the open book, with an entry at its top. */
+/** To decide and Kept: the page's books by group, with an entry at its top. */
 function CoverQueue({
   ordered,
   works,
@@ -950,7 +1005,6 @@ function CoverQueue({
   marked,
   select,
   entry,
-  comparison,
 }: {
   ordered: readonly CoverWorkView[]
   works: readonly CoverWorkView[]
@@ -958,61 +1012,44 @@ function CoverQueue({
   marked: Readonly<Record<string, Outcome>>
   select: (id: string) => void
   entry: ReactNode
-  comparison: (work: CoverWorkView) => ReactNode
 }) {
   return (
-    <div className="covers-queue">
-      <div className="covers-queue-list">
-        {entry}
-        {groupOrder
-          .filter((group) => ordered.some((work) => work.group === group))
-          .map((group) => {
-            const members = ordered.filter((work) => work.group === group)
-            return (
-              <section key={group} aria-label={groupLabels[group]}>
-                <h2>
-                  {groupLabels[group]} <span>{String(members.length)}</span>
-                </h2>
-                <ul>
-                  {members.map((work) => (
-                    <QueueItem
-                      key={work.review_case_id}
-                      work={work}
-                      index={works.indexOf(work)}
-                      selected={work.review_case_id === selected?.review_case_id}
-                      done={marked[work.review_case_id] !== undefined}
-                      onSelect={() => select(work.review_case_id)}
-                    />
-                  ))}
-                </ul>
-              </section>
-            )
-          })}
-      </div>
-      {selected ? comparison(selected) : null}
+    <div className="covers-queue-list">
+      {entry}
+      {groupOrder
+        .filter((group) => ordered.some((work) => work.group === group))
+        .map((group) => {
+          const members = ordered.filter((work) => work.group === group)
+          return (
+            <section key={group} aria-label={groupLabels[group]}>
+              <h3>
+                {groupLabels[group]} <span>{String(members.length)}</span>
+              </h3>
+              <ul>
+                {members.map((work) => (
+                  <QueueItem
+                    key={work.review_case_id}
+                    work={work}
+                    index={works.indexOf(work)}
+                    selected={work.review_case_id === selected?.review_case_id}
+                    done={marked[work.review_case_id] !== undefined}
+                    onSelect={() => select(work.review_case_id)}
+                  />
+                ))}
+              </ul>
+            </section>
+          )
+        })}
     </div>
   )
 }
 
-/** Switched's rows, which the owner can show by the reason they were switched. */
-function SwitchedList({
-  works,
-  marked,
-  selectedId,
-  select,
-  advance,
-  replaced,
-}: {
-  works: readonly CoverWorkView[]
-  marked: Readonly<Record<string, Outcome>>
-  selectedId: string | undefined
-  select: (id: string | undefined) => void
-  advance: (work: CoverWorkView, outcome: Outcome) => void
-  replaced: (reviewCaseId: string) => void
-}) {
-  // Switched rows by the taste profile version or the measured rule that
-  // switched them; fills only under All (#1363 Q14, #1372 PR 5 E1). Component
-  // state, not a URL parameter.
+/**
+ * Switched's Show filter: its rows by the taste profile version or the
+ * measured rule that switched them; fills only under All (#1363 Q14, #1372
+ * PR 5 E1). Component state, not a URL parameter; it filters the page shown.
+ */
+function useSwitchedShow(works: readonly CoverWorkView[]) {
   const [show, setShow] = useState('all')
   const versions = [
     ...new Set(
@@ -1038,38 +1075,19 @@ function SwitchedList({
     (shown.startsWith('taste-')
       ? `taste-${String(work.switched?.taste?.version)}` === shown
       : work.switched?.reason === shown)
-  return (
-    <>
-      {options.length ? (
-        <div className="covers-show">
-          <span aria-hidden="true">Show</span>
-          <Dropdown
-            ariaLabel="Show"
-            compact
-            value={shown}
-            options={[{ value: 'all', label: 'All' }, ...options]}
-            onChange={setShow}
-          />
-        </div>
-      ) : null}
-      <ul className="covers-switched">
-        {works.filter(matches).map((work, index) => (
-          <SwitchedRow
-            key={work.review_case_id}
-            work={work}
-            index={index}
-            done={marked[work.review_case_id]}
-            open={selectedId === work.review_case_id}
-            onOpen={() =>
-              select(selectedId === work.review_case_id ? undefined : work.review_case_id)
-            }
-            onRecorded={(outcome) => advance(work, outcome)}
-            onReplaced={replaced}
-          />
-        ))}
-      </ul>
-    </>
-  )
+  const control = options.length ? (
+    <div className="covers-show">
+      <span aria-hidden="true">Show</span>
+      <Dropdown
+        ariaLabel="Show"
+        compact
+        value={shown}
+        options={[{ value: 'all', label: 'All' }, ...options]}
+        onChange={setShow}
+      />
+    </div>
+  ) : null
+  return { control, rows: works.filter(matches) }
 }
 
 /** Whether To decide offers picks: a taste model, no profile, fewer than 25 picks. */
@@ -1132,6 +1150,9 @@ export default function CoversView() {
   // way to fill the list.
   const noLibraryConnected = usePreparation().data?.libraries.length === 0
   const [notice, setNotice] = useState<string | null>(null)
+  const q = search.q ?? ''
+  // The switched row whose Others comparison is open.
+  const [othersFor, setOthersFor] = useState<string>()
   const queue = useCoverQueue(tab, inList, setNotice)
   const { pages, works, selectedId, listed, linked, selected, select, ordered, marked } = queue
   // While no taste profile exists, To decide offers 25 picks (#1372 S9).
@@ -1143,12 +1164,26 @@ export default function CoversView() {
   // that opens beside the list; the next book the owner opens takes it.
   const [holdFocus, setHoldFocus] = useState(false)
   const [focusBuild, setFocusBuild] = useState(false)
+  // A tab keeps the search, as Works' lenses do, and starts at its first page.
   const changeTab = (next: CoversTab) => {
     setNotice(null)
     setHoldFocus(false)
     setFocusBuild(false)
-    void navigate({ search: { lens: 'all', view: 'covers', tab: next } })
+    void navigate({
+      search: { lens: 'all', view: 'covers', tab: next, ...(search.q ? { q: search.q } : {}) },
+    })
   }
+  // The search box works as Works' does: the address follows each keystroke,
+  // and a new search starts at the first page (#2194).
+  const searchInput = useRef<HTMLInputElement>(null)
+  const revealWorkspace = useRef(false)
+  const { queryText, runSearch, submitSearch } = useLibrarySearchNavigation({
+    urlQuery: search.q ?? '',
+    searchIdentity: librarySearchIdentity(search),
+    navigate,
+    revealWorkspace,
+  })
+  const switched = useSwitchedShow(works)
   const endPicks = (end: CalibrationEnd) => {
     if (end.kind === 'done') {
       setFocusBuild(true)
@@ -1181,7 +1216,7 @@ export default function CoversView() {
           select(undefined)
           focusLater(() =>
             document.querySelector<HTMLElement>(
-              `.covers-list [data-cover-index="${String(works.indexOf(work))}"]`,
+              `.covers-wall [data-cover-index="${String(works.indexOf(work))}"]`,
             ),
           )
         }}
@@ -1194,8 +1229,151 @@ export default function CoversView() {
   const entry = offerPicks ? (
     <CalibrationStart startRef={startRef} onStart={() => changeTab('picks')} />
   ) : null
+  const page = pages.data
+  // Switched shows one row beside its list: the open one, else the first
+  // still to answer on the page.
+  const switchedShown =
+    tab === 'switched'
+      ? (selected ??
+        switched.rows.find((work) => marked[work.review_case_id] === undefined) ??
+        switched.rows[0])
+      : undefined
+  // To decide, Kept and Switched show the list or the open book on a narrow
+  // screen; All and Taste profile keep the list column above their own.
+  const opened = inList && tab !== 'all' && selected !== undefined
+  const stacked = taste || tab === 'all'
+  const list = pages.isPending ? (
+    <p role="status">Loading covers…</p>
+  ) : pages.isError ? (
+    <div className="covers-failure" role="alert">
+      <p>{routeFailureCopy(pages.error).message}</p>
+      <button type="button" onClick={() => void pages.refetch()}>
+        Reload
+      </button>
+    </div>
+  ) : works.length === 0 ? (
+    <>
+      {entry}
+      {q ? (
+        <div className="empty-copy">
+          <p>No works match this search.</p>
+          <button
+            type="button"
+            onClick={() => {
+              runSearch('')
+              searchInput.current?.focus()
+            }}
+          >
+            Clear search
+          </button>
+        </div>
+      ) : (
+        <p className="covers-empty">
+          {tab === 'all' && noLibraryConnected ? (
+            <>
+              No works yet. Add a library in{' '}
+              <Link to="/settings" search={{ group: 'libraries' }}>
+                Settings
+              </Link>
+              .
+            </>
+          ) : (
+            emptyCopy[tab]
+          )}
+        </p>
+      )}
+    </>
+  ) : tab === 'switched' ? (
+    <ul className="covers-side-list">
+      {switched.rows.map((work) => (
+        <QueueItem
+          key={work.review_case_id}
+          work={work}
+          index={works.indexOf(work)}
+          selected={work.review_case_id === switchedShown?.review_case_id}
+          done={marked[work.review_case_id] !== undefined}
+          onSelect={() => select(work.review_case_id)}
+        />
+      ))}
+    </ul>
+  ) : tab === 'all' ? null : (
+    <CoverQueue
+      ordered={ordered}
+      works={works}
+      selected={selected}
+      marked={marked}
+      select={(id) => {
+        setHoldFocus(false)
+        select(id)
+      }}
+      entry={entry}
+    />
+  )
+  const main = taste ? (
+    <TasteProfileView onStart={() => changeTab('picks')} focusBuild={focusBuild} />
+  ) : (
+    <>
+      <p className="covers-notice" role="status">
+        {notice}
+      </p>
+      {selectedId && !listed && linked.isError ? (
+        <div className="covers-failure" role="alert">
+          <p>{routeFailureCopy(linked.error).message}</p>
+          <button type="button" onClick={() => void linked.refetch()}>
+            Reload
+          </button>
+        </div>
+      ) : null}
+      {tab === 'all' ? (
+        <>
+          {/* A linked book not on this page opens above the wall. */}
+          {selected && !listed ? closable(selected) : null}
+          {works.length ? (
+            <CoverWall
+              works={works}
+              selectedId={selectedId}
+              done={marked}
+              select={select}
+              panel={closable}
+            />
+          ) : null}
+        </>
+      ) : tab === 'switched' ? (
+        switchedShown ? (
+          <>
+            {selected ? (
+              <button className="covers-back" type="button" onClick={() => select(undefined)}>
+                Back to works
+              </button>
+            ) : null}
+            <ul className="covers-switched">
+              <SwitchedRow
+                key={switchedShown.review_case_id}
+                work={switchedShown}
+                index={works.indexOf(switchedShown)}
+                done={marked[switchedShown.review_case_id]}
+                open={othersFor === switchedShown.review_case_id}
+                focusTitle={Boolean(selected) && !holdFocus}
+                onOpen={() =>
+                  setOthersFor((now) =>
+                    now === switchedShown.review_case_id ? undefined : switchedShown.review_case_id,
+                  )
+                }
+                onRecorded={(outcome) => queue.advance(switchedShown, outcome)}
+                onReplaced={queue.replaced}
+              />
+            </ul>
+          </>
+        ) : null
+      ) : selected ? (
+        comparison(selected, true)
+      ) : null}
+    </>
+  )
   return (
-    <div className={`covers-page${selected && inList ? ' has-selection' : ''}`}>
+    <div
+      className={`library-page variant-m-workspace covers-page${opened ? ' has-selection' : ''}`}
+    >
       <header className="library-header">
         <div className="library-title">
           <h1 data-route-focus tabIndex={-1}>
@@ -1207,97 +1385,51 @@ export default function CoversView() {
       {picks ? (
         <CoverPicks taste={tasteRead} onEnd={endPicks} />
       ) : (
-        <CoverTabs tab={tab} taste={taste} counts={queue.counts} onChange={changeTab} />
-      )}
-      {taste ? (
-        <TasteProfileView onStart={() => changeTab('picks')} focusBuild={focusBuild} />
-      ) : null}
-      {offerPicks ? (
-        <CoversWalkthrough startRef={startRef} onStart={() => changeTab('picks')} />
-      ) : null}
-      <p className="covers-notice" role="status">
-        {notice}
-      </p>
-      {selected && !listed && inList && tab !== 'decide' && tab !== 'kept'
-        ? closable(selected)
-        : null}
-      {inList && selectedId && !listed && linked.isError ? (
-        <div className="covers-failure" role="alert">
-          <p>{routeFailureCopy(linked.error).message}</p>
-          <button type="button" onClick={() => void linked.refetch()}>
-            Reload
-          </button>
-        </div>
-      ) : null}
-      <div className="covers-list" hidden={!inList}>
-        {pages.isPending ? (
-          <p role="status">Loading covers…</p>
-        ) : pages.isError ? (
-          <div className="covers-failure" role="alert">
-            <p>{routeFailureCopy(pages.error).message}</p>
-            <button type="button" onClick={() => void pages.refetch()}>
-              Reload
-            </button>
-          </div>
-        ) : works.length === 0 ? (
-          <>
-            {entry}
-            <p className="covers-empty">
-              {tab === 'all' && noLibraryConnected ? (
+        <>
+          {offerPicks ? (
+            <CoversWalkthrough startRef={startRef} onStart={() => changeTab('picks')} />
+          ) : null}
+          <div
+            className={`library-workspace covers-frame${opened ? ' has-selection' : ''}${stacked ? ' covers-frame-stacked' : ''}`}
+          >
+            <section className="library-works covers-side" aria-labelledby="covers-side-title">
+              <div className="library-works-heading">
+                <h2 id="covers-side-title">Covers</h2>
+                {taste || !queue.counts ? null : <span>{countLine(tab, queue.counts[tab])}</span>}
+              </div>
+              <CoverTabs tab={tab} taste={taste} counts={queue.counts} onChange={changeTab} />
+              {taste ? null : (
                 <>
-                  No works yet. Add a library in{' '}
-                  <Link to="/settings" search={{ group: 'libraries' }}>
-                    Settings
-                  </Link>
-                  .
+                  <ListSearch
+                    id="covers-query"
+                    label="Search title or author"
+                    placeholder="Search covers…"
+                    value={queryText}
+                    onChange={runSearch}
+                    onSubmit={submitSearch}
+                    inputRef={searchInput}
+                  />
+                  {tab === 'switched' ? switched.control : null}
+                  {list}
+                  {page && (page.page > 1 || page.next_cursor) ? (
+                    <ListPager
+                      page={page.page}
+                      busy={pages.isPlaceholderData}
+                      previous={
+                        page.page > 1 ? { go: () => queue.turn(page.previous_cursor) } : undefined
+                      }
+                      next={
+                        page.next_cursor ? { go: () => queue.turn(page.next_cursor) } : undefined
+                      }
+                    />
+                  ) : null}
                 </>
-              ) : (
-                emptyCopy[tab]
               )}
-            </p>
-          </>
-        ) : tab === 'switched' ? (
-          <SwitchedList
-            works={works}
-            marked={marked}
-            selectedId={selectedId}
-            select={select}
-            advance={queue.advance}
-            replaced={queue.replaced}
-          />
-        ) : tab === 'all' ? (
-          <CoverWall
-            works={works}
-            selectedId={selectedId}
-            done={marked}
-            select={select}
-            panel={closable}
-          />
-        ) : (
-          <CoverQueue
-            ordered={ordered}
-            works={works}
-            selected={selected}
-            marked={marked}
-            select={(id) => {
-              setHoldFocus(false)
-              select(id)
-            }}
-            entry={entry}
-            comparison={(work) => comparison(work, true)}
-          />
-        )}
-      </div>
-      {inList && pages.hasNextPage ? (
-        <button
-          className="covers-more"
-          type="button"
-          disabled={pages.isFetchingNextPage}
-          onClick={queue.showMore}
-        >
-          Show more covers
-        </button>
-      ) : null}
+            </section>
+            <div className="workspace-detail">{main}</div>
+          </div>
+        </>
+      )}
     </div>
   )
 }

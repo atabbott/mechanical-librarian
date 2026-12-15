@@ -31,6 +31,9 @@ from typing import cast
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
 )
+from mechanical_librarian.adapters.persistence.review_cases import (
+    _review_search_pattern,
+)
 from mechanical_librarian.adapters.persistence.review_sql import (
     _ATTENTION_FACT_CURRENT_SQL,
     asked_again_sql,
@@ -244,6 +247,8 @@ _WORKS_SQL = (
     # (application/review_covers.py); titles sharing that prefix fall back
     # to item and case order, which is still one total order.
     "substr(facts.title_key,1,256) AS title_key,"
+    # The whole folded title and the report, for the title or author search.
+    "facts.title_key AS search_title,mr.report_id AS report_id,"
     "ml.connection_name,ml.library_name,ml.item_id,"
     + _CHOOSABLE_SQL
     + " AS choosable,switch.plan_id,switch.switched_at,switch.sequence,"
@@ -342,16 +347,44 @@ _VIEW_FILTER_SQL: dict[CoverView, str] = {
 # in the release rule's order, a fill placed by when it was verified. Each
 # order is its row key, so a page resumes strictly after the last row it
 # showed (application/review_covers.py).
+_VIEW_KEY_COLUMNS: dict[CoverView, tuple[str, ...]] = {
+    "decide": (
+        "cover_group='choice'",
+        "taste_rank",
+        "title_key",
+        "item_id",
+        "review_case_id",
+    ),
+    "kept": ("title_key", "item_id", "review_case_id"),
+    "switched": ("switched_at", "COALESCE(sequence,0)", "plan_id"),
+    "all": ("title_key", "item_id", "review_case_id"),
+}
 _VIEW_KEY_SQL: dict[CoverView, str] = {
-    "decide": "cover_group='choice',taste_rank,title_key,item_id,review_case_id",
-    "kept": "title_key,item_id,review_case_id",
-    "switched": "switched_at,COALESCE(sequence,0),plan_id",
-    "all": "title_key,item_id,review_case_id",
+    view: ",".join(columns) for view, columns in _VIEW_KEY_COLUMNS.items()
 }
-_VIEW_ORDER_SQL: dict[CoverView, str] = {
-    **_VIEW_KEY_SQL,
-    "switched": "switched_at DESC,COALESCE(sequence,0) DESC,plan_id DESC",
-}
+# A title or author holding the search text, folded as the browse facts are
+# (#2194); the pattern escapes % and _ (review_cases._review_search_pattern).
+_SEARCH_SQL = (
+    "(search_title LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM "
+    "metadata_report_browse_authors author WHERE author.report_id=work.report_id "
+    "AND author.author_key LIKE ? ESCAPE '\\'))"
+)
+
+
+def _order_sql(view: CoverView, backward: bool) -> str:
+    """The tab's order, or its reverse for a page read back from a key."""
+    descending = (view == "switched") != backward
+    return ",".join(
+        column + (" DESC" if descending else "") for column in _VIEW_KEY_COLUMNS[view]
+    )
+
+
+def _beyond_sql(view: CoverView, backward: bool, size: int) -> str:
+    """The rows strictly past a key in the direction a page reads."""
+    later = "<" if (view == "switched") != backward else ">"
+    return "(" + _VIEW_KEY_SQL[view] + ")" + later + "(" + ",".join("?" * size) + ")"
+
+
 # The retained original's preview and size, from a report that observed it.
 _REPLACED_SQL = (
     "SELECT ref.preview_digest,json_extract(source.value,'$.artifact.width'),"
@@ -465,27 +498,34 @@ def read_cover_page(
     after: CoverKey | None,
     review_case_id: str | None,
     cover_authority: tuple[str | None, str | None],
+    *,
+    before: CoverKey | None = None,
+    search: str | None = None,
 ) -> CoverPageSnapshot:
-    """Read one page of a tab, after a row key, and every tab's count.
+    """Read one page of a tab, after or before a row key, and every tab's count.
 
     With ``review_case_id`` the page holds only that book, if the tab has it.
+    ``search`` keeps the works whose title or an author holds it; the tab
+    counts stay the whole tab's. The snapshot also says how many of the tab's
+    matching works come before the page and how many match in all, so the
+    page knows its number and whether a page follows (#2194).
     """
-    where = [_VIEW_FILTER_SQL[view]]
+    _, pattern = _review_search_pattern(search)
+    matching = [_VIEW_FILTER_SQL[view]]
+    matching_parameters: list[object] = []
+    if search is not None:
+        matching.append(_SEARCH_SQL)
+        matching_parameters.extend((pattern, pattern))
     # The authority is bound for attention, the suggestion and the taste
     # suggestion.
     authority = (*cover_authority, *cover_authority, *cover_authority)
-    parameters: list[object] = list(authority)
-    if after is not None:
-        where.append(
-            "("
-            + _VIEW_KEY_SQL[view]
-            + ")"
-            + ("<" if view == "switched" else ">")
-            + "("
-            + ",".join("?" * len(after))
-            + ")"
-        )
-        parameters.extend(after)
+    where = list(matching)
+    parameters: list[object] = [*authority, *matching_parameters]
+    backward = before is not None
+    anchor = before if backward else after
+    if anchor is not None:
+        where.append(_beyond_sql(view, backward, len(anchor)))
+        parameters.extend(anchor)
     if review_case_id is not None:
         where.append("review_case_id=?")
         parameters.append(review_case_id)
@@ -497,16 +537,44 @@ def read_cover_page(
         "WHERE "
         + " AND ".join(where)
         + " ORDER BY "
-        + _VIEW_ORDER_SQL[view]
+        + _order_sql(view, backward)
         + " LIMIT ?",
         (*parameters, limit),
     ).fetchall()
-    grouped = dict(
-        connection.execute(
-            _WORKS_SQL + "SELECT cover_group,count(*) FROM work GROUP BY cover_group",
-            authority,
-        ).fetchall()
+    if backward:
+        rows.reverse()
+    # The works before the page: before its first row, or, when a forward
+    # read found none, up to and including the key it read after.
+    first = tuple(rows[0][14:]) if rows else None
+    earlier = (
+        _beyond_sql(view, True, len(first))
+        if first is not None
+        else "NOT " + _beyond_sql(view, False, len(after))
+        if after is not None and not backward
+        else "0"
     )
+    counted = connection.execute(
+        _WORKS_SQL + "SELECT cover_group,count(*),"
+        "COALESCE(sum(CASE WHEN " + " AND ".join(matching) + " THEN 1 ELSE 0 END),0),"
+        "COALESCE(sum(CASE WHEN "
+        + " AND ".join([*matching, earlier])
+        + " THEN 1 ELSE 0 END),0) FROM work GROUP BY cover_group",
+        (
+            *authority,
+            *matching_parameters,
+            *matching_parameters,
+            *(
+                first
+                if first is not None
+                else after
+                if after is not None and not backward
+                else ()
+            ),
+        ),
+    ).fetchall()
+    grouped = {group: total for group, total, _, _ in counted}
+    matched = sum(row[2] for row in counted)
+    preceding = sum(row[3] for row in counted)
     if any(group not in COVER_GROUPS for group in grouped):
         raise MetadataReportError("review covers are unavailable")
     page: list[CoverRow] = []
@@ -577,6 +645,8 @@ def read_cover_page(
             "switched": grouped.get("auto", 0),
             "all": sum(grouped.values()),
         },
+        preceding,
+        matched,
     )
 
 
