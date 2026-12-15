@@ -9,7 +9,7 @@ import sqlite3
 import stat
 import sys
 from _thread import RLock
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from threading import Event, Lock
@@ -1479,11 +1479,15 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_paused(self) -> bool:
         return self._field_effects.field_effect_paused()
 
-    def operational_snapshot(self) -> dict[str, object]:
-        return self._field_effect_activity.operational_snapshot()
+    def operational_snapshot(
+        self, libraries: Iterable[tuple[str, str]] | None = None
+    ) -> dict[str, object]:
+        return self._field_effect_activity.operational_snapshot(libraries)
 
-    def owner_stop_snapshot(self) -> dict[str, object]:
-        return self._field_effect_activity.owner_stop_snapshot()
+    def owner_stop_snapshot(
+        self, libraries: Iterable[tuple[str, str]] | None = None
+    ) -> dict[str, object]:
+        return self._field_effect_activity.owner_stop_snapshot(libraries)
 
     def _update_field_effect(
         self, operation: FieldEffectOperation, expected_state: str

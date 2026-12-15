@@ -37,6 +37,7 @@ from mechanical_librarian.application.operations import (
     Incident,
     OperationalStatus,
     OperationsError,
+    ProviderRecoveryUnavailable,
     StageTimer,
     StageTiming,
     aggregate_incidents,
@@ -824,7 +825,7 @@ def test_unreadable_provider_recovery_is_no_answer_rather_than_no_stops() -> Non
     )
     service.start()
     assert service.owner_word() == "ok"
-    failure.append(RuntimeError("provider recovery persistence is unavailable"))
+    failure.append(ProviderRecoveryUnavailable("provider recovery is unavailable"))
     with pytest.raises(OperationsError) as raised:
         service.status()
     assert raised.value.code == "provider_recovery_unavailable"
@@ -837,55 +838,49 @@ def test_unreadable_provider_recovery_is_no_answer_rather_than_no_stops() -> Non
     failure.clear()
     service.refresh_owner_word()
     assert service.owner_word() == "ok"
+    # A programming error is not passed off as an unreadable store.
+    failure.append(TypeError("not a store failure"))
+    with pytest.raises(TypeError):
+        service.status()
 
 
-def test_a_removed_librarys_failed_book_is_no_incident() -> None:
-    """Nothing scans a removed library's failed book until the library is
-    added back, so status does not say it recovers by itself (#2208)."""
-    retrying = {
-        "kind": "automatic_recovery",
-        "cause": "preparation_failure",
-        "scope": "work",
-        "diagnostic_reference": "prep-0123456789abcdef",
-        "stage": "extraction",
-        "code": "unknown",
-        "attempt": 3,
-    }
-    signals = [
-        {**retrying, "connection": "abs", "library": "fiction"},
-        {
-            **retrying,
-            "connection": "abs",
-            "library": "removed",
-            "diagnostic_reference": "prep-fedcba9876543210",
-        },
-        {
-            **_A3,
-            "connection": "abs",
-            "library": "removed",
-            "diagnostic_reference": "prep-00000000000000aa",
-        },
-    ]
+def test_a_read_begun_earlier_never_replaces_a_newer_word() -> None:
+    """Two refreshes overlap: the one that began first finishes last, and the
+    newer word stands (#2208)."""
+    now = [1_000.0]
+    answers: list[dict[str, object]] = []
+    inner: list[Callable[[], None]] = []
+
+    def owner_stops() -> dict[str, object]:
+        answer = answers.pop(0)
+        if inner:
+            # While the first read is still going, a later read begins and
+            # finishes.
+            now[0] += 10
+            inner.pop()()
+        return answer
+
     service = OperationalStatus(
-        snapshot=lambda: {"signals": signals},
+        snapshot=lambda: {"signals": []},
         timings=LocalTimingStore(Path("unused"), enabled=False),
-        owner_stops=lambda: {"signals": signals},
-        configured_libraries=lambda: [("abs", "fiction")],
+        owner_stops=owner_stops,
+        monotonic=lambda: now[0],
     )
+    answers.append({"signals": []})
     service.start()
-    status = service.status()
-    assert [
-        (item["kind"], item["library"])
-        for item in cast("list[dict[str, object]]", status["incidents"])
-    ] == [("automatic_recovery", "fiction")]
-    assert cast("dict[str, object]", status["summary"])["needs_owner"] is False
     assert service.owner_word() == "ok"
-    # Without the configured libraries nothing is left out.
-    unfiltered = OperationalStatus(
-        snapshot=lambda: {"signals": signals},
-        timings=LocalTimingStore(Path("unused"), enabled=False),
-    )
-    assert len(cast("list[object]", unfiltered.status()["incidents"])) == 3
+    # The older read sees a refused book; the newer one, read after the
+    # owner fixed it, sees nothing.
+    answers.extend([{"signals": [_A3]}, {"signals": []}])
+    inner.append(service.refresh_owner_word)
+    service.refresh_owner_word()
+    assert answers == [] and inner == []
+    assert service.owner_word() == "ok"
+    # The other way round, the newer word is needs_owner and stands.
+    answers.extend([{"signals": []}, {"signals": [_A3]}])
+    inner.append(service.refresh_owner_word)
+    service.refresh_owner_word()
+    assert service.owner_word() == "needs_owner"
 
 
 def test_owner_word_counts_runtime_and_provider_stops_and_needs_a_first_value() -> None:

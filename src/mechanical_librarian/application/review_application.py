@@ -197,9 +197,16 @@ class BrowserStateOwner(IdentifierImportStore, Protocol):
 
     def close(self) -> None: ...
 
-    def operational_snapshot(self) -> dict[str, object]: ...
+    def operational_snapshot(
+        self, libraries: Iterable[tuple[str, str]] | None = None
+    ) -> dict[str, object]:
+        """`libraries`: the configured (connection, library) pairs, outside
+        which a failed book is left out before any limit; None, all."""
+        ...
 
-    def owner_stop_snapshot(self) -> dict[str, object]: ...
+    def owner_stop_snapshot(
+        self, libraries: Iterable[tuple[str, str]] | None = None
+    ) -> dict[str, object]: ...
 
     def field_effect_capability_suspension(
         self, connection: str, destination: str
@@ -2804,16 +2811,27 @@ def compose_review_application(
 
         preparation.attach_updates(announce_preparation)
 
+    def configured_libraries() -> tuple[tuple[str, str], ...] | None:
+        # A removed library's failed books wait for no scan (#2208).
+        if preparation is None:
+            return None
+        return tuple(
+            (connection, library) for connection, library, _ in preparation.libraries
+        )
+
     def owner_stops() -> dict[str, object]:
         # The owner word's refresh waits behind every foreground request.
         with admission.classify("background"):
-            return serialized(state_owner.owner_stop_snapshot)
+            libraries = configured_libraries()
+            return serialized(lambda: state_owner.owner_stop_snapshot(libraries))
 
     operations = (
         None
         if operational_timings is None
         else OperationalStatus(
-            snapshot=lambda: serialized(state_owner.operational_snapshot),
+            snapshot=lambda: serialized(
+                lambda: state_owner.operational_snapshot(configured_libraries())
+            ),
             timings=operational_timings,
             support=operational_support,
             runtime_incidents=lambda: (
@@ -2825,12 +2843,6 @@ def compose_review_application(
                 else provider_recovery_incidents(provider_recovery_rows())
             ),
             owner_stops=owner_stops,
-            configured_libraries=None
-            if preparation is None
-            else lambda: (
-                (connection, library)
-                for connection, library, _ in preparation.libraries
-            ),
         )
     )
     overrides = {name: value for name, value in policy_libraries if value is not None}

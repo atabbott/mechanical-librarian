@@ -733,7 +733,7 @@ def test_book_matching_saves_only_through_the_guarded_settings_write(
 def test_operational_status_and_support_are_authenticated_bounded_surfaces(
     web: ReviewWebContext[FakeReviewRepository],
 ) -> None:
-    web.repository.operational_snapshot = lambda: {
+    web.repository.operational_snapshot = lambda *_: {
         "signals": [
             {
                 "attempt": 1,
@@ -813,7 +813,7 @@ def test_operational_status_and_support_are_authenticated_bounded_surfaces(
         exported.json()["sections"]["operational_incidents"]
         == preview.json()["payload"]["sections"]["operational_incidents"]
     )
-    web.repository.operational_snapshot = lambda: (_ for _ in ()).throw(
+    web.repository.operational_snapshot = lambda *_: (_ for _ in ()).throw(
         FieldEffectError("persistence")
     )
     failed = web.client.get("/api/v1/operations/status")
@@ -840,7 +840,7 @@ def test_owner_health_tells_a_monitor_one_cached_word_without_a_session(
     reads: list[bool] = []
     signals: list[dict[str, object]] = []
 
-    def owner_stops() -> dict[str, object]:
+    def owner_stops(*_: object) -> dict[str, object]:
         reads.append(True)
         return {"signals": list(signals)}
 
@@ -915,7 +915,7 @@ def test_unreadable_provider_recovery_fails_status_rather_than_hiding_stops(
 ) -> None:
     """#2208: status that cannot read the provider recovery store answers the
     route's documented 503, not a status without provider stops."""
-    web.repository.owner_stop_snapshot = lambda: {"signals": []}
+    web.repository.owner_stop_snapshot = lambda *_: {"signals": []}
     rows: list[dict[str, object]] = []
     failure: list[Exception] = []
 
@@ -4407,7 +4407,8 @@ def test_composition_uses_one_application_owner_for_worker_threads(
         ),
         patch(
             "mechanical_librarian.bootstrap.composition.create_review_pipeline",
-            return_value=Mock(),
+            # Status reads the pipeline's configured libraries (#2208).
+            return_value=Mock(libraries=()),
         ),
         patch(
             "mechanical_librarian.bootstrap.composition.CoverArtifactStore",
@@ -4553,7 +4554,8 @@ def test_served_composition_keeps_automatic_safety_reachable(
             ),
             patch(
                 "mechanical_librarian.bootstrap.composition.create_review_pipeline",
-                return_value=Mock(),
+                # Status reads the pipeline's configured libraries (#2208).
+                return_value=Mock(libraries=()),
             ),
             patch(
                 "mechanical_librarian.bootstrap.composition.CoverArtifactStore",

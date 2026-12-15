@@ -27,6 +27,7 @@ from mechanical_librarian.application.metadata_policy import (
     MetadataPolicyApplicationError,
     PolicyImpactRepository,
 )
+from mechanical_librarian.application.operations import TimingRepository
 from mechanical_librarian.application.owner_settings import (
     OwnerSettingsOperations,
     OwnerSettingsRepository,
@@ -480,6 +481,55 @@ def test_a_later_shutdown_failure_is_kept_on_the_one_that_propagates(
     assert getattr(raised.value, "__notes__", []) == [
         "further shutdown failure: RuntimeError('preparation lane did not stop')"
     ]
+
+
+def test_status_and_the_owner_word_read_only_the_configured_libraries(
+    repository: FakeReviewRepository,
+) -> None:
+    """#2208: both reads name the configured libraries, so the store leaves a
+    removed library's failed books out before its limit."""
+    reads: list[tuple[str, object]] = []
+
+    def operational(libraries: object = None) -> dict[str, object]:
+        reads.append(("status", libraries))
+        return {"signals": []}
+
+    def owner_stops(libraries: object = None) -> dict[str, object]:
+        reads.append(("word", libraries))
+        return {"signals": []}
+
+    repository.operational_snapshot = operational
+    repository.owner_stop_snapshot = owner_stops
+
+    class Preparation:
+        libraries = (("primary", "fiction", "lib-1"), ("primary", "history", "lib-2"))
+        recovery_incidents = ()
+
+        def attach_updates(self, announce: object) -> None:
+            return None
+
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        preparation=cast("ReviewPreparationSupervisor", Preparation()),
+        operational_timings=cast("TimingRepository", SimpleNamespace(list=lambda: ())),
+    )
+    operations = application._operations
+    assert operations is not None
+    operations.refresh_owner_word()
+    application.operations_status()
+    configured = (("primary", "fiction"), ("primary", "history"))
+    assert reads == [("word", configured), ("status", configured)]
 
 
 def test_activity_projection_bypasses_the_owner_operation_gate(

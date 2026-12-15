@@ -121,6 +121,11 @@ class OperationsError(RuntimeError):
         self.code = code
 
 
+class ProviderRecoveryUnavailable(RuntimeError):
+    """The provider recovery store could not be read. Its store error is
+    one, so status can tell an unreadable store from a programming error."""
+
+
 @dataclass(frozen=True, slots=True)
 class StageTiming:
     stage: str
@@ -321,7 +326,6 @@ class OperationalStatus:
         runtime_incidents: Callable[[], tuple[Incident, ...]] = lambda: (),
         provider_incidents: Callable[[], tuple[Incident, ...]] = lambda: (),
         owner_stops: Callable[[], dict[str, object]] | None = None,
-        configured_libraries: Callable[[], Iterable[tuple[str, str]]] | None = None,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._snapshot = snapshot
@@ -330,7 +334,6 @@ class OperationalStatus:
         self._runtime_incidents = runtime_incidents
         self._provider_incidents = provider_incidents
         self._owner_stops = owner_stops
-        self._configured_libraries = configured_libraries
         self._monotonic = monotonic
         self._started = False
         self._draining = False
@@ -400,23 +403,13 @@ class OperationalStatus:
         fails the read rather than reading as no provider stops."""
         try:
             provider = self._provider_incidents()
-        except OperationsError:
-            raise
-        except Exception as error:
+        except ProviderRecoveryUnavailable as error:
             raise OperationsError("provider_recovery_unavailable") from error
-        signals = snapshot.get("signals", ())
-        if self._configured_libraries is not None and type(signals) in (list, tuple):
-            # A removed library's failed book waits for no scan until the
-            # library is added back, so it is no incident (#2208).
-            configured = frozenset(self._configured_libraries())
-            signals = [
-                signal
-                for signal in cast("Sequence[object]", signals)
-                if type(signal) is not dict
-                or signal.get("cause") != "preparation_failure"
-                or (signal.get("connection"), signal.get("library")) in configured
-            ]
-        return self._runtime_incidents() + provider + _aggregate(signals)
+        return (
+            self._runtime_incidents()
+            + provider
+            + _aggregate(snapshot.get("signals", ()))
+        )
 
     def status(self) -> dict[str, object]:
         everything = self._incidents(self._snapshot())
