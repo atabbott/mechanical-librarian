@@ -53,14 +53,14 @@ from mechanical_librarian.domain.setup_state import claim_token_digest
 from mechanical_librarian.infrastructure.first_boot import FirstBootError, FirstBootMode
 from mechanical_librarian.interfaces.web.upgrade_waiting import Waiting
 from tests.support.ledger_partition import rewrite
+from tests.support.store_set_aside import BUILDERS as SET_ASIDE_BUILDERS
+from tests.support.store_set_aside import PATHS as SET_ASIDE_PATHS
 from tests.unit.test_identity_refused_retention import (
     PROVIDER,
     _candidate,
     _refused_lane,
     _report,
 )
-from tests.unit.test_store_set_aside import BUILDERS as SET_ASIDE_BUILDERS
-from tests.unit.test_store_set_aside import PATHS as SET_ASIDE_PATHS
 
 
 def _plan() -> FieldEffectPlan:

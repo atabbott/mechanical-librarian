@@ -366,6 +366,7 @@ class Waiting(StrEnum):
     NEWER_BUILD = "newer_build"
     MAY_HAVE_RECEIVED = "may_have_received"
     STOPPED = "stopped"
+    SET_ASIDE_UNFINISHED = "set_aside_unfinished"
 
 
 # Admission refusals by what the start does with them. A missing database is

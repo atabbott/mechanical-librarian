@@ -6,8 +6,8 @@ It holds the volume's lock and checks the catalogue, the provider-recovery
 database and the session database without changing them. A store is moved
 into `/data/set-aside/<store>-<time>/`, with any journal or log beside it,
 only when it is the runtime user's own regular file within its opener's mode
-rule, opens, passes SQLite's integrity check, and its objects differ from this
-build's. Anything else is left for the server's own open, which refuses as
+rule, opens, passes SQLite's integrity check and its own CHECK constraints,
+and its objects differ from this build's. Anything else is left for the server's own open, which refuses as
 before. A file with a rollback journal is checked on a private copy with the
 journal applied, never on the live file.
 
@@ -40,6 +40,9 @@ from mechanical_librarian.adapters.persistence import (
 from mechanical_librarian.adapters.persistence.binding import (
     _journal_applied_copy,
     _validate_delete_mode_header,
+)
+from mechanical_librarian.adapters.persistence.schema import (
+    _check_constraint_violation,
 )
 from mechanical_librarian.application.failure_diagnostics import (
     emit_store_set_aside,
@@ -85,6 +88,10 @@ _PARTIAL = re.compile(rf"\.({_NAMES})-(\d{{4}}-\d\d-\d\dT\d{{6}}Z)\.partial")
 _CHECK = re.compile(r"\.catalogue\.sqlite3-check-[0-9a-f]{16}")
 
 
+class _Unconfirmed(OSError):
+    """A move whose last rename was made but could not be synced."""
+
+
 def set_aside_stores(
     data: Path,
     *,
@@ -97,10 +104,10 @@ def set_aside_stores(
 
     Taking the volume's lock is retried once a second for `grace_seconds`,
     as the upgrade does; `in_use` after that, with nothing moved. A failed
-    move is `no_space` on a full volume, `stopped` while a partial folder
-    holds a moved file, so no store opens beside a half-moved one, and
-    otherwise None, the store left for its opener. Each reason is logged as
-    `upgrade_waiting`.
+    move is `set_aside_unfinished` while a partial folder holds a moved file
+    or the last rename could not be synced, so no store opens beside a
+    half-moved one; `no_space` on a full volume; and otherwise None, the
+    store left for its opener. Each reason is logged as `upgrade_waiting`.
     """
     reason: Waiting | None = None
     deadline = monotonic() + grace_seconds
@@ -117,6 +124,8 @@ def set_aside_stores(
         _set_aside(data, clock())
     except BlockingIOError:
         reason = Waiting.IN_USE
+    except _Unconfirmed:
+        reason = Waiting.SET_ASIDE_UNFINISHED
     except OSError as error:
         reason = _after_failure(data / SET_ASIDE, error)
     finally:
@@ -145,9 +154,9 @@ def _after_failure(folder: Path, error: OSError) -> Waiting | None:
     if not held:
         with contextlib.suppress(OSError):
             folder.rmdir()
-    if error.errno == errno.ENOSPC:
-        return Waiting.NO_SPACE
-    return Waiting.STOPPED if held else None
+    if held:
+        return Waiting.SET_ASIDE_UNFINISHED
+    return Waiting.NO_SPACE if error.errno == errno.ENOSPC else None
 
 
 def _private(information: os.stat_result) -> bool:
@@ -297,9 +306,17 @@ def _healthy_other(
                 _validate_delete_mode_header(descriptor)
             finally:
                 os.close(descriptor)
-        return other_schema(connection) and connection.execute(
-            "PRAGMA integrity_check"
-        ).fetchall() == [("ok",)]
+        objects = connection.execute(
+            "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
+        ).fetchall()
+        # A read-only integrity check skips CHECK constraints (#1401), so the
+        # file's own are evaluated; one that fails or cannot be read leaves
+        # the store for its opener.
+        return (
+            other_schema(connection)
+            and connection.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+            and _check_constraint_violation(connection, objects) is None
+        )
     finally:
         connection.close()
 
@@ -341,7 +358,10 @@ def _move(main: Path, folder: Path, name: str, stamp: str) -> bool:
             os.close(inside)
             os.close(source)
         os.rename(partial, final, src_dir_fd=target, dst_dir_fd=target)
-        os.fsync(target)
+        try:
+            os.fsync(target)
+        except OSError as error:
+            raise _Unconfirmed(error.errno, error.strerror) from error
     finally:
         os.close(target)
     emit_store_set_aside("store_set_aside", name)

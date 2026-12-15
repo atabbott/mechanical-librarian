@@ -36,6 +36,7 @@ from mechanical_librarian.application.configuration import (
     TargetConnectionConfiguration,
 )
 from mechanical_librarian.bootstrap.composition import run_catalogue
+from tests.support.store_set_aside import BUILDERS, _damaged, _hot
 
 
 def _entry(
@@ -1012,8 +1013,6 @@ def test_a_catalogue_v4_main_without_sizes_is_refused_unchanged(
 def _hot_catalogue(tmp_path: Path, build: str) -> Path:
     """A catalogue in rollback-journal mode with a hot journal beside it, as a
     crash mid-write leaves one."""
-    from tests.unit.test_store_set_aside import BUILDERS, _damaged, _hot
-
     directory = tmp_path / "data"
     directory.mkdir(mode=0o700)
     path = directory / "catalogue.sqlite3"
@@ -1060,18 +1059,22 @@ def test_an_exact_catalogue_with_a_hot_journal_opens_rolled_back(
     open_catalogue(path, admission=admission).close()
 
 
+@pytest.mark.parametrize(
+    "admission",
+    [None, CatalogueSchemaAdmission()],
+    ids=["file_mode", "store_mode"],
+)
 @pytest.mark.parametrize("build", ["earlier", "damaged"])
 def test_another_catalogue_with_a_hot_journal_is_refused_unchanged(
-    tmp_path: Path, build: str
+    tmp_path: Path, build: str, admission: CatalogueSchemaAdmission | None
 ) -> None:
     path = _hot_catalogue(tmp_path, build)
     before = {
         name: (path.parent / name).read_bytes() for name in os.listdir(path.parent)
     }
     assert sorted(before) == ["catalogue.sqlite3", "catalogue.sqlite3-journal"]
-    for admission in (None, CatalogueSchemaAdmission()):
-        with pytest.raises(CatalogueError):
-            open_catalogue(path, create=True, admission=admission)
-        assert {
-            name: (path.parent / name).read_bytes() for name in os.listdir(path.parent)
-        } == before
+    with pytest.raises(CatalogueError):
+        open_catalogue(path, create=True, admission=admission)
+    assert {
+        name: (path.parent / name).read_bytes() for name in os.listdir(path.parent)
+    } == before
