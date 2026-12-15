@@ -2339,8 +2339,8 @@ def _work_first_publication_claim(
 ) -> ProviderClaim | None:
     """State an audiobook work's first publication from the book's release date.
 
-    Only an audiobook's work candidate states it, at the precision Hardcover
-    gives (#1642, ADR-0061 clause 9); an ebook's book keeps the claims its
+    Only an audiobook's work candidate states it, at the precision the date
+    states (#1642, #2218, ADR-0061 clause 9); an ebook's book keeps the claims its
     edition rows carried before books-first search (#1380). It comes last, after every claim the work already
     stated, so no earlier claim changes its place.
     """

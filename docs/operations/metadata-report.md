@@ -10,8 +10,8 @@ operation. The report decides nothing; the
 
 ## Running and reopening a report
 
-There is no installed command or container entrypoint. Contributors run the
-operation only through the `report-observe`, `report-inspect` and
+Contributors run the operation only through the `report-observe`,
+`report-inspect` and
 `cover-inspect` scenarios of the
 [contributor workbench](../development/contributor-workbench.md), against
 disposable state. Its `ReportRequest` actions are `observe` (build a report
@@ -475,7 +475,7 @@ and rate-limit holds are in
   optional API key appears in no report, log or artifact.
 - **Open Library.** A closed allowlist of rich evidence is kept; subjects stay
   neutral, not genres.
-- **AudioSilo.** A 404 is `empty_no_match`, not a failure.
+- **AudioSilo.** A 404 is `empty_no_match`.
 - **Audnexus.** A product missing from one region is diagnosed
   `region_unavailable`, not `unknown`, while the walk tries the next region.
 
@@ -494,9 +494,9 @@ before it sends a request
 ([ADR-0101](../architecture/decisions/0101-reuse-stored-provider-answers.md)).
 An answer held for the same request is read exactly as a live one: it counts
 against the same attempt, retry and byte ceilings and passes the same decoder
-and parser. Only the pacing wait and the request are skipped. The provider's `accessed_at` is set by its first request:
-the fetch time of the held answer that served it, or now when that request
-goes live.
+and parser. Only the pacing wait and the request are skipped. The provider's
+`accessed_at` is set by its first request: the fetch time of the held answer
+that served it, or now when that request goes live.
 
 - An answer is kept only when the provider's observation and every lane of it
   ended `candidates`, `no_match` or `insufficient_input`, and only a 200 body
@@ -529,6 +529,7 @@ goes live.
   Diacritics are never stripped.
 - A provider title or subtitle with a control or format character (such as
   U+200B) is a value-free `malformed` claim; over-long text is `oversized`.
+  Safe Unicode is kept exactly and never stripped into agreement.
 - Creator agreement needs the complete ordered same-role set; a producer
   suffix is ignored. Fuzzy matching, token subsets, rank and repeated queries
   never create agreement.
