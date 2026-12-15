@@ -323,7 +323,7 @@ def _differs(
             try:
                 return _healthy_other(copy, other_schema, name, "rw")
             except sqlite3.Error as error:
-                if error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_FULL:
+                if getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_FULL:
                     # Applying the journal to the copy filled the volume.
                     raise OSError(errno.ENOSPC, str(error)) from error
                 raise
