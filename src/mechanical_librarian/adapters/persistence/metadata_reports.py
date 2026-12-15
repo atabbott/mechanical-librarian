@@ -1207,6 +1207,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def pending_field_effect_action_plan_ids(self, limit: int) -> tuple[str, ...]:
         return self._field_effects.pending_field_effect_action_plan_ids(limit)
 
+    def field_effect_authority_held(self, decision_id: str) -> bool:
+        return self._field_effects.field_effect_authority_held(decision_id)
+
     def field_effect_readback_pending(
         self, connection: str, library: str, work_id: str, destination: str
     ) -> bool:

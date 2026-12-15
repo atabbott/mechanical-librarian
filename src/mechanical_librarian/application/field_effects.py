@@ -185,6 +185,7 @@ class FieldEffectRepository(Protocol):
         changed_at: int,
         reevaluate: bool = False,
     ) -> FieldEffectOperation: ...
+    def field_effect_authority_held(self, decision_id: str) -> bool: ...
     def field_effect_cleanup_pending(self, plan_id: str) -> bool: ...
     def complete_field_effect_cleanup(self, plan_id: str, changed_at: int) -> None: ...
     def fail_field_effect_cleanup(self, plan_id: str, changed_at: int) -> None: ...
@@ -876,9 +877,11 @@ class GuardedFieldApplication:
             return operation
         # A write whose decision was withdrawn while its outcome was unknown,
         # as an upgrade withdraws every decision's, is never sent again: its
-        # read alone decides it (ADR-0039, ADR-0108, #2200).
+        # read alone decides it (ADR-0039, ADR-0108, #2200). Withdrawn is the
+        # ledger's revocation, not a posture or a new case, which leave the
+        # authority held and the write waiting as before.
         withdrawn = not all(
-            self._authority.current(member.authority)
+            self._repository.field_effect_authority_held(member.authority.decision_id)
             for member in (operation.plan, operation.plan.subtitle_plan())
             if member is not None
         )
@@ -957,8 +960,9 @@ class GuardedFieldApplication:
         A lost connection records nothing about the outcome: the plan keeps
         its claimed read and waits for the connection, which its observation
         clears, with no attempt limit, as it sends nothing. The capability
-        check tells a book the service refused from a service not reached.
-        A refused book, a field refusal (held as any other) or any other
+        check tells a book, permission or field the service refused from a
+        service not reached. A refusal it reaches, a field refusal (held as
+        any other) or any other
         failure closes it `stale` (`restart_readback`): not confirmed,
         assumed neither written nor not (#2200).
         """
@@ -969,10 +973,9 @@ class GuardedFieldApplication:
         ) == ("connection", "connection_unavailable"):
             try:
                 observed = self._capabilities.observe(plan)
-                refused = (
-                    observed.category == "connection_unavailable"
-                    and observed.connection_reached
-                )
+                # Reached and refused: the book, the account's permission or
+                # the field. An allowed check proves nothing about the read.
+                refused = observed.connection_reached and observed.category != "allowed"
             except Exception:
                 # An observation that did not arrive proves nothing reached.
                 refused = False

@@ -161,14 +161,20 @@ _COVERED_OWNER_ANSWERS_SQL = (
 # the loss, so a read that cannot succeed is not repeated on every pass and
 # restart recovery is not read as stuck. A claim a crash left behind waits
 # the same way and is read once the connection is observed.
-_READBACK_WAITING_SQL = (
-    "(plan.state='reconciling' AND EXISTS (SELECT 1 FROM field_effect_actions "
-    "waiting WHERE waiting.plan_id=plan.plan_id AND waiting.kind='targeted_read' "
-    "AND waiting.state='claimed') AND EXISTS (SELECT 1 FROM "
-    "field_effect_suspensions lost WHERE lost.scope='connection' "
-    "AND lost.connection_name=plan.connection_name AND lost.destination='' "
-    "AND lost.reason='connection_unavailable'))"
-)
+def readback_waiting_sql(alias: str) -> str:
+    """`_READBACK_WAITING_SQL` over the `field_effects` row named `alias`."""
+    return (
+        f"({alias}.state='reconciling' AND EXISTS (SELECT 1 FROM "
+        "field_effect_actions waiting WHERE "
+        f"waiting.plan_id={alias}.plan_id AND waiting.kind='targeted_read' "
+        "AND waiting.state='claimed') AND EXISTS (SELECT 1 FROM "
+        "field_effect_suspensions lost WHERE lost.scope='connection' "
+        f"AND lost.connection_name={alias}.connection_name "
+        "AND lost.destination='' AND lost.reason='connection_unavailable'))"
+    )
+
+
+_READBACK_WAITING_SQL = readback_waiting_sql("plan")
 # A write kept for its read-back whose decision was withdrawn, as every
 # decision is when an upgrade regenerates (ADR-0108, #2200), on one field of
 # one work: its title plan carries a paired subtitle. Bound by connection,
@@ -1170,6 +1176,21 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 ).fetchone()
                 is not None
             )
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+
+    @local_operation
+    def field_effect_authority_held(self, decision_id: str) -> bool:
+        """Whether the ledger still holds this decision's authority current:
+        an upgrade's run, a later decision or a withdrawal revokes it, while
+        a posture or a new case leaves it current (#2200)."""
+        try:
+            row: tuple[object, ...] | None = self._connection.execute(
+                "SELECT 1 FROM field_effect_authorities WHERE decision_id=? "
+                "AND current=1",
+                (decision_id,),
+            ).fetchone()
+            return row is not None
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
 

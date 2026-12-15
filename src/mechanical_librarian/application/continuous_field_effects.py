@@ -513,10 +513,12 @@ class ContinuousGuardedApplication:
         cleanups = 0
         failures: list[Exception] = []
         recovered = self._drain_recovery(
-            self._repository.pending_field_effect_plan_ids, self.apply, failures
+            self._served(self._repository.pending_field_effect_plan_ids),
+            self.apply,
+            failures,
         )
         actions = self._drain_recovery(
-            self._repository.pending_field_effect_action_plan_ids,
+            self._served(self._repository.pending_field_effect_action_plan_ids),
             self.reconcile,
             failures,
         )
@@ -535,6 +537,36 @@ class ContinuousGuardedApplication:
         if failures:
             raise ExceptionGroup("startup recovery failures", failures)
         return recovered, actions, cleanups
+
+    def _served(
+        self, pending: Callable[[int], tuple[str, ...]]
+    ) -> Callable[[int], tuple[str, ...]]:
+        """`pending` without the read-backs no worker here can perform.
+
+        A write kept for its read-back across an upgrade in a library no
+        longer configured waits, recording nothing, until the library is
+        configured again; it is never an error that stops recovery (#2200).
+        The paging seam takes no cursor, so a full page of such writes still
+        hides the plans behind it, as a full page of withheld plans does.
+        """
+
+        def served(limit: int) -> tuple[str, ...]:
+            return tuple(
+                plan_id
+                for plan_id in pending(limit)
+                if not self._unserved_readback(plan_id)
+            )
+
+        return served
+
+    def _unserved_readback(self, plan_id: str) -> bool:
+        plan = self._repository.get_field_effect(plan_id).plan
+        return (
+            plan.connection,
+            plan.library,
+        ) not in self._applications and self._repository.field_effect_readback_pending(
+            plan.connection, plan.library, plan.work_id, plan.destination
+        )
 
     def _drain_recovery(
         self,
@@ -612,6 +644,16 @@ class ContinuousGuardedApplication:
     def wake(self) -> None:
         self._restart_schedule("wake")
         self._wake.set()
+
+    def _wake_once_settled(self, plan_id: str) -> None:
+        """Start the schedule over if a kept read-back's outcome committed."""
+        try:
+            settled = self._repository.get_field_effect(plan_id).state != "reconciling"
+        except Exception:
+            # A read that did not arrive proves nothing committed.
+            return
+        if settled:
+            self.wake()
 
     def case_changed(self, review_case_id: str | None) -> None:
         """Look again at one case's pending decisions once its change commits.
@@ -988,13 +1030,14 @@ class ContinuousGuardedApplication:
             with self._slot:
                 reconciled = application.reconcile(plan_id, affected_review_case_ids)
             completed = True
-            if kept and reconciled.state != "reconciling":
-                self.wake()
             return reconciled
         except BaseException as error:
             delegated_error = error
             raise
         finally:
+            # Once its outcome commits, even when its cleanup then fails.
+            if kept:
+                self._wake_once_settled(plan_id)
             try:
                 self._flush_application_updates(affected_review_case_ids, completed)
             except BaseException:
@@ -2500,9 +2543,9 @@ class ContinuousGuardedApplication:
             # next pass takes. A failure is reported after the cycle runs.
             failures: list[Exception] = []
             if not self._stop.is_set():
-                for plan_id in self._repository.pending_field_effect_action_plan_ids(
-                    100
-                ):
+                for plan_id in self._served(
+                    self._repository.pending_field_effect_action_plan_ids
+                )(100):
                     try:
                         self.reconcile(plan_id)
                     except Exception as error:

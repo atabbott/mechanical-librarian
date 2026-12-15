@@ -1127,6 +1127,9 @@ def test_guarded_suspension_commit_flushes_affected_cases_before_propagating(
         def field_effect_readback_pending(self, *_field):
             return False
 
+        def field_effect_authority_held(self, _decision_id):
+            return True
+
         def get_field_effect(self, _plan_id):
             return self.operation
 
