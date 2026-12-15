@@ -663,6 +663,12 @@ def _series_recording(
         ("replace_qualified", _CURRENT_ORDER, (_OTHER_ORDER,), True),
         ("replace_qualified", _CURRENT_ORDER, (_OTHER_ORDER, _OTHER_ORDER), True),
         ("replace_qualified", _OTHER_ORDER, (_OTHER_ORDER, _CURRENT_ORDER), True),
+        (
+            "replace_qualified",
+            (("Reading Order", "2"),),
+            (_OTHER_ORDER, _OTHER_ORDER),
+            True,
+        ),
         ("replace_qualified", (), (_OTHER_ORDER, _OTHER_ORDER), False),
         (
             "replace_qualified",
@@ -681,6 +687,7 @@ def _series_recording(
         "one_source_reorders",
         "two_sources_reorder",
         "sources_differ_on_order",
+        "replace_only_adds",
         "fill",
         "replace",
         "add",
@@ -692,7 +699,7 @@ def test_the_preview_leaves_a_series_to_the_owner_where_the_stored_outcome_does(
     sources: tuple[tuple[tuple[str, str], ...], ...],
     left_to_owner: bool,
 ) -> None:
-    """Automatic never only reorders a recording's series (#2230)."""
+    """Replace never only reorders a recording's series or adds to it (#2230)."""
     report = _series_recording(current, *sources)
     library = report.target.library
     draft = _draft({"series": option}, {"series": "automatic"})

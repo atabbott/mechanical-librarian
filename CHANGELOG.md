@@ -979,9 +979,9 @@ brackets are GitHub issues.
   earlier answers are kept on record (#2216).
 - Review keys 1 to 9 choose the value with that number; they stopped at 3
   (#2216).
-- The policy preview no longer says Automatic will change an audiobook's
-  series when it only reorders the list. Automatic leaves that to you, and
-  the preview now says so (#2230).
+- The policy preview no longer says Automatic will replace an audiobook's
+  series when the new list only reorders the current one or adds to it.
+  Automatic leaves that to you, and the preview now says so (#2230).
 - Clicking a long description's text, or any empty part of a choice, now
   chooses it. Before, only the line under the description did. Dragging over
   the text still selects it, and Read full description, Evidence and the pin
