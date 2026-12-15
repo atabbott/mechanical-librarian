@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from 'react'
+import type { KeyboardEvent, MouseEvent } from 'react'
 
 // A review choice records on a tap, Enter or Space, so its radio group cannot
 // follow the usual pattern in which an arrow key also checks the next radio:
@@ -24,6 +24,13 @@ export const choiceRadios = <T>(choices: readonly T[], state: (choice: T) => Cho
       tabIndex: index === stop ? 0 : -1,
     },
   }))
+}
+
+// A choice moves the page to the next field, so the second click of a
+// double-click, as when selecting a word, can land on a choice there: it
+// chooses nothing (#2217). A key's press has no click count.
+export const firstClick = (choose: () => void) => (event: MouseEvent) => {
+  if (event.detail < 2) choose()
 }
 
 const steps: Partial<Record<string, number>> = {

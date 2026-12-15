@@ -197,7 +197,7 @@ def test_the_waiting_page_reads_at_every_width_theme_and_text_size(
                     expect(page.get_by_role("main")).to_have_count(1)
                     assert page.evaluate(_PAGE_COLOUR) == colour
                     guide = page.locator("main p a")
-                    if reason in {Waiting.NEWER_BUILD, Waiting.MAY_HAVE_RECEIVED}:
+                    if reason is Waiting.NEWER_BUILD:
                         expect(guide).to_have_text(COPY["guide"])
                         expect(guide).to_have_attribute("href", _GUIDE)
                         expect(guide).to_have_attribute("rel", "noreferrer")

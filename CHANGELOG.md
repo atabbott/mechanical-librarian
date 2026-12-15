@@ -21,6 +21,12 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command (in progress)
 
+- An upgrade no longer waits on a page when Audiobookshelf may have received a
+  write the previous build sent. The new build reads that field back first:
+  the change is recorded as written or not, as not confirmed if Audiobookshelf
+  refuses the read, or stops for you on another value, and nothing is sent
+  again. While Audiobookshelf can't be reached, only that field waits. The
+  command's report and the upgrade notice count these writes (#2200).
 - `/health/owner` tells an outside monitor, without a sign-in, when work has
   stopped until you act: a refused key, connection or write, a book or source
   that will not be tried again, or the upgrade waiting page. The container's
@@ -38,9 +44,10 @@ brackets are GitHub issues.
 - **Ledger migration.** Building the new release and starting it is the
   whole upgrade. When the database needs a regeneration or a ledger
   migration, the container runs it before the server starts, keeping a
-  restore point, and lists in Activity what it set aside. A write that may have reached
-  Audiobookshelf makes it wait on a page instead. `regenerate-derived` still
-  reads the report first (#2155).
+  restore point, and lists in Activity what it set aside. `regenerate-derived`
+  stops at its report only while a Resume request or a policy check is open;
+  otherwise it runs and prints the report after. A write whose outcome is
+  unknown does not stop it; the report counts it (#2155, #2200).
 - **Derived regeneration required.** The upgrade notice says how many
   questions the reviewer was asked that it had not answered before, only when
   there are some (#2155).
@@ -968,6 +975,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Clicking a long description's text, or any empty part of a choice, now
+  chooses it. Before, only the line under the description did. Dragging over
+  the text still selects it, and Read full description, Evidence and the pin
+  still do only their own job. The second click of a double-click no longer
+  chooses a value on the next field (#2217).
 - Opening many tabs no longer leaves a new tab on "Loading library…" or a
   choice on "Recording choice…": a tab in the background no longer holds a
   connection, and catches up when you return to it (#2213).
