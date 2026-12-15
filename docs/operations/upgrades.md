@@ -222,12 +222,13 @@ To go back to the build before the regeneration:
 1. Stop the container.
 2. Move `/data/private/provider-recovery.sqlite` out of the volume. Keep
    `private/provider-responses.sqlite`, `private/reviewer-answers.sqlite`
-   and `private/cover-downloads.sqlite`. If the new build set the catalogue
-   or the session database aside (a `catalogue-<time>` or
-   `review_sessions-<time>` folder in `/data/set-aside/`), also move
-   `/data/catalogue.sqlite3` or `/data/private/review-sessions.sqlite` out,
-   with any `-journal`, `-wal` or `-shm` file beside it; the previous build
-   creates it again.
+   and `private/cover-downloads.sqlite`. If this upgrade set the catalogue
+   or the session database aside, shown by a `catalogue-<time>` or
+   `review_sessions-<time>` folder in `/data/set-aside/` whose time (UTC) is
+   when the new build started, also move `/data/catalogue.sqlite3` or
+   `/data/private/review-sessions.sqlite` out, with any `-journal`, `-wal`
+   or `-shm` file beside it; the previous build creates it again. An older
+   folder is no reason to move it.
 3. From the volume's directory on the host, put the copy in place of the
    database, owned by the container user:
 
