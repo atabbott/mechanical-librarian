@@ -75,9 +75,10 @@ from mechanical_librarian.domain.validation import prefixed_hex_identity
 # v4: a description fact's formatted copy (#2003).
 # v5: an automatic choice an owner hold keeps unwritten reads `held` (ADR-0085).
 # v6: the record's answer asked again says why in its note (#2039).
-ContinuousFieldActivitySchemaVersion = Literal["continuous-field-activity-v6"]
+# v7: a lapsed consent's reason is never `destinations_changed` (#2184).
+ContinuousFieldActivitySchemaVersion = Literal["continuous-field-activity-v7"]
 CONTINUOUS_FIELD_ACTIVITY_SCHEMA: Final[ContinuousFieldActivitySchemaVersion] = (
-    "continuous-field-activity-v6"
+    "continuous-field-activity-v7"
 )
 
 

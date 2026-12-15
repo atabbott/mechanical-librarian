@@ -209,7 +209,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.continuous_field_effects",
         "CONTINUOUS_FIELD_ACTIVITY_SCHEMA",
-        "continuous-field-activity-v6",
+        "continuous-field-activity-v7",
     ),
     (
         "mechanical_librarian.domain.reviewer_access",
@@ -378,7 +378,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.upgrade_notice",
         "UPGRADE_NOTICE_SCHEMA",
-        "upgrade-notice-v2",
+        "upgrade-notice-v3",
     ),
 )
 

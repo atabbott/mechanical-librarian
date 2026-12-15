@@ -201,7 +201,7 @@ export const activity = (
 ): ActivityView => {
   const { events = [], ...rest } = value
   return {
-    schema_version: 'continuous-field-activity-v6',
+    schema_version: 'continuous-field-activity-v7',
     backup_ready: null,
     owner_action_required: 0,
     paused: false,
@@ -487,7 +487,7 @@ export const createHttp = (): ReviewHttp => ({
   preparationAction: vi.fn(async (): Promise<PreparationView> => idlePreparation),
   dismissPreparation: vi.fn(async (): Promise<PreparationView> => idlePreparation),
   getUpgradeNotice: vi.fn(async () => ({
-    schema_version: 'upgrade-notice-v2' as const,
+    schema_version: 'upgrade-notice-v3' as const,
     notice: null,
   })),
   dismissUpgradeNotice: vi.fn(async () => undefined),

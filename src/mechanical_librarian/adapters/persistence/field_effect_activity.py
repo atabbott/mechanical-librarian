@@ -328,6 +328,29 @@ _CORRECTIVE_KEEP_CURRENT_SQL = (
 )
 
 
+def consent_envelope_identity(
+    library: str,
+    resolved_policy_id: str,
+    *,
+    destinations: frozenset[str] | tuple[str, ...],
+    schema_version: str,
+) -> str:
+    """The envelope a library's consent binds: the action, the destination
+    set, the library, its resolved policy and the envelope schema. A run
+    names an earlier format's set and schema (#2184); every other caller
+    names this build's."""
+    document = canonical_effect_json(
+        {
+            "action": "apply_field",
+            "destinations": sorted(destinations),
+            "library": library,
+            "resolved_policy_id": resolved_policy_id,
+            "schema_version": schema_version,
+        }
+    )
+    return hashlib.sha256(document.encode("utf-8")).hexdigest()
+
+
 def _written_plan(
     document: str, review_case_id: str, destination: str
 ) -> FieldEffectPlan:
@@ -3021,55 +3044,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         library: str,
         resolved_policy_id: str,
     ) -> str:
-        document = canonical_effect_json(
-            {
-                "action": "apply_field",
-                "destinations": sorted(SUPPORTED_DESTINATIONS),
-                "library": library,
-                "resolved_policy_id": resolved_policy_id,
-                "schema_version": FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
-            }
-        )
-        return hashlib.sha256(document.encode("utf-8")).hexdigest()
-
-    def _consent_lapse_reason(self, consent: EffectConsent) -> str:
-        """Name why a resolved library's current consent no longer applies.
-
-        An envelope some policy this store resolved for the library would
-        produce under today's destination set was given for another policy.
-        Any other envelope was bound to a destination set or envelope schema
-        this build no longer has (#1370).
-        """
-        resolved_ids = {
-            row[0]
-            for row in self._connection.execute(
-                "SELECT resolved_policy_id FROM metadata_policy_resolutions "
-                "WHERE library_name=?",
-                (consent.library,),
-            )
-        }
-        # The first generation resolves from its profile and stores no row.
-        for (document,) in self._connection.execute(
-            "SELECT d.document FROM metadata_policy_transitions t "
-            "JOIN metadata_policy_drafts d ON d.policy_id=t.to_policy_id "
-            "WHERE t.generation=1"
-        ):
-            resolved_ids.add(
-                resolve_policy(
-                    MetadataPolicyProfile.from_data(json.loads(document)),
-                    consent.library,
-                ).resolved_id
-            )
-        return (
-            "policy_changed"
-            if any(
-                consent.envelope_identity
-                == self._field_effect_consent_envelope_identity(
-                    consent.library, resolved_id
-                )
-                for resolved_id in resolved_ids
-            )
-            else "destinations_changed"
+        return consent_envelope_identity(
+            library,
+            resolved_policy_id,
+            destinations=SUPPORTED_DESTINATIONS,
+            schema_version=FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
         )
 
     @local_operation
@@ -3779,13 +3758,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         (consent.connection, consent.library, consent.destination)
                     )
                 else:
-                    lapsed.add(
-                        (
-                            consent.connection,
-                            consent.library,
-                            self._consent_lapse_reason(consent),
-                        )
-                    )
+                    # A resolved library's consent bound to another envelope
+                    # was given for another policy: an upgrade carries every
+                    # consent current before it (#2184).
+                    lapsed.add((consent.connection, consent.library, "policy_changed"))
             counts = {
                 state: count
                 for state, count in self._connection.execute(

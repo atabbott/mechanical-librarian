@@ -20,7 +20,11 @@ from typing import Any
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import question_check_runner, schema
+from mechanical_librarian.adapters.persistence import (
+    field_effect_activity,
+    question_check_runner,
+    schema,
+)
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.regeneration import (
@@ -53,6 +57,7 @@ from mechanical_librarian.domain.question_check import PROVISIONAL_CARRY_OUTCOME
 from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS
 from tests.integration import test_authored_description_carry as carry
 from tests.integration.test_owner_field_record import _write_all, _writes
+from tests.support import consent_upgrade, ledger_partition
 from tests.support.description_advice import qualify_description_advice
 from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
 from tests.support.ledger_partition import opens, rewrite
@@ -685,6 +690,69 @@ def test_a_cover_choice_counts_as_kept_or_asked_again(
             notice.asked_again,
             notice.not_yet_checked,
         ) == expected
+
+
+def test_the_notice_names_the_fields_added_since_the_last_dismissal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The destinations any regeneration since the last dismissed one
+    granted because its build adds them, distinct and sorted, whether or not
+    their consent is still current: a later regeneration that adds none,
+    before the owner dismisses, still names them; once the latest is
+    dismissed, the next names none (#2184)."""
+    # An earlier format that wrote neither `explicit` nor `tags`, with two
+    # libraries holding consent under it.
+    earlier = consent_upgrade.EARLIER - {"tags"}
+    monkeypatch.setattr(consent_upgrade, "EARLIER", earlier)
+    path = tmp_path / "application.sqlite3"
+    open_repository(path).close()
+    consent_upgrade.earlier_consents(path, monkeypatch)
+    repository = open_repository(path, create=False)
+    try:
+        with monkeypatch.context() as granting:
+            granting.setattr(field_effect_activity, "SUPPORTED_DESTINATIONS", earlier)
+            repository.grant_field_effect_consents("primary", ("quiet",), ("title",), 6)
+    finally:
+        repository.close()
+    consent_upgrade.from_the_earlier_format(monkeypatch)
+    ledger_partition.regenerate(path, at=_FIRST_FINISHED)
+    assert consent_upgrade.consent_counts(path)[-1] == (3, 4)
+
+    def read() -> RegenerationNotice:
+        repository = open_repository(path, create=False)
+        try:
+            notice = repository.regeneration_notice_store().read_regeneration_notice(
+                frozenset()
+            )
+        finally:
+            repository.close()
+        assert notice is not None
+        return notice
+
+    def added() -> tuple[str, ...]:
+        return read().added_destinations
+
+    assert added() == ("explicit", "tags")
+    repository = open_repository(path, create=False)
+    try:
+        repository.revoke_library_field_effect_consents("primary", "audiobooks", 1)
+    finally:
+        repository.close()
+    assert added() == ("explicit", "tags")
+    _regenerate(path, _SECOND_FINISHED)
+    assert added() == ("explicit", "tags")
+    second = read().regeneration_id
+    repository = open_repository(path, create=False)
+    try:
+        assert repository.regeneration_notice_store().dismiss_regeneration_notice(
+            second, _SECOND_FINISHED
+        )
+    finally:
+        repository.close()
+    assert read().dismissed
+    _regenerate(path, _SECOND_FINISHED + 500)
+    assert not read().dismissed
+    assert added() == ()
 
 
 # --- What the run set aside (#2155) -------------------------------------------

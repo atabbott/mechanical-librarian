@@ -64,6 +64,11 @@ brackets are GitHub issues.
   kept. Unused cover files are then removed as usual: released originals
   within seconds, other unused files at the next start or, in store mode,
   settings save (#2164).
+- **Ledger migration.** An upgrade keeps each library's write permission. A
+  field the new version writes for the first time is allowed in every library
+  that had permission, and the notice after the upgrade names it. Permission
+  still ends when you remove it, or when the active policy no longer covers
+  the library (#2184).
 - The running server deletes the restore point in `/data/regeneration-backup`
   30 days after its newest copy was taken; Settings and the upgrade notice show
   the day, and the waiting page and setup delete nothing. While it is kept,

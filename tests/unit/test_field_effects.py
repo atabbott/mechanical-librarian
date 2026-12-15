@@ -429,6 +429,15 @@ def test_a_library_resolved_again_reports_its_lapse_as_a_policy_change(
             },
         },
         lambda raw: {**raw, "basis": {"kind": "owner_grant", "transition_id": None}},
+        lambda raw: {**raw, "basis": {"kind": "upgrade", "derived_epoch": 1}},
+        lambda raw: {
+            **raw,
+            "basis": {
+                "derived_epoch": True,
+                "held_by": raw["consent"]["consent_id"],
+                "kind": "upgrade_added",
+            },
+        },
     ),
 )
 def test_a_consent_without_a_closed_basis_rejects_the_store(
@@ -4279,11 +4288,13 @@ def test_cover_cleanup_separates_a_vanished_row_from_a_storage_fault(
 
 
 @pytest.mark.parametrize("added", ("narrators", "explicit"))
-def test_a_new_write_destination_lapses_every_existing_library_consent(
+def test_a_consent_bound_to_another_envelope_is_never_current(
     effects: _EffectEnvironment,
     added: str,
 ) -> None:
-    """A newly supported field lapses prior grants; no field inherits consent."""
+    """A grant bound to another destination set is not current: planning
+    refuses it and Activity names the lapse. Only an upgrade run carries one
+    across a set change (#2184)."""
     prior_destinations = frozenset(SUPPORTED_DESTINATIONS - {added})
     assert added in SUPPORTED_DESTINATIONS
     with patch.object(
@@ -4305,9 +4316,7 @@ def test_a_new_write_destination_lapses_every_existing_library_consent(
     activity = effects.repository.field_effect_activity_data(1, include_events=False)
     assert [] == activity["consented_destinations"]
     assert [] == activity["consented_libraries"]
-    lapsed = [
-        {"connection": "primary", "library": "books", "reason": "destinations_changed"}
-    ]
+    lapsed = [{"connection": "primary", "library": "books", "reason": "policy_changed"}]
     assert lapsed == activity["lapsed_consents"]
     # Activating a policy carries only what is current, so the lapse survives
     # it with the same reason and no row is written (#1370).

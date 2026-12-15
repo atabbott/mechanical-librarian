@@ -1,6 +1,7 @@
 {
   "body": {
     "notice": {
+      "added_destinations": [],
       "asked_again": 0,
       "kept": 0,
       "not_yet_checked": 0,
@@ -40,7 +41,7 @@
       "set_aside_total": 3,
       "writes_kept_for_readback": 0
     },
-    "schema_version": "upgrade-notice-v2"
+    "schema_version": "upgrade-notice-v3"
   },
   "method": "GET",
   "path": "/api/v1/upgrade-notice",

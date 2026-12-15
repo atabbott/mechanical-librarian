@@ -2842,7 +2842,6 @@
           },
           "reason": {
             "enum": [
-              "destinations_changed",
               "library_unresolved",
               "policy_changed"
             ],
@@ -3172,7 +3171,7 @@
             "type": "array"
           },
           "schema_version": {
-            "const": "continuous-field-activity-v6",
+            "const": "continuous-field-activity-v7",
             "title": "Schema Version",
             "type": "string"
           },
@@ -16499,8 +16498,35 @@
       },
       "_UpgradeNotice": {
         "additionalProperties": false,
-        "description": "The answers a regeneration kept and asked again, and what it set\naside, until dismissed.",
+        "description": "The answers a regeneration kept and asked again, what it set aside,\nand the fields a build since the last dismissed notice writes for the\nfirst time, until dismissed.",
         "properties": {
+          "added_destinations": {
+            "items": {
+              "enum": [
+                "title",
+                "subtitle",
+                "authors",
+                "narrators",
+                "series",
+                "genres",
+                "publishedYear",
+                "publishedDate",
+                "publisher",
+                "description",
+                "isbn",
+                "asin",
+                "language",
+                "explicit",
+                "tags",
+                "cover"
+              ],
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Added Destinations",
+            "type": "array",
+            "uniqueItems": true
+          },
           "asked_again": {
             "minimum": 0.0,
             "title": "Asked Again",
@@ -16563,7 +16589,8 @@
           "set_aside_total",
           "policy_check_settled",
           "reviewer_requests",
-          "writes_kept_for_readback"
+          "writes_kept_for_readback",
+          "added_destinations"
         ],
         "title": "_UpgradeNotice",
         "type": "object"
@@ -16582,8 +16609,8 @@
             ]
           },
           "schema_version": {
-            "const": "upgrade-notice-v2",
-            "default": "upgrade-notice-v2",
+            "const": "upgrade-notice-v3",
+            "default": "upgrade-notice-v3",
             "title": "Schema Version",
             "type": "string"
           }

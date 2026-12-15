@@ -4729,7 +4729,7 @@ describe('deferred Activity permission contract', () => {
     }
     const { backup_ready, capabilities, configured_libraries } = currentActivity
     const lapsed_consents = [
-      { connection: 'primary', library: 'Fiction', reason: 'destinations_changed' },
+      { connection: 'primary', library: 'Fiction', reason: 'policy_changed' },
     ]
     const response = { backup_ready, capabilities, configured_libraries, lapsed_consents, waiting }
     const history = await readActivity({ ...currentActivity, lapsed_consents, waiting })
@@ -8334,13 +8334,14 @@ describe('the upgrade notice wire (#2039)', () => {
     policy_check_settled: true,
     reviewer_requests: 2,
     writes_kept_for_readback: 1,
+    added_destinations: ['isbn', 'narrators'],
   }
 
   it('reads the notice, and nothing once there is none', async () => {
     for (const body of [
       upgradeNoticeCapture.body,
       upgradeNoticeSetAsideCapture.body,
-      { schema_version: 'upgrade-notice-v2', notice },
+      { schema_version: 'upgrade-notice-v3', notice },
     ]) {
       const { client, fetchMock } = answering(body)
       await expect(client.getUpgradeNotice()).resolves.toEqual(body)
@@ -8351,17 +8352,29 @@ describe('the upgrade notice wire (#2039)', () => {
   it('refuses a notice with a negative count', async () => {
     await expect(
       answering({
-        schema_version: 'upgrade-notice-v2',
+        schema_version: 'upgrade-notice-v3',
         notice: { ...notice, kept: -1 },
       }).client.getUpgradeNotice(),
     ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
   })
 
-  it('refuses a settled policy check as a listed work, and a v1 notice', async () => {
+  it.each([[['shelf']], [['narrators', 'narrators']], [undefined]])(
+    'refuses added fields %o that are not distinct known fields (#2184)',
+    async (added) => {
+      await expect(
+        answering({
+          schema_version: 'upgrade-notice-v3',
+          notice: { ...notice, added_destinations: added },
+        }).client.getUpgradeNotice(),
+      ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
+    },
+  )
+
+  it('refuses a settled policy check as a listed work, and a v2 notice', async () => {
     const policy = { ...notice.set_aside[0], kind: 'policy_settled' }
     for (const body of [
-      { schema_version: 'upgrade-notice-v2', notice: { ...notice, set_aside: [policy] } },
-      { schema_version: 'upgrade-notice-v1', notice },
+      { schema_version: 'upgrade-notice-v3', notice: { ...notice, set_aside: [policy] } },
+      { schema_version: 'upgrade-notice-v2', notice },
     ])
       await expect(answering(body).client.getUpgradeNotice()).rejects.toMatchObject({
         name: 'ResponseDecodeError',
