@@ -21,14 +21,21 @@ The same rule applies to the first report and to every retry:
 | --- | --- |
 | Burst throttling, identified from the provider's own response | After the provider's burst window |
 | Daily quota exhausted | After the provider's daily reset |
-| Other rate limiting, or rate-limit evidence that is missing, malformed or unknown | After a valid `Retry-After` (1 second to 24 hours), otherwise 2, 4, 8, 16, then 24 hours |
-| Temporary failure | 2, 4, 8, 16, then 24 hours |
+| Other rate limiting, or rate-limit evidence that is missing, malformed or unknown | After a valid `Retry-After` (1 second to 24 hours), otherwise 2, 4, 8, 16 and 24 hours, then once a day |
+| Temporary failure | 2, 4, 8, 16 and 24 hours, then once a day |
 | Authentication, authorisation or configuration | Dormant until **Retry now** |
 
-A scope shows as exhausted when its jobs have used all five execution
-attempts, or when the canary fails in a way that cannot be retried. Burst,
-daily-quota and pacing waits do not use up an attempt. A later throttle can
-lengthen a scheduled retry but never bring it forward.
+Each item has five tries. An item that has used them steps aside so the next
+one is tried. While the source keeps failing, once none has a try left every
+item that stepped aside gets five new tries and the source is retried once a
+day, for as long as the failure lasts. Once the source answers, items that
+stepped aside get one more try at once; an item that keeps failing while the
+source answers others is given up. A source whose only item never succeeds
+looks the same as an outage and is retried once a day. A scope shows as
+exhausted when a lookup gets an answer that cannot be retried, when an item is
+given up, or when it has no lookups left to retry. Burst, daily-quota and
+pacing waits do not use up an attempt. A later throttle can lengthen a
+scheduled retry but never bring it forward.
 
 Provider specifics:
 

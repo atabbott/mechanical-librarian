@@ -101,6 +101,12 @@ brackets are GitHub issues.
   changes or you choose Scan now. A library whose scan still ends with
   failures is scanned again by itself on the same schedule, and Background
   activity says when (#2198).
+- A source that keeps failing for a temporary reason is now retried once a
+  day for as long as the failure lasts, instead of being given up after five
+  tries, and once it answers, the lookups set aside meanwhile are tried again
+  at once. A lookup that keeps failing while its source answers others is
+  still given up. Sources given up after a long failure start again a day
+  after the upgrade (#2206).
 
 ## 0.39.0 — Owner trust (in progress)
 
