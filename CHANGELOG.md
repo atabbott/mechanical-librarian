@@ -972,6 +972,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Clicking a long description's text, or any empty part of a choice, now
+  chooses it. Before, only the line under the description did. Dragging over
+  the text still selects it, and Read full description, Evidence and the pin
+  still do only their own job. The second click of a double-click no longer
+  chooses a value on the next field (#2217).
 - Opening many tabs no longer leaves a new tab on "Loading library…" or a
   choice on "Recording choice…": a tab in the background no longer holds a
   connection, and catches up when you return to it (#2213).
