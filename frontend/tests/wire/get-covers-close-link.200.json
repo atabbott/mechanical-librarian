@@ -30,7 +30,10 @@
       }
     ],
     "next_cursor": null,
-    "schema_version": "review-covers-v3",
+    "page": 1,
+    "previous_cursor": null,
+    "query": null,
+    "schema_version": "review-covers-v4",
     "view": "decide"
   },
   "method": "GET",
