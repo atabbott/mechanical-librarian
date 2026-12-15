@@ -163,7 +163,11 @@ export default function DuplicatesView() {
   const go = (group: string | undefined, replace: boolean) =>
     void navigate({
       search: (current) => {
+        // The box's text, as Match keeps it: a search the address has not
+        // caught up with yet stays with the group opened.
         const next = { ...current }
+        if (q) next.q = q
+        else delete next.q
         if (group !== undefined) next.group = group
         else {
           delete next.group
@@ -289,6 +293,8 @@ export default function DuplicatesView() {
               navigate({
                 search: (current) => {
                   const next = { ...current }
+                  if (q) next.q = q
+                  else delete next.q
                   delete next.group
                   if (to > 1) next.page = to
                   else delete next.page

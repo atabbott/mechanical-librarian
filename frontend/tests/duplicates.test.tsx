@@ -786,6 +786,20 @@ describe('Library → Duplicates search, pages and selection (#2194)', () => {
     expect(box).toHaveFocus()
   })
 
+  it('keeps a search the address has not caught up with when a group or page opens', async () => {
+    const user = userEvent.setup()
+    const { router } = open(duplicatesHttp(duplicatesRead({ groups: many })))
+    const box = within(await side()).getByRole('searchbox', { name: 'Search title or author' })
+    // Typed and picked inside the search's short wait, before the address moves.
+    await user.type(box, 'Volume 12')
+    await user.click(within(await list()).getByRole('button', { name: /Volume 12/u }))
+    await waitFor(() =>
+      expect(router.state.location.search).toMatchObject({ q: 'Volume 12', group: 'm12' }),
+    )
+    expect(box).toHaveValue('Volume 12')
+    expect(await detail('Volume 12')).toBeVisible()
+  })
+
   it('goes back from a group to the page that listed it', async () => {
     phone(true)
     const user = userEvent.setup()

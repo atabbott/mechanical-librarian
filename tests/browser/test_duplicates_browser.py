@@ -58,8 +58,10 @@ _CUT_OFF = """() => Array.from(
   ),
 ).filter((node) => {
   const box = node.getBoundingClientRect()
-  // A batch button ends inside the batch box, not only inside the window.
-  const holder = node.closest('.dup-batch')?.getBoundingClientRect()
+  // A batch button ends inside the batch box, and a list control inside the
+  // list column, not only inside the window.
+  const holder = (node.closest('.dup-batch') ?? node.closest('.dup-select'))
+    ?.getBoundingClientRect()
   return box.width > 0
     && (node.scrollWidth > node.clientWidth + 1
       || box.right > Math.min(window.innerWidth, holder?.right ?? Infinity) + 0.5)
@@ -433,6 +435,32 @@ def test_320_pixels_with_200_percent_text_reads_whole_in_both_themes(
         context.close()
 
 
+def test_1440_pixels_with_200_percent_text_keeps_the_selection_row_in_its_column(
+    browser: Browser,
+) -> None:
+    """At 200% text the list column is narrow for its selection controls, so
+    their row wraps rather than running into the comparison (#2194)."""
+    context = _context(browser, 1440)
+    try:
+        page = _open(context)
+        expect(_list(page)).to_be_visible()
+        set_root_text(page, "200%")
+        select = page.locator(".dup-select")
+        expect(select).to_be_visible()
+        inside = select.evaluate(
+            """row => {
+              const column = row.closest('.library-works').getBoundingClientRect()
+              return [...row.children].every(
+                child => child.getBoundingClientRect().right <= column.right + 0.5)
+            }"""
+        )
+        assert inside
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+        assert page.evaluate(_CUT_OFF) == []
+    finally:
+        context.close()
+
+
 # Where the list column and the focused work sit after a page move: the
 # column's own scroll, and whether the focused row is inside both the column
 # and the window.
@@ -488,13 +516,21 @@ def test_a_page_move_starts_the_next_page_at_its_top_with_focus_on_its_first_wor
         _list(page).hover()
         for _ in range(12):
             page.mouse.wheel(0, 600)
-        page.wait_for_timeout(300)
+        page.wait_for_function(
+            # The column scrolls on its own when wide, with the page on a phone.
+            "() => document.querySelector('.library-works').scrollTop > 0"
+            " || window.scrollY > 0"
+        )
         page.get_by_role("button", name="Next").click()
         expect(page.get_by_text("Page 2")).to_be_visible()
         page.wait_for_function(
             "() => document.activeElement.closest('.dup-list') !== null"
         )
-        page.wait_for_timeout(300)
+        # The column settles at its top once the router's scroll has run.
+        page.wait_for_function(
+            f"() => {{ const at = ({_AFTER_PAGE_MOVE})();"
+            " return at.scrollTop === 0 && at.inColumn && at.inWindow }"
+        )
         assert page.evaluate(_AFTER_PAGE_MOVE) == {
             "scrollTop": 0,
             "title": "Volume 26",

@@ -2463,7 +2463,7 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .dup-others ul { margin:.5rem 0; padding-left:1.1rem; }
 .dup-resolved { margin-top:.75rem !important; }
 /* The list column's selection: this page, every work in the result, and what is selected. */
-.dup-select { display:flex; align-items:center; justify-content:space-between; gap:.4rem; margin:.5rem 0; padding:.35rem 0 .35rem .3rem; border-block:1px solid var(--line); font-size:.78rem; }
+.dup-select { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.4rem; margin:.5rem 0; padding:.35rem 0 .35rem .3rem; border-block:1px solid var(--line); font-size:.78rem; }
 .dup-select-page { display:inline-flex; flex:0 1 auto; align-items:center; gap:.4rem; min-width:0; min-height:44px; }
 .dup-select-page input { flex:none; width:1.1rem; height:1.1rem; accent-color:var(--accent-strong); }
 .dup-select-all, .dup-clear { flex:none; min-height:44px; padding:.3rem .5rem; font-size:.78rem; white-space:nowrap; }
@@ -2506,7 +2506,6 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
   .variant-m-workspace .library-workspace.dup-compare.has-selection .library-works { display:block; }
 }
 @media (max-width:760px) {
-  .dup-select { flex-wrap:wrap; }
   .dup-list li.is-current { background:transparent; box-shadow:none; }
   .dup-back { display:inline-flex; }
   .dup-page > .dup-below { padding:0 16px; }

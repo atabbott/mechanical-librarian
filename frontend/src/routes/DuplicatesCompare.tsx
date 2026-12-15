@@ -313,10 +313,14 @@ export function DuplicatesCompare(props: {
   const side = useRef<HTMLElement>(null)
   const selectPage = useRef<HTMLInputElement>(null)
   const turn = (to: number) =>
-    void props.onPage(to).then(() => {
-      if (side.current) side.current.scrollTop = 0
-      side.current?.querySelector<HTMLButtonElement>('.dup-list button')?.focus()
-    })
+    void props
+      .onPage(to)
+      .then(() => {
+        if (side.current) side.current.scrollTop = 0
+        side.current?.querySelector<HTMLButtonElement>('.dup-list button')?.focus()
+      })
+      // A move the router gives up leaves the page, and focus, where they were.
+      .catch(() => undefined)
 
   const shown = useRef(props.named)
   useEffect(() => {
