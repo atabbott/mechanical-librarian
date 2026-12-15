@@ -30,6 +30,7 @@ from mechanical_librarian.application.metadata_report import (
 from mechanical_librarian.application.provider_recovery_policy import (
     provider_recovery_decision,
 )
+from mechanical_librarian.domain.epub_inspection import DatePrecision
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
     ClaimKind,
@@ -1318,9 +1319,11 @@ def test_successful_lane_variant_survives_canonical_report_replay() -> None:
     assert WorkDispatchRung.NORMALIZED is lineage.rung
 
 
-def test_exact_isbn_lane_promotes_standard_publication_date() -> None:
+# Only Hardcover's January 1 states a year alone (#2218).
+@pytest.mark.parametrize("published", ("2026-04-03", "2026-01-01"))
+def test_exact_isbn_lane_promotes_standard_publication_date(published: str) -> None:
     volume = _volume()
-    volume["volumeInfo"]["publishedDate"] = "2026-04-03"
+    volume["volumeInfo"]["publishedDate"] = published
     observation = (
         GoogleBooksMetadataProvider(
             "google_books",
@@ -1343,8 +1346,9 @@ def test_exact_isbn_lane_promotes_standard_publication_date() -> None:
         for claim in observation.candidates[0].claims
         if claim.kind is ClaimKind.PUBLICATION_DATE
     )
-    assert "2026-04-03" == publication.value
-    assert "2026-04-03" == publication.date_lexical
+    assert published == publication.value
+    assert published == publication.date_lexical
+    assert DatePrecision.DAY is publication.date_precision
     assert not any(
         evidence.kind is ProviderEvidenceKind.PUBLICATION_DATE_TEXT
         for evidence in observation.candidates[0].evidence

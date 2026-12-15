@@ -3216,31 +3216,46 @@ def _give_up(
     )
 
 
-def _validate(connection: sqlite3.Connection, *, read_only: bool) -> None:
-    objects = _recovery_objects(connection)
-    expected = sorted(
-        (
-            ("index", "sqlite_autoindex_provider_recovery_health_1", None),
-            ("index", "sqlite_autoindex_provider_recovery_members_1", None),
-            ("index", "sqlite_autoindex_provider_recovery_jobs_1", None),
-            ("index", "provider_recovery_jobs_claim_order", _JOBS_CLAIM_INDEX),
-            ("index", "provider_recovery_events_scope_latest", _EVENTS_SCOPE_INDEX),
-            ("table", "provider_recovery_health", _HEALTH),
-            ("table", "provider_recovery_members", _MEMBERS),
-            ("table", "provider_recovery_jobs", _JOBS),
-            ("table", "provider_recovery_events", _EVENTS),
-            ("trigger", "provider_recovery_events_no_delete", _NO_DELETE),
-            ("trigger", "provider_recovery_events_no_update", _NO_UPDATE),
-        )
+# The objects this build's store holds, as `_recovery_objects` lists them.
+_EXPECTED_OBJECTS = sorted(
+    (
+        ("index", "sqlite_autoindex_provider_recovery_health_1", None),
+        ("index", "sqlite_autoindex_provider_recovery_members_1", None),
+        ("index", "sqlite_autoindex_provider_recovery_jobs_1", None),
+        ("index", "provider_recovery_jobs_claim_order", _JOBS_CLAIM_INDEX),
+        ("index", "provider_recovery_events_scope_latest", _EVENTS_SCOPE_INDEX),
+        ("table", "provider_recovery_health", _HEALTH),
+        ("table", "provider_recovery_members", _MEMBERS),
+        ("table", "provider_recovery_jobs", _JOBS),
+        ("table", "provider_recovery_events", _EVENTS),
+        ("trigger", "provider_recovery_events_no_delete", _NO_DELETE),
+        ("trigger", "provider_recovery_events_no_update", _NO_UPDATE),
     )
-    if objects != expected or connection.execute(
+)
+
+
+def other_schema(connection: sqlite3.Connection) -> bool:
+    """Whether the store holds recovery objects other than this build's.
+
+    A store with none is not another schema: the opener creates them. Shared
+    with the container's check before the server starts (#2202). A failed
+    read raises `sqlite3.Error`.
+    """
+    objects = _recovery_objects(connection)
+    return bool(objects) and objects != _EXPECTED_OBJECTS
+
+
+def _validate(connection: sqlite3.Connection, *, read_only: bool) -> None:
+    if _recovery_objects(connection) != _EXPECTED_OBJECTS or connection.execute(
         "PRAGMA integrity_check"
     ).fetchone() != ("ok",):
         raise ProviderRecoveryStoreError(
             "provider recovery database is unavailable or incompatible"
         )
     # A `mode=ro` integrity check skips CHECK constraints (#1401).
-    if read_only and (table := _check_constraint_violation(connection, expected)):
+    if read_only and (
+        table := _check_constraint_violation(connection, _EXPECTED_OBJECTS)
+    ):
         raise ProviderRecoveryStoreError(
             "provider recovery database is unavailable or incompatible: "
             f"CHECK constraint failed in {table}"

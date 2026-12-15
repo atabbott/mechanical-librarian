@@ -23,7 +23,9 @@
   days](#amendment-the-restore-point-is-deleted-after-30-days-2187) (#2187,
   accepted 2026-12-14); [a write of unknown outcome is read back after the run](#amendment-a-write-of-unknown-outcome-is-read-back-after-the-run-2200)
   (#2200, accepted 2026-12-14); [consent kept across upgrades](#amendment-consent-kept-across-upgrades-2184)
-  (#2184, accepted 2026-12-14)
+  (#2184, accepted 2026-12-14); [three stores set aside on
+  start](#amendment-three-stores-set-aside-on-start-2202) (#2202,
+  accepted 2026-12-15)
 
 ## Owner answers this record rests on
 
@@ -1464,3 +1466,39 @@ consent and adds each new destination. It carries no lapsed or revoked consent
 and leaves an unresolved library lapsed. A derived-only run writes no consent
 row. Moving the destination set or the envelope schema without a new format
 fails the pin.
+
+## Amendment: three stores set aside on start (#2202)
+
+- Status: accepted (2026-12-15, the owner's own answer), as drafted.
+
+A build that changed the schema of the catalogue, the provider-recovery
+database or the session database stopped the container until the owner moved
+the file aside; in store mode a changed catalogue left Library unavailable
+instead.
+
+The server's own open of these stores keeps ADR-0013's rule and refuses any
+other schema.
+
+Before the server starts, the container entry point checks each store without
+changing it. When the file is the runtime user's own, opens, passes SQLite's
+integrity check and its own CHECK constraints, and its objects or catalogue
+version differ from this build's, the entry point moves it, with any
+`-journal` file beside it and, for the catalogue, any `-wal` or `-shm` file,
+into `/data/set-aside/<store>-<time>/`, and the server creates a fresh store.
+A file with a rollback journal is checked on a private copy with the journal
+applied. A later build's file is moved the same way. A recovery or session
+database with a `-wal` or `-shm` file beside it, and anything else, is left
+for the server's open, which refuses as today.
+
+The move holds the volume's lock; while another process holds it, the waiting
+page shows. A start interrupted during a move finishes it before any store
+opens.
+
+One `store_set_aside` log line names each store moved. A set-aside folder is
+deleted at the first start 30 days after it was made.
+
+**Effect on the product boundary.** These stores hold only what the product
+makes again: the next scan fills the catalogue, pending provider retries with
+their backoff and history are lost, and every browser signs in again. Nothing
+in the library or the ledger changes, so this is not destructive work in
+PRODUCT.md's sense.

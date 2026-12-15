@@ -19,8 +19,14 @@ for those.
 Sections marked "in progress" are still open. The numbers in
 brackets are GitHub issues.
 
-## 0.40.0 — Upgrades without a command (in progress)
+## 0.40.0 — Upgrades without a command
 
+- A schema change to the catalogue, provider-recovery or session database no
+  longer stops the container: the start moves that file into `/data/set-aside/`
+  (deleted at a later start once 30 days old), logs `store_set_aside` and starts
+  it fresh. A fresh recovery database loses pending provider retries, and a
+  fresh session database every browser's sign-in. A catalogue left mid-write by
+  a crash opens with the write undone, instead of refusing every start (#2202).
 - An upgrade no longer waits on a page when Audiobookshelf may have received a
   write the previous build sent. The new build reads that field back first:
   the change is recorded as written or not, as not confirmed if Audiobookshelf
@@ -412,7 +418,7 @@ brackets are GitHub issues.
   (#1064).
 - A clean rebuild can keep those answers, so a rebuilt library does not ask
   every source again for every book.
-  [Upgrades](docs/operations/upgrades.md#keeping-provider-answers) says how
+  [Upgrades](docs/operations/upgrades.md#keeping-earlier-answers) says how
   (#1064).
 - Every finished book is searched again every 90 days, spread evenly across
   the library. Its review case changes only when the new answers would propose
@@ -980,6 +986,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** A Hardcover date of January 1 now counts
+  as the year only, because Hardcover gives it when the month and day are
+  unknown. An offered date no longer shows a day no source knows, and a day
+  other sources agree on is no longer held back. Evidence still shows the
+  date Hardcover gave (#2218).
 - **Derived regeneration required.** Sources that list the same series in
   different orders now give one option, in the order most of them give. Where
   only the order held it back, Automatic can now fill an empty series, and add

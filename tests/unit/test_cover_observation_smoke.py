@@ -1178,9 +1178,11 @@ def test_the_cap_stops_a_lab_run_before_a_request_that_could_pass_it(
         model=None,
         transport=LabFake(lab),
     )
-    # Enough for the dearest request alone, but not after another's charge.
+    # Enough for the dearest request alone, but not for either after the other's
+    # charge, whichever the report ids put first.
     cap = max(plan.ceiling(item) for item in plan.population.items)
-    fake = LabFake(lab)
+    full_reply = {"output_tokens": smoke.COMPLETION_TOKEN_CEILING}
+    fake = LabFake(lab, usage={**lab.usage, **full_reply})
     code, _text, output = _lab_run(base, tmp_path, fake, "--spend-cap-usd", str(cap))
     assert code == 2
     assert len(fake.requests) == 1

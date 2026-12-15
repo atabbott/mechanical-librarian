@@ -80,10 +80,12 @@ def _private_file(path: Path) -> bool:
     )
 
 
-# `regenerate-derived` keeps its restore point in this directory of the volume
-# (ADR-0108). First-boot detection ignores it when it is the private directory
-# the command makes; anything else under that name keeps failing closed.
+# `regenerate-derived` keeps its restore point in this directory of the volume,
+# and a container start moves a store of another schema into the second
+# (ADR-0108). First-boot detection ignores each when it is the private
+# directory they make; anything else under either name keeps failing closed.
 _REGENERATION_BACKUP = "regeneration-backup"
+_SET_ASIDE = "set-aside"
 
 
 def _private_directory(path: Path) -> bool:
@@ -195,10 +197,9 @@ def select_first_boot_mode(
     # failing closed as before.
     setup_entries = set(entries)
     setup_entries.discard("reviewer")
-    if _REGENERATION_BACKUP in entries and _private_directory(
-        data_path / _REGENERATION_BACKUP
-    ):
-        setup_entries.discard(_REGENERATION_BACKUP)
+    for kept in (_REGENERATION_BACKUP, _SET_ASIDE):
+        if kept in entries and _private_directory(data_path / kept):
+            setup_entries.discard(kept)
     if "private" in entries:
         try:
             private_entries = {

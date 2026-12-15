@@ -67,7 +67,9 @@ ENTRY_POINTS = {
     # cannot go ahead: two imports, the grace constant, one call and one
     # dispatch (straight-line wiring). 113 since #2155 passes the command's
     # configuration callable to the run on start (one straight-line line).
-    "container.py": 113,
+    # 114 since #2202 sets stores of another schema aside after the upgrade:
+    # one import and one call (straight-line wiring).
+    "container.py": 114,
     "container_health.py": 110,
 }
 CEILING = {

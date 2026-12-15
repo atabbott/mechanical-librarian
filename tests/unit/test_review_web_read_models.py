@@ -5952,12 +5952,22 @@ def test_an_edition_narrator_choice_names_the_audio_edition_it_came_from() -> No
     assert set(alternative.evidence_references) <= set(_evidence_by_reference(report))
 
 
-def test_a_work_route_date_reads_as_the_books_first_publication() -> None:
+@pytest.mark.parametrize(
+    ("release_date", "stated"),
+    (
+        ("1999-05-01", "1999-05-01"),
+        # Its January 1 states the year; the supplied date stays (#2218).
+        ("1999-01-01", "1999, given as 1999-01-01"),
+    ),
+)
+def test_a_work_route_date_reads_as_the_books_first_publication(
+    release_date: str, stated: str
+) -> None:
     """The owner can tell a work date from an edition's release (#1642)."""
     from mechanical_librarian.domain.proposal_set import evaluate_report
     from tests.support.hardcover_work_route import hardcover_work_report
 
-    report = hardcover_work_report(release_date="1999-05-01")
+    report = hardcover_work_report(release_date=release_date)
     date = next(
         value
         for value in evaluate_report(report).results
@@ -5973,7 +5983,7 @@ def test_a_work_route_date_reads_as_the_books_first_publication() -> None:
     assert contexts[1]["evidence"] == [
         {
             "language": None,
-            "observation": "First published (book): 1999-05-01",
+            "observation": f"First published (book): {stated}",
             "role": "external_corroboration",
             "source": "Hardcover",
         }
