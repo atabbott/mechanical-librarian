@@ -1048,7 +1048,8 @@ describe('a tab in the background (#2213)', () => {
 
     setHidden(true)
     expect(timers.size).toBe(0)
-    expect(stream.state).toBe('connecting')
+    // A refusal is still an outage, and the tab still says so on return.
+    expect(stream.state).toBe('degraded')
     expect(sources).toHaveLength(1)
 
     // Shown again, it connects at once rather than waiting out the retry.
@@ -1061,6 +1062,30 @@ describe('a tab in the background (#2213)', () => {
     second?.onerror?.()
     for (const run of [...timers.values()]) run()
     expect(paths.at(-1)).toBe('/api/v1/updates?after=e-8')
+  })
+
+  it('keeps an outage through the pause and goes live once its replacement opens', () => {
+    const { stream, sources, paths, timers, setHidden } = openBackgroundableStream({
+      after: 'e-1',
+    })
+    const first = sources[0]
+    first?.onopen?.()
+    first?.emit('library', { sequence: 5, subject: null, topic: 'library' }, 'e-5')
+    // A break the browser would reconnect on its own, had the tab stayed visible.
+    first?.onerror?.()
+    expect(stream.state).toBe('degraded')
+
+    setHidden(true)
+    expect(stream.state).toBe('degraded')
+    expect(first?.closed).toBe(true)
+    expect(timers.size).toBe(0)
+    expect(sources).toHaveLength(1)
+
+    setHidden(false)
+    expect(paths).toEqual(['/api/v1/updates?after=e-1', '/api/v1/updates?after=e-5'])
+    expect(stream.state).toBe('degraded')
+    sources[1]?.onopen?.()
+    expect(stream.state).toBe('live')
   })
 
   it('stops observing visibility on close and opens nothing afterwards', () => {
@@ -1145,6 +1170,29 @@ describe('a tab in the background (#2213)', () => {
     await expect(read).resolves.toBe('current')
     expect(cancelQueries).not.toHaveBeenCalled()
     expect(queryClient.getQueryData(preparationInvalidationDebtKey)).toBe(false)
+  })
+
+  it('owes preparation on return when the stream was down before the pause', () => {
+    const queryClient = new QueryClient()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue(undefined)
+    const { stream, sources, setHidden, timers } = bridgeTab(queryClient)
+    sources[0]?.onerror?.()
+    expect(stream.state).toBe('degraded')
+    // Only the return's own flush may book it from here.
+    queryClient.setQueryData(preparationInvalidationDebtKey, false)
+
+    setHidden(true)
+    setHidden(false)
+    expect(stream.state).toBe('degraded')
+    for (const run of timers.splice(0)) run()
+    const read = invalidate.mock.calls.map(([argument]) => argument?.queryKey)
+    expect(read).not.toContainEqual(['review-preparation'])
+    expect(read).toContainEqual(['library'])
+    expect(queryClient.getQueryData(preparationInvalidationDebtKey)).toBe(true)
+
+    sources[1]?.onopen?.()
+    expect(stream.state).toBe('live')
+    expect(invalidate.mock.calls.at(-1)?.[0]?.queryKey).toEqual(['review-preparation'])
   })
 
   it('still owes preparation when a tab that was live has lost its stream', () => {

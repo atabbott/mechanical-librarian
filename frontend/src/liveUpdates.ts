@@ -11,10 +11,11 @@
  * A browser caps plain-HTTP connections per server at about six, so a tab in the
  * background holds none: hiding it closes the stream and showing it opens a new
  * one presenting the last position it saw as `after`, which the server replays
- * from. The pause reads as `connecting`, which no surface shows. Beyond that,
- * this module proves a frame is a frame, refuses one that carries anything
- * else, discards a position already seen, and reports honestly when the stream
- * is down so the surfaces fall back to polling and say so.
+ * from. The pause reads as `connecting`, which no surface shows, unless the
+ * stream was already down: an outage stays `degraded`. Beyond that, this
+ * module proves a frame is a frame, refuses one that carries anything else,
+ * discards a position already seen, and reports honestly when the stream is
+ * down so the surfaces fall back to polling and say so.
  */
 
 export const liveTopics = ['activity', 'case', 'library', 'preparation'] as const
@@ -29,9 +30,10 @@ export interface LiveUpdate {
 }
 
 /**
- * `connecting` before an open and while the tab is in the background, `live`
- * while the server is pushing, and `degraded` whenever it is not — which is the
- * only state a surface has to show and the only one that turns polling back on.
+ * `connecting` before an open and while a tab whose stream was not down is in
+ * the background, `live` while the server is pushing, and `degraded` whenever
+ * it is not — which is the only state a surface has to show and the only one
+ * that turns polling back on.
  */
 export type LiveStreamState = 'connecting' | 'live' | 'degraded'
 
@@ -181,12 +183,13 @@ export const createLiveUpdateStream = (options: LiveUpdateStreamOptions = {}): L
       if (source === null && retryHandle === null) connect()
       return
     }
-    // Hidden: give the connection back and wait, silently, to be shown again.
+    // Hidden: give the connection back and wait to be shown again -- silently,
+    // unless the stream was already down, which the tab must still say on return.
     if (retryHandle !== null) cancel(retryHandle)
     retryHandle = null
     source?.close()
     source = null
-    setState('connecting')
+    if (state !== 'degraded') setState('connecting')
   })
 
   connect()
