@@ -976,6 +976,9 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- The description label list and the cover observation smoke accept a Claude
+  or GPT reviewer on your Anthropic or OpenAI key, not only an OpenRouter
+  model (#2225).
 - Clicking a long description's text, or any empty part of a choice, now
   chooses it. Before, only the line under the description did. Dragging over
   the text still selects it, and Read full description, Evidence and the pin

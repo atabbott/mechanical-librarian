@@ -53,7 +53,10 @@ from mechanical_librarian.application.contained_reviewer_contract import (
     canonical_json,
 )
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
-from mechanical_librarian.application.reviewer_contracts import openrouter_profile
+from mechanical_librarian.application.reviewer_contracts import (
+    description_reviewer_identity,
+)
+from mechanical_librarian.application.reviewer_model_families import selection_model
 from mechanical_librarian.domain.description_advice import (
     DESCRIPTION_INSTRUCTION,
     DESCRIPTION_OUTPUT_SCHEMA,
@@ -75,10 +78,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetField,
     TargetFieldState,
 )
-from mechanical_librarian.domain.reviewer_access import (
-    OpenRouterTaskSelection,
-    ReviewerAccessDocument,
-)
+from mechanical_librarian.domain.reviewer_access import ReviewerAccessDocument
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
 
 # Direct execution puts scripts/ on sys.path; the test import resolves the
@@ -692,12 +692,6 @@ class Adviser:
     model: str
 
 
-def _adviser(access: ReviewerAccessDocument) -> Adviser:
-    selection = access.description_rewrite
-    assert isinstance(selection, OpenRouterTaskSelection)
-    return Adviser("openrouter", selection.model)
-
-
 def _refuse_sample(copy: _Copy, reader: SQLiteMetadataReportRepository) -> Adviser:
     """Refuse a copy `sample` cannot list from, in the S8 order, and bind
     the adviser's identity check."""
@@ -716,23 +710,16 @@ def _refuse_sample(copy: _Copy, reader: SQLiteMetadataReportRepository) -> Advis
         "SELECT document FROM reviewer_access WHERE singleton=1"
     ).fetchone()
     access = None if row is None else ReviewerAccessDocument.model_validate_json(row[0])
-    # A saved Codex adviser no longer runs, so it is no adviser (ADR-0109).
-    if access is None or not isinstance(
-        access.description_rewrite, OpenRouterTaskSelection
-    ):
+    selection = None if access is None else access.description_rewrite
+    if selection is None:
         raise SystemExit(_NO_ADVISER)
     store = reader.description_advice_store()
     if store.current_settings().automatic_application:
         raise SystemExit(_AUTOMATIC_ON if _saved(copy) else _AUTOMATIC_ON_IN_FILE)
-    adviser = _adviser(access)
-
-    def identity(engine: str, model: str | None) -> tuple[str, str] | None:
-        if engine == "openrouter" and model is not None:
-            return model, hashlib.sha256(openrouter_profile(model)).hexdigest()
-        return None
-
-    store.bind_identity(identity)
-    return adviser
+    store.bind_identity(description_reviewer_identity)
+    # A Claude or GPT family is the model this checkout pins for it, as in the
+    # app; advice from another model of the family is out of date (ADR-0109).
+    return Adviser(selection.engine, selection_model(selection))
 
 
 @dataclass(slots=True)
