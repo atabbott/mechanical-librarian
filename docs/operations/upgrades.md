@@ -287,10 +287,11 @@ asked again, and lists what the run set aside: each Resume request it closed,
 with its work and field; a policy change it stopped, which reads as finished
 with failures; and each description chosen before 0.40.0 and each Put back or
 larger cover copy it asks again. It also says how many questions the reviewer
-was asked that it had not answered before, which write permissions lapsed,
-and the day the restore point is deleted, with a link to delete it in
-Settings. A listed work that has been read again links to the field it asks
-again in Library, as Attention does. The Attention rail shows its first sentence.
+was asked that it had not answered before, which fields the new build writes
+for the first time, and the day the restore point is deleted, with a link to
+delete it in Settings. A listed work that has been read again links to the
+field it asks again in Library, as Attention does. The Attention rail shows
+one sentence: the new fields', when there are any, or else its first.
 
 ## Clean rebuild
 

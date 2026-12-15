@@ -726,9 +726,9 @@ history shows earlier decisions from ledger copies, and provider-recovery jobs
 from before fail closed. Activity and Attention show one notice per
 regeneration, until dismissed, that counts the answers kept and the answers
 asked again from the regeneration's first new cases, covers included. Since
-#2155 it also lists what the run set aside, says the restore point is kept
-and which write permissions lapsed, and counts the questions the reviewer
-was asked that it had not answered before.
+#2155 it also lists what the run set aside, says the restore point is kept,
+names the fields the new build writes for the first time (#2184), and counts
+the questions the reviewer was asked that it had not answered before.
 
 **Activity's automatic rows of earlier cases are lost at a regeneration** until
 a later change keeps them (owner, 2026-11-24, "Later, as its own change"), as
@@ -763,7 +763,8 @@ switches no cover by taste.
   reasons, `decision-question-v1`).
 - Authority a migration makes invalid is kept as history with its authority
   row set to not current; a migration never mints authority. A resolution a
-  migration rewrites lapses that library's consents, as an activation does.
+  migration rewrites carries that library's consents, as an activation does
+  (#2184).
 - A change whose meaning cannot be preserved is not migrated: it declares
   **Clean rebuild required** with its own decision record. There is no
   downgrade, generic SQL, configuration-supplied operation or import.
@@ -1172,9 +1173,10 @@ smallest upgrade also needs it run by hand.
    and Attention lists what was set aside until dismissed, each with its
    work: an authored description or a cover choice that could not be kept
    (decisions 7 and 10), a Resume request closed and a policy check
-   settled. It also says that a restore point exists, which libraries'
-   consents lapsed, and that reviewer work is being done again, only when
-   some is and only for questions not already answered.
+   settled. It also says that a restore point exists, which fields the new
+   build writes for the first time (#2184), and that reviewer work is being
+   done again, only when some is and only for questions not already
+   answered.
 6. **The restore point** is kept until the next run replaces it or the
    owner deletes it from Settings. Nothing deletes it on a timer. Cover-
    file cleanup and retained-cover removals wait while it exists, as
@@ -1279,8 +1281,8 @@ upgrade takes seconds and asks nothing of the owner.
 
 Negative: the container entry point can write the canonical database; an
 open Resume and a running policy check, and an authored description
-recorded before #2153, are set aside before the owner sees it; an upgrade can lapse consent and repeat
-reviewer work unattended; every upgrade but an index-only one still reads
+recorded before #2153, are set aside before the owner sees it; an upgrade
+can repeat reviewer work unattended; every upgrade but an index-only one still reads
 every library again, which on a 960-work throwaway copy took 79% of the
 first preparation's time; a plain index put on a derived table by hand is
 removed at the next start, where startup used to refuse.
@@ -1398,8 +1400,8 @@ consent basis kinds, so a change to any of them takes a new format.
 library's consents" becomes "is carried by the run". Decision 5 of the
 upgrade-on-start amendment lists the fields each build since the notice was
 last dismissed writes for the first time, in place of the libraries whose
-consents lapsed. Its negative
-consequence "an upgrade can lapse consent" no longer holds.
+consents lapsed. Its negative consequence "an upgrade can lapse consent" no
+longer holds.
 
 **Validation.** A run over a ledger whose envelope moved carries every current
 consent and adds each new destination. It carries no lapsed or revoked consent

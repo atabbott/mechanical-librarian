@@ -132,10 +132,9 @@ const lapseReason = (reason: ActivityLapsedConsentView['reason'], libraries: num
 
 /**
  * Each lapse as one sentence per reason. A lapse is never calm: write
- * permission ended without the owner withdrawing it (#1370). The upgrade
- * notice says the same sentence (#2155).
+ * permission ended without the owner withdrawing it (#1370).
  */
-export const lapsedSentence = (
+const lapsedSentence = (
   lapses: readonly ActivityLapsedConsentView[],
   libraryName: (name: string) => string,
 ) => {
