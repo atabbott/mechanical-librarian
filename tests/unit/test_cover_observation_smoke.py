@@ -970,11 +970,17 @@ def test_a_lab_preflight_looks_up_the_pinned_model_and_sends_nothing(
         f"Model: {lab.case.model} from {lab.name} (your saved cover reviewer)" in text
     )
     prices = {
-        "Anthropic": "$2 per million prompt tokens, $10 per million completion tokens",
+        "Anthropic": "$2 per million prompt tokens, $10 per million completion "
+        "tokens, $0.1 per million cached prompt tokens",
         "OpenAI": "$0.1 per million prompt tokens, $0.5 per million completion "
-        "tokens; $0.2 and $0.75 above 272,000 prompt tokens",
+        "tokens, $0.01 per million cached prompt tokens; $0.2, $0.75 and $0.02 "
+        "above 272,000 prompt tokens",
     }[lab.name]
-    assert f"Prices: {prices}\n" in text
+    multipliers = (
+        "A cache write costs 1.25 times the prompt price, and US-only inference "
+        "1.1 times every price"
+    )
+    assert f"Prices: {prices}. {multipliers}\n" in text
     assert "Requests: 2, with 3 covers" in text
     assert f"this checkout's prices, not read from {lab.name}. If its price" in text
     assert LAB_KEY not in text

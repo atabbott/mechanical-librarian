@@ -785,15 +785,25 @@ def print_plan(plan: Plan, run_command: str, out: TextIO) -> None:
             f", {_price(plan.prices.image)} per image, "
             f"{_price(plan.prices.request)} per request"
         )
-    elif plan.lab.long_prompt is not None:
-        tier = plan.lab.long_prompt
+    else:
         prices += (
-            f"; {_price(Decimal(tier.input))} and {_price(Decimal(tier.output))} "
-            + (
-                "for a long prompt"
-                if tier.above_prompt_tokens is None
-                else f"above {tier.above_prompt_tokens:,} prompt tokens"
+            f", {_price(Decimal(plan.lab.prices.cached_input))} per million cached "
+            "prompt tokens"
+        )
+        tier = plan.lab.long_prompt
+        if tier is not None:
+            prices += (
+                f"; {_price(Decimal(tier.input))}, {_price(Decimal(tier.output))} and "
+                f"{_price(Decimal(tier.cached_input))} "
+                + (
+                    "for a long prompt"
+                    if tier.above_prompt_tokens is None
+                    else f"above {tier.above_prompt_tokens:,} prompt tokens"
+                )
             )
+        prices += (
+            f". A cache write costs {_CACHE_WRITE} times the prompt price, and "
+            f"US-only inference {_US_INFERENCE} times every price"
         )
     lines = [
         f"Model: {plan.model}{source} ({whose})",
