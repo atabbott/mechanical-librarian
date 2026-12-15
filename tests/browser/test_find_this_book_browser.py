@@ -521,8 +521,9 @@ def test_a_case_work_and_a_not_matched_work_offer_find_this_book_and_could_not_f
         expect(page.get_by_role("heading", name="Plato", exact=True)).to_be_visible()
         find = _actions(page).get_by_role("button", name="Find this book", exact=True)
         expect(find).to_be_visible()
+        # There at once here too. An open work with no case reads its own link
+        # in the background, to know when a case comes of it (#2219).
         assert page.evaluate("() => window.__workActions") == [["Find this book"]]
-        assert served.link_reads == 0
         with page.expect_response(
             lambda r: urlsplit(r.url).path == "/api/v1/library/link"
         ) as read:
@@ -530,7 +531,6 @@ def test_a_case_work_and_a_not_matched_work_offer_find_this_book_and_could_not_f
         assert parse_qs(urlsplit(read.value.url).query)["item"] == [
             _NOT_MATCHED["item"]
         ]
-        assert served.link_reads == 1
         expect(
             _dialog(page).get_by_role("heading", name="Find this book")
         ).to_be_focused()
@@ -538,6 +538,9 @@ def test_a_case_work_and_a_not_matched_work_offer_find_this_book_and_could_not_f
         expect(_dialog(page)).to_have_count(0)
         expect(find).to_be_focused()
 
+        # A work that could not finish has no report, so no link to read.
+        asked: list[str] = []
+        page.on("request", lambda request: asked.append(request.url))
         page.goto(_work_url(_COULD_NOT_FINISH))
         expect(
             page.get_by_role("heading", name="Catalogue-only work", exact=True)
@@ -547,7 +550,12 @@ def test_a_case_work_and_a_not_matched_work_offer_find_this_book_and_could_not_f
         )
         expect(page.get_by_role("button", name="Find this book")).to_have_count(0)
         expect(_actions(page)).to_have_count(0)
-        assert served.link_reads == 1
+        assert not [
+            url
+            for url in asked
+            if urlsplit(url).path == "/api/v1/library/link"
+            and parse_qs(urlsplit(url).query)["item"] == [_COULD_NOT_FINISH["item"]]
+        ]
     finally:
         page.close()
 
