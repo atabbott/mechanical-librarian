@@ -5266,6 +5266,120 @@ def test_library_description_controls_preserve_words_at_enlarged_text(
             browser.close()
 
 
+@pytest.mark.parametrize("touch", [None, (390, 844)], ids=["desktop", "phone"])
+def test_a_long_description_is_chosen_from_anywhere_on_its_card(touch) -> None:
+    """The text and empty space of a choice's card choose it, as its button
+    does; its other controls, its evidence and a text selection do not (#2217)."""
+    with _owner_page(
+        touch=touch, description_fixture="ready", long_descriptions=True
+    ) as (page, origin, case_id):
+        outcomes: list[str] = []
+        page.on(
+            "request",
+            lambda request: (
+                outcomes.append(json.loads(request.post_data or "{}")["outcome"])
+                if request.method == "POST" and request.url.endswith("/decisions")
+                else None
+            ),
+        )
+
+        def card_of(name: str) -> tuple[Locator, Locator]:
+            page.goto(f"{origin}/library?lens=all&preview={case_id}&field=description")
+            radio = page.get_by_role("radio", name=name)
+            expect(radio).to_be_enabled()
+            return radio, radio.locator("xpath=ancestor::article[1]")
+
+        def press(target: Locator, x: int | None = None, y: int = 0) -> None:
+            act = target.click if touch is None else target.tap
+            act() if x is None else act(position={"x": x, "y": y})
+
+        radio, card = card_of("Choose proposed description")
+        text = card.locator(".description-value p")
+        evidence = card.get_by_role(
+            "button", name="Evidence for proposed description 1", exact=True
+        )
+        press(card.get_by_role("button", name="Read full description"))
+        press(card.get_by_role("button", name="Show less description"))
+        press(evidence)
+        opened = card.locator(".choice-evidence li p").first
+        press(opened)
+        cursor = "node => getComputedStyle(node).cursor"
+        assert text.evaluate(cursor) == "pointer"
+        assert card.locator(".choice-foot").evaluate(cursor) == "pointer"
+        assert opened.evaluate(cursor) == "auto"
+        press(evidence)
+        expect(opened).to_have_count(0)
+        if touch is None:
+            text.scroll_into_view_if_needed()
+            words = text.bounding_box()
+            control = evidence.bounding_box()
+            assert words and control
+            # A press on Evidence let go on the text is taken back.
+            page.mouse.move(
+                control["x"] + control["width"] / 2,
+                control["y"] + control["height"] / 2,
+            )
+            page.mouse.down()
+            page.mouse.move(words["x"] + 40, words["y"] + 12, steps=4)
+            page.mouse.up()
+            # So is one begun beside the pin and let go on it.
+            pin = card.locator(".choice-pin").bounding_box()
+            assert pin
+            page.mouse.move(pin["x"] - 8, pin["y"] + pin["height"] / 2)
+            page.mouse.down()
+            page.mouse.move(
+                pin["x"] + pin["width"] / 2, pin["y"] + pin["height"] / 2, steps=4
+            )
+            page.mouse.up()
+            assert page.evaluate("getSelection().type") != "Range"
+            # Dragging over the text selects it.
+            page.mouse.move(words["x"] + 4, words["y"] + 12)
+            page.mouse.down()
+            page.mouse.move(words["x"] + 160, words["y"] + 12, steps=4)
+            page.mouse.up()
+            assert page.evaluate("String(getSelection())")
+        expect(radio).to_have_attribute("aria-checked", "false")
+        assert outcomes == []
+
+        with page.expect_response(
+            lambda response: (
+                response.request.method == "POST"
+                and response.url.endswith("/decisions")
+            )
+        ) as recorded:
+            # Inside the words just selected, which a plain click lets go.
+            press(text, 40, 12)
+        assert recorded.value.ok, recorded.value.text()
+        assert outcomes == ["accept"]
+        if touch is None:
+            # The page moves on, and the second click of a double-click lands
+            # on the next field's choice: it chooses nothing.
+            following = page.get_by_role("radio").first
+            expect(following).to_have_accessible_name(re.compile("series|value"))
+            expect(following).to_be_enabled()
+            place = following.bounding_box()
+            assert place
+            page.mouse.move(place["x"] + 60, place["y"] + 20)
+            page.mouse.down(click_count=2)
+            page.mouse.up(click_count=2)
+            expect(following).to_have_attribute("aria-checked", "false")
+            assert outcomes == ["accept"]
+        radio, card = card_of("Choose proposed description")
+        expect(radio).to_have_attribute("aria-checked", "true")
+
+        # The empty strip above the current description's text.
+        radio, card = card_of("Choose current description")
+        with page.expect_response(
+            lambda response: (
+                response.request.method == "POST"
+                and response.url.endswith("/decisions")
+            )
+        ) as recorded:
+            press(card.locator(".description-choice-content"), 6, 6)
+        assert recorded.value.ok, recorded.value.text()
+        assert outcomes == ["accept", "keep_current"]
+
+
 def test_configured_cover_reviewer_keeps_failed_advice_retryable() -> None:
     """Real reviewer configuration and dispatch reach the Library retry control."""
     with tempfile.TemporaryDirectory() as directory:
@@ -16511,16 +16625,14 @@ _CALM = (
     "No action needed",
     "Guarded work continues automatically",
 )
-_DIFFERENT_FIELDS = (
-    "lapsed because this version of Mechanical Librarian can write a "
-    "different set of fields."
-)
+_ANOTHER_POLICY = "lapsed because it was given under a policy that is no longer active."
 
 
 def _consented(lapsed: tuple[str, ...], stored: dict[str, Any] | None = None):
-    """Grant every destination for both libraries, the ones in `lapsed` by an
-    earlier build that wrote one field fewer, so their envelope no longer
-    matches what this version writes (#1370)."""
+    """Grant every destination for both libraries, the ones in `lapsed` under
+    an envelope this store's policy never had (one field fewer, as no build
+    leaves since an upgrade carries consent), so it no longer applies
+    (#1370, #2184)."""
     from mechanical_librarian.adapters.persistence import field_effect_activity
     from mechanical_librarian.domain.field_effect import SUPPORTED_DESTINATIONS
 
@@ -16651,7 +16763,7 @@ def test_a_lapsed_write_permission_is_stated_by_its_settings_name(lapsed):
     names = " and ".join(
         {"ebooks": "Reading Room", "papers": "Paper Shelf"}[name] for name in lapsed
     )
-    sentence = f"Write permission for {names} {_DIFFERENT_FIELDS}"
+    sentence = f"Write permission for {names} {_ANOTHER_POLICY}"
     with _owner_page(
         settings_document=_NAMED_LIBRARIES, write_consent=_consented(lapsed)
     ) as (page, origin, _case_id):

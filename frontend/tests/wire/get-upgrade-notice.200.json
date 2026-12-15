@@ -1,7 +1,7 @@
 {
   "body": {
     "notice": null,
-    "schema_version": "upgrade-notice-v2"
+    "schema_version": "upgrade-notice-v3"
   },
   "method": "GET",
   "path": "/api/v1/upgrade-notice",

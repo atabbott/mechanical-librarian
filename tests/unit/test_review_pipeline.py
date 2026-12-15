@@ -15,7 +15,7 @@ from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 import httpx
 import pytest
@@ -76,7 +76,10 @@ from mechanical_librarian.application.metadata_report import (
     UnsupportedMediaError,
 )
 from mechanical_librarian.application.operations import (
+    OperationalStatus,
     StageTimer,
+    aggregate_incidents,
+    needs_owner,
     operational_incidents,
 )
 from mechanical_librarian.application.proposal_sets import (
@@ -108,6 +111,7 @@ from mechanical_librarian.application.review_pipeline_stages import ReviewPipeli
 from mechanical_librarian.application.review_web import BrowseReviewLibrary
 from mechanical_librarian.domain.audio_inspection import AudioInspectionOutcome
 from mechanical_librarian.domain.epub_inspection import EpubInspectionOutcome
+from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.metadata_report import (
     FileFacts,
     MetadataReport,
@@ -6692,6 +6696,277 @@ def test_actual_provider_credential_failure_projects_once_at_provider_scope(
         "work_id": None,
         "field": None,
     } in signals
+
+
+def test_owner_stop_signals_tell_a_refused_key_from_a_failure_that_retries(
+    application_path: Path,
+) -> None:
+    """#2208: a refused setting waits for Scan now; a transient failure and an
+    unavailable connection are tried again by themselves."""
+    repository = open_repository(application_path)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    repository.complete_review_discovery(
+        discovery,
+        1,
+        "a" * 64,
+        (_entry("refused", "1" * 64), _entry("retries", "2" * 64)),
+        12,
+    )
+    failures = {"refused": "configuration", "retries": "transient"}
+    for at in (13, 15):
+        action = repository.claim_review_pipeline_action(at)
+        assert action is not None and action.item_id is not None
+        repository.fail_review_pipeline_action(
+            action, failures[action.item_id], False, at + 1
+        )
+    for name, code, state in (
+        ("primary", "authentication", "paused"),
+        ("secondary", "unavailable", "paused"),
+        ("tertiary", "tls", "recovered"),
+        ("quaternary", "authorization", "checking"),
+    ):
+        repository._connection.execute(
+            "INSERT INTO review_preparation_connection_conditions VALUES(?,?,?,1,1,17)",
+            (name, code, state),
+        )
+
+    def stops() -> list[tuple[object, ...]]:
+        return sorted(
+            (
+                signal["kind"],
+                signal["cause"],
+                signal.get("connection"),
+                signal.get("code"),
+            )
+            for signal in cast(
+                "list[dict[str, object]]", repository.owner_stop_snapshot()["signals"]
+            )
+        )
+
+    waiting = stops()
+    status_signals = cast(
+        "list[dict[str, object]]", repository.operational_snapshot()["signals"]
+    )
+    owner_signals = cast(
+        "list[dict[str, object]]", repository.owner_stop_snapshot()["signals"]
+    )
+    repository.request_review_scan(
+        "primary",
+        "fiction",
+        "lib-1",
+        _PRODUCER,
+        18,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+    scanned = stops()
+    repository._connection.execute(
+        "UPDATE review_preparation_connection_conditions SET state='recovered' "
+        "WHERE code<>'unavailable'"
+    )
+    checked = repository.owner_stop_snapshot()
+    repository.close()
+
+    assert waiting == [
+        ("authentication_failure", "target_connection", "primary", None),
+        ("authentication_failure", "target_connection", "quaternary", None),
+        ("automatic_recovery", "preparation_failure", None, "transient"),
+        ("automatic_recovery", "target_connection", "secondary", None),
+        ("owner_action_required", "preparation_failure", None, "configuration"),
+    ]
+    # Status reads the same signals: one definition.
+    assert all(signal in status_signals for signal in owner_signals)
+    assert needs_owner(aggregate_incidents(owner_signals))
+    # Scan now makes the refused book due, so nothing in it waits on the
+    # owner; only the refused connections still do.
+    assert scanned == [
+        ("authentication_failure", "target_connection", "primary", None),
+        ("authentication_failure", "target_connection", "quaternary", None),
+        ("automatic_recovery", "preparation_failure", None, "configuration"),
+        ("automatic_recovery", "preparation_failure", None, "transient"),
+        ("automatic_recovery", "target_connection", "secondary", None),
+    ]
+    assert not needs_owner(aggregate_incidents(checked["signals"]))
+
+
+def test_a_refused_setting_in_a_removed_library_never_waits_on_the_owner(
+    application_path: Path,
+) -> None:
+    """#2208: a library no longer configured has no Scan now or Retry, so its
+    refused book reads as due once recovery runs, and a library added back
+    tries it at once. A configured library's refused book still waits."""
+    repository = open_repository(application_path)
+    for library, library_id, at in (("fiction", "lib-1", 10), ("history", "lib-2", 20)):
+        repository.request_review_scan("primary", library, library_id, _PRODUCER, at)
+        discovery = repository.claim_review_pipeline_action(at + 1)
+        assert discovery is not None
+        repository.complete_review_discovery(
+            discovery,
+            1,
+            "a" * 64,
+            (
+                replace(
+                    _entry(f"{library}-book", "1" * 64),
+                    library=library,
+                    library_id=library_id,
+                ),
+            ),
+            at + 2,
+        )
+        action = repository.claim_review_pipeline_action(at + 3)
+        assert action is not None
+        repository.fail_review_pipeline_action(action, "configuration", False, at + 4)
+
+    def waiting() -> list[str]:
+        return sorted(
+            str(incident.code)
+            for incident in aggregate_incidents(
+                repository.owner_stop_snapshot()["signals"]
+            )
+            if incident.kind == "owner_action_required"
+        )
+
+    both = waiting()
+    # The owner removes fiction; history stays.
+    repository.recover_review_pipeline((("primary", "history", "lib-2", _PRODUCER),))
+    removed = waiting()
+    # Fiction's book is due, but nothing scans it until fiction is added
+    # back, so status does not say it recovers by itself.
+    configured = [("primary", "history")]
+    status = OperationalStatus(
+        snapshot=lambda: repository.operational_snapshot(configured),
+        timings=Mock(list=lambda: ()),
+    ).status()
+    shown = [
+        (item["kind"], item["code"])
+        for item in cast("list[dict[str, object]]", status["incidents"])
+        if item["cause"] == "preparation_failure"
+    ]
+    # Read for history alone, fiction's due book is no incident.
+    kept = [
+        (item.kind, item.code)
+        for item in aggregate_incidents(
+            repository.owner_stop_snapshot(configured)["signals"]
+        )
+        if item.cause == "preparation_failure"
+    ]
+    rows = repository._connection.execute(
+        "SELECT library_name,state,failed_retry_at FROM review_preparation_work "
+        "ORDER BY library_name"
+    ).fetchall()
+    repository._connection.execute(
+        "DELETE FROM review_preparation_work WHERE library_name='history'"
+    )
+    cleared = repository.owner_stop_snapshot()["signals"]
+    repository.close()
+
+    assert both == ["configuration", "configuration"]
+    assert removed == ["configuration"]
+    assert shown == kept == [("owner_action_required", "configuration")]
+    assert rows == [("fiction", "failed", 0), ("history", "failed", None)]
+    assert not needs_owner(aggregate_incidents(cleared))
+
+
+def test_a_removed_librarys_newer_failures_never_hide_a_configured_stop(
+    application_path: Path,
+) -> None:
+    """#2208: each failed-book read keeps 64 rows, and a removed library's
+    books are left out before that limit, so 64 newer ones in a removed
+    library cannot crowd out an older refused book in a configured one."""
+    repository = open_repository(application_path)
+    scopes = (
+        ("history", "lib-2", ("kept-refused", "kept-retries"), 10),
+        ("fiction", "lib-1", tuple(f"gone-{index:03d}" for index in range(130)), 100),
+    )
+    for library, library_id, items, at in scopes:
+        repository.request_review_scan("primary", library, library_id, _PRODUCER, at)
+        discovery = repository.claim_review_pipeline_action(at + 1)
+        assert discovery is not None
+        repository.complete_review_discovery(
+            discovery,
+            1,
+            "a" * 64,
+            tuple(
+                replace(
+                    _entry(item, f"{index:064x}"),
+                    library=library,
+                    library_id=library_id,
+                )
+                for index, item in enumerate(items, start=1 if at == 10 else 10)
+            ),
+            at + 2,
+        )
+        for step in range(len(items)):
+            action = repository.claim_review_pipeline_action(at + 3 + 2 * step)
+            assert action is not None and action.item_id is not None
+            # Half of the removed library's books are refused, half retry:
+            # 65 of each, all newer than history's two.
+            refused = action.item_id == "kept-refused" or (
+                action.item_id.startswith("gone-") and int(action.item_id[5:]) % 2 == 0
+            )
+            repository.fail_review_pipeline_action(
+                action,
+                "configuration" if refused else "transient",
+                False,
+                at + 4 + 2 * step,
+            )
+    configured = [("primary", "history")]
+
+    def failures(libraries: list[tuple[str, str]] | None) -> list[tuple[str, int]]:
+        signals = cast(
+            "list[dict[str, object]]",
+            repository.owner_stop_snapshot(libraries)["signals"],
+        )
+        return sorted(
+            (str(signal["kind"]), 1)
+            for signal in signals
+            if signal["cause"] == "preparation_failure"
+        )
+
+    everything = repository._connection.execute(
+        "SELECT library_name,failed_retry_at IS NULL,count(*) "
+        "FROM review_preparation_work WHERE state='failed' "
+        "GROUP BY 1,2 ORDER BY 1,2"
+    ).fetchall()
+    unfiltered = failures(None)
+    kept = failures(configured)
+    status = OperationalStatus(
+        snapshot=lambda: repository.operational_snapshot(configured),
+        timings=Mock(list=lambda: ()),
+        owner_stops=lambda: repository.owner_stop_snapshot(configured),
+    )
+    status.start()
+    word = status.owner_word()
+    summary = cast("dict[str, object]", status.status()["summary"])
+    listed = sorted(
+        (item["kind"], item["code"])
+        for item in cast("list[dict[str, object]]", status.status()["incidents"])
+        if item["cause"] == "preparation_failure"
+    )
+    with pytest.raises(FieldEffectError):
+        repository.owner_stop_snapshot([("primary",)])  # type: ignore[list-item]  # reason: a malformed pair is refused
+    repository.close()
+
+    assert everything == [
+        ("fiction", 0, 65),
+        ("fiction", 1, 65),
+        ("history", 0, 1),
+        ("history", 1, 1),
+    ]
+    # Read for every library, fiction's newer books fill both limits.
+    assert (
+        unfiltered
+        == [("automatic_recovery", 1)] * 64 + [("owner_action_required", 1)] * 64
+    )
+    # Read for history alone, its two books are there.
+    assert kept == [("automatic_recovery", 1), ("owner_action_required", 1)]
+    assert word == "needs_owner"
+    assert summary["needs_owner"] is True
+    assert listed == [
+        ("automatic_recovery", "transient"),
+        ("owner_action_required", "configuration"),
+    ]
 
 
 def test_observed_provider_authentication_remains_in_complete_report(

@@ -215,7 +215,7 @@ selects HTTP, direct HTTPS or HTTPS behind a trusted proxy
 request rules are in [security](../architecture/security.md). The application
 never issues or renews certificates; to rotate one, replace the files and
 restart.
-`/health/live` and `/health/ready` are the only anonymous data
+`/health/live`, `/health/ready` and `/health/owner` are the only anonymous data
 ([observability](observability.md)).
 
 ## Decisions over the API

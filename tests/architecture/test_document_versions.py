@@ -209,7 +209,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.continuous_field_effects",
         "CONTINUOUS_FIELD_ACTIVITY_SCHEMA",
-        "continuous-field-activity-v6",
+        "continuous-field-activity-v7",
     ),
     (
         "mechanical_librarian.domain.reviewer_access",
@@ -345,7 +345,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.operations",
         "OPERATIONAL_STATUS_SCHEMA",
-        "operational-status-v2",
+        "operational-status-v3",
     ),
     ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA", "cold-start-report-v10"),
     (
@@ -378,7 +378,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.upgrade_notice",
         "UPGRADE_NOTICE_SCHEMA",
-        "upgrade-notice-v2",
+        "upgrade-notice-v3",
     ),
 )
 

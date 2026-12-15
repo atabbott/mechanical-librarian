@@ -3,14 +3,14 @@
 The store side lives in `adapters/persistence/regeneration.py` and the words
 in `interfaces/cli/regenerate.py`. This module holds the order of the steps
 and the decision rule: admission, nothing to do, the free-space reserve, the
-index update, the gate, the report, the retained backup and the one
-transaction. When only plain indexes on derived tables differ, the run takes
-the retained backup and updates them in place, with no gate and no report, as
-it retires nothing, and once saved deletes that backup and keeps the earlier
-restore point (#2187); a full volume or temporary area rolls that back and
-the run goes on as a regeneration, with the backup it already took (#2149). A
-write that may have reached Audiobookshelf stops the run even with
-`--retire-pending`.
+index update, the report, the retained backup and the one transaction. When
+only plain indexes on derived tables differ, the run takes the retained
+backup and updates them in place, with no report, as it retires nothing, and
+once saved deletes that backup and keeps the earlier restore point (#2187); a
+full volume or temporary area rolls that back and the run goes on as a
+regeneration, with the backup it already took (#2149). A write that may have
+reached Audiobookshelf stops nothing: every run keeps it for the server to
+read back (#2200).
 Without the flag, an open Resume request or policy check stops the run after
 the report is printed, so the flag only ever confirms a report the owner has
 read (ADR-0108 step 4); no list stops it, as each is kept or asked again
@@ -94,9 +94,8 @@ class InsufficientSpace(MetadataReportError):
 
 
 class Reason(StrEnum):
-    """What a blocking item is waiting for."""
+    """What a waiting item is waiting for."""
 
-    MAY_HAVE_RECEIVED = "may_have_received"
     RESUME = "resume"
     POLICY = "policy"
 
@@ -113,7 +112,8 @@ class Cause(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class BlockingItem:
-    """One item the gate names. A policy check names no work or field."""
+    """One waiting item the report names. A policy check names no work or
+    field."""
 
     reason: Reason
     causes: tuple[Cause, ...]
@@ -138,6 +138,8 @@ class LibraryReport:
     3, are asked again (#2153). So is list 4, the record's cover choices not
     yet written: `covers` are kept if the same picture is offered again, and
     `covers_asked`, a Put back or a larger copy, are asked again (#2154).
+    `readback` counts the writes that may have reached Audiobookshelf, each
+    read back when the server starts; it stops nothing (#2200).
     """
 
     connection: str
@@ -149,6 +151,7 @@ class LibraryReport:
     covers: tuple[WorkField, ...] = ()
     covers_asked: tuple[WorkField, ...] = ()
     stopped: tuple[WorkField, ...] = ()
+    readback: int = 0
 
     @property
     def empty(self) -> bool:
@@ -160,6 +163,7 @@ class LibraryReport:
             or self.covers
             or self.covers_asked
             or self.stopped
+            or self.readback
         )
 
 
@@ -167,12 +171,10 @@ class LibraryReport:
 class Inspection:
     """What admission found, from ledger rows only.
 
-    `blocking` refuses even with the flag; `retirable` refuses without it and
-    is what the flag would close: open Resume requests and a processing
-    policy transition.
+    `retirable` refuses without the flag and is what the flag would close:
+    open Resume requests and a processing policy transition.
     """
 
-    blocking: tuple[BlockingItem, ...]
     retirable: tuple[BlockingItem, ...]
     reports: tuple[LibraryReport, ...]
     backup_held: bool
@@ -226,9 +228,9 @@ class Outcome:
     """What the run did. `kind` decides the words and the exit status.
 
     `startup` carries a startup refusal's own guidance as `message`; a
-    `failed` run carries no text, as nothing internal is shown. `gate` names
-    what must finish first; `report` stops for the owner to read the report,
-    with `items` the waiting things the flag would close.
+    `failed` run carries no text, as nothing internal is shown. `report`
+    stops for the owner to read the report, with `items` the waiting things
+    the flag would close.
     """
 
     kind: Literal[
@@ -237,7 +239,6 @@ class Outcome:
         "failed",
         "nothing_to_do",
         "no_space",
-        "gate",
         "report",
         "indexes_updated",
         "regenerated",
@@ -319,8 +320,6 @@ def _run(
     indexes_only = session.indexes_only()
     if indexes_only and _update_in_place(session):
         return Outcome("indexes_updated")
-    if inspection.blocking:
-        return Outcome("gate", items=inspection.blocking)
     if inspection.retirable and not retire_pending:
         return Outcome(
             "report",
@@ -348,7 +347,7 @@ def _update_in_place(session: RegenerationSession) -> bool:
 
     The last regeneration's restore point stays: a saved update deletes only
     its own copy (#2187), and the command's fallback may still stop at the
-    gate or the report before its regeneration replaces it (#2149).
+    report before its regeneration replaces it (#2149).
     """
     session.back_up(keep_earlier=True)
     tables = session.update_indexes()
@@ -364,7 +363,6 @@ class Waiting(StrEnum):
     BACKUP_UNSAFE = "backup_unsafe"
     IN_USE = "in_use"
     NEWER_BUILD = "newer_build"
-    MAY_HAVE_RECEIVED = "may_have_received"
     STOPPED = "stopped"
     SET_ASIDE_UNFINISHED = "set_aside_unfinished"
 
@@ -382,14 +380,13 @@ _ADMISSION: dict[Refusal, Waiting | None] = {
 
 
 # A run's outcome by what the start does with it: what it saved, or nothing
-# to do, serves; a full volume or a write that may have reached Audiobookshelf
-# waits. The report never stops a run with the flag, so it is a failure.
+# to do, serves; a full volume waits. The report never stops a run with the
+# flag, so it is a failure.
 _OUTCOMES: dict[str, Waiting | None] = {
     "nothing_to_do": None,
     "indexes_updated": None,
     "regenerated": None,
     "no_space": Waiting.NO_SPACE,
-    "gate": Waiting.MAY_HAVE_RECEIVED,
 }
 
 

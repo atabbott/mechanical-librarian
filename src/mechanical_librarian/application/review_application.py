@@ -59,10 +59,12 @@ from mechanical_librarian.application.operation_admission import (
     WorkClass,
 )
 from mechanical_librarian.application.operations import (
+    PROVIDER_THROTTLE_REASONS,
     OperationalStatus,
     StageTimer,
     SupportExporter,
     TimingRepository,
+    provider_recovery_incidents,
 )
 from mechanical_librarian.application.owner_search import (
     OwnerSearchRefused,
@@ -195,7 +197,16 @@ class BrowserStateOwner(IdentifierImportStore, Protocol):
 
     def close(self) -> None: ...
 
-    def operational_snapshot(self) -> dict[str, object]: ...
+    def operational_snapshot(
+        self, libraries: Iterable[tuple[str, str]] | None = None
+    ) -> dict[str, object]:
+        """`libraries`: the configured (connection, library) pairs, outside
+        which a failed book is left out before any limit; None, all."""
+        ...
+
+    def owner_stop_snapshot(
+        self, libraries: Iterable[tuple[str, str]] | None = None
+    ) -> dict[str, object]: ...
 
     def field_effect_capability_suspension(
         self, connection: str, destination: str
@@ -445,7 +456,7 @@ class PreparationView:
         }
 
 
-_THROTTLE_REASONS = frozenset({"rate_limited", "burst_throttled", "quota_exhausted"})
+_THROTTLE_REASONS = PROVIDER_THROTTLE_REASONS
 _KEY_REASONS = frozenset({"authentication", "authorization"})
 # Reported state, in the precedence one library and source takes: a check in
 # flight first, then a scheduled retry, then a wait on the owner, then nothing.
@@ -1349,6 +1360,8 @@ class ReviewApplication:
             self._field_application.start()
         if self._preparation is not None:
             self._preparation.start()
+        if self._operations is not None:
+            self._operations.start_owner_refresh()
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.start()
 
@@ -1380,6 +1393,8 @@ class ReviewApplication:
             self._preparation.admit()
         if self._admit_activity_projection is not None:
             self._admit_activity_projection()
+        if self._operations is not None:
+            self._operations.start_owner_refresh()
         if self._restore_point_lapse is not None:
             self._restore_point_lapse.start()
 
@@ -1495,6 +1510,14 @@ class ReviewApplication:
 
     def ready(self) -> bool:
         return self._operations is None or self._operations.ready()
+
+    def owner_word(self) -> str:
+        """The anonymous owner word (#2208): `ok`, `needs_owner`, or
+        `draining` while not ready. With no operational status nothing can
+        say that no work waits, so it answers needs_owner."""
+        if self._operations is None:
+            return "needs_owner"
+        return self._operations.owner_word()
 
     # The six session operations below deliberately bypass ``serialized``:
     # the session store owns its dedicated database and lock (#912), so owner
@@ -2411,6 +2434,8 @@ class ReviewApplication:
             notice.set_aside_total,
             notice.policy_check_settled,
             notice.reviewer_requests,
+            notice.writes_kept_for_readback,
+            notice.added_destinations,
         )
 
     def _preparation_running(self) -> bool:
@@ -2752,6 +2777,7 @@ def compose_review_application(
     validated_documents: ValidatedDocumentCache | None = None,
     provider_throttling: Callable[[], dict[str, object]] | None = None,
     provider_recovery: ProviderRecoverySchedule | None = None,
+    provider_recovery_rows: Callable[[], Iterable[Mapping[str, object]]] | None = None,
     align_book_matching: Callable[[int], object] | None = None,
     owner_search: OwnerSearchService | None = None,
     mount_paths: Mapping[str, str] | None = None,
@@ -2786,16 +2812,44 @@ def compose_review_application(
                 field_application.case_changed(review_case_id)
 
         preparation.attach_updates(announce_preparation)
+
+    def configured_libraries() -> tuple[tuple[str, str], ...] | None:
+        # A removed library's failed books wait for no scan (#2208).
+        if preparation is None:
+            return None
+        return tuple(
+            (connection, library) for connection, library, _ in preparation.libraries
+        )
+
+    def owner_stops() -> dict[str, object]:
+        # The owner word's refresh waits behind every foreground request.
+        with admission.classify("background"):
+            libraries = configured_libraries()
+            return serialized(lambda: state_owner.owner_stop_snapshot(libraries))
+
     operations = (
         None
         if operational_timings is None
         else OperationalStatus(
-            snapshot=lambda: serialized(state_owner.operational_snapshot),
+            snapshot=lambda: serialized(
+                lambda: state_owner.operational_snapshot(configured_libraries())
+            ),
             timings=operational_timings,
             support=operational_support,
             runtime_incidents=lambda: (
                 () if preparation is None else preparation.recovery_incidents
             ),
+            provider_incidents=lambda: (
+                ()
+                if provider_recovery_rows is None
+                else provider_recovery_incidents(
+                    provider_recovery_rows(),
+                    None
+                    if preparation is None
+                    else {library for _, library, _ in preparation.libraries},
+                )
+            ),
+            owner_stops=owner_stops,
         )
     )
     overrides = {name: value for name, value in policy_libraries if value is not None}

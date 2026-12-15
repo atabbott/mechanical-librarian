@@ -154,6 +154,70 @@ _COVERED_OWNER_ANSWERS_SQL = (
 )
 
 
+# A read-back waiting for its lost connection (#2200): a reconciling plan
+# whose targeted read was claimed and left so, which only a read-back whose
+# decision was withdrawn does, while its connection is recorded lost. No
+# pass claims or recovers it again until the connection's observation clears
+# the loss, so a read that cannot succeed is not repeated on every pass and
+# restart recovery is not read as stuck. A claim a crash left behind waits
+# the same way and is read once the connection is observed.
+def readback_waiting_sql(alias: str) -> str:
+    """`_READBACK_WAITING_SQL` over the `field_effects` row named `alias`."""
+    return (
+        f"({alias}.state='reconciling' AND EXISTS (SELECT 1 FROM "
+        "field_effect_actions waiting WHERE "
+        f"waiting.plan_id={alias}.plan_id AND waiting.kind='targeted_read' "
+        "AND waiting.state='claimed') AND EXISTS (SELECT 1 FROM "
+        "field_effect_suspensions lost WHERE lost.scope='connection' "
+        f"AND lost.connection_name={alias}.connection_name "
+        "AND lost.destination='' AND lost.reason='connection_unavailable'))"
+    )
+
+
+_READBACK_WAITING_SQL = readback_waiting_sql("plan")
+# A write kept for its read-back whose decision was withdrawn, as every
+# decision is when an upgrade regenerates (ADR-0108, #2200), on one field of
+# one work: its title plan carries a paired subtitle. Bound by connection,
+# library, work and the destination twice.
+_READBACK_PENDING_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM field_effects plan WHERE "
+    "plan.connection_name=? AND plan.library_name=? AND plan.work_id=? "
+    "AND plan.state='reconciling' AND (plan.destination=? OR (?='subtitle' "
+    "AND json_extract(plan.document,'$.plan.subtitle_companion') IS NOT NULL)) "
+    "AND NOT EXISTS (SELECT 1 FROM field_effect_authorities authority "
+    "WHERE authority.decision_id=plan.decision_id AND authority.current=1))"
+)
+
+
+def _unserved_readback_sql(
+    served: frozenset[tuple[str, str]] | None,
+) -> tuple[str, tuple[str, ...]]:
+    """`plan` is a write kept for its read-back, its decision withdrawn, in a
+    library outside `served`, which no worker there can read (#2200).
+
+    Applied before a page's limit, so such writes never hide the plans
+    behind them. `None` serves every library.
+    """
+    if served is None:
+        return "0", ()
+    pairs = sorted(served)
+    outside = (
+        " AND (plan.connection_name,plan.library_name) NOT IN (VALUES "
+        + ",".join("(?,?)" for _ in pairs)
+        + ")"
+        if pairs
+        else ""
+    )
+    return (
+        "(plan.state='reconciling' AND NOT EXISTS (SELECT 1 FROM "
+        "field_effect_authorities authority WHERE "
+        "authority.decision_id=plan.decision_id AND authority.current=1)"
+        + outside
+        + ")",
+        tuple(value for pair in pairs for value in pair),
+    )
+
+
 class SQLiteFieldEffectRepository(ConnectionScoped):
     """Plan, claim, transition, suspend and retire one library's field effects."""
 
@@ -728,66 +792,150 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             except MetadataReportError:
                 # No outgoing resolution: nothing for this library is current.
                 continue
-            if outgoing == envelope_identity:
-                continue
-            for consent_id, document in self._connection.execute(
-                "SELECT consent_id,document FROM field_effect_consents WHERE current=1 "
-                "AND json_extract(document,'$.consent.library')=? ORDER BY consent_id",
-                (library,),
-            ).fetchall():
-                raw = json.loads(document)
+            self._carry_library_consents(
+                library,
+                outgoing,
+                envelope_identity,
+                activated_at,
+                {"kind": "policy_activation", "transition_id": transition_id},
+            )
+
+    def _carry_consents_across_upgrade_in_transaction(
+        self,
+        carries: tuple[tuple[str, str | None, str], ...],
+        added: tuple[str, ...],
+        derived_epoch: int,
+        at: int,
+    ) -> tuple[int, int]:
+        """Carry each library's consent current under the earlier format's
+        envelope to this build's, then grant each destination this build adds
+        once per connection whose consent was carried, naming the lowest
+        consent it carried as the one that held it (#2184).
+
+        ``carries`` names each library with its envelope before the run, or
+        None to carry every current consent of an unbound first generation,
+        and this build's. A lapsed or revoked consent is not carried, and a
+        library none was carried for gets nothing. The run's transaction owns
+        the outcome; returns how many were carried and how many added.
+        """
+        carried_count = added_count = 0
+        for library, outgoing, incoming in carries:
+            carried = self._carry_library_consents(
+                library,
+                outgoing,
+                incoming,
+                at,
+                {"derived_epoch": derived_epoch, "kind": "upgrade"},
+            )
+            carried_count += len(carried)
+            held: dict[str, EffectConsent] = {}
+            for prior in carried:
                 if (
-                    not _consent_state(raw)
-                    or raw["current"] is not True
-                    or canonical_effect_json(raw) != document
+                    prior.connection not in held
+                    or prior.consent_id < held[prior.connection].consent_id
                 ):
-                    raise FieldEffectError("invalid_consent")
-                prior = EffectConsent.from_data(raw["consent"])
-                if prior.consent_id != consent_id or prior.library != library:
-                    raise FieldEffectError("invalid_consent")
-                if prior.envelope_identity != outgoing:
-                    continue
-                carried = EffectConsent.create(
+                    held[prior.connection] = prior
+            for connection, holder in sorted(held.items()):
+                for destination in added:
+                    consent = EffectConsent.create(
+                        connection=connection,
+                        library=library,
+                        destination=destination,
+                        envelope_identity=incoming,
+                        granted_at=at,
+                    )
+                    self._insert_current_consent(
+                        consent,
+                        {
+                            "derived_epoch": derived_epoch,
+                            "held_by": holder.consent_id,
+                            "kind": "upgrade_added",
+                        },
+                        at,
+                    )
+                    added_count += 1
+        return carried_count, added_count
+
+    def _carry_library_consents(
+        self,
+        library: str,
+        outgoing: str | None,
+        incoming: str,
+        at: int,
+        basis: dict[str, object],
+    ) -> list[EffectConsent]:
+        """Retire each consent of ``library`` current under ``outgoing``, or
+        under any envelope but ``incoming`` when it is None, and grant it again under ``incoming`` at ``at``, same connection,
+        destination and action, its basis ``basis`` naming the one it
+        replaced. Returns the consents retired, in id order."""
+        carried: list[EffectConsent] = []
+        if outgoing == incoming:
+            return carried
+        for consent_id, document in self._connection.execute(
+            "SELECT consent_id,document FROM field_effect_consents WHERE current=1 "
+            "AND json_extract(document,'$.consent.library')=? ORDER BY consent_id",
+            (library,),
+        ).fetchall():
+            raw = json.loads(document)
+            if (
+                not _consent_state(raw)
+                or raw["current"] is not True
+                or canonical_effect_json(raw) != document
+            ):
+                raise FieldEffectError("invalid_consent")
+            prior = EffectConsent.from_data(raw["consent"])
+            if prior.consent_id != consent_id or prior.library != library:
+                raise FieldEffectError("invalid_consent")
+            if prior.envelope_identity == incoming or outgoing not in (
+                None,
+                prior.envelope_identity,
+            ):
+                continue
+            retired = self._connection.execute(
+                "UPDATE field_effect_consents SET current=0,updated_at=?,document=? "
+                "WHERE consent_id=? AND current=1",
+                (
+                    at,
+                    canonical_effect_json({**raw, "current": False, "updated_at": at}),
+                    consent_id,
+                ),
+            ).rowcount
+            if retired != 1:
+                raise FieldEffectError("invalid_consent")
+            self._insert_current_consent(
+                EffectConsent.create(
                     connection=prior.connection,
                     library=library,
                     destination=prior.destination,
-                    envelope_identity=envelope_identity,
-                    granted_at=activated_at,
-                )
-                retired = self._connection.execute(
-                    "UPDATE field_effect_consents SET current=0,updated_at=?,document=? "
-                    "WHERE consent_id=? AND current=1",
-                    (
-                        activated_at,
-                        canonical_effect_json(
-                            {**raw, "current": False, "updated_at": activated_at}
-                        ),
-                        consent_id,
-                    ),
-                ).rowcount
-                if retired != 1:
-                    raise FieldEffectError("invalid_consent")
-                self._connection.execute(
-                    "INSERT INTO field_effect_consents(consent_id,current,updated_at,document) "
-                    "VALUES(?,1,?,?)",
-                    (
-                        carried.consent_id,
-                        activated_at,
-                        canonical_effect_json(
-                            {
-                                "basis": {
-                                    "carried_from": consent_id,
-                                    "kind": "policy_activation",
-                                    "transition_id": transition_id,
-                                },
-                                "consent": carried.to_data(),
-                                "current": True,
-                                "schema_version": FIELD_EFFECT_CONSENT_STATE_SCHEMA,
-                                "updated_at": activated_at,
-                            }
-                        ),
-                    ),
-                )
+                    envelope_identity=incoming,
+                    granted_at=at,
+                ),
+                {**basis, "carried_from": consent_id},
+                at,
+            )
+            carried.append(prior)
+        return carried
+
+    def _insert_current_consent(
+        self, consent: EffectConsent, basis: dict[str, object], at: int
+    ) -> None:
+        self._connection.execute(
+            "INSERT INTO field_effect_consents(consent_id,current,updated_at,document) "
+            "VALUES(?,1,?,?)",
+            (
+                consent.consent_id,
+                at,
+                canonical_effect_json(
+                    {
+                        "basis": basis,
+                        "consent": consent.to_data(),
+                        "current": True,
+                        "schema_version": FIELD_EFFECT_CONSENT_STATE_SCHEMA,
+                        "updated_at": at,
+                    }
+                ),
+            ),
+        )
 
     @local_operation
     def owner_field_resume_context(
@@ -1145,16 +1293,67 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             raise FieldEffectError("persistence") from error
 
     @local_operation
-    def pending_field_effect_action_plan_ids(self, limit: int) -> tuple[str, ...]:
+    def field_effect_authority_held(self, decision_id: str) -> bool:
+        """Whether the ledger still holds this decision's authority current:
+        an upgrade's run, a later decision or a withdrawal revokes it, while
+        a posture or a new case leaves it current (#2200)."""
+        try:
+            row: tuple[object, ...] | None = self._connection.execute(
+                "SELECT 1 FROM field_effect_authorities WHERE decision_id=? "
+                "AND current=1",
+                (decision_id,),
+            ).fetchone()
+            return row is not None
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+
+    @local_operation
+    def field_effect_readback_pending(
+        self, connection: str, library: str, work_id: str, destination: str
+    ) -> bool:
+        """Whether a write kept for its read-back across an upgrade, its
+        decision withdrawn, still holds this field (#2200)."""
+        try:
+            row: tuple[object, ...] | None = self._connection.execute(
+                _READBACK_PENDING_SQL,
+                (connection, library, work_id, destination, destination),
+            ).fetchone()
+            return row == (1,)
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+
+    @local_operation
+    def field_effect_readbacks_waiting(self) -> frozenset[tuple[str, str]]:
+        """The (connection, library) pairs with a read-back waiting for its
+        lost connection (#2200)."""
+        try:
+            return frozenset(
+                (row[0], row[1])
+                for row in self._connection.execute(
+                    "SELECT DISTINCT plan.connection_name,plan.library_name "
+                    "FROM field_effects plan WHERE " + _READBACK_WAITING_SQL
+                ).fetchall()
+            )
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+
+    @local_operation
+    def pending_field_effect_action_plan_ids(
+        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+    ) -> tuple[str, ...]:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise FieldEffectError("invalid_limit")
+        unserved, parameters = _unserved_readback_sql(served)
         try:
             return tuple(
                 row[0]
                 for row in self._connection.execute(
-                    "SELECT DISTINCT plan_id FROM field_effect_actions WHERE state IN "
-                    "('pending','claimed') ORDER BY updated_at,plan_id LIMIT ?",
-                    (limit,),
+                    "SELECT DISTINCT action.plan_id FROM field_effect_actions action "
+                    "WHERE action.state IN ('pending','claimed') AND NOT EXISTS "
+                    "(SELECT 1 FROM field_effects plan WHERE plan.plan_id=action.plan_id "
+                    "AND (" + _READBACK_WAITING_SQL + " OR " + unserved + ")) "
+                    "ORDER BY action.updated_at,action.plan_id LIMIT ?",
+                    (*parameters, limit),
                 ).fetchall()
             )
         except sqlite3.Error as error:
@@ -1576,11 +1775,15 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         """Choose the next plan waiting for this connection, wrapping around."""
         try:
             for bound in (after or "", ""):
+                # A read-back waiting for its connection is observed through
+                # its own work as a released plan is (#2200).
                 row = self._connection.execute(
-                    "SELECT plan_id,work_id,destination FROM field_effects "
-                    "WHERE connection_name=? AND library_name=? AND state='stale' "
-                    "AND json_extract(document,'$.failure')='connection' AND plan_id>? "
-                    "ORDER BY plan_id LIMIT 1",
+                    "SELECT plan.plan_id,plan.work_id,plan.destination "
+                    "FROM field_effects plan WHERE plan.connection_name=? "
+                    "AND plan.library_name=? AND ((plan.state='stale' "
+                    "AND json_extract(plan.document,'$.failure')='connection') OR "
+                    + _READBACK_WAITING_SQL
+                    + ") AND plan.plan_id>? ORDER BY plan.plan_id LIMIT 1",
                     (connection, library, bound),
                 ).fetchone()
                 if row is not None:
@@ -2189,12 +2392,20 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         try:
             transaction.begin()
             parameters: tuple[object, ...] = () if plan_id is None else (plan_id,)
-            where = "state IN ('pending','claimed')"
+            # A read-back waiting for its connection is not claimed until
+            # the connection is observed again (#2200).
+            where = (
+                "action.state IN ('pending','claimed') AND NOT EXISTS "
+                "(SELECT 1 FROM field_effects plan WHERE "
+                "plan.plan_id=action.plan_id AND " + _READBACK_WAITING_SQL + ")"
+            )
             if plan_id is not None:
-                where += " AND plan_id=?"
+                where += " AND action.plan_id=?"
             row = self._connection.execute(
-                "SELECT action_id,plan_id,kind,state,attempt FROM field_effect_actions "
-                f"WHERE {where} ORDER BY CASE kind WHEN 'targeted_read' THEN 0 ELSE 1 END,updated_at,action_id LIMIT 1",
+                "SELECT action.action_id,action.plan_id,action.kind,action.state,"
+                "action.attempt FROM field_effect_actions action "
+                f"WHERE {where} ORDER BY CASE action.kind WHEN 'targeted_read' "
+                "THEN 0 ELSE 1 END,action.updated_at,action.action_id LIMIT 1",
                 parameters,
             ).fetchone()
             if row is None:
@@ -2262,16 +2473,20 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         )
 
     @local_operation
-    def pending_field_effect_plan_ids(self, limit: int) -> tuple[str, ...]:
+    def pending_field_effect_plan_ids(
+        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+    ) -> tuple[str, ...]:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise FieldEffectError("invalid_limit")
+        unserved, parameters = _unserved_readback_sql(served)
         return tuple(
             row[0]
             for row in self._connection.execute(
-                "SELECT plan_id FROM field_effects "
-                "WHERE state IN ('claimed','applying','reconciling') "
-                "ORDER BY updated_at,plan_id LIMIT ?",
-                (limit,),
+                "SELECT plan.plan_id FROM field_effects plan "
+                "WHERE plan.state IN ('claimed','applying','reconciling') "
+                "AND NOT " + _READBACK_WAITING_SQL + " AND NOT " + unserved + " "
+                "ORDER BY plan.updated_at,plan.plan_id LIMIT ?",
+                (*parameters, limit),
             ).fetchall()
         )
 

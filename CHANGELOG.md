@@ -27,6 +27,17 @@ brackets are GitHub issues.
   it fresh. A fresh recovery database loses pending provider retries, and a
   fresh session database every browser's sign-in. A catalogue left mid-write by
   a crash opens with the write undone, instead of refusing every start (#2202).
+- An upgrade no longer waits on a page when Audiobookshelf may have received a
+  write the previous build sent. The new build reads that field back first:
+  the change is recorded as written or not, as not confirmed if Audiobookshelf
+  refuses the read, or stops for you on another value, and nothing is sent
+  again. While Audiobookshelf can't be reached, only that field waits. The
+  command's report and the upgrade notice count these writes (#2200).
+- `/health/owner` tells an outside monitor, without a sign-in, when work has
+  stopped until you act: a refused key, connection or write, a book or source
+  that will not be tried again, or the upgrade waiting page. The container's
+  own health check is unchanged. Status no longer shows a failed book that is
+  tried again by itself as needing you (#2208).
 - **Ledger migration.** An unexpected answer from Audiobookshelf around a
   write no longer stops writes to that field for good. A `5xx`, `408` or `429`
   answer is waited out as Audiobookshelf being unavailable, like a lost
@@ -39,9 +50,10 @@ brackets are GitHub issues.
 - **Ledger migration.** Building the new release and starting it is the
   whole upgrade. When the database needs a regeneration or a ledger
   migration, the container runs it before the server starts, keeping a
-  restore point, and lists in Activity what it set aside. A write that may have reached
-  Audiobookshelf makes it wait on a page instead. `regenerate-derived` still
-  reads the report first (#2155).
+  restore point, and lists in Activity what it set aside. `regenerate-derived`
+  stops at its report only while a Resume request or a policy check is open;
+  otherwise it runs and prints the report after. A write whose outcome is
+  unknown does not stop it; the report counts it (#2155, #2200).
 - **Derived regeneration required.** The upgrade notice says how many
   questions the reviewer was asked that it had not answered before, only when
   there are some (#2155).
@@ -58,6 +70,11 @@ brackets are GitHub issues.
   kept. Unused cover files are then removed as usual: released originals
   within seconds, other unused files at the next start or, in store mode,
   settings save (#2164).
+- **Ledger migration.** An upgrade keeps each library's write permission. A
+  field the new version writes for the first time is allowed in every library
+  that had permission, and the notice after the upgrade names it. Permission
+  still ends when you remove it, or when the active policy no longer covers
+  the library (#2184).
 - The running server deletes the restore point in `/data/regeneration-backup`
   30 days after its newest copy was taken; Settings and the upgrade notice show
   the day, and the waiting page and setup delete nothing. While it is kept,
@@ -965,6 +982,17 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- The description label list and the cover observation smoke accept a Claude
+  or GPT reviewer on your Anthropic or OpenAI key, not only an OpenRouter
+  model (#2225).
+- Clicking a long description's text, or any empty part of a choice, now
+  chooses it. Before, only the line under the description did. Dragging over
+  the text still selects it, and Read full description, Evidence and the pin
+  still do only their own job. The second click of a double-click no longer
+  chooses a value on the next field (#2217).
+- Opening many tabs no longer leaves a new tab on "Loading library…" or a
+  choice on "Recording choice…": a tab in the background no longer holds a
+  connection, and catches up when you return to it (#2213).
 - Focus stays on Save after description, matching or current-cover
   preferences are saved, and Show more covers moves it to the first book it
   adds while you stay on that tab (#2199).

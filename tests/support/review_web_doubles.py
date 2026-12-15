@@ -268,7 +268,11 @@ class FakeReviewRepository:
         self.previous_values: tuple[tuple[str, object], ...] = ()
         # An attribute rather than a method so a test can substitute a
         # degraded or failing status read; the default is a quiet store.
-        self.operational_snapshot: Callable[[], dict[str, object]] = lambda: {
+        # Each takes the configured libraries, as the store does.
+        self.operational_snapshot: Callable[..., dict[str, object]] = lambda *_: {
+            "signals": []
+        }
+        self.owner_stop_snapshot: Callable[..., dict[str, object]] = lambda *_: {
             "signals": []
         }
 

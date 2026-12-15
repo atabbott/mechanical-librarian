@@ -12,10 +12,16 @@ import { activity, consentOf, createHttp, loadRouteModules, renderRoute } from '
 beforeAll(loadRouteModules)
 
 const view = (notice: Notice | null): UpgradeNoticeView => ({
-  schema_version: 'upgrade-notice-v2',
+  schema_version: 'upgrade-notice-v3',
   notice,
 })
-const notice = (kept: number, asked: number, preparing = false, unchecked = 0): Notice => ({
+const notice = (
+  kept: number,
+  asked: number,
+  preparing = false,
+  unchecked = 0,
+  added: Notice['added_destinations'] = [],
+): Notice => ({
   regeneration_id: 'regeneration_1',
   preparing,
   kept,
@@ -25,6 +31,8 @@ const notice = (kept: number, asked: number, preparing = false, unchecked = 0): 
   set_aside_total: 0,
   policy_check_settled: false,
   reviewer_requests: 0,
+  writes_kept_for_readback: 0,
+  added_destinations: added,
 })
 const httpWith = (current: Notice | null) => {
   const http = createHttp()
@@ -46,13 +54,17 @@ const renderNotice = (http: ReviewHttp, showAllKept?: boolean, brief?: boolean) 
     ),
   }
 }
-// The notice's sentences, or null once the read settled with nothing to say.
+// The notice's sentences, its paragraphs joined, or null once the read
+// settled with nothing to say.
 const noticeText = async (current: Notice | null, showAllKept?: boolean, brief?: boolean) => {
   const { container, queryClient } = renderNotice(httpWith(current), showAllKept, brief)
   await waitFor(() => expect(queryClient.getQueryState(['upgrade-notice'])?.status).toBe('success'))
   // React Query notifies its observers on the next task, so let that run.
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
-  return container.querySelector('.cm-upgrade-notice p')?.textContent ?? null
+  const paragraphs = [
+    ...container.querySelectorAll('.cm-upgrade-notice > div:first-child > p'),
+  ].map((paragraph) => paragraph.textContent)
+  return paragraphs.length ? paragraphs.join(' ') : null
 }
 
 describe('upgrade notice copy', () => {
@@ -116,6 +128,31 @@ describe('upgrade notice copy', () => {
       notice(12, 3, true, 4),
       'Preparing your library after the upgrade. So far 12 of your answers were kept and 3 were asked again.',
     ],
+    // The fields the new version also writes come last (#2184).
+    [
+      notice(0, 0, false, 0, ['narrators']),
+      'Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
+    [
+      notice(0, 0, false, 0, ['isbn', 'language', 'tags']),
+      'Mechanical Librarian now also writes the ISBN, language, and tags in each library with write permission.',
+    ],
+    [
+      notice(0, 0, false, 6, ['explicit']),
+      'Mechanical Librarian now also writes the explicit content in each library with write permission.',
+    ],
+    [
+      notice(12, 3, false, 0, ['narrators']),
+      '3 of your answers are asked again after the upgrade. Each one says why. The other 12 were kept. Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
+    [
+      notice(1, 1, true, 4, ['narrators']),
+      'Preparing your library after the upgrade. So far 1 of your answers was kept and 1 was asked again. Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
+    [
+      notice(1, 0, false, 4, ['narrators']),
+      '1 of your answers was kept after the upgrade. Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
     [null, null],
   ])('says %o as %s', async (current, expected) => {
     expect(await noticeText(current)).toBe(expected)
@@ -149,13 +186,33 @@ describe('upgrade notice in brief, for the Attention rail', () => {
     [notice(1, 0, false, 4), '1 of your answers was kept after the upgrade.'],
     [notice(0, 0, false, 4), null],
     [notice(0, 0), null],
-  ])('says only the first sentence of %o: %s', async (current, expected) => {
+    // The added fields are what the rail says whenever there are any (#2184).
+    [
+      notice(0, 0, false, 0, ['narrators']),
+      'Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
+    [
+      notice(12, 3, false, 0, ['narrators']),
+      'Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
+    [
+      notice(12, 3, false, 4, ['explicit', 'tags']),
+      'Mechanical Librarian now also writes the explicit content and tags in each library with write permission.',
+    ],
+    [
+      notice(0, 0, true, 0, ['narrators']),
+      'Mechanical Librarian now also writes the narrators in each library with write permission.',
+    ],
+  ])('says one sentence of %o: %s', async (current, expected) => {
     expect(await noticeText(current, undefined, true)).toBe(expected)
   })
 
   it('is said only while the all-kept switch allows it', async () => {
     expect(await noticeText(notice(12, 0), false, true)).toBeNull()
     expect(await noticeText(notice(12, 0, false, 4), false, true)).toBeNull()
+    expect(await noticeText(notice(12, 0, false, 0, ['narrators']), false, true)).toBe(
+      'Mechanical Librarian now also writes the narrators in each library with write permission.',
+    )
   })
 })
 
@@ -375,7 +432,12 @@ describe('what the upgrade set aside (#2155)', () => {
       item('description_asked', 2, { title: null }),
       item('cover_asked', 3),
     ],
-    { policy_check_settled: true, reviewer_requests: 2 },
+    {
+      policy_check_settled: true,
+      reviewer_requests: 2,
+      writes_kept_for_readback: 2,
+      added_destinations: ['explicit'],
+    },
   )
   const fullHttp = () => {
     const http = httpWith(everything)
@@ -396,9 +458,10 @@ describe('what the upgrade set aside (#2155)', () => {
     renderRoute('/activity', fullHttp())
     const lead = await screen.findByText(`${summary} ${counts}`)
     const section = sectionOf(lead)
-    // The restore point and the lapse are read beside the notice.
+    // The restore point is read beside the notice. A lapsed permission is
+    // Activity's to say, not the notice's: no upgrade lapses one (#2184).
     await waitFor(() => expect(section).toHaveTextContent('A copy of the database'))
-    await waitFor(() => expect(section).toHaveTextContent('Write permission for fiction'))
+    expect(section).not.toHaveTextContent('Write permission for fiction')
     expect(
       [...section.querySelectorAll(':scope > div:first-child p')].map((p) => p.textContent),
     ).toEqual([
@@ -406,9 +469,10 @@ describe('what the upgrade set aside (#2155)', () => {
       'Resume automatic handling was closed for these fields, and each is asked again:',
       'Descriptions you chose before 0.40.0 that were not yet in Audiobookshelf are asked again:',
       'Originals you put back and larger copies of the current cover that were not yet written are asked again:',
-      'A policy change that was still checking works was stopped. It reads as finished with failures. ' +
+      'Audiobookshelf may have received 2 changes just before the upgrade. Each is checked there, and Activity shows what was found. ' +
+        'A policy change that was still checking works was stopped. It reads as finished with failures. ' +
         'Since the upgrade, the reviewer has been asked 2 questions it had not answered before. ' +
-        'Write permission for fiction lapsed because it was given under a policy that is no longer active. ' +
+        'Mechanical Librarian now also writes the explicit content in each library with write permission. ' +
         'A copy of the database from before the upgrade is kept. Delete it in Settings once you are satisfied.',
     ])
     expect([...section.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
@@ -429,12 +493,21 @@ describe('what the upgrade set aside (#2155)', () => {
     )
   })
 
-  it('says only the first sentence in the Attention rail', async () => {
-    renderRoute('/library?lens=all&attention=open', fullHttp())
-    const rail = await screen.findByLabelText('Attention queue')
-    const text = await within(rail).findByText(
+  it.each([
+    [
+      [] as Notice['added_destinations'],
       'The upgrade set aside 4 things you had started. Activity lists them.',
-    )
+    ],
+    [
+      ['explicit'] as Notice['added_destinations'],
+      'Mechanical Librarian now also writes the explicit content in each library with write permission.',
+    ],
+  ])('says one sentence in the Attention rail, the added fields %o first', async (added, said) => {
+    const http = fullHttp()
+    http.getUpgradeNotice = vi.fn(async () => view({ ...everything, added_destinations: added }))
+    renderRoute('/library?lens=all&attention=open', http)
+    const rail = await screen.findByLabelText('Attention queue')
+    const text = await within(rail).findByText(said)
     const section = sectionOf(text)
     expect(section.querySelectorAll('p')).toHaveLength(1)
     expect(section.querySelectorAll('li')).toHaveLength(0)
@@ -512,6 +585,35 @@ describe('what the upgrade set aside (#2155)', () => {
   ])('says the reviewer line for %i questions only when there are some', async (asked, line) => {
     const text = await noticeText({ ...notice(0, 0), reviewer_requests: asked })
     expect(text).toBe(line)
+  })
+
+  it.each([
+    [0, null],
+    [
+      1,
+      'Audiobookshelf may have received 1 change just before the upgrade. It is checked there, and Activity shows what was found.',
+    ],
+    [
+      1_234,
+      'Audiobookshelf may have received 1,234 changes just before the upgrade. Each is checked there, and Activity shows what was found.',
+    ],
+  ])('says the writes read back for %i only when there are some (#2200)', async (writes, line) => {
+    const text = await noticeText({ ...notice(0, 0), writes_kept_for_readback: writes })
+    expect(text).toBe(line)
+  })
+
+  it('says the writes read back first in the tail, and never in the Attention rail', async () => {
+    const readBack =
+      'Audiobookshelf may have received 1 change just before the upgrade. It is checked there, and Activity shows what was found.'
+    const reviewer =
+      'Since the upgrade, the reviewer has been asked 1 question it had not answered before.'
+    const both = { ...notice(0, 0), writes_kept_for_readback: 1, reviewer_requests: 1 }
+    expect(await noticeText(both)).toBe(`${readBack} ${reviewer}`)
+    expect(await noticeText(both, undefined, true)).toBe(reviewer)
+    // The writes alone are a notice in Activity, and none in the rail.
+    expect(
+      await noticeText({ ...notice(0, 0), writes_kept_for_readback: 1 }, undefined, true),
+    ).toBe(null)
   })
 
   it('says the restore point while one is kept, and reads it only while a notice shows', async () => {

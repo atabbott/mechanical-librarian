@@ -704,7 +704,7 @@ def test_the_waiting_page_serves_on_the_servers_listener(
             ),
             patch.object(uvicorn.Server, "run", run),
         ):
-            serve_upgrade_waiting(config, "127.0.0.1", port, Waiting.MAY_HAVE_RECEIVED)
+            serve_upgrade_waiting(config, "127.0.0.1", port, Waiting.NEWER_BUILD)
     assert seen["probe"] == "not_ready_503"
     # A proxied origin needs the trusted proxy's forwarding, as on the server.
     assert seen["page"] == (400 if transport == "proxy" else 503)

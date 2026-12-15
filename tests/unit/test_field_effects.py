@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import threading
@@ -13,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal, cast
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 import pytest
@@ -58,12 +59,19 @@ from mechanical_librarian.application.field_effects import (
     GuardedFieldApplication,
     TargetServiceUnavailable,
 )
-from mechanical_librarian.application.operations import StageTimer, aggregate_incidents
+from mechanical_librarian.application.operations import (
+    NEEDS_OWNER,
+    OperationalStatus,
+    StageTimer,
+    aggregate_incidents,
+    needs_owner,
+)
 from mechanical_librarian.application.write_plan import inline_row, plan_reason
 from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.activity_records import readable_activity_event
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
+    AutomaticSafetyState,
 )
 from mechanical_librarian.domain.cover_evidence import (
     CoverSource,
@@ -149,6 +157,7 @@ from tests.support.ledger_partition import (
     copied_store,
     opens,
     reopen_without_derived_rows,
+    rewrite,
     run_regeneration,
 )
 from tests.support.owner_field_record import (
@@ -420,6 +429,15 @@ def test_a_library_resolved_again_reports_its_lapse_as_a_policy_change(
             },
         },
         lambda raw: {**raw, "basis": {"kind": "owner_grant", "transition_id": None}},
+        lambda raw: {**raw, "basis": {"kind": "upgrade", "derived_epoch": 1}},
+        lambda raw: {
+            **raw,
+            "basis": {
+                "derived_epoch": True,
+                "held_by": raw["consent"]["consent_id"],
+                "kind": "upgrade_added",
+            },
+        },
     ),
 )
 def test_a_consent_without_a_closed_basis_rejects_the_store(
@@ -4270,11 +4288,13 @@ def test_cover_cleanup_separates_a_vanished_row_from_a_storage_fault(
 
 
 @pytest.mark.parametrize("added", ("narrators", "explicit"))
-def test_a_new_write_destination_lapses_every_existing_library_consent(
+def test_a_consent_bound_to_another_envelope_is_never_current(
     effects: _EffectEnvironment,
     added: str,
 ) -> None:
-    """A newly supported field lapses prior grants; no field inherits consent."""
+    """A grant bound to another destination set is not current: planning
+    refuses it and Activity names the lapse. Only an upgrade run carries one
+    across a set change (#2184)."""
     prior_destinations = frozenset(SUPPORTED_DESTINATIONS - {added})
     assert added in SUPPORTED_DESTINATIONS
     with patch.object(
@@ -4296,9 +4316,7 @@ def test_a_new_write_destination_lapses_every_existing_library_consent(
     activity = effects.repository.field_effect_activity_data(1, include_events=False)
     assert [] == activity["consented_destinations"]
     assert [] == activity["consented_libraries"]
-    lapsed = [
-        {"connection": "primary", "library": "books", "reason": "destinations_changed"}
-    ]
+    lapsed = [{"connection": "primary", "library": "books", "reason": "policy_changed"}]
     assert lapsed == activity["lapsed_consents"]
     # Activating a policy carries only what is current, so the lapse survives
     # it with the same reason and no row is written (#1370).
@@ -4844,6 +4862,263 @@ def test_startup_contains_verification_read_failure_after_successful_apply(
     )
     effects.target.fail_reads_for.remove(first.plan.plan_id)
     assert effects.target.read(first.plan).value == first.plan.desired_value
+
+
+def _owner_stop_signals(
+    effects: _EffectEnvironment,
+) -> list[tuple[object, ...]]:
+    return sorted(
+        (
+            value["kind"],
+            value["cause"],
+            value["scope"],
+            value["connection"],
+            value["field"],
+        )
+        for value in effects.repository.owner_stop_snapshot()["signals"]
+    )
+
+
+def test_write_suspensions_wait_on_the_owner_only_for_a_consented_permission(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2208: a refused permission waits on the owner where they consented
+    to write the field; a lost connection, a hold and an unavailable field
+    clear by themselves."""
+    for scope, connection, destination, reason in (
+        ("destination", "primary", "title", "insufficient_permission"),
+        ("destination", "primary", "publisher", "field_unavailable"),
+        ("destination", "secondary", "title", "field_unavailable"),
+        ("destination", "secondary", "subtitle", "insufficient_permission"),
+        ("destination", "primary", "subtitle", "unexpected_effect_behavior"),
+        ("connection", "primary", "title", "connection_unavailable"),
+    ):
+        effects.repository.suspend_field_effect_capability(
+            scope=scope,
+            connection=connection,
+            destination=destination,
+            reason=reason,
+            changed_at=effects.clock(),
+        )
+    unconsented = _owner_stop_signals(effects)
+    before = effects.repository.owner_stop_snapshot()["signals"]
+    effects.repository.grant_field_effect_consents(
+        "primary", ("books",), ("title", "publisher"), effects.clock()
+    )
+    consented = _owner_stop_signals(effects)
+    status = cast(
+        "list[dict[str, object]]",
+        effects.repository.operational_snapshot()["signals"],
+    )
+
+    automatic = [
+        ("automatic_recovery", "write_connection", "connection", "primary", None),
+        ("automatic_recovery", "write_hold", "field", "primary", "subtitle"),
+    ]
+    assert unconsented == automatic
+    assert not needs_owner(aggregate_incidents(before))
+    assert consented == sorted(
+        automatic
+        + [
+            (
+                "automatic_recovery",
+                "write_field_unavailable",
+                "field",
+                "primary",
+                "publisher",
+            ),
+            ("field_suspended", "write_permission", "field", "primary", "title"),
+        ]
+    )
+    assert needs_owner(aggregate_incidents(status))
+    assert all(
+        signal in status
+        for signal in effects.repository.owner_stop_snapshot()["signals"]
+    )
+    # An unavailable field alone, even consented, asks nothing of the owner.
+    effects.repository._connection.execute(
+        "DELETE FROM field_effect_suspensions WHERE reason='insufficient_permission'"
+    )
+    assert not needs_owner(
+        aggregate_incidents(effects.repository.owner_stop_snapshot()["signals"])
+    )
+
+
+def test_suspensions_that_clear_by_themselves_never_crowd_out_a_refused_permission(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2208: a refused permission is read on its own, so 64 and more
+    automatic suspensions sorting before it cannot push it past the limit."""
+    for index in range(70):
+        effects.repository.suspend_field_effect_capability(
+            scope="destination",
+            connection="alpha",
+            destination=f"field-{index:03}",
+            reason="unexpected_effect_behavior",
+            changed_at=effects.clock(),
+        )
+    effects.repository.suspend_field_effect_capability(
+        scope="destination",
+        connection="zulu",
+        destination="title",
+        reason="insufficient_permission",
+        changed_at=effects.clock(),
+    )
+    effects.repository.grant_field_effect_consents(
+        "zulu", ("books",), ("title",), effects.clock()
+    )
+    signals = cast(
+        "list[dict[str, object]]",
+        effects.repository.owner_stop_snapshot()["signals"],
+    )
+    assert ("field_suspended", "write_permission", "zulu", "title") in {
+        (value["kind"], value["cause"], value["connection"], value["field"])
+        for value in signals
+    }
+    assert sum(value["cause"] == "write_hold" for value in signals) == 64
+    word = OperationalStatus(
+        snapshot=lambda: {"signals": []},
+        timings=Mock(),
+        owner_stops=effects.repository.owner_stop_snapshot,
+    )
+    word.start()
+    assert word.owner_word() == "needs_owner"
+
+
+def _counted(signals: object) -> set[tuple[str, str]]:
+    return {
+        (value.kind, value.cause)
+        for value in aggregate_incidents(signals)
+        if (value.kind, value.cause) in NEEDS_OWNER
+    }
+
+
+def test_pauses_and_suspensions_name_whose_choice_they_were(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2208: Automatic's pause and the Writes pause are two causes; a
+    suspension is the owner's unless recording a decision set it. Only a
+    suspension recording set waits on the owner: Recover alone clears it.
+    The owner word's own read sees each of them."""
+    effects.repository.set_automatic_safety_state(
+        AutomaticSafetyState(
+            True,
+            "automatic_authority_failed",
+            (("cover", "automatic_admission_failed"), ("title_layout", "owner")),
+        ),
+        effects.clock(),
+    )
+    effects.repository.set_field_effect_paused(True, effects.clock())
+    recorded = sorted(
+        (value["kind"], value["cause"], value["category"])
+        for value in effects.repository.owner_stop_snapshot()["signals"]
+        if value["kind"] in {"field_suspended", "category_suspended"}
+    )
+    in_status = sorted(
+        (value["kind"], value["cause"], value["category"])
+        for value in effects.repository.operational_snapshot()["signals"]
+        if value["kind"] in {"field_suspended", "category_suspended"}
+    )
+    recording = effects.repository.owner_stop_snapshot()["signals"]
+    effects.repository.set_automatic_safety_state(
+        AutomaticSafetyState(False, None, (("cover", "automatic_admission_failed"),)),
+        effects.clock(),
+    )
+    category = effects.repository.owner_stop_snapshot()["signals"]
+    effects.repository.set_automatic_safety_state(
+        AutomaticSafetyState(True, "owner", (("title_layout", "owner"),)),
+        effects.clock(),
+    )
+    owner = [
+        (value["kind"], value["cause"])
+        for value in effects.repository.owner_stop_snapshot()["signals"]
+        if value["kind"] in {"field_suspended", "category_suspended"}
+    ]
+    chosen = effects.repository.owner_stop_snapshot()["signals"]
+
+    assert (
+        recorded
+        == in_status
+        == [
+            ("category_suspended", "automatic_suspension", "cover"),
+            ("category_suspended", "owner_suspension", "title_layout"),
+            ("field_suspended", "automatic_pause", None),
+            ("field_suspended", "automatic_suspension", None),
+            ("field_suspended", "owner_pause", None),
+        ]
+    )
+    assert sorted(owner) == [
+        ("category_suspended", "owner_suspension"),
+        ("field_suspended", "automatic_pause"),
+        ("field_suspended", "owner_pause"),
+        ("field_suspended", "owner_suspension"),
+    ]
+    # A suspension set because recording failed waits on the owner, global
+    # or for one category; the owner's own choices never ask a monitor.
+    assert _counted(recording) == {
+        ("field_suspended", "automatic_suspension"),
+        ("category_suspended", "automatic_suspension"),
+    }
+    assert _counted(category) == {("category_suspended", "automatic_suspension")}
+    assert _counted(chosen) == set()
+
+
+def test_every_owner_stop_status_shows_is_one_the_owner_word_reads(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2208 guard: for one store holding every kind of stop status can
+    show, the owner-stop read alone yields the same counted pairs, so the
+    endpoint and `summary.needs_owner` cannot follow two rules."""
+    effects.repository.set_automatic_safety_state(
+        AutomaticSafetyState(
+            True,
+            "automatic_authority_failed",
+            (("cover", "automatic_admission_failed"), ("title_layout", "owner")),
+        ),
+        effects.clock(),
+    )
+    effects.repository.set_field_effect_paused(True, effects.clock())
+    for scope, destination, reason in (
+        ("destination", "title", "insufficient_permission"),
+        ("destination", "publisher", "field_unavailable"),
+        ("destination", "subtitle", "unexpected_effect_behavior"),
+        ("connection", "title", "connection_unavailable"),
+    ):
+        effects.repository.suspend_field_effect_capability(
+            scope=scope,
+            connection="primary",
+            destination=destination,
+            reason=reason,
+            changed_at=effects.clock(),
+        )
+    effects.repository.grant_field_effect_consents(
+        "primary", ("books",), ("title", "publisher"), effects.clock()
+    )
+    for name, code in (("refused", "authentication"), ("away", "unavailable")):
+        effects.repository._connection.execute(
+            "INSERT INTO review_preparation_connection_conditions "
+            "VALUES(?,?,'paused',1,1,1)",
+            (name, code),
+        )
+    for operation, failure in (
+        (_plan(effects, destination="isbn", suffix="a"), "backup"),
+        (_plan(effects, destination="description", suffix="b"), "capability"),
+        (_plan(effects, destination="asin", suffix="c"), "third_value"),
+        (_plan(effects, destination="title", suffix="d"), "consent"),
+        (_plan(effects, destination="publisher", suffix="e"), "retry_exhausted"),
+    ):
+        effects.repository.transition_field_effect(
+            operation.plan.plan_id, "planned", "stale", effects.clock(), failure
+        )
+
+    in_status = _counted(effects.repository.operational_snapshot()["signals"])
+    assert in_status == _counted(effects.repository.owner_stop_snapshot()["signals"])
+    assert in_status == {
+        ("authentication_failure", "target_connection"),
+        ("field_suspended", "write_permission"),
+        ("field_suspended", "automatic_suspension"),
+        ("category_suspended", "automatic_suspension"),
+    }
 
 
 def test_shared_backup_and_service_failures_project_above_field_scope(
@@ -6458,6 +6733,76 @@ def test_audiobook_pair_live_plan_closes_with_its_companion_in_a_regeneration(
     assert audiobook_pair.service.apply(plan_id).state == "verified"
     decoded = reopen_without_derived_rows(audiobook_pair.repo, tmp_path / "verified")
     assert decoded["field_effects"] == 1
+
+
+@pytest.mark.parametrize(
+    ("landed", "outcome"),
+    [("pre", ("stale", "not_applied")), ("desired", ("verified", None))],
+    ids=["holds_the_value_from_before", "holds_the_change"],
+)
+def test_audiobook_pair_sent_before_a_regeneration_is_read_back_with_its_companion(
+    audiobook_pair, tmp_path, landed, outcome
+):
+    """A pair sent once and retried, its outcome unknown, is kept for its
+    read-back by the run with its subtitle companion (#2200). The new
+    build's read of the title and subtitle alone decides it, both of its
+    decisions withdrawn, and nothing is sent again."""
+    lane = ContinuousGuardedApplication(
+        audiobook_pair.repo,
+        {("primary", "audio"): audiobook_pair.service},
+        {("primary", "audio"): audiobook_pair.env.capabilities},
+        audiobook_pair.authority,
+        (("primary", "audio"),),
+        audiobook_pair.env.clock,
+        lambda *_: None,
+    )
+    assert lane.schedule() == 1
+    repo = audiobook_pair.repo
+    (plan_id,) = repo._connection.execute(
+        "SELECT plan_id FROM field_effects"
+    ).fetchone()
+    clock = audiobook_pair.env.clock
+    repo.claim_field_effect(plan_id, "planned", "1" * 64, clock())
+    repo.transition_field_effect(plan_id, "claimed", "applying", clock())
+    repo.transition_field_effect(
+        plan_id, "applying", "retryable", clock(), "target_failure"
+    )
+    copy = copied_store(repo, tmp_path / "sent")
+    ran = run_regeneration(copy)
+    assert ran.kind == "regenerated", ran
+    # Negative control: a live pair whose authority were current still needs
+    # its decisions, which the run dropped.
+    current = tmp_path / "current" / "copy.sqlite3"
+    current.parent.mkdir(mode=0o700)
+    shutil.copyfile(copy, current)
+    assert (
+        rewrite(
+            current,
+            "UPDATE field_effect_authorities SET current=1,"
+            "document=json_set(document,'$.current',json('true'))",
+        )
+        == 2
+    )
+    assert not opens(current)
+    after = open_repository(copy, create=False)
+    try:
+        kept = after.get_field_effect(plan_id)
+        assert (kept.state, kept.failure) == ("reconciling", "restart_readback")
+        assert kept.plan.subtitle_companion is not None
+        if landed == "desired":
+            audiobook_pair.case.detail["media"]["metadata"].update(
+                title="Synthetic Journey", subtitle="A Tale of Courage"
+            )
+        service = audiobook_pair.env.persisted_service(
+            after, audiobook_pair.case.target, PersistedFieldEffectAuthority(after)
+        )
+        assert service.recover_startup()[0] == 1
+        read = after.get_field_effect(plan_id)
+        assert (read.state, read.failure) == outcome
+        assert read.plan.subtitle_companion == kept.plan.subtitle_companion
+        assert audiobook_pair.patches() == []
+    finally:
+        after.close()
 
 
 def test_audiobook_pair_keep_on_the_companion_subtitle_writes_it_back(

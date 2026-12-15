@@ -13,6 +13,7 @@ from typing import cast
 from mechanical_librarian.adapters.persistence.schema import (
     _check_constraint_violation,
 )
+from mechanical_librarian.application.operations import ProviderRecoveryUnavailable
 from mechanical_librarian.domain.provider_recovery import (
     DEFERRED_RECOVERY_FAILURES,
     DORMANT_RECOVERY_FAILURES,
@@ -28,7 +29,7 @@ from mechanical_librarian.domain.provider_recovery import (
 from mechanical_librarian.domain.validation import bounded_integer, nonempty_text
 
 
-class ProviderRecoveryStoreError(RuntimeError):
+class ProviderRecoveryStoreError(ProviderRecoveryUnavailable):
     pass
 
 

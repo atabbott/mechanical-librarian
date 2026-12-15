@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
 from mechanical_librarian.adapters.persistence import decisions, schema
+from mechanical_librarian.adapters.persistence.owner_field_answers import (
+    answer_written_sql,
+)
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
@@ -733,3 +736,121 @@ def test_an_answer_on_the_tidied_case_is_asked_once_across_upgrades(
         )
         assert_record_recomputes(store.repository._connection)
     store.close()
+
+
+# --- A sent write kept for its read-back across an upgrade (#2200) ------------------
+
+
+@pytest.mark.parametrize("entry", ("command", "start"))
+def test_an_answer_whose_kept_write_was_not_applied_is_carried_and_written_once(
+    tmp_path: Path, entry: Literal["command", "start"]
+) -> None:
+    """An owner answer whose write the previous build sent and did not
+    confirm: the run goes ahead and keeps the write for its read-back
+    (#2200). The next read waits on it instead of asking again. The new
+    build's read finds the value from before, so the write is recorded as
+    not applied and the answer stays unwritten: the next check carries it,
+    and once consent is given the one write is the carried row's, never the
+    original's, and the kept write is never sent again."""
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+        library.root.record_human_decision(owner)
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), ("authors",), 12
+        )
+        scheduler, service, target = applier(library, tmp_path)
+        library.now[0] = 13
+        scheduler.schedule()
+        (operation,) = planned(library).values()
+        plan_id = operation.plan.plan_id
+        assert operation.plan.authority.decision_id == owner.decision_id
+        target.seed(operation.plan)
+        target.fail_next = True
+        assert service.apply(plan_id).state == "retryable"
+        first = library.case_id()
+
+        regenerate(library, 20, entry=entry)
+
+        assert library.case_id() != first
+        kept = library.root.get_field_effect(plan_id)
+        assert (kept.state, kept.failure) == ("reconciling", "restart_readback")
+        # The read after the run waits on the write instead of asking again.
+        assert _carried_rows(library) == 0
+        assert _record(library)[:2] == (owner.decision_id, 1)
+
+        sent: list[str] = []
+        _, service, target = applier(library, tmp_path)
+        _writes(target, sent)
+        target.seed(operation.plan)
+        library.now[0] = 22
+        assert service.recover_startup()[0] == 1
+        read = library.root.get_field_effect(plan_id)
+        assert (read.state, read.failure) == ("stale", "not_applied")
+        assert sent == []
+        library.root.retry_question_checks(None, 23)
+        assert [outcome for _, outcome, _ in _outcomes(library)] == ["carried"]
+        answer, eligible, resume_id = _record(library)
+        assert (eligible, resume_id) == (1, None)
+
+        writes: list[str] = []
+        _schedule_with_consent(library, tmp_path, 30, writes)
+        _schedule_with_consent(library, tmp_path, 33, writes)
+        assert _written_as(library, owner.decision_id, writes) == ["carried"]
+        assert answer in writes
+        assert_record_recomputes(library.root._connection)
+
+
+@pytest.mark.parametrize("entry", ("command", "start"))
+def test_an_answer_whose_kept_write_landed_is_recorded_as_written(
+    tmp_path: Path, entry: Literal["command", "start"]
+) -> None:
+    """An owner answer whose write the previous build sent and did not
+    confirm, though it reached Audiobookshelf: the run goes ahead and keeps
+    the write for its read-back (#2200), and the new build's read finds the
+    change, so the write is verified and the answer is recorded as written.
+    Nothing is sent again, after the read or once consent is given."""
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        owner = accept(library.case(), "authors", "owner-answers-authors", 11)
+        library.root.record_human_decision(owner)
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), ("authors",), 12
+        )
+        scheduler, service, target = applier(library, tmp_path)
+        library.now[0] = 13
+        scheduler.schedule()
+        (operation,) = planned(library).values()
+        plan_id = operation.plan.plan_id
+        target.seed(operation.plan)
+        target.fail_next = True
+        assert service.apply(plan_id).state == "retryable"
+
+        regenerate(library, 20, entry=entry)
+
+        kept = library.root.get_field_effect(plan_id)
+        assert (kept.state, kept.failure) == ("reconciling", "restart_readback")
+        written = "SELECT " + answer_written_sql("?") + " FROM (SELECT 1)"
+        assert library.root._connection.execute(
+            written, (owner.decision_id,)
+        ).fetchone() == (0,)
+
+        sent: list[str] = []
+        _, service, target = applier(library, tmp_path)
+        _writes(target, sent)
+        target.seed(operation.plan)
+        target._values[target._key(operation.plan)] = operation.plan.desired_value
+        library.now[0] = 22
+        assert service.recover_startup()[0] == 1
+        read = library.root.get_field_effect(plan_id)
+        assert (read.state, read.failure) == ("verified", None)
+        assert sent == []
+        assert library.root._connection.execute(
+            written, (owner.decision_id,)
+        ).fetchone() == (1,)
+        library.root.retry_question_checks(None, 23)
+        assert _carried_rows(library) == 0
+
+        writes: list[str] = []
+        _schedule_with_consent(library, tmp_path, 30, writes)
+        _schedule_with_consent(library, tmp_path, 33, writes)
+        assert writes == []
+        assert_record_recomputes(library.root._connection)

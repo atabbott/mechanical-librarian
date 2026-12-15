@@ -193,6 +193,7 @@ and excluded destination, and the server refuses the consent if a fresh probe
 no longer matches what you saw.
 
 Problems that block the runtime itself (permissions, disk space, a read-only
-filesystem, failed cleanup) show as degraded status in
-[observability](observability.md). Fix the cause and restart; do not edit the
-database or recovery files to get past them.
+filesystem) show as degraded status in [observability](observability.md). Fix
+the cause and restart. A cleanup that has failed three times shows in neither
+status nor `/health/owner`, and a restart does not try it again. Do not edit
+the database or recovery files to get past either.
