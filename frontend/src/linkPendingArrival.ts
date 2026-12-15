@@ -13,6 +13,7 @@ import type { RefObject } from 'react'
 import { ApiError } from './api/http'
 import type { CaseDetailView, LibraryWorkView, ReviewHttp, WorkAddress } from './api/http'
 import { ownerLinkKey } from './findThisBook'
+import { focusFieldHeading } from './focus'
 import { coalesceMilliseconds, libraryRefreshMilliseconds } from './liveInvalidation'
 import { invalidateBackgroundQueries } from './queryWork'
 import { detailQuery } from './router'
@@ -117,13 +118,14 @@ export const useLinkPendingArrival = ({
   // out of date, hidden by a search or gone from the lens.
   const listedCase = works.find((item) => work !== undefined && item.workId === work)?.reviewCaseId
   // Frames about other works keep coming through a scan, and a search reads the
-  // whole library. So the work's own link says first whether it has been read;
-  // a case is recorded with that, so one search settles each state it reaches.
+  // whole library. So the work's own link says first whether it has been read.
+  // A case is recorded with the report it was made from, so one search settles
+  // each report: only this work's next preparation asks for another.
   const searched = useRef<string | null>(null)
   const firstCase = useEffectEvent(async () => {
     if (listedCase) return listedCase
     const address = caseless && addressOf(caseless)
-    if (!address) return undefined
+    if (!address || !caseless.detailUrl) return undefined
     // Kept where the case's own pill reads it, so it is there to take the focus.
     const view = await queryClient.query({
       queryKey: ownerLinkKey(address),
@@ -131,7 +133,8 @@ export const useLinkPendingArrival = ({
       staleTime: 0,
     })
     if (!view.link || unread(view)) return undefined
-    const read = `${work ?? ''} ${view.link.link_row_id} ${view.link.state}`
+    const { reportId } = await http.getReportDetail(caseless.detailUrl, undefined, 'background')
+    const read = `${work ?? ''} ${view.link.link_row_id} ${view.link.state} ${reportId}`
     if (searched.current === read) return undefined
     // Library's search takes this much of an item, in any lens.
     const q = address.item.slice(0, 128)
@@ -158,22 +161,44 @@ export const useLinkPendingArrival = ({
   )
   // A work's page with no case is replaced whole, and its row can leave the lens.
   // Focus lost with either goes to the case's own pill, or to the work's header.
-  const focused = useRef<{ element: Element; openedAs: string } | null>(null)
+  // Focus lost with a case's options, or with the line that stands for them,
+  // goes to the open field's name.
+  const waiting = following && !letGo
+  const focused = useRef<{
+    element: Element
+    openedAs: string
+    caseless: boolean
+    waiting: boolean
+  } | null>(null)
   useEffect(() => {
-    if (work === undefined) return
     const hold = () => {
-      if (document.activeElement && document.activeElement !== document.body)
-        focused.current = { element: document.activeElement, openedAs: work }
+      const element = document.activeElement
+      if (element && element !== document.body)
+        focused.current = { element, openedAs, caseless: work !== undefined, waiting }
     }
+    // Focus the owner took off a control that is still there was not lost with it.
+    const leave = () =>
+      queueMicrotask(() => {
+        if (document.activeElement === document.body && focused.current?.element.isConnected)
+          focused.current = null
+      })
     hold()
     document.addEventListener('focusin', hold)
-    return () => document.removeEventListener('focusin', hold)
-  }, [work])
+    document.addEventListener('focusout', leave)
+    return () => {
+      document.removeEventListener('focusin', hold)
+      document.removeEventListener('focusout', leave)
+    }
+  }, [openedAs, waiting, work])
   useLayoutEffect(() => {
     const last = focused.current
     if (last === null || last.element.isConnected) return
     focused.current = null
-    if (last.openedAs !== openedAs) return
+    if (last.openedAs !== openedAs || document.activeElement !== document.body) return
+    if (!last.caseless) {
+      if (last.waiting === waiting) return
+      focusFieldHeading()
+    }
     const places = ['.selected-work-header']
     if (last.element.closest('.selected-work-diagnostics'))
       places.unshift('.selected-work-diagnostics [aria-haspopup="dialog"]')
@@ -181,7 +206,7 @@ export const useLinkPendingArrival = ({
       if (document.activeElement !== document.body) return
       document.querySelector<HTMLElement>(place)?.focus({ preventScroll: true })
     }
-  }, [openedAs, preview, works])
+  }, [openedAs, preview, waiting, works])
   const arrive = useEffectEvent(async (from: string, successor: string) => {
     void refreshLists().catch(() => undefined)
     setOrigins((current) => ({ ...current, [successor]: current[from] ?? from }))
@@ -364,5 +389,5 @@ export const useLinkPendingArrival = ({
     })
   }, [missed, preview, queryClient, works])
 
-  return { detail, pending: following && !letGo ? pending : null, openedAs, row }
+  return { detail, pending: waiting ? pending : null, openedAs, row }
 }

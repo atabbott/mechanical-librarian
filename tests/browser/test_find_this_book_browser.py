@@ -1121,6 +1121,50 @@ def test_a_chosen_link_hides_the_old_options_until_the_new_ones_come_in_place(
 
 
 @_WIDTHS
+@pytest.mark.parametrize("held", ["radio", "button"])
+def test_focus_in_the_options_goes_to_the_fields_name_as_a_live_change_hides_them(
+    browser: Browser, width: int, held: str
+) -> None:
+    link = _current()
+    served = _Served(view=_view(link))
+    page = _open_waiting(browser, served, width)
+    try:
+        options = page.locator(".decision-canvas")
+        control = (
+            page.get_by_role("radio", name=_PROPOSED)
+            if held == "radio"
+            else options.get_by_role("button")
+        ).first
+        control.focus()
+        expect(control).to_be_focused()
+        at = page.evaluate("() => window.scrollY")
+        # The link is changed elsewhere, such as in another tab.
+        served.view = _view(_current(state="preparing"))
+        served.pending = _pending(link)
+        _announce(page, "case")
+        expect(_waiting_line(page)).to_be_visible()
+        name = options.locator("h3.decision-question")
+        expect(name).to_have_text("Title")
+        expect(name).to_be_focused()
+        # Only a page grown too short for where the window was moves it.
+        lowest = page.evaluate(
+            "() => document.documentElement.scrollHeight - window.innerHeight"
+        )
+        at = min(at, lowest)
+        assert page.evaluate("() => window.scrollY") == at
+
+        # The new options come to the same field, whose name keeps the focus.
+        served.view = _view(link)
+        served.successor = _PREPARED_CASE
+        _announce(page, "library", _PREPARED_CASE)
+        expect(page.get_by_role("radio", name=_PREPARED).first).to_be_visible()
+        expect(name).to_be_focused()
+        assert page.evaluate("() => window.scrollY") == at
+    finally:
+        page.close()
+
+
+@_WIDTHS
 def test_new_options_for_a_work_the_owner_left_move_nothing(
     browser: Browser, width: int
 ) -> None:

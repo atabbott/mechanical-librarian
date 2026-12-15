@@ -1145,7 +1145,9 @@ export default function LibraryPage({
         <ReviewKeys
           ready={
             !(preparationSelected || search.attention === 'open') &&
-            !(controller.recording || controller.checking || controller.reloadRequired) &&
+            !(controller.recording || controller.reloadRequired) &&
+            // A waiting work shows no decision a key could make, checked or not.
+            (linkPending !== null || !controller.checking) &&
             (!search.preview || selectedDetailReady || (selectedReadError && !selectedReadLoading))
           }
         />

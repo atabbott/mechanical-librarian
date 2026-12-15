@@ -286,9 +286,12 @@ describe('while the link is unread', () => {
     expect(router.state.location.search.field).toBe('description')
   })
 
-  it('moves through fields and on to the next work with J and K', async () => {
+  it.each([
+    ['', false],
+    [', though Book matching is checking the work too', true],
+  ])('moves through fields and on to the next work with J and K%s', async (_, checking) => {
     const updates = createLiveStream()
-    const { http, server } = serve(waiting())
+    const { http, server } = serve({ ...waiting(), checking })
     server.works = [
       ...server.works,
       { ...row, id: 'case-3', reviewCaseId: 'case-3', workId: 'library_work_3', title: 'Other' },
@@ -954,6 +957,64 @@ describe('when the link is written while the work is open', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   }
 
+  /** Title with its options, once opening the work has moved the focus to its header. */
+  const openTitle = async () => {
+    const opened = await open(waiting(null), '/library?lens=all&preview=case-1&field=title')
+    await screen.findByRole('radio', { name: /New title/u })
+    await waitFor(() =>
+      expect(document.querySelector('#main-content [data-route-focus]')).toHaveFocus(),
+    )
+    return opened
+  }
+
+  it.each<[string, () => HTMLElement]>([
+    ['a value', () => screen.getByRole('radio', { name: /New title/u })],
+    ['a button', () => canvas().querySelector('button') as HTMLElement],
+    ['the question', () => within(canvas()).getByRole('heading', { level: 3 })],
+  ])('takes focus from %s to the waiting field’s name, and leaves it there', async (_, control) => {
+    const { server, prepared, announce } = await openTitle()
+    control().focus()
+    expect(control()).toHaveFocus()
+    const scrolled = vi.mocked(window.scrollTo).mockClear()
+    server.cases['case-1'] = waiting()
+    await announce({ topic: 'case', subject: 'case-1' })
+    await screen.findByText(finding)
+    expect(within(canvas()).getByRole('heading', { level: 3, name: 'Title' })).toHaveFocus()
+    // The new options come to the same field, whose name keeps the focus.
+    prepared()
+    await announce(...published('case-2'))
+    await screen.findAllByRole('radio', {}, { timeout: 4_000 })
+    expect(within(canvas()).getByRole('heading', { level: 3 })).toHaveFocus()
+    expect(scrolled).not.toHaveBeenCalled()
+  })
+
+  it.each<[string, () => HTMLElement]>([
+    ['a field tab', () => tab(/^Title/u)],
+    ['the pill', () => screen.getByRole('button', { name: /^Linked/u })],
+    ['a work in the list', () => screen.getByRole('button', { name: /^A Book\./u })],
+    ['the search', () => screen.getByRole('searchbox')],
+  ])('leaves focus on %s as the options go', async (_, control) => {
+    const { server, announce } = await openTitle()
+    const held = control()
+    held.focus()
+    server.cases['case-1'] = waiting()
+    await announce({ topic: 'case', subject: 'case-1' })
+    await screen.findByText(finding)
+    expect(held).toHaveFocus()
+  })
+
+  it('moves no focus the owner had already taken off the options', async () => {
+    const { server, announce } = await openTitle()
+    const value = screen.getByRole('radio', { name: /New title/u })
+    value.focus()
+    value.blur()
+    expect(document.body).toHaveFocus()
+    server.cases['case-1'] = waiting()
+    await announce({ topic: 'case', subject: 'case-1' })
+    await screen.findByText(finding)
+    expect(document.body).toHaveFocus()
+  })
+
   it('names the new link when it is changed from the pill while the work waits', async () => {
     const { http, server } = await open(waiting())
     changeable(http, 'preparing', () => {
@@ -1156,21 +1217,23 @@ describe('when a work opened with no case is linked', () => {
       ...library,
       works: search.q === address.item ? server.works : (lens.works ?? server.works),
     }))
+    // The server says at once that a preparation has read the link, whatever
+    // the list on screen still shows. Each preparation leaves its own report.
+    const view: {
+      state: NonNullable<LibraryWorkView['link']>['state'] | null
+      report: string
+    } = { state: link?.state ?? null, report: 'report-1' }
     http.getReportDetail = vi.fn(
       async () =>
         ({
           ...address,
+          reportId: view.report,
           chapters: [],
           evidence: [],
           mediaHealth: [],
           coverPresent: false,
         }) as unknown as Awaited<ReturnType<ReviewHttp['getReportDetail']>>,
     )
-    // The server says at once that a preparation has read the link, whatever
-    // the list on screen still shows.
-    const view: { state: NonNullable<LibraryWorkView['link']>['state'] | null } = {
-      state: link?.state ?? null,
-    }
     http.getOwnerLinkView = vi.fn<ReviewHttp['getOwnerLinkView']>(async () => ({
       schema_version: 'owner-link-view-v3',
       offered: true,
@@ -1321,6 +1384,33 @@ describe('when a work opened with no case is linked', () => {
     expect(router.state.location.search.work).toBe('library_work_9')
     expect(http.getCaseDetail).not.toHaveBeenCalled()
   }, 20_000)
+
+  it('brings a case a later preparation records under the same link, though its row is hidden', async () => {
+    const { http, router, view, lens, searches, given, announce } = await openWork()
+    leaveIdle()
+    const asked = () => vi.mocked(http.getOwnerLinkView).mock.calls.length
+    const settled = async (subject: string | null) => {
+      const before = asked()
+      announce(subject)
+      await waitFor(() => expect(asked()).toBe(before + 1), { timeout: 3_000 })
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+    }
+    view.state = used.state
+    view.report = 'report-2'
+    await settled(null)
+    expect(searches()).toBe(1)
+    // Other works' cases are no news of this one.
+    await settled('case-33')
+    expect(searches()).toBe(1)
+    given()
+    view.report = 'report-3'
+    lens.works = [other]
+    announce('case-2')
+    await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'), {
+      timeout: 3_000,
+    })
+    expect(searches()).toBe(2)
+  }, 15_000)
 
   it('brings the case of a work linked while a search hides its row', async () => {
     const user = userEvent.setup()
