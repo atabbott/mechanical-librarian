@@ -173,7 +173,7 @@ instance, credential, request or work.
 
 ## Amendment: slow retry after spent attempts (#2206)
 
-Status: proposed (#2206)
+Status: accepted (accepted by the owner on 2026-12-15) (#2206)
 
 A temporary failure no longer leaves a scope with no automatic retry. Each job
 keeps its five execution attempts, and a job that has spent them is still no
@@ -190,10 +190,10 @@ the provider answered, they are queued with one attempt left and are due at
 once, and the recovery attempt restarts; a member that then fails again while
 its source answers others is ended, as before. A scope whose only member never
 succeeds cannot be told apart from an outage and is retried daily. A check
-whose lookups all went stale got no answer, so it counts as failed. Members
-spent by lost leases do not raise the recovery attempt, so a member that keeps
-losing its lease is ended unless the recovery attempt is already at its last
-backoff step.
+whose lookups all went stale got no answer, so it is judged by the rule for a
+failed check. Members spent by lost leases do not raise the recovery attempt,
+so a member that keeps losing its lease is ended unless the recovery attempt is
+already at its last backoff step.
 
 A job ended by a non-retryable answer stays failed. A scope still ends
 `exhausted` when a lookup gets an answer that cannot be retried, when a member
