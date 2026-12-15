@@ -17311,9 +17311,10 @@ def test_measured_cover_rules_keep_or_suggest_through_covers(
                                   && hold.parentElement.classList.contains('covers-queue-pills') ? 1 : 0,
                                 frame: frame.textContent.length,
                                 stateWidth: state.getBoundingClientRect().width,
-                                // The pill sits just under the text, not
-                                // under the taller thumbnail.
-                                gap: hold.getBoundingClientRect().top
+                                // The pills sit just under the text, not
+                                // under the taller thumbnail; in the list
+                                // column the hold follows the status pill.
+                                gap: hold.parentElement.getBoundingClientRect().top
                                   - item.querySelector(':scope > span:not(.covers-image-missing, .covers-queue-pills)').getBoundingClientRect().bottom,
                                 radius: parseFloat(getComputedStyle(hold).borderTopLeftRadius),
                                 height: hold.getBoundingClientRect().height,
@@ -17321,13 +17322,18 @@ def test_measured_cover_rules_keep_or_suggest_through_covers(
                             }"""
                         ),
                     )
-                    assert held["lines"] == 1, held
+                    # In Works' 300 px list column (#2194) the longest hold
+                    # wraps to two lines and keeps the wrapped pill's shape.
+                    assert held["lines"] <= 2, held
                     assert held["parent"] == 1, held
                     assert held["frame"] == 0, held
                     assert held["stateWidth"] > 1, held
                     assert held["gap"] <= 16, held
-                    # One line keeps its round ends.
-                    assert held["radius"] * 2 >= held["height"], held
+                    if held["lines"] == 1:
+                        # One line keeps its round ends.
+                        assert held["radius"] * 2 >= held["height"], held
+                    else:
+                        assert held["radius"] * 2 < held["height"], held
                     # Wrapped on a phone at 200% text, the pill keeps a
                     # readable shape instead of an oval.
                     page.set_viewport_size({"width": 390, "height": 900})

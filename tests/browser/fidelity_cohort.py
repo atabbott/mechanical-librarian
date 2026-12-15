@@ -29,6 +29,7 @@ from mechanical_librarian.application.metadata_policy import (
 from mechanical_librarian.application.review_application import (
     REVIEW_PREPARATION_SCHEMA,
 )
+from mechanical_librarian.application.review_covers import REVIEW_COVERS_SCHEMA
 from mechanical_librarian.application.review_web import (
     OWNER_LINK_VIEW_SCHEMA,
     REVIEW_ATTENTION_SCHEMA,
@@ -49,6 +50,7 @@ from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
 from mechanical_librarian.interfaces.web.app import (
     METADATA_POLICY_NOTEBOOK_SCHEMA,
     METADATA_POLICY_TRANSITION_SCHEMA,
+    REVIEW_TASTE_PROFILE_SCHEMA,
 )
 
 BUILD_IDENTITY = "a" * 64
@@ -2703,6 +2705,141 @@ def with_formatted_copies(payload: object) -> object:
     return payload
 
 
+_COVER_TITLES = (
+    "The Salt Road",
+    "Night Ferry",
+    "Lanterns",
+    "The Cartographer's Daughter",
+    "Harbour Lights",
+    "A Field of Clocks",
+    "The Glass Orchard",
+    "Winter Signals",
+)
+_COVER_AUTHORS = ("Mara Quill", "Hal Okafor", "Lena Moreau", "Ines Varga")
+# The works each Covers tab holds, by index: To decide's 60 fill three pages,
+# All's 120 three pages of 50, Switched's 12 one page (#2194).
+_COVER_TABS: dict[str, range] = {
+    "decide": range(60),
+    "kept": range(60, 63),
+    "switched": range(63, 75),
+    "all": range(120),
+}
+COVER_PAGE_SIZES = {"decide": 25, "kept": 25, "switched": 25, "all": 50}
+
+
+def _cover_title(index: int) -> str:
+    base = _COVER_TITLES[index % len(_COVER_TITLES)]
+    return (
+        base
+        if index < len(_COVER_TITLES)
+        else f"{base} {index // len(_COVER_TITLES) + 1}"
+    )
+
+
+def _cover_work(index: int) -> dict[str, object]:
+    """One synthetic work as `GET /api/v1/covers` lists it: To decide's
+    suggestions and choices, then kept, switched and unreviewed works."""
+    preview = {
+        "height": 1200,
+        "preview_sha256": LIBRARY_COVER_PREVIEW,
+        "url": f"/api/v1/library/cover?preview={LIBRARY_COVER_PREVIEW}",
+        "width": 800,
+    }
+    if index < 60:
+        group = "choice" if index % 3 == 0 else "proposal"
+    elif index < 63:
+        group = "kept"
+    elif index < 75:
+        group = "auto"
+    else:
+        group = "none"
+    switched = (
+        {
+            "at": 1_765_000_000 - index * 600,
+            "before": None if index % 2 else preview,
+            "filled": bool(index % 2),
+            "put_back": None,
+            "put_back_offered": False,
+            "language": None,
+            "reason": None if index % 2 else "below_floor",
+            "taste": None,
+        }
+        if group == "auto"
+        else None
+    )
+    return {
+        "authors": [_COVER_AUTHORS[index % len(_COVER_AUTHORS)]],
+        "choosable": True,
+        "cover": preview,
+        "group": group,
+        "hold": None,
+        "media_kind": "m4b" if index % 4 == 0 else "epub",
+        "review_case_id": "review_case_"
+        + hashlib.sha256(f"cover-work-{index}".encode()).hexdigest(),
+        "suggestion": (
+            {"reason": "below_floor", "taste": None} if group == "proposal" else None
+        ),
+        "switched": switched,
+        "title": _cover_title(index),
+        "unreadable_cover": False,
+    }
+
+
+def _covers(query: dict[str, list[str]]) -> dict[str, object]:
+    """`GET /api/v1/covers` (#1633, #2194): one page of a tab, in tab order,
+    filtered by title or author when searched. The cursor is this cohort's
+    own page token; the view only hands it back. Counts are the whole tabs'."""
+    assert set(query) <= {"view", "cursor", "q"}, query
+    view = query.get("view", ["decide"])[0]
+    # The server echoes the search with its spaces folded, as it read it.
+    search = " ".join(query.get("q", [""])[0].split())
+    text = search.casefold()
+    works = [
+        work
+        for work in map(_cover_work, _COVER_TABS[view])
+        if not text
+        or text in str(work["title"]).casefold()
+        or any(text in author.casefold() for author in cast(list[str], work["authors"]))
+    ]
+    size = COVER_PAGE_SIZES[view]
+    page = int(query.get("cursor", ["page-1"])[0].removeprefix("page-"))
+    items = works[(page - 1) * size : page * size]
+    return {
+        "counts": {tab: len(indexes) for tab, indexes in _COVER_TABS.items()},
+        "items": items,
+        "next_cursor": f"page-{page + 1}" if page * size < len(works) else None,
+        "page": page,
+        "previous_cursor": f"page-{page - 1}" if page > 1 else None,
+        "query": search or None,
+        "schema_version": REVIEW_COVERS_SCHEMA,
+        "view": view,
+    }
+
+
+# Covers → Taste profile before a profile is built: Covers reads it to offer
+# its picks (#1372).
+_TASTE_PROFILE_UNBUILT: dict[str, object] = {
+    "schema_version": REVIEW_TASTE_PROFILE_SCHEMA,
+    "configured": False,
+    "chosen": 0,
+    "since_upgrade": False,
+    "required": 25,
+    "daily_limit": 8,
+    "build": None,
+    "profile": None,
+    "versions": [],
+    "judge": {
+        "configured": False,
+        "daily_limit": 5000,
+        "stopped": None,
+        "retry_after": None,
+        "failed": 0,
+    },
+    "confirmed": {"confirmed": 0, "suggested": 0},
+    "automatic_available": False,
+}
+
+
 def rich_payload(target: str, *, review_case_id: str | None = None) -> object:
     """Return a fresh response for one synthetic API target or absolute URL."""
     return with_formatted_copies(_rich_payload(target, review_case_id=review_case_id))
@@ -2811,6 +2948,10 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
         return _owner_link_view(query)
     if path == "/api/v1/library/duplicates":
         return _duplicates(query)
+    if path == "/api/v1/covers":
+        return _covers(query)
+    if path == "/api/v1/covers/taste":
+        return deepcopy(_TASTE_PROFILE_UNBUILT)
     if path == "/api/v1/library/progress":
         return _library_progress()
     if path == "/api/v1/attention":

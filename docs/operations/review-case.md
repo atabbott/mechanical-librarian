@@ -272,7 +272,8 @@ body is refused before parsing.
   `unavailable` if readback failed after commit. Unavailable is still
   recorded; the browser offers a reload and never resubmits.
 
-Library and Attention reads hold at most 50 works, with query-bound cursors.
+Library, Attention and Covers reads hold at most 50 works, with query-bound
+cursors; a Covers cursor can also read the page before.
 Each response comes from one database snapshot, so a concurrent decision shows
 throughout or not at all. A decision cannot create automatic authority, plan,
 write or widen into a bulk operation.

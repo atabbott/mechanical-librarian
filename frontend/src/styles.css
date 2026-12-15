@@ -1765,6 +1765,17 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
 .covers-side .covers-queue-pills { display:flex; flex-wrap:wrap; grid-column:2; gap:.35rem; }
 .covers-side .covers-queue-pills > .covers-queue-hold { grid-column:auto; }
 .covers-side .covers-empty { margin:.75rem 0 0; }
+/* On a phone the thumbnail keeps Works' 42 px; at enlarged text the pills
+   take the row's full width under the title, so none runs past the column. */
+@media (max-width:760px) {
+  .covers-side .covers-queue-item { grid-template-columns:42px minmax(0,1fr); }
+  .covers-side .covers-queue-item img, .covers-side .covers-queue-item .covers-image-missing { width:42px; }
+}
+@media (max-width:40rem) {
+  .covers-side .covers-queue-pills { grid-column:1 / -1; }
+  .covers-side .covers-queue-item:has(.covers-queue-hold) > :first-child { grid-row:auto; }
+  .covers-side .covers-queue-pills .status-pill { max-width:100%; }
+}
 .covers-frame .workspace-detail { display:grid; align-content:start; gap:1rem; }
 .covers-frame .workspace-detail .covers-switched-row { padding-top:0; border-bottom:0; }
 .covers-frame .workspace-detail .covers-wall { grid-template-columns:repeat(auto-fill,minmax(7rem,1fr)); }

@@ -939,9 +939,17 @@ function useCoverQueue(tab: CoverTab, inList: boolean, setNotice: (notice: strin
       select(undefined, true)
   })
   // On a wide screen To decide and Kept open their first undecided book
-  // beside the list, so the first tap already chooses.
+  // beside the list, so the first tap already chooses. While another page
+  // or search reads, the list shown is the last one's, so it waits (#2194).
   useEffect(() => {
-    if (inList && !selectedId && (tab === 'decide' || tab === 'kept') && firstOpen && wide())
+    if (
+      inList &&
+      !selectedId &&
+      !pages.isPlaceholderData &&
+      (tab === 'decide' || tab === 'kept') &&
+      firstOpen &&
+      wide()
+    )
       select(firstOpen.review_case_id, true)
   })
   // A page move drops the open book. Once the new page is on screen the
@@ -1182,6 +1190,8 @@ export default function CoversView() {
     searchIdentity: librarySearchIdentity(search),
     navigate,
     revealWorkspace,
+    // A new search closes the open book: it may not match (#2194).
+    dropOnSearch: ['cover'],
   })
   const switched = useSwitchedShow(works)
   const endPicks = (end: CalibrationEnd) => {

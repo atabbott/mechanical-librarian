@@ -4798,6 +4798,19 @@ describe("Covers in Works' frame (#2194)", () => {
     expect(within(side()).getByRole('searchbox', { name: 'Search title or author' })).toHaveFocus()
   })
 
+  it('closes the open book on a new search, which it may not match', async () => {
+    const user = userEvent.setup()
+    const { router } = renderRoute(
+      '/library?lens=all&view=covers&cover=case-1&cursor=cursor-2',
+      coversHttp({ decide }),
+    )
+    const box = await screen.findByRole('searchbox', { name: 'Search title or author' })
+    await user.type(box, 'Second{Enter}')
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'Second' }))
+    expect(router.state.location.search.cover).toBeUndefined()
+    expect(router.state.location.search.cursor).toBeUndefined()
+  })
+
   it('lists Switched beside one open row, and opens the row picked from the list', async () => {
     const user = userEvent.setup()
     const switched = page('switched', [switchedWork('case-1'), switchedWork('case-2')])

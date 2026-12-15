@@ -436,11 +436,11 @@ an outdated comparison shows the current one.
 
 ### Covers view
 
-Works and Covers, beside Library's title, switch views. Covers
-groups every work with a case by what its cover asks of you, under four counted
-tabs. To decide lists suggested switches under Switch suggested, then open
-choices under Choose. Kept lists works keeping their current cover while you
-can choose another. All is a wall of every cover, with each title and
+Works and Covers, beside Library's title, switch views. Covers groups each
+work with a case by what its cover asks, under four counted tabs. To decide
+lists suggested switches under Switch suggested, then open choices under
+Choose. Kept lists works keeping their cover while you can
+choose another. All is a wall of every cover with title and
 author. A cover you chose that is not yet written shows only under All, as
 Your choice, with the cover Audiobookshelf holds now. After an upgrade it
 stays your choice when the same cover is offered; otherwise the work moves
@@ -456,39 +456,37 @@ Library's Needs attention counts only the first, and both follow each decision.
 A readable, fault-free cover, confirmed or not, is kept without asking under
 Kept unless your taste profile suggests another. A held cover's row under
 Choose names the hold in a pill. A current cover Audiobookshelf did not return
-is kept until the next scan. Keeping a current cover that could
+stays until the next scan. Keeping a current cover that could
 not be read lists it under Kept, and covers not shown leave out its own source.
 
-Pages hold 50 works; Show more covers loads the next page.
-The URL keeps the tab and the open work. A wall tile reads "No cover" when the
-cover field is empty and "Image unavailable" when the library's cover cannot
-be read; a list row shows either as text beside an empty frame.
+As in Works, a list column holds the tab's count, the tabs, a title or author
+search and the pager: 25 works a page, or 50 covers on All's wall. The address
+keeps tab, search, page and open work; searching closes the work. Tiles and rows
+read "No cover" for an empty field, "Image unavailable" for an unreadable
+one.
 
 Above 1024 pixels, To decide and Kept open their first undecided work beside
-the list. At 1024 or narrower the list comes first, and Back to works returns
-to it. One tap records your choice and opens the next work. Skip for now
+the list; at 1024 or narrower the list comes first, Back to works returns
+to it, and All's wall follows the list. One tap records your choice and opens the next work. Skip for now
 decides nothing. In All, a work opens below its row with Close, and a choice
 closes it. If a work's covers changed since the page loaded, Covers refuses
-the choice below its covers and offers Reload. An unconfirmed choice asks you
-there to check first.
+the choice and offers Reload; an unconfirmed choice asks you to check first.
 
-Switched lists automatic cover writes you have not answered since, newest first.
-Each row shows Before and Now with their sizes; a fill reads "No cover" under
+Switched lists unanswered automatic cover writes, newest first, and opens one
+beside the list, showing Before and Now with their sizes; a fill reads "No cover" under
 Before. A replacement names its fault in a pill and says why in one line; an
 unreadable one says whether Audiobookshelf had no image or the old cover could
-not be read. A taste switch names its profile version and rules, and a Show menu
-narrows the list to one version or one fault; a fill has neither, so it appears
+not be read. A taste switch names its profile version and rules, and a Show menu under the
+search narrows the page to one version or one fault; a fill has neither, so it appears
 only under All. A replacement stays listed only while Mechanical Librarian keeps
 a copy of the old cover. Keep keeps the current cover, releases that copy and
-marks the row Kept. Others opens the comparison. Both need another cover to
-choose from.
+marks it Kept; Others opens the comparison. Both need another cover.
 
 Once a replaced cover's work is prepared again, its row offers Put back,
 and the comparison names the old cover Replaced cover; an unreadable one shows
 "Image unavailable" there and under Before. Put back records choosing
-the old cover and uploads it from the kept copy. The row reads Put back while
-that write runs, and leaves Switched once the write is verified, releasing the
-copy. If Audiobookshelf changed the cover first, the row says so and offers Keep
+the old cover and uploads it from the kept copy. It reads Put back while that write
+runs and leaves Switched once it is verified, releasing the copy. If Audiobookshelf changed the cover first, the row says so and offers Keep
 and Others again.
 
 A cover field's Covers link opens its work in All. The

@@ -23,10 +23,12 @@ from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
 from mechanical_librarian.domain.value_flags import value_flags
 from mechanical_librarian.interfaces.web.app import (
+    _CoversResponse,
     _DuplicatesResponse,
     _LibraryProgressResponse,
     _LibraryResponse,
     _PreparationResponse,
+    _TasteProfileResponse,
     _UpgradeNoticeResponse,
 )
 from mechanical_librarian.interfaces.web.find_this_book import _OwnerLinkView
@@ -453,6 +455,39 @@ def test_the_cohort_link_view_is_one_the_server_could_answer() -> None:
         "&item=internal-case-1"
     )
     _OwnerLinkView.model_validate(view)
+
+
+def test_the_cohort_covers_pages_are_ones_the_server_could_answer() -> None:
+    """Each Covers tab's pages, a search and the taste read pass the wire
+    models; paging forward then back lands where it started (#2194)."""
+    for view, pages in (("decide", 3), ("kept", 1), ("switched", 1), ("all", 3)):
+        seen: list[str] = []
+        cursor: str | None = None
+        for number in range(1, pages + 1):
+            target = f"/api/v1/covers?view={view}" + (
+                f"&cursor={cursor}" if cursor else ""
+            )
+            read = _CoversResponse.model_validate(rich_payload(target))
+            assert read.page == number
+            assert read.counts.model_dump()[view] >= len(read.items) > 0
+            assert (read.previous_cursor is None) == (number == 1)
+            seen += [item.review_case_id for item in read.items]
+            cursor = read.next_cursor
+        assert cursor is None
+        assert len(seen) == len(set(seen)) == read.counts.model_dump()[view]
+    back = _CoversResponse.model_validate(
+        rich_payload("/api/v1/covers?view=decide&cursor=page-2")
+    )
+    first = _CoversResponse.model_validate(
+        rich_payload(f"/api/v1/covers?view=decide&cursor={back.previous_cursor}")
+    )
+    assert first.page == 1
+    found = _CoversResponse.model_validate(
+        rich_payload("/api/v1/covers?view=decide&q=Lena%20%20Moreau")
+    )
+    assert found.query == "Lena Moreau"
+    assert found.items and all("Lena Moreau" in item.authors for item in found.items)
+    _TasteProfileResponse.model_validate(rich_payload("/api/v1/covers/taste"))
 
 
 def test_the_cohort_duplicates_are_ones_the_server_could_answer() -> None:

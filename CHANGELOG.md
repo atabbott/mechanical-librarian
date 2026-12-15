@@ -568,6 +568,11 @@ brackets are GitHub issues.
   page. Select this page selects the works shown; Select all selects every work
   with a copy to keep on every page, and the selection line says how many are
   on other pages. The summary moves under the comparison (#2194).
+- Library's Covers view uses the Works layout too: as wide as Works, with a
+  list column that scrolls on its own and holds the tab's count, the tabs, a
+  title or author search and 25 works a page; All's wall of 50 covers sits
+  beside it. Switched opens one switch at a time beside its list, with Show
+  under the search. Previous and Next replace Show more covers (#2194).
 
 ## 0.31.0 — Coverage: admission rules and reviewer-informed covers (in progress)
 
