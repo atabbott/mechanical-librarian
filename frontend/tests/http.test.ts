@@ -8414,7 +8414,7 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
     ['a healthy kept cover', closeLinkKeptCapture, 'keep', ['excluded', 'acceptable', 'excluded']],
   ] as const)('opens the book with %s left to the owner', async (_name, wire, outcome, states) => {
     const detail = await new ReviewApiClient({
-      csrf: new PageCsrfTokenStore(),
+      csrf: new PageCsrfTokenStore(undefined),
       fetch: vi.fn(async () => Response.json(wire.body)),
     }).getCaseDetail(wire.body.review_case_id)
     const cover = detail.fields.find((field) => field.destination === 'cover')
@@ -8429,7 +8429,7 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
 
   it('lists the suggested switch under Covers', async () => {
     const covers = await new ReviewApiClient({
-      csrf: new PageCsrfTokenStore(),
+      csrf: new PageCsrfTokenStore(undefined),
       fetch: vi.fn(async () => Response.json(closeLinkCoversCapture.body)),
     }).getCovers('decide')
     expect(covers.items).toHaveLength(1)
