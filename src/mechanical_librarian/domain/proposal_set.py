@@ -150,7 +150,7 @@ PROPOSAL_SCHEMA = "proposal-set-v8"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v50"
+POLICY_VERSION = "fixed-conservative-v51"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
@@ -6327,6 +6327,21 @@ def _alternatives(
             # Only the current title carries the article: the bare form
             # preserves it rather than replacing it (#1496).
             proposal_value = _value(destination, target.value)
+        if destination is TargetDestination.SERIES:
+            # One list in several orders keeps the order the most distinct
+            # sources give (#2216).
+            sources: dict[tuple[tuple[str, str | None], ...], set[str]] = {}
+            for value in values:
+                sources.setdefault(_series_order(value.value.value), set()).add(
+                    value.correlation
+                )
+            proposal_value = min(
+                proposal_values,
+                key=lambda value: (
+                    -len(sources[_series_order(value.value)]),
+                    canonical_json(value.to_data()),
+                ),
+            )
         respelled = False
         if (
             destination in {TargetDestination.AUTHORS, TargetDestination.NARRATORS}
@@ -6502,12 +6517,14 @@ def _matches(
 def _series_values_match(target: object, candidate: object) -> bool:
     if type(target) is not tuple or type(candidate) is not tuple:
         return False
+    return _series_order(target) == _series_order(candidate)
+
+
+def _series_order(value: object) -> tuple[tuple[str, str | None], ...]:
+    """One series list's memberships as compared, in its own order."""
     return tuple(
-        (series_name_equivalence_key(value.name), value.sequence)
-        for value in cast("tuple[TargetSeries, ...]", target)
-    ) == tuple(
-        (series_name_equivalence_key(value.name), value.sequence)
-        for value in cast("tuple[TargetSeries, ...]", candidate)
+        (series_name_equivalence_key(item.name), item.sequence)
+        for item in cast("tuple[TargetSeries, ...]", value)
     )
 
 
@@ -6576,9 +6593,12 @@ def _observation_key(destination: TargetDestination, value: ProposalValue) -> st
     # `ProposalValue.__post_init__` binds each kind to its value shape: a tuple
     # value is TargetSeries for the SERIES destination and str everywhere else.
     if destination is TargetDestination.SERIES:
+        # The same memberships in another order are the same list (#2216).
         normalized: object = tuple(
-            (series_name_equivalence_key(item.name), item.sequence)
-            for item in cast("tuple[TargetSeries, ...]", value.value)
+            sorted(
+                _series_order(value.value),
+                key=lambda item: (item[0], item[1] is not None, item[1] or ""),
+            )
         )
     elif type(value.value) is tuple:
         normalized = tuple(
