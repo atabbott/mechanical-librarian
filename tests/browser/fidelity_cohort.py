@@ -2774,7 +2774,11 @@ def _cover_work(index: int) -> dict[str, object]:
         "group": group,
         "hold": None,
         "media_kind": "m4b" if index % 4 == 0 else "epub",
-        "review_case_id": "review_case_"
+        # To decide's first suggestion is the cohort's own case, so its
+        # comparison opens with covers to choose from.
+        "review_case_id": "case-1"
+        if index == 1
+        else "review_case_"
         + hashlib.sha256(f"cover-work-{index}".encode()).hexdigest(),
         "suggestion": (
             {"reason": "below_floor", "taste": None} if group == "proposal" else None

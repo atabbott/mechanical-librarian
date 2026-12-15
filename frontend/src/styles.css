@@ -1760,7 +1760,10 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
 .covers-side .covers-queue-list, .covers-side-list { margin-top:.5rem; }
 .covers-side-list { padding:0; list-style:none; }
 .covers-side .covers-queue-list section + section { margin-top:.75rem; }
-.covers-side .covers-queue-item { grid-template-columns:2.6rem minmax(0,1fr); }
+.covers-side .covers-queue-item { grid-template-columns:2.6rem minmax(0,1fr); grid-template-rows:min-content 1fr; align-items:start; }
+/* The thumbnail spans both rows, so the pills sit just under the title
+   however tall the cover is. */
+.covers-side .covers-queue-item > :first-child { grid-row:1 / span 2; }
 .covers-side .covers-queue-item img, .covers-side .covers-queue-item .covers-image-missing { width:2.6rem; }
 .covers-side .covers-queue-pills { display:flex; flex-wrap:wrap; grid-column:2; gap:.35rem; }
 .covers-side .covers-queue-pills > .covers-queue-hold { grid-column:auto; }
@@ -1773,7 +1776,8 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
 }
 @media (max-width:40rem) {
   .covers-side .covers-queue-pills { grid-column:1 / -1; }
-  .covers-side .covers-queue-item:has(.covers-queue-hold) > :first-child { grid-row:auto; }
+  .covers-side .covers-queue-item { grid-template-rows:none; }
+  .covers-side .covers-queue-item > :first-child, .covers-side .covers-queue-item:has(.covers-queue-hold) > :first-child { grid-row:auto; }
   .covers-side .covers-queue-pills .status-pill { max-width:100%; }
 }
 .covers-frame .workspace-detail { display:grid; align-content:start; gap:1rem; }
