@@ -12,6 +12,8 @@ install from.
 ## Choose the adviser
 
 1. Right after setup, choose the description adviser in Settings → Reviewer.
+   It can be an OpenRouter model, or a Claude or GPT family on your Anthropic
+   or OpenAI key.
    For a measured model, Settings shows "Example cost per 1,000 works". The
    app asks the adviser once for each work that has a source description.
 2. In Policy → Curation → Description advice, set the cleanup choices you
@@ -58,7 +60,10 @@ It prints the adviser, then one count per line:
   every automatic description write must pass.
 - The same as the current description counts text that would change nothing.
 - Out of date counts advice made before the work, the adviser or your cleanup
-  choices changed.
+  choices changed. A Claude or GPT family means the model your checkout pins
+  for it, so after an update that moves the family to a newer model, the older
+  model's advice is out of date. Its labels still count for the older model in
+  `score`.
 - Waiting, request failed and no source description count works with no
   advice to judge.
 - The last two lines give your labels for this adviser and the labels the bar

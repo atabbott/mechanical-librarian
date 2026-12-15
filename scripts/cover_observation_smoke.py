@@ -8,26 +8,31 @@ and changes neither.
 Three steps, each its own command:
 
 ``preflight``
-    Picks the covers to send and prices the run. It makes only OpenRouter's
-    free key and catalogue requests, sends no cover to a model, and prints the
-    model, the request count, the most one request can cost, the spending cap
-    and a confirmation code.
+    Picks the covers to send and prices the run. It makes only the reviewer
+    service's free checks (OpenRouter's key and catalogue requests, or one
+    Anthropic or OpenAI model lookup), sends no cover to a model, and prints
+    the model, the request count, the most one request can cost, the spending
+    cap and a confirmation code.
 ``run``
     Sends the planned requests one at a time with ADR-0098's revised
     instruction and schema (``REVISED_CONTRACT``), after rebuilding the plan
     and checking it against the confirmation code. It stops before any request
     that could carry the known spend past the cap, when a charge is not
-    reported, and after five failures in a row. It never retries. It writes a
+    known, and after five failures in a row. It never retries. It writes a
     new private folder holding ``result.json`` (counts only, safe to share),
     each request's validated report, and a blind labelling sheet.
 ``score``
     Compares the owner's saved labels with the model's values and prints
     counts only. It sets no pass mark: qualifying a dimension belongs to #445.
 
-The OpenRouter key is read from the copy's reviewer access and is never
-printed or written. Nothing here reads an observation value to decide
-anything; the revised vocabulary stays advisory and not current until the
-activation pull request.
+The run uses the saved cover reviewer: an OpenRouter model, or the Claude or
+GPT family's model that this checkout pins (ADR-0109). Its service's key is
+read from the copy's reviewer access and is never printed or written.
+OpenRouter reports each request's charge. Anthropic and OpenAI report tokens,
+so their charge is worked out from those at the checkout's prices, and a reply
+that cannot be priced leaves it unknown. Nothing here reads an observation
+value to decide anything; the revised vocabulary stays advisory and not
+current until the activation pull request.
 
 Usage:
     uv run python scripts/cover_observation_smoke.py preflight \\
@@ -58,6 +63,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from functools import partial
 from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import quote
@@ -71,6 +77,9 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 from mechanical_librarian.adapters.persistence.reviewer_access import (
     ReviewerAccessStore,
 )
+from mechanical_librarian.adapters.reviewers.anthropic import AnthropicReviewer
+from mechanical_librarian.adapters.reviewers.lab import LabReviewer
+from mechanical_librarian.adapters.reviewers.openai import OpenAIReviewer
 from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterReviewer
 from mechanical_librarian.application.contained_reviewer_contract import (
     ContainedReviewerError,
@@ -86,10 +95,19 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterAccountStatus,
     OpenRouterReviewerError,
+    lab_profile,
     openrouter_cover_profile,
 )
+from mechanical_librarian.application.reviewer_model_families import (
+    ModelFamilyEntry,
+    family_entry,
+    selection_model,
+)
 from mechanical_librarian.domain.reviewer_access import (
+    LabEngine,
     OpenRouterTaskSelection,
+    ReviewerEngine,
+    ReviewerTaskSelection,
 )
 
 # Direct execution puts scripts/ on sys.path; the test import resolves the
@@ -106,7 +124,8 @@ DEFAULT_REQUESTS = 200
 MAX_REQUESTS = 1000
 DEFAULT_CAP_USD = "5"
 MAX_CAP_USD = Decimal(100)
-# The stable cover reviewer posture's completion ceiling (ADR-0062).
+# The stable cover reviewer posture's completion ceiling (ADR-0062), the same
+# on Anthropic and OpenAI (ADR-0109 s4).
 COMPLETION_TOKEN_CEILING = 8192
 # Previews are at most 320 x 480 pixels (cover_packet_semantics), one 512-pixel
 # tile at full detail. The dearest listed one-tile rate is 2,833 base plus 5,667
@@ -117,11 +136,18 @@ PROMPT_OVERHEAD_TOKENS = 1000
 CONSECUTIVE_FAILURE_LIMIT = 5
 SHEET_LIMIT = 200
 MIN_CONTROLS = 20
-_ORIGIN_HOST = "openrouter.ai"
-_ALLOWED_GETS = frozenset({"/api/v1/key", "/api/v1/models"})
-_CHAT_PATH = "/api/v1/chat/completions"
+_LABS: dict[LabEngine, type[LabReviewer]] = {
+    "anthropic": AnthropicReviewer,
+    "openai": OpenAIReviewer,
+}
+_LAB_NAMES: dict[LabEngine, str] = {"anthropic": "Anthropic", "openai": "OpenAI"}
+# What each lab bills beside its listed token prices: Anthropic's inference
+# kept in the US, which a workspace can set, and OpenAI's write of an uncached
+# prompt to its 30-minute cache, which it does by itself.
+_US_INFERENCE = Decimal("1.1")
+_CACHE_WRITE = Decimal("1.25")
 _MAX_CHAT_CAPTURE = 1_048_576
-# The product adapter's default call deadline (OpenRouterReviewer).
+# Every product adapter's default call deadline.
 _CHAT_DEADLINE_SECONDS = 30.0
 _FREE_REFUSALS = frozenset({400, 401, 402, 403, 404, 429})
 
@@ -141,9 +167,8 @@ REVISED_VALUES: dict[str, tuple[str, ...]] = {
 
 
 _REFUSAL_REMEDIES = {
-    "invalid_key": "Check the OpenRouter key in Settings, then copy the database "
-    "again.",
-    "quota_exhausted": "Add credit to your OpenRouter account, then run the "
+    "invalid_key": "Check the {service} key in Settings, then copy the database again.",
+    "quota_exhausted": "Add credit to your {service} account, then run the "
     "preflight again.",
     "rate_limited": "Wait a minute, then run the preflight again.",
     "model_unavailable": "Check the model id on OpenRouter, or choose another "
@@ -163,6 +188,21 @@ _STOPPED = {
     "case, so the spending cap cannot be relied on for this model. Choose "
     "another model with --model.",
     "interrupted": "Stopped because the run was interrupted.",
+}
+# What differs when the reviewer is Anthropic or OpenAI: the model comes from
+# Settings, and the charge is worked out from the reply.
+_LAB_REFUSAL_REMEDIES = {
+    **_REFUSAL_REMEDIES,
+    "model_unavailable": "This key cannot use the model. Choose another cover "
+    "reviewer in Settings, then copy the database again.",
+}
+_LAB_STOPPED = {
+    **_STOPPED,
+    "unknown_charge": "Stopped because what a request cost could not be worked "
+    "out from {service}'s reply. Check the charge in your {service} account.",
+    "charge_above_ceiling": "Stopped because a request cost more than its worst "
+    "case, so the spending cap cannot be relied on for this model. Choose "
+    "another cover reviewer in Settings, then copy the database again.",
 }
 
 
@@ -214,6 +254,12 @@ class Plan:
     prices: Prices
     cap: Decimal
     population: Population
+    # The family table's entry when the reviewer is Anthropic or OpenAI.
+    lab: ModelFamilyEntry | None = None
+
+    @property
+    def service(self) -> Service:
+        return OPENROUTER if self.lab is None else lab_service(self.lab)
 
     def ceiling(self, item: Item) -> Decimal:
         prompt_tokens = (
@@ -223,6 +269,13 @@ class Plan:
             + IMAGE_TOKEN_ALLOWANCE * len(item.images)
             + PROMPT_OVERHEAD_TOKENS
         )
+        if self.lab is not None:
+            return _US_INFERENCE * lab_cost(
+                self.lab,
+                prompt=prompt_tokens,
+                written=prompt_tokens,
+                output=COMPLETION_TOKEN_CEILING,
+            )
         return (
             self.prices.request
             + self.prices.image * len(item.images)
@@ -240,6 +293,11 @@ class Plan:
             "requests": [item.binding() for item in self.population.items],
             "saved_model": self.saved_model,
             "taxonomy_reference": REVISED_CONTRACT.taxonomy_reference,
+            **(
+                {}
+                if self.lab is None
+                else {"lab": self.lab.model_dump(mode="json", exclude={"image_tokens"})}
+            ),
         }
 
     @property
@@ -262,8 +320,10 @@ def _read_only_connection(path: Path) -> sqlite3.Connection:
     return connection
 
 
-def reviewer_access(database: Path) -> tuple[str | None, str | None]:
-    """Return the saved OpenRouter cover model and the key."""
+def reviewer_access(
+    database: Path,
+) -> tuple[ReviewerTaskSelection | None, dict[ReviewerEngine, str]]:
+    """Return the saved cover reviewer and each service's key."""
     connection = _read_only_connection(database)
     try:
         document, keys = ReviewerAccessStore(connection).snapshot()
@@ -274,9 +334,7 @@ def reviewer_access(database: Path) -> tuple[str | None, str | None]:
         ) from error
     finally:
         connection.close()
-    selection = document.cover_observation
-    model = selection.model if isinstance(selection, OpenRouterTaskSelection) else None
-    return model, keys.get("openrouter")
+    return document.cover_observation, keys
 
 
 def load_population(database: Path, artifacts: Path, limit: int) -> Population:
@@ -384,11 +442,160 @@ def parse_cap(value: str) -> Decimal:
     return cap
 
 
-class ChargeTransport(httpx.BaseTransport):
-    """Admit only OpenRouter's key, catalogue and one chat request; read the charge.
+@dataclass(frozen=True)
+class Service:
+    """The one service a run talks to, the only requests it may send there,
+    and how the charge is read from a finished reply."""
 
-    No body is kept: the chat response is read once to find ``usage.cost``
-    and handed back unchanged to the product's adapter.
+    name: str
+    host: str
+    gets: frozenset[str]
+    completion_path: str
+    charge: Callable[[bytes], Decimal | None]
+
+
+def _reply(body: bytes) -> dict[str, Any]:
+    """The reply as a closed JSON object; ``ValueError`` when it is not one."""
+    value = json.loads(body, object_pairs_hook=unique_json_object, parse_float=Decimal)
+    if type(value) is not dict or type(value.get("usage")) is not dict:
+        raise ValueError
+    return value
+
+
+def _within_cap(charge: Decimal) -> Decimal | None:
+    return charge if charge.is_finite() and 0 <= charge <= MAX_CAP_USD else None
+
+
+def _charge(body: bytes) -> Decimal | None:
+    """The charge OpenRouter reports, or None when it reports none."""
+    try:
+        cost = _reply(body)["usage"].get("cost")
+        if type(cost) is not int and type(cost) is not Decimal:
+            return None
+        return _within_cap(Decimal(cost))
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+OPENROUTER = Service(
+    "OpenRouter",
+    "openrouter.ai",
+    frozenset({"/api/v1/key", "/api/v1/models"}),
+    "/api/v1/chat/completions",
+    _charge,
+)
+
+
+def lab_cost(
+    entry: ModelFamilyEntry,
+    *,
+    prompt: int,
+    output: int,
+    cached: int = 0,
+    written: int = 0,
+) -> Decimal:
+    """What these tokens cost at the family table's prices. ``cached`` and
+    ``written`` are the parts of ``prompt`` read from and written to a cache."""
+    prices = entry.prices
+    tier = entry.long_prompt
+    # A tier whose size is not verified may apply to any prompt.
+    if tier is not None and (
+        tier.above_prompt_tokens is None or prompt > tier.above_prompt_tokens
+    ):
+        prices = tier
+    return (
+        Decimal(prices.input) * (prompt - cached - written + _CACHE_WRITE * written)
+        + Decimal(prices.cached_input) * cached
+        + Decimal(prices.output) * output
+    ) / 1_000_000
+
+
+def _tokens(values: dict[str, Any], name: str, *, nullable: bool = False) -> int:
+    value = values.get(name)
+    if value is None and nullable:
+        return 0
+    if type(value) is not int or value < 0:
+        raise ValueError
+    return value
+
+
+def _anthropic_charge(entry: ModelFamilyEntry, reply: dict[str, Any]) -> Decimal:
+    """Anthropic counts cached tokens beside ``input_tokens``. The product
+    asks for no cache write, priority tier or fast mode."""
+    usage = reply["usage"]
+    if (
+        _tokens(usage, "cache_creation_input_tokens", nullable=True) != 0
+        or usage.get("service_tier") not in (None, "standard")
+        or usage.get("speed") not in (None, "standard")
+        or usage.get("inference_geo") not in (None, "global", "not_available", "us")
+    ):
+        raise ValueError
+    cached = _tokens(usage, "cache_read_input_tokens", nullable=True)
+    cost = lab_cost(
+        entry,
+        prompt=_tokens(usage, "input_tokens") + cached,
+        cached=cached,
+        output=_tokens(usage, "output_tokens"),
+    )
+    return cost * _US_INFERENCE if usage.get("inference_geo") == "us" else cost
+
+
+def _openai_charge(entry: ModelFamilyEntry, reply: dict[str, Any]) -> Decimal:
+    """OpenAI counts cached and written tokens inside ``input_tokens``. The
+    product asks for no 12-hour cache; an account setting can choose another
+    service tier, whose prices are not the table's."""
+    usage = reply["usage"]
+    details = usage.get("input_tokens_details")
+    if type(details) is not dict or reply.get("service_tier") not in (None, "default"):
+        raise ValueError
+    lifetimes = details.get("cache_write_tokens_details")
+    if lifetimes is not None and (
+        type(lifetimes) is not dict or _tokens(lifetimes, "ttl_12h_tokens") != 0
+    ):
+        raise ValueError
+    prompt = _tokens(usage, "input_tokens")
+    cached = _tokens(details, "cached_tokens")
+    written = _tokens(details, "cache_write_tokens")
+    if cached + written > prompt:
+        raise ValueError
+    return lab_cost(
+        entry,
+        prompt=prompt,
+        cached=cached,
+        written=written,
+        output=_tokens(usage, "output_tokens"),
+    )
+
+
+def _lab_charge(entry: ModelFamilyEntry, body: bytes) -> Decimal | None:
+    """The charge worked out from a lab's reported tokens, or None when the
+    reply is not from the priced model or bills anything not priced here."""
+    try:
+        reply = _reply(body)
+        if reply.get("model") != entry.model:
+            return None
+        price = _anthropic_charge if entry.engine == "anthropic" else _openai_charge
+        return _within_cap(price(entry, reply))
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def lab_service(entry: ModelFamilyEntry) -> Service:
+    reviewer = _LABS[entry.engine]
+    return Service(
+        _LAB_NAMES[entry.engine],
+        httpx.URL(reviewer.origin).host,
+        frozenset({f"/v1/models/{entry.model}"}),
+        reviewer.completion_path,
+        partial(_lab_charge, entry),
+    )
+
+
+class ChargeTransport(httpx.BaseTransport):
+    """Admit only the service's free checks and one paid request; read the charge.
+
+    No body is kept: the paid response is read once to find its charge and
+    handed back unchanged to the product's adapter.
     """
 
     def __init__(
@@ -397,9 +604,11 @@ class ChargeTransport(httpx.BaseTransport):
         *,
         paid: bool,
         deadline_seconds: float | None = None,
+        service: Service = OPENROUTER,
     ) -> None:
         self._delegate = delegate
         self._paid = paid
+        self._service = service
         # The adapter's 30-second default unless a caller needs longer.
         self._deadline_seconds = (
             _CHAT_DEADLINE_SECONDS if deadline_seconds is None else deadline_seconds
@@ -408,11 +617,14 @@ class ChargeTransport(httpx.BaseTransport):
         self.charge: Decimal | None = None
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        if request.url.scheme != "https" or request.url.host != _ORIGIN_HOST:
+        if request.url.scheme != "https" or request.url.host != self._service.host:
             raise httpx.UnsupportedProtocol("unsupported smoke exchange")
-        if request.method == "GET" and request.url.path in _ALLOWED_GETS:
+        if request.method == "GET" and request.url.path in self._service.gets:
             return self._delegate.handle_request(request)
-        if request.method != "POST" or request.url.path != _CHAT_PATH:
+        if (
+            request.method != "POST"
+            or request.url.path != self._service.completion_path
+        ):
             raise httpx.UnsupportedProtocol("unsupported smoke exchange")
         if not self._paid or self.posted:
             raise httpx.UnsupportedProtocol("paid request not authorised")
@@ -434,7 +646,7 @@ class ChargeTransport(httpx.BaseTransport):
         # A refusal before generation costs nothing; any other failure may
         # have been billed, so its charge is unknown and stops the run.
         if response.status_code == 200:
-            self.charge = _charge(bytes(body))
+            self.charge = self._service.charge(bytes(body))
         elif response.status_code in _FREE_REFUSALS:
             self.charge = Decimal(0)
         else:
@@ -450,29 +662,38 @@ class ChargeTransport(httpx.BaseTransport):
         self._delegate.close()
 
 
-def _charge(body: bytes) -> Decimal | None:
-    try:
-        value = json.loads(
-            body, object_pairs_hook=unique_json_object, parse_float=Decimal
-        )
-        usage = value.get("usage") if type(value) is dict else None
-        cost = usage.get("cost") if type(usage) is dict else None
-        if type(cost) is int:
-            charge = Decimal(cost)
-        elif type(cost) is Decimal:
-            charge = cost
-        else:
-            return None
-        return charge if charge.is_finite() and 0 <= charge <= MAX_CAP_USD else None
-    except (TypeError, ValueError, UnicodeError):
-        return None
-
-
 TransportFactory = Callable[[], httpx.BaseTransport]
 
 
 def _default_transport() -> httpx.BaseTransport:
     return httpx.HTTPTransport(retries=0, trust_env=False)
+
+
+def _checked_prices(
+    model: str,
+    lab: ModelFamilyEntry | None,
+    key: str,
+    transport: httpx.BaseTransport,
+) -> Prices:
+    """The model's prices once its service has accepted the key and the model,
+    which costs nothing."""
+    if lab is None:
+        client = OpenRouterReviewer(key, model, transport=transport)
+        try:
+            return prices_from(client.probe())
+        finally:
+            client.close()
+    reviewer = _LABS[lab.engine](key, model, transport=transport)
+    try:
+        reviewer.check()
+    finally:
+        reviewer.close()
+    return Prices(
+        Decimal(lab.prices.input) / 1_000_000,
+        Decimal(lab.prices.output) / 1_000_000,
+        Decimal(0),
+        Decimal(0),
+    )
 
 
 def build_plan(
@@ -484,7 +705,13 @@ def build_plan(
     model: str | None,
     transport: TransportFactory,
 ) -> tuple[Plan, str]:
-    saved_model, key = reviewer_access(database)
+    selection, keys = reviewer_access(database)
+    saved_model = None if selection is None else selection_model(selection)
+    lab = (
+        family_entry(selection.family)
+        if model is None and selection is not None and selection.engine != "openrouter"
+        else None
+    )
     if model is None:
         if saved_model is None:
             raise SmokeRefused(
@@ -492,35 +719,37 @@ def build_plan(
                 "OpenRouter model."
             )
         model = saved_model
-    try:
-        OpenRouterTaskSelection(engine="openrouter", model=model)
-    except ValueError as error:
-        raise SmokeRefused(
-            f"{model!r} is not an OpenRouter model id. Copy the id from the "
-            "model's OpenRouter page, such as vendor/model-name."
-        ) from error
+    if lab is None:
+        try:
+            OpenRouterTaskSelection(engine="openrouter", model=model)
+        except ValueError as error:
+            raise SmokeRefused(
+                f"{model!r} is not an OpenRouter model id. Copy the id from the "
+                "model's OpenRouter page, such as vendor/model-name."
+            ) from error
+    service = OPENROUTER if lab is None else lab_service(lab)
+    key = keys.get("openrouter" if lab is None else lab.engine)
     if key is None:
         raise SmokeRefused(
-            "No OpenRouter key is saved in this copy. Add one in Settings, then "
+            f"No {service.name} key is saved in this copy. Add one in Settings, then "
             "copy the database again."
         )
     population = load_population(database, artifacts, requests)
     if not population.items:
         raise SmokeRefused("No work in this copy has a cover to send.")
-    recorder = ChargeTransport(transport(), paid=False)
-    client = OpenRouterReviewer(key, model, transport=recorder)
+    recorder = ChargeTransport(transport(), paid=False, service=service)
     try:
-        status = client.probe()
+        prices = _checked_prices(model, lab, key, recorder)
     except OpenRouterReviewerError as error:
+        remedies = _REFUSAL_REMEDIES if lab is None else _LAB_REFUSAL_REMEDIES
+        remedy = remedies.get(error.code, "Try the preflight again later.")
         raise SmokeRefused(
-            f"OpenRouter refused the model check ({error.code}). Nothing was sent. "
-            + _REFUSAL_REMEDIES.get(error.code, "Try the preflight again later.")
+            f"{service.name} refused the model check ({error.code}). Nothing was sent. "
+            + remedy.format(service=service.name)
         ) from error
-    finally:
-        client.close()
     if recorder.posted:  # pragma: no cover - the transport refuses it first
         raise SmokeRefused("A paid request was attempted during the preflight.")
-    plan = Plan(model, model == saved_model, prices_from(status), cap, population)
+    plan = Plan(model, model == saved_model, prices, cap, population, lab)
     return plan, key
 
 
@@ -546,13 +775,21 @@ def print_plan(plan: Plan, run_command: str, out: TextIO) -> None:
     whose = (
         "your saved cover reviewer" if plan.saved_model else "not your saved reviewer"
     )
-    lines = [
-        f"Model: {plan.model} ({whose})",
-        "Prices: "
+    source = "" if plan.lab is None else f" from {plan.service.name}"
+    prices = (
         f"{_price(plan.prices.prompt * million)} per million prompt tokens, "
-        f"{_price(plan.prices.completion * million)} per million completion "
-        f"tokens, {_price(plan.prices.image)} per image, "
-        f"{_price(plan.prices.request)} per request",
+        f"{_price(plan.prices.completion * million)} per million completion tokens"
+    )
+    if plan.lab is None:
+        prices += (
+            f", {_price(plan.prices.image)} per image, "
+            f"{_price(plan.prices.request)} per request"
+        )
+    elif plan.lab.long_prompt is not None:
+        prices += ", more for a long prompt"
+    lines = [
+        f"Model: {plan.model}{source} ({whose})",
+        f"Prices: {prices}",
         f"Requests: {len(population.items):,}, with {images:,} covers "
         f"({population.current_items:,} works in the library; "
         f"{population.unprepared:,} skipped because no cover could be prepared)",
@@ -629,13 +866,19 @@ class Attempt:
 
 def _observe(plan: Plan, item: Item, key: str, transport: TransportFactory) -> Attempt:
     """Send one request; Ctrl-C is recorded with whatever was already paid."""
-    recorder = ChargeTransport(transport(), paid=True)
-    client = OpenRouterReviewer(key, plan.model, transport=recorder)
+    recorder = ChargeTransport(transport(), paid=True, service=plan.service)
+    client: OpenRouterReviewer | LabReviewer
+    if plan.lab is None:
+        client = OpenRouterReviewer(key, plan.model, transport=recorder)
+        profile = openrouter_cover_profile(plan.model)
+    else:
+        client = _LABS[plan.lab.engine](key, plan.model, transport=recorder)
+        profile = lab_profile(plan.lab.engine, plan.model, "cover_observation")
     report: dict[str, Any] | None = None
     failure: str | None = None
     try:
         document = observe_cover_packet(
-            openrouter_cover_profile(plan.model),
+            profile,
             item.packet.encode("utf-8"),
             item.images,
             client.run,
@@ -1235,7 +1478,8 @@ def main(
             + ". The guide says what each means.\n"
         )
     if result["stopped"] is not None:
-        out.write(_STOPPED[result["stopped"]] + "\n")
+        stopped = _STOPPED if plan.lab is None else _LAB_STOPPED
+        out.write(stopped[result["stopped"]].format(service=plan.service.name) + "\n")
     if (arguments.output / "labelling" / "index.html").exists():
         out.write(f"Labelling sheet: {arguments.output / 'labelling' / 'index.html'}\n")
     return 0 if result["status"] == "passed" else 2

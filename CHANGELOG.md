@@ -964,6 +964,9 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- The description label list and the cover observation smoke accept a Claude
+  or GPT reviewer on your Anthropic or OpenAI key, not only an OpenRouter
+  model (#2225).
 - Opening many tabs no longer leaves a new tab on "Loading library…" or a
   choice on "Recording choice…": a tab in the background no longer holds a
   connection, and catches up when you return to it (#2213).
