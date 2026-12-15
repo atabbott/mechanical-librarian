@@ -33,7 +33,7 @@ from mechanical_librarian.adapters.persistence.transactions import (
     local_operation,
 )
 from mechanical_librarian.adapters.providers.visible_text import read_description
-from mechanical_librarian.application.reviewer_model_families import family_entry
+from mechanical_librarian.application.reviewer_model_families import selection_model
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
 )
@@ -232,14 +232,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         access = ReviewerAccessDocument.model_validate_json(access_row[0])
         selection = access.description_rewrite
         settings = self.current_settings()
-        # A lab selection names a family, which runs its pinned model.
-        selected = (
-            None
-            if selection is None
-            else selection.model
-            if selection.engine == "openrouter"
-            else family_entry(selection.family).model
-        )
+        selected = None if selection is None else selection_model(selection)
         if (
             selection is None
             or selection.engine != engine
