@@ -11,15 +11,20 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 're
 import type { RefObject } from 'react'
 
 import { ApiError } from './api/http'
-import type { CaseDetailView, LibraryWorkView, ReviewHttp } from './api/http'
+import type { CaseDetailView, LibraryWorkView, ReviewHttp, WorkAddress } from './api/http'
 import { coalesceMilliseconds, libraryRefreshMilliseconds } from './liveInvalidation'
 import { invalidateBackgroundQueries } from './queryWork'
 import { detailQuery } from './router'
 import type { RouterContext } from './router'
 
-// What Library's search finds a work with no case by, in any lens: its item.
-const itemOf = ({ detailUrl }: LibraryWorkView) =>
-  detailUrl && new URL(detailUrl, 'http://local').searchParams.get('item')?.slice(0, 128)
+// A work with no case is addressed by its report.
+const addressOf = ({ detailUrl }: LibraryWorkView): WorkAddress | undefined => {
+  const named = detailUrl ? new URL(detailUrl, 'http://local').searchParams : undefined
+  const connection = named?.get('connection')
+  const library = named?.get('library')
+  const item = named?.get('item')
+  return connection && library && item ? { connection, library, item } : undefined
+}
 
 const linkDialog = () => document.querySelector('.find-book-dialog')
 
@@ -28,7 +33,7 @@ const replaced = (error: unknown) =>
   error instanceof ApiError && (error.code === 'stale' || error.code === 'not_found')
 
 // The link states of a row whose link no preparation has read.
-const unread = (row: LibraryWorkView | undefined) =>
+const unread = (row: { link: { state: string } | null } | undefined) =>
   row?.link?.state === 'preparing' || row?.link?.state === 'preparation_failed'
 
 // A read that fails as the options arrive is tried again this often, each the
@@ -110,12 +115,23 @@ export const useLinkPendingArrival = ({
   const listedCase = workRow?.reviewCaseId
   const followedWork =
     caseless !== undefined && (listedCase || unread(workRow ?? caseless)) ? work : undefined
+  // Frames about other works keep coming through a scan, and a search reads the
+  // whole library. So the work's own link says first whether it has been read;
+  // its case is recorded with that, so one search finds it or there is none.
+  const searched = useRef<string | null>(null)
   const firstCase = useEffectEvent(async () => {
     if (listedCase) return listedCase
-    const q = caseless && itemOf(caseless)
-    if (!q) return undefined
+    const address = caseless && addressOf(caseless)
+    if (!address) return undefined
+    const view = await http.getOwnerLinkView(address, undefined, 'background')
+    const read = `${work ?? ''} ${view.link?.link_row_id ?? ''}`
+    if (unread(view) || searched.current === read) return undefined
+    // Library's search takes this much of an item, in any lens.
+    const q = address.item.slice(0, 128)
     const found = await http.getLibrary({ lens: 'all', q }, undefined, 'background')
-    return found.works.find((item) => item.workId === work)?.reviewCaseId
+    const first = found.works.find((item) => item.workId === work)?.reviewCaseId
+    if (!first) searched.current = read
+    return first
   })
 
   const refreshLists = useEffectEvent(() =>
