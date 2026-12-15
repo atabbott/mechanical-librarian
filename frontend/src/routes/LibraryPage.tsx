@@ -850,7 +850,8 @@ export default function LibraryPage({
         ? bounds.top - visibleTop
         : Math.max(0, bounds.bottom - window.innerHeight)
     if (reveal) window.scrollBy({ top: reveal })
-  }, [centreFieldRail, selected?.destination, selectedDetailReady])
+    // A case that replaces this one in place can have other tabs (#2219).
+  }, [centreFieldRail, selected?.destination, selectedDetailReady, selectedReviewCaseId])
   // At compact widths the list gives way to the work, so an owner who chose one
   // far down the page is brought to the workspace's top, where Back to works
   // leads it, just below the sticky masthead (#1284). These selections skip the

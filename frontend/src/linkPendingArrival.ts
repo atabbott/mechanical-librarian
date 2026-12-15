@@ -194,7 +194,10 @@ export const useLinkPendingArrival = ({
       if (update.topic === 'activity') return
       if (update.topic === 'preparation') {
         preparationOwed = true
-        plan()
+        // A new attempt after a failed one is announced by this frame alone.
+        if (queryClient.getQueryData<CaseDetailView>(queryKey)?.linkPending?.preparationFailed)
+          request(true)
+        else plan()
       } else request(update.subject === null || update.subject === preview)
     })
     const shown = () => {

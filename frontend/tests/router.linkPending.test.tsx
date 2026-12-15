@@ -589,6 +589,8 @@ describe('when a preparation has read the link', () => {
     pill.focus()
     const reads = vi.mocked(http.getLibrary).mock.calls.length
     const scrolled = vi.mocked(window.scrollTo).mockClear()
+    const centred = vi.fn()
+    screen.getByRole('navigation', { name: 'Review fields' }).scrollTo = centred
     // Idle past the bound, so the page's own Library refresh is deferred.
     leaveIdle()
     prepared()
@@ -604,6 +606,8 @@ describe('when a preparation has read the link', () => {
     // The same header control keeps focus, now saying the link is used.
     expect(pill).toHaveFocus()
     expect(scrolled).not.toHaveBeenCalled()
+    // The new case can have other tabs, so the open one is brought into view.
+    expect(centred).toHaveBeenCalled()
     // The list and the counts follow at once rather than after the idle bound.
     expect(vi.mocked(http.getLibrary).mock.calls.length).toBeGreaterThan(reads)
     expect(tab(/^Description/u)).toHaveTextContent('Description Needs you')
@@ -731,9 +735,9 @@ describe('when no new options come', () => {
         ),
       )
       expect(line()).toHaveClass('is-failed')
-      // Queued again: no longer said to have failed.
+      // Tried again, which only a preparation frame announces.
       server.cases['case-1'] = waiting(pending)
-      await announce(...published(null))
+      await announce({ topic: 'preparation', subject: null })
       await waitFor(() => expect(line()).toHaveClass('is-finding'), { timeout: 3_000 })
     },
   )
