@@ -2551,6 +2551,7 @@ def compose_store_runtime_generation(
                     provider_recovery, configuration, credentials, "available"
                 ),
                 provider_recovery=provider_recovery,
+                provider_recovery_rows=provider_recovery.throttling_snapshot,
                 owner_search=_compose_owner_search(
                     configuration,
                     repository,
@@ -3144,6 +3145,7 @@ def run_review_server(
                         provider_recovery, configuration, credentials, "managed_by_file"
                     ),
                     provider_recovery=provider_recovery,
+                    provider_recovery_rows=provider_recovery.throttling_snapshot,
                     owner_search=_compose_owner_search(
                         configuration,
                         repository,

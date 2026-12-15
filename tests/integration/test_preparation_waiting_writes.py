@@ -87,6 +87,11 @@ from tests.unit.test_waiting_plan_identity import cover as cover
 
 _WAITING = ("stale", "connection")
 
+_WRITE_RECOVERING = {
+    ("automatic_recovery", "in_progress"),
+    ("automatic_recovery", "reconciliation"),
+}
+
 
 def _entry(
     connection: str,
@@ -205,7 +210,9 @@ def _assert_field_closed(
 ) -> None:
     assert _decision_plans(library.root, decision_id) == [(waiting_id, *_CLOSED)]
     assert decision_id not in library.pending()
-    assert all(kind != "automatic_recovery" for kind, _ in _signals(library.root))
+    # The closed write no longer recovers; the lost connection's own
+    # hold still shows as `write_connection` (#2208).
+    assert not _WRITE_RECOVERING & set(_signals(library.root))
     assert (waiting_id, "superseded") in lane.waiting_rows()
     assert (waiting_id, "stale") not in lane.waiting_rows()
     lane.reconnect()
@@ -487,7 +494,7 @@ def test_preparation_moving_past_a_case_closes_its_waiting_cover(
     left = cover.repository.get_field_effect(waiting_id)
     assert (left.state, left.failure) == _CLOSED
     assert cover.repository.pending_field_effect_decision_counts() == ()
-    assert all(kind != "automatic_recovery" for kind, _ in _signals(cover.repository))
+    assert not _WRITE_RECOVERING & set(_signals(cover.repository))
     assert _cleanup(cover.repository, waiting_id) == [("pending",)]
     _drive_cleanup(cover)
     assert _cleanup(cover.repository, waiting_id) == [("completed",)]
