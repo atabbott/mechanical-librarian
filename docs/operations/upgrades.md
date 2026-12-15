@@ -230,8 +230,10 @@ To go back to the build before the regeneration:
    or `-shm` file beside it. The previous build creates it again; the next
    scan fills the catalogue and every browser signs in again. A folder from
    before the upgrade is no reason to move it. Folders are deleted once 30
-   days old, so if the upgrade is older than that, or the previous build
-   refuses either file when it starts, stop it and move that file out too.
+   days old. Whether or not a folder remains, if the previous build refuses
+   the catalogue or the session database when it starts
+   ([Rebuilding one store](#rebuilding-one-store)), stop it and move only
+   the refused file out the same way.
 3. From the volume's directory on the host, put the copy in place of the
    database, owned by the container user:
 
