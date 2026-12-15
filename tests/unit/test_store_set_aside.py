@@ -22,8 +22,8 @@ from unittest.mock import patch
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import binding, store_set_aside
 from mechanical_librarian.adapters.persistence import catalogue as catalogue_module
-from mechanical_librarian.adapters.persistence import store_set_aside
 from mechanical_librarian.adapters.persistence.catalogue import open_catalogue
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     ProviderRecoveryStoreError,
@@ -462,7 +462,9 @@ def test_a_move_that_fails_after_moving_a_file_shows_set_aside_unfinished(
     with patch.object(store_set_aside.os, "rename", side_effect=second_fails):
         assert set_aside_stores(data, clock=lambda: NOW) is Waiting.SET_ASIDE_UNFINISHED
     partial = data / "set-aside" / f".catalogue-{STAMP}.partial"
-    assert os.listdir(partial) == ["catalogue.sqlite3"]
+    # With the record of what the move takes, so the next start takes nothing
+    # else from the store's directory.
+    assert sorted(os.listdir(partial)) == [".origin", "catalogue.sqlite3"]
     assert _events(capsys) == [
         {"event": "upgrade_waiting", "reason": "set_aside_unfinished"}
     ]
@@ -495,6 +497,186 @@ def test_an_unsynced_last_rename_shows_set_aside_unfinished(
     ]
     assert set_aside_stores(data, clock=lambda: NOW + 5) is None
     assert os.listdir(data / "set-aside") == [f"catalogue-{STAMP}"]
+
+
+def test_a_start_whose_sync_still_fails_keeps_waiting(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The next start syncs the set-aside folder, each folder in it and each
+    store's directory before any store opens, and waits again while a sync
+    fails, so the server never makes a fresh store beside a move that a
+    crash could still undo."""
+    data = _volume(tmp_path)
+    _build(data, "catalogue", "earlier")
+    final = data / "set-aside" / f"catalogue-{STAMP}"
+    fsync = os.fsync
+    synced: list[str] = []
+
+    def last_fails(descriptor: int) -> None:
+        synced.append(os.readlink(f"/proc/self/fd/{descriptor}"))
+        if final.exists():
+            raise OSError(errno.EIO, "failed")
+        fsync(descriptor)
+
+    with patch.object(store_set_aside.os, "fsync", side_effect=last_fails):
+        assert set_aside_stores(data, clock=lambda: NOW) is Waiting.SET_ASIDE_UNFINISHED
+        before = _snapshot(data)
+        synced.clear()
+        assert (
+            set_aside_stores(data, clock=lambda: NOW + 5)
+            is Waiting.SET_ASIDE_UNFINISHED
+        )
+    assert _snapshot(data) == before
+    assert synced == [str(final)]
+    assert (
+        _events(capsys)
+        == [{"event": "upgrade_waiting", "reason": "set_aside_unfinished"}] * 2
+    )
+
+    def recorded(descriptor: int) -> None:
+        synced.append(os.readlink(f"/proc/self/fd/{descriptor}"))
+        fsync(descriptor)
+
+    synced.clear()
+    with patch.object(store_set_aside.os, "fsync", side_effect=recorded):
+        assert set_aside_stores(data, clock=lambda: NOW + 6) is None
+    assert synced == [
+        str(final),
+        str(data / "set-aside"),
+        str(data / "private"),
+        str(data),
+    ]
+    assert _snapshot(data) == before
+
+
+@pytest.mark.parametrize("record", [False, True], ids=["unrecorded", "recorded"])
+def test_a_rolled_back_move_takes_nothing_from_a_store_made_since(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], record: bool
+) -> None:
+    """A crash that undoes an unsynced last rename brings the partial folder
+    back after a fresh store was made at the live path. Finishing the move
+    takes none of that store's files, which differ by inode from those the
+    move recorded: the original is kept as moved, and the fresh store stays."""
+    data = _volume(tmp_path)
+    path = data / "catalogue.sqlite3"
+    _earlier_catalogue_in_wal(path)
+    identities = {
+        suffix: os.lstat(f"{path}{suffix}") for suffix in ("", "-wal", "-shm")
+    }
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    final = data / "set-aside" / f"catalogue-{STAMP}"
+    partial = data / "set-aside" / f".catalogue-{STAMP}.partial"
+    final.rename(partial)
+    if record:
+        (partial / ".origin").write_text(
+            "".join(
+                f"{suffix or '-'} {information.st_dev} {information.st_ino}\n"
+                for suffix, information in identities.items()
+            )
+        )
+    moved = {name: (partial / name).read_bytes() for name in os.listdir(partial)}
+    open_catalogue(path, create=True).close()
+    for suffix in ("-wal", "-journal"):
+        Path(f"{path}{suffix}").write_bytes(b"successor " + suffix.encode())
+        Path(f"{path}{suffix}").chmod(0o600)
+    successor = {
+        name: (data / name).read_bytes()
+        for name in os.listdir(data)
+        if name.startswith("catalogue.sqlite3")
+    }
+    assert {"catalogue.sqlite3", "catalogue.sqlite3-wal"} <= successor.keys()
+    _events(capsys)
+
+    assert set_aside_stores(data, clock=lambda: NOW + 60) is None
+
+    assert os.listdir(data / "set-aside") == [final.name]
+    assert {name: (final / name).read_bytes() for name in os.listdir(final)} == {
+        name: content for name, content in moved.items() if name != ".origin"
+    }
+    assert {
+        name: (data / name).read_bytes()
+        for name in os.listdir(data)
+        if name.startswith("catalogue.sqlite3")
+    } == successor
+    assert _events(capsys) == [{"event": "store_set_aside", "store": "catalogue"}]
+
+
+def test_a_partial_folder_with_no_moved_file_is_removed_and_the_store_checked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A start killed while writing the record of what it moves left no file
+    moved: the folder and its record go, and the store is checked and moved
+    as at any start."""
+    data = _volume(tmp_path)
+    path = _build(data, "catalogue", "earlier")
+    before = path.read_bytes()
+    partial = data / "set-aside" / f".catalogue-{STAMP}.partial"
+    partial.mkdir(parents=True, mode=0o700)
+    (data / "set-aside").chmod(0o700)
+    (partial / ".origin").write_text("- 1")
+
+    assert set_aside_stores(data, clock=lambda: NOW + 60) is None
+
+    later = time.strftime("%Y-%m-%dT%H%M%SZ", time.gmtime(NOW + 60))
+    folder = data / "set-aside" / f"catalogue-{later}"
+    assert os.listdir(data / "set-aside") == [folder.name]
+    assert os.listdir(folder) == [path.name]
+    assert (folder / path.name).read_bytes() == before
+    assert _events(capsys) == [{"event": "store_set_aside", "store": "catalogue"}]
+
+
+def test_a_partial_folder_without_the_moved_database_is_left_and_waits(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A move takes the database file first, so a partial folder that holds
+    only a file beside it, and no record of what the move took, cannot be
+    finished from the store's directory: everything stays, and the start
+    waits."""
+    data = _volume(tmp_path)
+    path = data / "catalogue.sqlite3"
+    _earlier_catalogue_in_wal(path)
+    partial = data / "set-aside" / f".catalogue-{STAMP}.partial"
+    partial.mkdir(parents=True, mode=0o700)
+    (data / "set-aside").chmod(0o700)
+    Path(f"{path}-shm").rename(partial / f"{path.name}-shm")
+    before = _snapshot(data)
+
+    assert (
+        set_aside_stores(data, clock=lambda: NOW + 60) is Waiting.SET_ASIDE_UNFINISHED
+    )
+
+    assert _snapshot(data) == before
+    assert _events(capsys) == [
+        {"event": "upgrade_waiting", "reason": "set_aside_unfinished"}
+    ]
+
+
+@pytest.mark.parametrize("store", list(PATHS))
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EIO], ids=["enospc", "eio"])
+def test_a_journal_copy_that_fills_the_volume_shows_no_space(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str, code: int
+) -> None:
+    """The private copy a hot journal is checked on cannot be made on a full
+    volume: the copy is removed, nothing moves, and the start waits with
+    `no_space`. Any other failure to make it leaves the store for its
+    opener."""
+    data = _volume(tmp_path)
+    path = _build(data, store, "earlier")
+    _hot(path)
+    before = _snapshot(data)
+
+    with patch.object(
+        binding.shutil, "copyfileobj", side_effect=OSError(code, "failed")
+    ):
+        reason = set_aside_stores(data, clock=lambda: NOW)
+
+    assert _snapshot(data) == before
+    if code == errno.ENOSPC:
+        assert reason is Waiting.NO_SPACE
+        assert _events(capsys) == [{"event": "upgrade_waiting", "reason": "no_space"}]
+    else:
+        assert reason is None
+        assert _events(capsys) == []
 
 
 def test_a_start_waits_for_the_volume_lock_within_its_grace(

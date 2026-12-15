@@ -12,8 +12,10 @@ before. A file with a rollback journal is checked on a private copy with the
 journal applied, never on the live file.
 
 A move goes through `.<store>-<time>.partial/`, so a start interrupted during
-one finishes it before any store is checked or opened. Copies set aside 30 or
-more days earlier, by the time in their name, are deleted.
+one finishes it before any store is checked or opened. Each start first syncs
+the set-aside folder, each folder in it and each store's directory, so no
+store opens while an earlier move may still be undone by a crash. Copies set
+aside 30 or more days earlier, by the time in their name, are deleted.
 """
 
 from __future__ import annotations
@@ -56,6 +58,10 @@ _PROBE = ".probe"
 _KEPT_SECONDS = 30 * 86400
 _STAMP = "%Y-%m-%dT%H%M%SZ"
 _SIDECARS = ("-journal", "-wal", "-shm")
+# In a partial folder while its files move: the device and inode of each file
+# the move takes, so finishing it takes no other file from the store's
+# directory. Removed before the partial folder is renamed.
+_ORIGIN = ".origin"
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 # (log and folder name, path under the volume, mode bits its opener refuses,
@@ -89,7 +95,8 @@ _CHECK = re.compile(r"\.catalogue\.sqlite3-check-[0-9a-f]{16}")
 
 
 class _Unconfirmed(OSError):
-    """A move whose last rename was made but could not be synced."""
+    """A move not known to be durable or complete: a rename could not be
+    synced, or a partial folder holds files that cannot be accounted for."""
 
 
 def set_aside_stores(
@@ -105,7 +112,7 @@ def set_aside_stores(
     Taking the volume's lock is retried once a second for `grace_seconds`,
     as the upgrade does; `in_use` after that, with nothing moved. A failed
     move is `set_aside_unfinished` while a partial folder holds a moved file
-    or the last rename could not be synced, so no store opens beside a
+    or an earlier move could not be synced, so no store opens beside a
     half-moved one; `no_space` on a full volume; and otherwise None, the
     store left for its opener. Each reason is logged as `upgrade_waiting`.
     """
@@ -136,14 +143,17 @@ def set_aside_stores(
 
 
 def _after_failure(folder: Path, error: OSError) -> Waiting | None:
-    """Remove each empty partial folder, so nothing is half-moved and each
-    store stays for its opener, unless one holds a moved file: the next
-    start moves the rest. A folder that cannot be read counts as holding one."""
+    """Remove each partial folder that holds no moved file, so nothing is
+    half-moved and each store stays for its opener, unless one holds a moved
+    file: the next start moves the rest. A folder that cannot be read counts
+    as holding one."""
     held = False
     try:
         for entry in folder.iterdir():
             if _PARTIAL.fullmatch(entry.name) and _private(entry.lstat()):
                 try:
+                    if os.listdir(entry) == [_ORIGIN]:
+                        (entry / _ORIGIN).unlink()
                     entry.rmdir()
                 except OSError:
                     held = True
@@ -182,6 +192,7 @@ def _set_aside(data: Path, now: float) -> None:
             # Not the folder this makes: nothing moves, and first boot and
             # each store's open refuse as before.
             return
+        _confirm(data, folder)
         _tidy(data, folder, now)
     created = information is None
     stamp = time.strftime(_STAMP, time.gmtime(now))
@@ -193,6 +204,30 @@ def _set_aside(data: Path, now: float) -> None:
         # Made only for a journal's private copy: leave the volume as found.
         with contextlib.suppress(OSError):
             folder.rmdir()
+
+
+def _confirm(data: Path, folder: Path) -> None:
+    """Sync each store's directory, the set-aside folder and each folder in
+    it, so a move whose last rename an earlier start could not sync is
+    durable before any store opens; a sync that fails is `_Unconfirmed`."""
+    directories = [
+        folder / entry
+        for entry in sorted(os.listdir(folder))
+        if _FOLDER.fullmatch(entry) or _PARTIAL.fullmatch(entry)
+    ]
+    for directory in (*directories, folder, data / "private", data):
+        try:
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                continue
+        except FileNotFoundError:
+            continue
+        descriptor = os.open(directory, _DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        except OSError as error:
+            raise _Unconfirmed(error.errno, error.strerror) from error
+        finally:
+            os.close(descriptor)
 
 
 def _tidy(data: Path, folder: Path, now: float) -> None:
@@ -208,7 +243,7 @@ def _tidy(data: Path, folder: Path, now: float) -> None:
                 shutil.rmtree(entry, dir_fd=descriptor)
             elif match := _PARTIAL.fullmatch(entry):
                 path = next(path for name, path, *_ in _STORES if name == match[1])
-                _move(data / path, folder, match[1], match[2])
+                _finish(data / path, folder, match[1], match[2])
             elif (match := _FOLDER.fullmatch(entry)) and now - _taken(
                 match[2]
             ) >= _KEPT_SECONDS:
@@ -281,7 +316,12 @@ def _differs(
         folder.mkdir(mode=0o700, exist_ok=True)
         with _journal_applied_copy(main, folder / _PROBE) as copy:
             return _healthy_other(copy, other_schema, name, "rw")
-    except (OSError, sqlite3.Error, MetadataReportError):
+    except OSError as error:
+        if error.errno == errno.ENOSPC:
+            # A full volume, not a store to leave: the start waits.
+            raise
+        return False
+    except (sqlite3.Error, MetadataReportError):
         return False
 
 
@@ -323,9 +363,8 @@ def _healthy_other(
 
 def _move(main: Path, folder: Path, name: str, stamp: str) -> bool:
     """Move `main` and any file beside it into `folder/<name>-<stamp>/`
-    through a partial folder, each step synced. Moving what is left of an
-    interrupted move finishes it. False when the folder exists already: two
-    starts in one second, left for the opener."""
+    through a partial folder, each step synced. False when the folder exists
+    already: two starts in one second, left for the opener."""
     final = f"{name}-{stamp}"
     folder.mkdir(mode=0o700, exist_ok=True)
     volume = os.open(folder.parent, _DIRECTORY)
@@ -338,12 +377,32 @@ def _move(main: Path, folder: Path, name: str, stamp: str) -> bool:
         if os.path.lexists(folder / final):
             return False
         partial = f".{final}.partial"
-        with contextlib.suppress(FileExistsError):
-            os.mkdir(partial, 0o700, dir_fd=target)
-            os.fsync(target)
+        os.mkdir(partial, 0o700, dir_fd=target)
+        os.fsync(target)
         source = os.open(main.parent, _DIRECTORY)
         inside = os.open(partial, _DIRECTORY, dir_fd=target)
         try:
+            origin: list[str] = []
+            for suffix in ("", *_SIDECARS):
+                with contextlib.suppress(FileNotFoundError):
+                    information = os.stat(
+                        main.name + suffix, dir_fd=source, follow_symlinks=False
+                    )
+                    origin.append(
+                        f"{suffix or '-'} {information.st_dev} {information.st_ino}\n"
+                    )
+            record = os.open(
+                _ORIGIN,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=inside,
+            )
+            try:
+                os.write(record, "".join(origin).encode())
+                os.fsync(record)
+            finally:
+                os.close(record)
+            os.fsync(inside)
             for suffix in ("", *_SIDECARS):
                 with contextlib.suppress(FileNotFoundError):
                     os.rename(
@@ -354,18 +413,106 @@ def _move(main: Path, folder: Path, name: str, stamp: str) -> bool:
                     )
             os.fsync(inside)
             os.fsync(source)
+            os.unlink(_ORIGIN, dir_fd=inside)
+            os.fsync(inside)
         finally:
             os.close(inside)
             os.close(source)
-        os.rename(partial, final, src_dir_fd=target, dst_dir_fd=target)
-        try:
-            os.fsync(target)
-        except OSError as error:
-            raise _Unconfirmed(error.errno, error.strerror) from error
+        _complete(target, partial, final)
     finally:
         os.close(target)
     emit_store_set_aside("store_set_aside", name)
     return True
+
+
+def _finish(main: Path, folder: Path, name: str, stamp: str) -> None:
+    """Finish a move a start was interrupted in. From the store's directory
+    it takes only a file the partial folder's record names by device and
+    inode, never one made there since. A partial folder that holds no moved
+    file is removed, and the store is checked as at any start; one whose
+    files cannot be accounted for is left as it is, and the start waits."""
+    final = f"{name}-{stamp}"
+    partial = f".{final}.partial"
+    names = {main.name + suffix for suffix in ("", *_SIDECARS)}
+    target = os.open(folder, _DIRECTORY)
+    try:
+        inside = os.open(partial, _DIRECTORY, dir_fd=target)
+        try:
+            entries = set(os.listdir(inside))
+            origin = _origin(inside, main.name) if _ORIGIN in entries else None
+            if origin is not None:
+                source = os.open(main.parent, _DIRECTORY)
+                try:
+                    for file, identity in origin.items():
+                        if file in entries:
+                            continue
+                        try:
+                            information = os.stat(
+                                file, dir_fd=source, follow_symlinks=False
+                            )
+                        except FileNotFoundError:
+                            continue
+                        if (information.st_dev, information.st_ino) == identity:
+                            os.rename(file, file, src_dir_fd=source, dst_dir_fd=inside)
+                    os.fsync(inside)
+                    os.fsync(source)
+                finally:
+                    os.close(source)
+                entries = set(os.listdir(inside))
+            moved = entries - {_ORIGIN}
+            if not moved:
+                if _ORIGIN in entries:
+                    os.unlink(_ORIGIN, dir_fd=inside)
+                os.rmdir(partial, dir_fd=target)
+                os.fsync(target)
+                return
+            if (
+                main.name not in moved
+                or moved - names
+                or (_ORIGIN in entries and origin is None)
+                or os.path.lexists(folder / final)
+            ):
+                raise _Unconfirmed(errno.EEXIST, "partial folder not accounted for")
+            if _ORIGIN in entries:
+                os.unlink(_ORIGIN, dir_fd=inside)
+                os.fsync(inside)
+        finally:
+            os.close(inside)
+        _complete(target, partial, final)
+    finally:
+        os.close(target)
+    emit_store_set_aside("store_set_aside", name)
+
+
+def _origin(inside: int, main: str) -> dict[str, tuple[int, int]] | None:
+    """The files a move takes, by name, from its partial folder's record;
+    None for a record that cannot be read whole."""
+    try:
+        descriptor = os.open(
+            _ORIGIN, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=inside
+        )
+        try:
+            text = os.read(descriptor, 4096).decode()
+        finally:
+            os.close(descriptor)
+        origin: dict[str, tuple[int, int]] = {}
+        for line in text.splitlines():
+            suffix, device, inode = line.split(" ")
+            if suffix not in ("-", *_SIDECARS):
+                return None
+            origin[main if suffix == "-" else main + suffix] = (int(device), int(inode))
+    except (OSError, ValueError):
+        return None
+    return origin if main in origin and text.endswith("\n") else None
+
+
+def _complete(target: int, partial: str, final: str) -> None:
+    """Rename a partial folder to its final name and sync it."""
+    os.rename(partial, final, src_dir_fd=target, dst_dir_fd=target)
+    try:
+        os.fsync(target)
+    except OSError as error:
+        raise _Unconfirmed(error.errno, error.strerror) from error
 
 
 __all__ = ["SET_ASIDE", "set_aside_stores"]
