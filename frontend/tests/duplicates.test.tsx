@@ -665,6 +665,10 @@ describe('Library → Duplicates search, pages and selection (#2194)', () => {
     await waitFor(() =>
       expect(router.state.location.search).toEqual({ lens: 'all', view: 'duplicates', page: 2 }),
     )
+    // Next is gone on the last page; focus moves to the page's first work.
+    await waitFor(async () =>
+      expect(within(await list()).getByRole('button', { name: /^Volume 26/u })).toHaveFocus(),
+    )
     expect(await titles()).toEqual([
       'Volume 26',
       'Volume 27',
@@ -720,6 +724,7 @@ describe('Library → Duplicates search, pages and selection (#2194)', () => {
     expect(within(column).getByText('25 works selected, 25 of them on other pages.')).toBeVisible()
     await user.click(within(column).getByRole('button', { name: 'Clear selection' }))
     expect(within(column).queryByText(/selected/u)).toBeNull()
+    expect(within(selection).getByRole('checkbox', { name: 'Select this page' })).toHaveFocus()
   })
 
   it('searches title and author, puts the search in the address, and selects only what matches', async () => {

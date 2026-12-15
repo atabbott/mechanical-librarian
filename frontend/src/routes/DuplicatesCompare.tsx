@@ -307,6 +307,23 @@ export function DuplicatesCompare(props: {
 
   // Opening a group moves focus to its heading; leaving it, by "All
   // duplicates" or Back, returns focus to its button in the list.
+  // A page move starts the new page at its top with focus on its first work,
+  // as Works' pager does; the button that moved may be gone (#2194).
+  const side = useRef<HTMLElement>(null)
+  const selectPage = useRef<HTMLInputElement>(null)
+  const paged = useRef(false)
+  const first = onPage[0]?.key
+  useEffect(() => {
+    if (!paged.current) return
+    paged.current = false
+    if (side.current) side.current.scrollTop = 0
+    if (first !== undefined) buttons.current.get(first)?.focus()
+  }, [at, first])
+  const turn = (to: number) => {
+    paged.current = true
+    props.onPage(to)
+  }
+
   const shown = useRef(props.named)
   useEffect(() => {
     const before = shown.current
@@ -320,12 +337,13 @@ export function DuplicatesCompare(props: {
     <div
       className={`library-workspace dup-compare${props.open === undefined ? '' : ' has-selection'}`}
     >
-      <section className="library-works dup-side" aria-labelledby="dup-side-title">
+      <section ref={side} className="library-works dup-side" aria-labelledby="dup-side-title">
         {props.head}
         {eligible.length ? (
           <div className="dup-select" role="group" aria-label="Several works at once">
             <label className="dup-select-page">
               <input
+                ref={selectPage}
                 type="checkbox"
                 checked={pagePicked}
                 disabled={!pageEligible.length}
@@ -344,7 +362,9 @@ export function DuplicatesCompare(props: {
         ) : null}
         {chosen.length ? (
           <div className="dup-batch">
-            <p className="dup-batch-count">{copy.selected(chosen.length, elsewhere)}</p>
+            <p className="dup-batch-count" aria-live="polite">
+              {copy.selected(chosen.length, elsewhere)}
+            </p>
             <div className="dup-batch-line">
               <button
                 type="button"
@@ -354,7 +374,15 @@ export function DuplicatesCompare(props: {
                 {copy.copyPaths(paths.length)}
               </button>
               {allPicked ? null : (
-                <button type="button" className="dup-clear" onClick={() => setPicked({})}>
+                <button
+                  type="button"
+                  className="dup-clear"
+                  onClick={() => {
+                    setPicked({})
+                    // The box and this button go; focus stays in the selection row.
+                    selectPage.current?.focus()
+                  }}
+                >
                   {copy.clear}
                 </button>
               )}
@@ -426,8 +454,8 @@ export function DuplicatesCompare(props: {
         {pages > 1 ? (
           <ListPager
             page={at}
-            previous={at > 1 ? { go: () => props.onPage(at - 1) } : undefined}
-            next={at < pages ? { go: () => props.onPage(at + 1) } : undefined}
+            previous={at > 1 ? { go: () => turn(at - 1) } : undefined}
+            next={at < pages ? { go: () => turn(at + 1) } : undefined}
           />
         ) : null}
       </section>

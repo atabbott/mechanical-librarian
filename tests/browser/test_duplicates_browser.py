@@ -42,13 +42,17 @@ _CUT_OFF = """() => Array.from(
   document.querySelectorAll(
     '.dup-summary-text p, .dup-tier-counts li, .dup-batch button, .dup-batch p,'
       + ' .dup-select button, .dup-select label, .dup-list button,'
+      + ' .dup-match .cm-dropdown-trigger > span,'
       + ' .dup-back, .dup-group-head, .dup-reason, .dup-others p, .dup-others li,'
       + ' .dup-grid tbody th',
   ),
 ).filter((node) => {
   const box = node.getBoundingClientRect()
+  // A batch button ends inside the batch box, not only inside the window.
+  const holder = node.closest('.dup-batch')?.getBoundingClientRect()
   return box.width > 0
-    && (node.scrollWidth > node.clientWidth + 1 || box.right > window.innerWidth + 0.5)
+    && (node.scrollWidth > node.clientWidth + 1
+      || box.right > Math.min(window.innerWidth, holder?.right ?? Infinity) + 0.5)
 }).map((node) => node.textContent.slice(0, 40))"""
 
 # The Library frame's width and its list column's width, as whole pixels.
@@ -378,6 +382,9 @@ def test_320_pixels_with_200_percent_text_reads_whole_in_both_themes(
         page = _open(context)
         expect(_list(page)).to_be_visible()
         set_root_text(page, "200%")
+        # One work selected shows the batch box with both of its buttons.
+        page.get_by_role("checkbox", name="Select The Salt Road").check()
+        expect(page.locator(".dup-batch .dup-clear")).to_be_visible()
         chip = page.locator('.dup-tier-counts .dup-tier[data-tier="same_work"]')
         light = chip.evaluate("node => getComputedStyle(node).color")
         for scheme in ("light", "dark"):
