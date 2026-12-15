@@ -290,23 +290,27 @@ export function RecordedAnswer({
   /** A long description is shown in full, with no control to open it. */
   whole?: boolean
 }) {
+  const authored = authoredOwnerRecorded(field)
   const decision = field.humanDecision ?? field.automaticDecision
-  if (!decision) return null
+  if (!decision && !authored) return null
   const pinned = pinShown && field.pin?.state === 'in_force' ? ' · Pinned' : ''
-  const accepted = decision.outcome === 'accept' || decision.outcome === 'candidate'
-  const proposed = accepted
-    ? field.proposedValues.findIndex((value) => sameSelectedValue(value, decision.selected_value))
-    : -1
+  // The owner's choice of the adviser's description stands over any decision
+  // recorded before it, and may have none beside it.
+  const accepted = authored || decision?.outcome === 'accept' || decision?.outcome === 'candidate'
+  const proposed =
+    decision && accepted
+      ? field.proposedValues.findIndex((value) => sameSelectedValue(value, decision.selected_value))
+      : -1
   // A recorded description shows the formatted copy it is written with, in
   // place of its visible text, which names and sentences keep (#1995).
   const formatted =
     field.destination !== 'description'
       ? null
-      : authoredOwnerRecorded(field) && field.descriptionAdvice?.selected_advice
+      : authored && field.descriptionAdvice?.selected_advice
         ? field.descriptionAdvice.selected_advice.formatted
         : proposed >= 0
           ? field.proposedFormatted?.[proposed]
-          : decision.outcome === 'keep_current'
+          : decision?.outcome === 'keep_current'
             ? field.currentFormatted
             : null
   const description = formatted ?? decisionValue(field)
@@ -324,9 +328,9 @@ export function RecordedAnswer({
           <dt>
             {accepted
               ? `Chosen value${pinned}`
-              : decision.outcome === 'keep_current'
+              : decision?.outcome === 'keep_current'
                 ? `Kept value${pinned}`
-                : decision.outcome === 'owner_entered'
+                : decision?.outcome === 'owner_entered'
                   ? field.pin && field.pin.state !== 'changed'
                     ? 'Your value · Pinned'
                     : 'Your value'

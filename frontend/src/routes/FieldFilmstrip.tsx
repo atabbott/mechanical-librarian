@@ -7,6 +7,7 @@ import { authoredOwnerRecorded } from '../fieldDecision'
 import type { ReviewField } from '../fieldDecision'
 import { optionalChoice } from '../fieldDecisionMode'
 import { destinationLabel } from '../labels'
+import { ownerAnswered } from '../linkPending'
 import { actionable } from '../reviewDecisionController'
 
 // A recording's settled fill stays choosable without asking for review (#1249).
@@ -28,14 +29,10 @@ const decidedStatus = (field: ReviewField) =>
             ? (['optional', 'Optional'] as const)
             : (['unchanged', 'No change'] as const)
 
-// While a book link is unread, every field still undecided says what its options
-// are doing (#2219).
-const fieldStatus = (field: ReviewField, pending: string | null) => {
-  const status = decidedStatus(field)
-  return pending !== null && ['needs', 'optional', 'unchanged'].includes(status[0])
-    ? (['pending', pending] as const)
-    : status
-}
+// While a book link is unread, every field the owner has not answered says what
+// its options are doing (#2219).
+const fieldStatus = (field: ReviewField, pending: string | null) =>
+  pending !== null && !ownerAnswered(field) ? (['pending', pending] as const) : decidedStatus(field)
 
 export function FieldFilmstrip({
   title,
@@ -57,7 +54,7 @@ export function FieldFilmstrip({
   fields: readonly ReviewField[]
   /** How many empty fields are left out of the rail. */
   omittedCount: number
-  /** What an undecided field says while no preparation has read the book link. */
+  /** What a field the owner has not answered says while no preparation has read the book link. */
   pendingStatus: string | null
   selectedDestination: string | undefined
   fieldRail: RefObject<HTMLElement | null>

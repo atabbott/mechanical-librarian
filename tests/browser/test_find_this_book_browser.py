@@ -252,6 +252,25 @@ def _report(query: dict[str, list[str]], title: str) -> dict[str, Any]:
     }
 
 
+_OWNER_KEPT: dict[str, Any] = {
+    "classification": "human_recorded",
+    "classification_cause": "human_decided",
+    "automatic_decision": None,
+    "human_decision": {
+        "actor": "owner",
+        "application": "apply",
+        "application_reason": None,
+        "decision_id": "decision-synthetic-kept",
+        "occurred_at": 1_700_000_000,
+        "outcome": "keep_current",
+        "proposal_id": "proposal-synthetic-kept",
+        "review_case_id": "case-1",
+        "selected_value": None,
+        "target_fingerprint": "fingerprint-synthetic",
+    },
+}
+
+
 @dataclass
 class _Served:
     """What the owner-link routes answer, and every write they were sent."""
@@ -272,6 +291,8 @@ class _Served:
     case_title: str | None = None
     # `link_pending` on the case, while no preparation has read its link.
     pending: dict[str, Any] | None = None
+    # A field the owner decided, keeping its current value.
+    decided: str | None = None
     # `link_pending` after a write, with `after_write`.
     pending_after_write: dict[str, Any] | None = None
     # The case a preparation left in case-1's place, once it has read the link.
@@ -326,6 +347,10 @@ def _serve(page: Page, served: _Served) -> None:
             _fulfill(route, _refusal("stale"), 409)
         elif path == _CASE:
             detail = cast("dict[str, Any]", rich_payload(request.url))
+            for value in detail["fields"]:
+                if value["destination"] == served.decided:
+                    value |= _OWNER_KEPT
+                    value["human_decision"] |= {"destination": served.decided}
             _fulfill(route, detail | {"link_pending": served.pending})
         elif path == f"/api/v1/review-cases/{served.successor}":
             # What the new preparation found: the same fields, another title.
@@ -1180,28 +1205,32 @@ def test_a_changed_and_a_withdrawn_link_each_say_what_is_being_found(
 
 
 @_WIDTHS
-def test_an_answered_field_shows_its_answer_while_the_link_is_read(
+def test_the_owners_answer_stays_and_what_automatic_chose_does_not(
     browser: Browser, width: int
 ) -> None:
     served = _Served(
-        view=_view(_current(state="preparing")), pending=_pending(_current())
+        view=_view(_current(state="preparing")),
+        pending=_pending(_current()),
+        decided="publishedDate",
     )
     page = _open_waiting(browser, served, width)
     try:
         expect(_waiting_line(page)).to_be_visible()
-        series = page.locator(".field-filmstrip > button").filter(has_text="Series")
-        expect(series).not_to_contain_text("Finding options")
-        series.click()
         canvas = page.locator(".decision-canvas")
-        expect(canvas.get_by_role("heading", level=3)).to_have_text("Series")
-        expect(
-            canvas.get_by_role("region", name="Series recorded outcome")
-        ).to_be_visible()
-        expect(canvas.locator("button, a")).to_have_count(0)
-        expect(_waiting_line(page)).to_have_text(
-            "Finding options for Dune from Hardcover…"
-        )
-        assert page.evaluate(_NO_SIDEWAYS_SCROLL)
+        for name, status, region in (
+            ("Series", "Finding options", "Series current value"),
+            ("Publication date", "Decided", "Publication date recorded outcome"),
+        ):
+            tab = page.locator(".field-filmstrip > button").filter(has_text=name)
+            expect(tab).to_contain_text(status)
+            tab.click()
+            expect(canvas.get_by_role("heading", level=3)).to_have_text(name)
+            expect(canvas.get_by_role("region", name=region)).to_be_visible()
+            expect(canvas.locator("button, a")).to_have_count(0)
+            expect(_waiting_line(page)).to_have_text(
+                "Finding options for Dune from Hardcover…"
+            )
+            assert page.evaluate(_NO_SIDEWAYS_SCROLL)
     finally:
         page.close()
 

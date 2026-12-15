@@ -1,11 +1,11 @@
 // The decision canvas's place while no preparation has read the work's current
-// book link (#2219): the field's name, its value or the answer it has, and one
+// book link (#2219): the field's name, its value or the owner's answer, and one
 // line where its new values will be. Nothing here chooses, pins or records.
-import { valueText } from '../fieldDecision'
+import { authoredOwnerRecorded, valueText } from '../fieldDecision'
 import type { ReviewField } from '../fieldDecision'
 import { destinationLabel } from '../labels'
+import { ownerAnswered } from '../linkPending'
 import type { LinkPendingState } from '../linkPending'
-import { actionable } from '../reviewDecisionController'
 import type { useReviewDecisionController } from '../reviewDecisionController'
 import { RecordedAnswer, WholeValue } from './FieldDecisionOutcome'
 
@@ -33,10 +33,9 @@ export function LinkPendingCanvas({
     field && controller.alertFor(field.destination) ? controller.statusFor(field.destination) : ''
   const refusal =
     (field && controller.messageFor(field.destination)) ?? (said === linkNotice ? said : '')
-  const answered =
-    field !== undefined &&
-    !actionable(field) &&
-    (field.humanDecision ?? field.automaticDecision) !== null
+  const answered = field !== undefined && ownerAnswered(field)
+  // A pin with no decision beside it keeps the current value.
+  const recorded = answered && (field.humanDecision !== null || authoredOwnerRecorded(field))
   return (
     <article className="decision-canvas link-pending">
       {field ? (
@@ -56,15 +55,15 @@ export function LinkPendingCanvas({
       <div className="link-pending-columns">
         {field ? (
           <section
-            className={answered ? 'recorded-outcome' : undefined}
-            aria-label={`${destinationLabel(field.destination)} ${answered ? 'recorded outcome' : 'current value'}`}
+            className={recorded ? 'recorded-outcome' : undefined}
+            aria-label={`${destinationLabel(field.destination)} ${recorded ? 'recorded outcome' : 'current value'}`}
           >
-            {answered ? (
+            {recorded ? (
               <RecordedAnswer field={field} valueId="link-pending-value" pinned whole />
             ) : (
               <>
                 <header>
-                  <strong>Current value</strong>
+                  <strong>{answered ? 'Current value · Pinned' : 'Current value'}</strong>
                 </header>
                 <div className="link-pending-value">
                   <WholeValue

@@ -136,7 +136,7 @@ when a book link changed.
 
 Until a preparation reads a new, changed or withdrawn link, the open work in
 Library shows no new values to choose. Each field shows its current value, or
-the answer it has, beside one line:
+your own answer, beside one line; what Automatic chose is not shown:
 
 | Line | When |
 |---|---|
@@ -145,10 +145,10 @@ the answer it has, beside one line:
 | "Options will appear when preparation resumes." | Preparation is paused, or stopped until you act. |
 | "Preparation could not finish, so …" | The last preparation could not finish. The line gives the next step. |
 
-Undecided field tabs say "Finding options", "Paused" or "No options yet". The
-link can still be opened, changed and withdrawn, and the work keeps its place
-in Attention. When preparation has read the link, the new options appear on
-the field you are viewing.
+Tabs of fields you have not answered say "Finding options", "Paused" or "No
+options yet". The link can still be opened, changed and withdrawn, and the
+work keeps its place in Attention. When preparation has read the link, the new
+options appear on the field you are viewing.
 
 Until then, a decision on the work's case is refused with "Not recorded. The
 book link changed. Choose again when preparation has used the link." That

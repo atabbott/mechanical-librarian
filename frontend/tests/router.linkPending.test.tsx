@@ -9,7 +9,8 @@ import { ApiError } from '../src/api/http'
 import type { CaseDetailView, LibraryView, LibraryWorkView, ReviewHttp } from '../src/api/http'
 import { coalesceMilliseconds, ownerIdleMilliseconds } from '../src/liveInvalidation'
 import type { LiveUpdate } from '../src/liveUpdates'
-import { linked } from './findThisBookFixtures'
+import descriptionAdviceFixture from './descriptionAdviceFixture.json'
+import { card, linked } from './findThisBookFixtures'
 import {
   createHttp,
   createLiveStream,
@@ -17,9 +18,18 @@ import {
   idlePreparation,
   library,
   loadRouteModules,
+  readCaseDetail,
   recordedAcknowledgement,
   renderRoute,
 } from './fixtures'
+import {
+  choiceContext,
+  coverAutomaticDecision,
+  coverCandidate,
+  coverConsideration,
+  coverPolicyReport,
+  decisionProjection,
+} from './wireFixtures'
 
 beforeAll(loadRouteModules)
 
@@ -295,6 +305,281 @@ describe('while the link is unread', () => {
   })
 })
 
+type Field = CaseDetailView['fields'][number]
+const pin = (state: 'in_force'): Pick<Field, 'pin' | 'pinControl'> => ({
+  pin: { state, value: { destination: 'publisher', state: 'value', value: 'Old House' } } as never,
+  pinControl: { pin: null, unpin: true },
+})
+/** What Automatic chose from the old link's sources. */
+const automatic: Field = {
+  ...publisher,
+  classification: 'automatic_recorded',
+  classificationCause: 'automatic_decided',
+  humanDecision: null,
+  automaticDecision: {
+    ...publisher.humanDecision,
+    candidate_id: 'candidate-1',
+    outcome: 'candidate',
+    supersedes_decision_id: null,
+  } as unknown as Field['automaticDecision'],
+}
+
+/** The wire's case with adviser output and a compared cover, read as the page reads it. */
+const advisedCase = (cover: Record<string, unknown> = {}): CaseDetailView => {
+  const read = readCaseDetail({
+    ...descriptionAdviceFixture,
+    fields: descriptionAdviceFixture.fields.map((field) =>
+      field.destination === 'cover'
+        ? {
+            ...field,
+            classification: 'needs_attention',
+            classification_cause: 'review_needed',
+            current: { ...field.current, state: 'value', value: 'artifact-0' },
+            decision_actions: ['keep_current', 'accept'],
+            editable: true,
+            inventory_role: 'primary',
+            needs_attention: true,
+            cover_consideration: coverConsideration({
+              candidates: [
+                coverCandidate({
+                  artifact_id: 'artifact-0',
+                  deterministic_rank: null,
+                  deterministic_rank_key: [1, 0, -10000, -100, -100, 0, 'incumbent-1'],
+                  incumbent: true,
+                  manual_eligible: false,
+                  reference: 'incumbent-1',
+                  selectable: false,
+                  source_kinds: ['abs'],
+                  state: 'excluded',
+                }),
+                coverCandidate({ ordinal: 1, source_kinds: ['open_library'] }),
+              ],
+              choice_contexts: [
+                choiceContext(),
+                choiceContext({
+                  alternative_id: 'candidate-1',
+                  limitations: ['insufficient_identity_evidence'],
+                  selection: 'proposed',
+                }),
+              ],
+              incumbent: { reference: 'incumbent-1', state: 'available' },
+              policy: coverPolicyReport(),
+              ready: true,
+              reviewer_status: 'failed',
+              reviewer_failure_code: 'timed_out',
+            }),
+            ...cover,
+          }
+        : field,
+    ),
+  })
+  return { ...read, id: 'case-1' }
+}
+const chosenCover = { kind: 'cover', value: 'artifact-1' }
+
+describe('whose answer stays while the link is unread', () => {
+  it('shows the current value, not what Automatic chose from the old sources', async () => {
+    const { server, announce } = await open(
+      { ...waiting(null), fields: [title, automatic] },
+      '/library?lens=all&preview=case-1&field=publisher',
+    )
+    // The same field once read: Automatic's value and its name on the tab.
+    expect(tab(/^Publisher/u)).toHaveTextContent('Publisher Automatic')
+    expect(canvas()).toHaveTextContent('Chosen automaticallyNew House')
+    server.cases['case-1'] = { ...waiting(), fields: [title, automatic] }
+    await announce({ topic: 'case', subject: 'case-1' })
+    await screen.findByText(finding)
+    expect(tab(/^Publisher/u)).toHaveTextContent('Publisher Finding options')
+    expect(
+      within(canvas()).getByRole('region', { name: 'Publisher current value' }),
+    ).toHaveTextContent(/^Current valueOld House$/u)
+    expect(canvas()).not.toHaveTextContent(/Chosen (value|automatically)/u)
+    expect(screen.queryByText('New House')).toBeNull()
+  })
+
+  it.each<[string, Field, string, string, string]>([
+    ['a decision', publisher, 'Decided', 'recorded outcome', 'Chosen valueNew House'],
+    [
+      'a pinned decision',
+      { ...publisher, ...pin('in_force') },
+      'Pinned',
+      'recorded outcome',
+      'Chosen value · PinnedNew House',
+    ],
+    [
+      'a pin over what Automatic chose',
+      { ...automatic, ...pin('in_force') },
+      'Pinned',
+      'current value',
+      'Current value · PinnedOld House',
+    ],
+  ])('keeps %s of the owner’s as theirs', async (_, field, status, region, shown) => {
+    await open(
+      { ...waiting(), fields: [title, field] },
+      '/library?lens=all&preview=case-1&field=publisher',
+    )
+    expect(tab(/^Publisher/u)).toHaveTextContent(`Publisher ${status}`)
+    expect(within(canvas()).getByRole('region', { name: `Publisher ${region}` })).toHaveTextContent(
+      shown,
+    )
+    expect(line()).toHaveTextContent(finding)
+    expect(within(canvas()).queryByRole('button')).toBeNull()
+  })
+
+  it.each([
+    ['human', 'Decided', 'Chosen valueAuthored synthetic description.'],
+    ['automatic_policy', 'Finding options', 'Current valueExisting description.'],
+  ] as const)(
+    'reads the adviser’s description chosen by %s as %s',
+    async (origin, status, shown) => {
+      const read = advisedCase()
+      const fields = read.fields.map((field) => {
+        const advice = field.descriptionAdvice
+        if (!advice?.candidate) return field
+        const { candidate, binding } = advice
+        return {
+          ...field,
+          automaticDecision: null,
+          descriptionAdvice: {
+            ...advice,
+            selected_advice: {
+              candidate,
+              binding,
+              current: true,
+              formatted: null,
+              visible_text: advice.visible_text,
+            },
+            selection: { candidate_id: candidate.candidate_id, binding, origin } as never,
+          },
+        }
+      })
+      await open({ ...read, fields, linkPending: dune })
+      expect(tab(/^Description/u)).toHaveTextContent(`Description ${status}`)
+      expect(canvas()).toHaveTextContent(shown)
+      expect(within(canvas()).queryByRole('button')).toBeNull()
+    },
+  )
+
+  it.each<[string, Record<string, unknown>, string, string]>([
+    [
+      'the owner',
+      {
+        human_decision: decisionProjection({ outcome: 'accept', selected_value: chosenCover }),
+        classification: 'human_recorded',
+        classification_cause: 'human_decided',
+      },
+      'Decided',
+      'Chosen valueOpen Library',
+    ],
+    [
+      'Automatic',
+      {
+        automatic_decision: coverAutomaticDecision({ selected_value: chosenCover }),
+        classification: 'automatic_recorded',
+        classification_cause: 'automatic_decided',
+      },
+      'Finding options',
+      'Current valueCurrent cover',
+    ],
+  ])('reads a cover %s chose', async (_, chosen, status, shown) => {
+    await open(
+      { ...advisedCase({ ...chosen, needs_attention: false }), linkPending: dune },
+      '/library?lens=all&preview=case-1&field=cover',
+    )
+    expect(tab(/^Cover/u)).toHaveTextContent(`Cover ${status}`)
+    expect(canvas()).toHaveTextContent(shown)
+    expect(within(canvas()).queryByRole('button')).toBeNull()
+  })
+})
+
+describe('what a waiting field leaves out', () => {
+  /** Every choice and control the field's canvas offers, by role and name. */
+  const offeredIn = (element: HTMLElement) =>
+    (['button', 'radio', 'radiogroup', 'textbox', 'link', 'img'] as const).flatMap((role) =>
+      within(element)
+        .queryAllByRole(role)
+        .map((control) => ({
+          role,
+          name: control.getAttribute('aria-label') ?? control.textContent,
+        })),
+    )
+
+  it.each([
+    [
+      'compared',
+      {},
+      'Choose a cover',
+      [
+        { role: 'radiogroup', name: 'Which cover should this work use?' },
+        { role: 'radio', name: 'Keep current cover' },
+        { role: 'radio', name: 'Choose Open Library cover' },
+        { role: 'button', name: 'Evidence for Open Library cover' },
+        { role: 'link', name: 'Covers' },
+      ],
+    ],
+    [
+      'not yet compared',
+      { cover_consideration: null },
+      'Prepare cover comparison',
+      [{ role: 'button', name: 'Prepare cover comparison' }],
+    ],
+  ])(
+    'offers no choice, inspection or consideration control for a cover %s',
+    async (_, cover, region, controls) => {
+      const { server, announce } = await open(
+        advisedCase(cover),
+        '/library?lens=all&preview=case-1&field=cover',
+      )
+      // The same cover once the link is read.
+      await screen.findByRole('region', { name: region })
+      expect(offeredIn(canvas())).toEqual(expect.arrayContaining(controls))
+      server.cases['case-1'] = { ...advisedCase(cover), linkPending: dune }
+      await announce({ topic: 'case', subject: 'case-1' })
+      await screen.findByText(finding)
+      expect(screen.queryByRole('region', { name: region })).toBeNull()
+      expect(offeredIn(canvas())).toEqual([])
+      expect(canvas()).toHaveTextContent('Current valueCurrent cover')
+    },
+  )
+
+  it('offers no adviser choice or request, and no observation', async () => {
+    const updates = createLiveStream()
+    const { http, server } = serve(advisedCase())
+    http.getEvidence = vi.fn<ReviewHttp['getEvidence']>(
+      async () =>
+        ({
+          items: [
+            {
+              id: 'observation-1',
+              destinations: ['description'],
+              source: 'Open Library',
+              role: 'external_corroboration',
+              language: null,
+              observation: 'Description: An observed blurb.',
+            },
+          ],
+          nextCursor: undefined,
+          missingLineageCount: 0,
+        }) as unknown as Awaited<ReturnType<ReviewHttp['getEvidence']>>,
+    )
+    renderRoute('/library?lens=all&preview=case-1&field=description', http, updates)
+    await screen.findByRole('region', { name: 'Other source values' })
+    expect(offeredIn(canvas())).toEqual(
+      expect.arrayContaining([
+        { role: 'radio', name: 'Choose advised value: Authored synthetic description.' },
+        { role: 'radio', name: 'Choose proposed value: A qualified description.' },
+        { role: 'button', name: 'Retry description advice' },
+      ]),
+    )
+    server.cases['case-1'] = { ...advisedCase(), linkPending: dune }
+    act(() => updates.announce({ sequence: 1, topic: 'case', subject: 'case-1' }))
+    await screen.findByText(finding)
+    expect(screen.queryByRole('region', { name: 'Other source values' })).toBeNull()
+    expect(screen.queryByText(/Authored synthetic description|An observed blurb/u)).toBeNull()
+    expect(offeredIn(canvas())).toEqual([])
+  })
+})
+
 describe('when a preparation has read the link', () => {
   it('brings the new options in place, though the owner is idle', async () => {
     const { http, prepared, announce, router } = await open(waiting())
@@ -520,6 +805,59 @@ describe('when the link is written while the work is open', () => {
     const confirm = screen.queryByRole('button', { name: /^Withdraw/u })
     if (confirm) await user.click(confirm)
     expect(await screen.findByText('Link withdrawn. Finding options again…')).toBeVisible()
+  })
+
+  it('names the new link when it is changed from the pill while the work waits', async () => {
+    const user = userEvent.setup()
+    const updates = createLiveStream()
+    const { http, server } = serve(waiting())
+    const sources = [
+      { provider: 'open_library' as const, lanes: ['title_authors' as const], marketplaces: null },
+    ]
+    http.getOwnerLinkView = vi.fn<ReviewHttp['getOwnerLinkView']>(async () => ({
+      schema_version: 'owner-link-view-v3',
+      offered: true,
+      link: linked({ state: 'preparing' }),
+      prefill: { title: 'A Book', authors: [], isbn: null, asin: null },
+      sources,
+    }))
+    http.searchOwnerLink = vi.fn<ReviewHttp['searchOwnerLink']>(async () => ({
+      schema_version: 'owner-search-v1',
+      search_id: 'search-1',
+      provider: 'open_library',
+      lane: 'title_authors',
+      marketplace: null,
+      cards: [card({ title: 'Emma' })],
+      more: false,
+      dropped: 0,
+    }))
+    http.chooseOwnerLink = vi.fn<ReviewHttp['chooseOwnerLink']>(async () => {
+      server.cases['case-1'] = waiting({
+        ...dune,
+        link: { provider: 'open_library', title: 'Emma', scope: 'work', identifier: null },
+      })
+      return {
+        action: 'replace',
+        link_row_id: `owner_link_${'b'.repeat(64)}`,
+        scan_requested: true,
+        schema_version: 'owner-link-change-v1',
+      }
+    })
+    renderRoute('/library?lens=all&preview=case-1&field=description', http, updates)
+    await screen.findByText(finding)
+    await user.click(await screen.findByRole('button', { name: 'Linked, preparing' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Change the link' }))
+    await user.type(within(dialog).getByRole('textbox', { name: /^Author/u }), 'Jane Example')
+    await user.click(within(dialog).getByRole('button', { name: 'Search' }))
+    await user.click(await within(dialog).findByRole('button', { name: 'Choose Emma' }))
+    await user.click(within(dialog).getByRole('button', { name: 'This book' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(http.chooseOwnerLink).toHaveBeenCalledOnce()
+    await waitFor(() =>
+      expect(line()).toHaveTextContent('Finding options for Emma from Open Library…'),
+    )
+    expect(screen.queryByText(finding)).toBeNull()
   })
 
   it('reads the case again when only its row says the link is unread', async () => {

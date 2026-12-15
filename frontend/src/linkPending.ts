@@ -2,7 +2,10 @@
 // or its withdrawal (#2219). Its old options are refused until one has, so the
 // page shows none: each undecided field says it is finding options instead.
 import type { CaseDetailView, PreparationView } from './api/http'
+import { authoredOwnerRecorded } from './fieldDecision'
+import type { ReviewField } from './fieldDecision'
 import { linkName, sourceName, unusedLinkLine } from './findThisBook'
+import { actionable } from './reviewDecisionController'
 
 export type LinkPending = NonNullable<CaseDetailView['linkPending']>
 export type LinkPendingState = 'finding' | 'paused' | 'failed'
@@ -21,7 +24,13 @@ export const linkPendingState = (
       ? 'paused'
       : 'finding'
 
-/** An undecided field's tab. */
+/** Whether the field's answer is the owner's, so it stays. What Automatic chose
+    came from the old link's sources, so it goes with the options. */
+export const ownerAnswered = (field: ReviewField) =>
+  !actionable(field) &&
+  (field.humanDecision !== null || authoredOwnerRecorded(field) || field.pin?.state === 'in_force')
+
+/** The tab of a field the owner has not answered. */
 export const linkPendingStatus = {
   finding: 'Finding options',
   paused: 'Paused',
