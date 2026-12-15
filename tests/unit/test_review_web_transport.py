@@ -36,6 +36,9 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
 )
 from mechanical_librarian.adapters.persistence.owner_settings import OwnerSettingsStore
+from mechanical_librarian.adapters.persistence.provider_recovery import (
+    ProviderRecoveryStoreError,
+)
 from mechanical_librarian.adapters.persistence.review_preparation import _FAILURE_CODES
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.configuration import (
@@ -905,6 +908,61 @@ def test_owner_health_tells_a_monitor_one_cached_word_without_a_session(
     readiness = web.client.get("/health/ready")
     assert (drained.status_code, drained.text) == (503, "draining\n")
     assert (readiness.status_code, readiness.text) == (503, "draining\n")
+
+
+def test_unreadable_provider_recovery_fails_status_rather_than_hiding_stops(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """#2208: status that cannot read the provider recovery store answers the
+    route's documented 503, not a status without provider stops."""
+    web.repository.owner_stop_snapshot = lambda: {"signals": []}
+    rows: list[dict[str, object]] = []
+    failure: list[Exception] = []
+
+    def provider_recovery_rows() -> list[dict[str, object]]:
+        if failure:
+            raise failure[0]
+        return rows
+
+    configuration = ReviewWebConfiguration(
+        tls_certificate_file="/synthetic/review.crt",
+        tls_private_key_file="/synthetic/review.key",
+        canonical_origin="https://review.test",
+        owner_password_hash_file=str(web.hash_path),
+        session_lifetime_seconds=600,
+    )
+    web.client.close()
+    web.client = TestClient(
+        create_transport_test_app(
+            web.repository,
+            configuration,
+            clock=lambda: web.now,
+            operational_timings=LocalTimingStore(Path(web.temporary.name) / "t.json"),
+            provider_recovery_rows=provider_recovery_rows,
+        ),
+        base_url="https://review.test",
+    )
+    web.cleanup.enter_context(web.client)
+    web.login()
+    assert web.client.get("/api/v1/operations/status").status_code == 200
+    rows.append(
+        {
+            "connection": "hardcover-main",
+            "adapter": "hardcover",
+            "scope": "fiction",
+            "state": "dormant",
+            "next_eligible_at": None,
+            "reason": "authentication",
+            "deferred": 2,
+            "waiting_since": 10,
+        }
+    )
+    counted = web.client.get("/api/v1/operations/status")
+    assert counted.json()["summary"]["needs_owner"] is True
+    failure.append(ProviderRecoveryStoreError("provider recovery is unavailable"))
+    failed = web.client.get("/api/v1/operations/status")
+    assert failed.status_code == 503
+    assert failed.json()["error"]["code"] == "operations_unavailable"
 
 
 def test_owner_health_without_operational_status_cannot_say_nothing_waits(

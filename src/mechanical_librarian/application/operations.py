@@ -79,6 +79,11 @@ OWNER_WORD_REFRESH_SECONDS: Final = 60
 OWNER_WORD_STALE_SECONDS: Final = 300
 MAX_TIMINGS = 256
 MAX_INCIDENTS = 64
+# A provider's throttling reasons: the Activity view shows a throttled source
+# while nothing waits, since its next lookups wait too.
+PROVIDER_THROTTLE_REASONS: Final = frozenset(
+    {"rate_limited", "burst_throttled", "quota_exhausted"}
+)
 MAX_SUPPORT_BYTES = 65_536
 _PREPARATION_REFERENCE = re.compile(r"^prep-[0-9a-f]{16}$")
 _PREPARATION_STAGES = frozenset(
@@ -316,6 +321,7 @@ class OperationalStatus:
         runtime_incidents: Callable[[], tuple[Incident, ...]] = lambda: (),
         provider_incidents: Callable[[], tuple[Incident, ...]] = lambda: (),
         owner_stops: Callable[[], dict[str, object]] | None = None,
+        configured_libraries: Callable[[], Iterable[tuple[str, str]]] | None = None,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._snapshot = snapshot
@@ -324,6 +330,7 @@ class OperationalStatus:
         self._runtime_incidents = runtime_incidents
         self._provider_incidents = provider_incidents
         self._owner_stops = owner_stops
+        self._configured_libraries = configured_libraries
         self._monotonic = monotonic
         self._started = False
         self._draining = False
@@ -358,18 +365,18 @@ class OperationalStatus:
         word's age then turns it into needs_owner."""
         if self._owner_stops is None:
             return
+        # The word is as old as the reads it comes from, so a slow read
+        # never makes old evidence look fresh.
+        read_at = self._monotonic()
         try:
-            incidents = (
-                self._runtime_incidents()
-                + self._provider_incidents()
-                + _aggregate(self._owner_stops().get("signals", ()))
-            )
+            incidents = self._incidents(self._owner_stops())
             word = "needs_owner" if needs_owner(incidents) else "ok"
         except Exception:
             # Advisory evidence: a failed read must not end the refresh.
             return
         with self._word_lock:
-            self._word = (word, self._monotonic())
+            if self._word is None or read_at >= self._word[1]:
+                self._word = (word, read_at)
 
     def owner_word(self) -> str:
         """`ok` or `needs_owner`, or the readiness word while not ready."""
@@ -388,12 +395,31 @@ class OperationalStatus:
     def ready(self) -> bool:
         return self._started and not self._draining
 
+    def _incidents(self, snapshot: dict[str, object]) -> tuple[Incident, ...]:
+        """Every incident, before any cut. Unreadable provider recovery
+        fails the read rather than reading as no provider stops."""
+        try:
+            provider = self._provider_incidents()
+        except OperationsError:
+            raise
+        except Exception as error:
+            raise OperationsError("provider_recovery_unavailable") from error
+        signals = snapshot.get("signals", ())
+        if self._configured_libraries is not None and type(signals) in (list, tuple):
+            # A removed library's failed book waits for no scan until the
+            # library is added back, so it is no incident (#2208).
+            configured = frozenset(self._configured_libraries())
+            signals = [
+                signal
+                for signal in cast("Sequence[object]", signals)
+                if type(signal) is not dict
+                or signal.get("cause") != "preparation_failure"
+                or (signal.get("connection"), signal.get("library")) in configured
+            ]
+        return self._runtime_incidents() + provider + _aggregate(signals)
+
     def status(self) -> dict[str, object]:
-        everything = (
-            self._runtime_incidents()
-            + self._provider_incidents()
-            + _aggregate(self._snapshot().get("signals", ()))
-        )
+        everything = self._incidents(self._snapshot())
         incidents = everything[:MAX_INCIDENTS]
         return {
             "incidents": [value.to_data() for value in incidents],
@@ -527,25 +553,38 @@ def _aggregate(signals: object) -> tuple[Incident, ...]:
     return tuple(sorted(aggregated.values(), key=lambda item: item.incident_id))
 
 
-def provider_recovery_incidents(view: Mapping[str, object]) -> tuple[Incident, ...]:
+def provider_recovery_incidents(
+    rows: Iterable[Mapping[str, object]],
+) -> tuple[Incident, ...]:
     """A source whose lookups wait for the owner's Retry now (#2208).
 
-    `view` is `provider_throttling_view`'s answer. A dormant source had its
-    key, permission or setting refused; an exhausted one with lookups still
+    `rows` are the provider recovery store's rows, one per provider instance,
+    library and source, read before the Activity view groups and cuts them,
+    so a second instance still retrying cannot hide one that waits. An
+    instance counts where the view shows it: a dormant one had its key,
+    permission or setting refused; an exhausted one with lookups still
     deferred has used up its retries. A missing key's remedy, a long wait and
-    a source still retrying by itself do not count.
+    an instance still retrying by itself do not count. The incident names the
+    source, never the instance.
     """
-    entries = view.get("entries")
-    if type(entries) is not list:
-        raise OperationsError("invalid_status")
     signals: list[dict[str, object]] = []
-    for entry in entries:
-        if type(entry) is not dict:
+    for row in rows:
+        if not isinstance(row, Mapping):
             raise OperationsError("invalid_status")
-        state, deferred = entry.get("state"), entry.get("deferred")
-        if type(deferred) is not int:
+        state, deferred = row.get("state"), row.get("deferred")
+        adapter, library, reason = (
+            row.get("adapter"),
+            row.get("scope"),
+            row.get("reason"),
+        )
+        if (
+            type(state) is not str
+            or type(deferred) is not int
+            or type(adapter) is not str
+            or type(library) is not str
+        ):
             raise OperationsError("invalid_status")
-        if state == "dormant":
+        if state == "dormant" and (deferred > 0 or reason in PROVIDER_THROTTLE_REASONS):
             kind = "authentication_failure"
         elif state == "exhausted" and deferred > 0:
             kind = "owner_action_required"
@@ -556,11 +595,12 @@ def provider_recovery_incidents(view: Mapping[str, object]) -> tuple[Incident, .
                 "kind": kind,
                 "cause": "provider_recovery",
                 "scope": "library",
-                "connection": entry.get("adapter"),
-                "library": entry.get("library"),
+                "connection": adapter,
+                "library": library,
             }
         )
-    return _aggregate(signals)
+    # The store reads at most 4,096 rows; any one counted is the word.
+    return _aggregate(signals[:1_000])
 
 
 def preparation_restart_incident(

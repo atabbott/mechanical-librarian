@@ -351,7 +351,8 @@ def _written_plan(
 # A failed book is tried again after its backoff, except a refused key or
 # setting, whose failed_retry_at is NULL until Scan now or Retry (#2198).
 _FAILED_WORK_SQL = (
-    "SELECT work_id,stage,attempt,recovery_attempt,failure_code "
+    "SELECT work_id,stage,attempt,recovery_attempt,failure_code,"
+    "connection_name,library_name "
     "FROM review_preparation_work WHERE state='failed' "
     "AND failure_code IS NOT NULL AND failed_retry_at "
 )
@@ -6540,6 +6541,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 attempt,
                 recovery_attempt,
                 code,
+                connection,
+                library,
             ) in self._connection.execute(
                 _RETRYING_FAILURES_SQL if retry else _WAITING_FAILURES_SQL
             ).fetchall():
@@ -6549,13 +6552,19 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     or type(attempt) is not int
                     or type(recovery_attempt) is not int
                     or type(code) is not str
+                    or type(connection) is not str
+                    or type(library) is not str
                 ):
                     raise FieldEffectError("persistence")
+                # The library lets status leave out a removed library's book,
+                # which nothing scans until the library is added back.
                 signals.append(
                     _operational_signal(
                         "automatic_recovery" if retry else "owner_action_required",
                         "preparation_failure",
                         "work",
+                        connection=connection,
+                        library=library,
                         diagnostic_reference=preparation_failure_reference(
                             work_id, stage, attempt, recovery_attempt, code
                         ),

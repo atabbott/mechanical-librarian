@@ -59,6 +59,7 @@ from mechanical_librarian.application.operation_admission import (
     WorkClass,
 )
 from mechanical_librarian.application.operations import (
+    PROVIDER_THROTTLE_REASONS,
     OperationalStatus,
     StageTimer,
     SupportExporter,
@@ -448,7 +449,7 @@ class PreparationView:
         }
 
 
-_THROTTLE_REASONS = frozenset({"rate_limited", "burst_throttled", "quota_exhausted"})
+_THROTTLE_REASONS = PROVIDER_THROTTLE_REASONS
 _KEY_REASONS = frozenset({"authentication", "authorization"})
 # Reported state, in the precedence one library and source takes: a check in
 # flight first, then a scheduled retry, then a wait on the owner, then nothing.
@@ -2767,6 +2768,7 @@ def compose_review_application(
     validated_documents: ValidatedDocumentCache | None = None,
     provider_throttling: Callable[[], dict[str, object]] | None = None,
     provider_recovery: ProviderRecoverySchedule | None = None,
+    provider_recovery_rows: Callable[[], Iterable[Mapping[str, object]]] | None = None,
     align_book_matching: Callable[[int], object] | None = None,
     owner_search: OwnerSearchService | None = None,
     mount_paths: Mapping[str, str] | None = None,
@@ -2819,10 +2821,16 @@ def compose_review_application(
             ),
             provider_incidents=lambda: (
                 ()
-                if provider_throttling is None
-                else provider_recovery_incidents(provider_throttling())
+                if provider_recovery_rows is None
+                else provider_recovery_incidents(provider_recovery_rows())
             ),
             owner_stops=owner_stops,
+            configured_libraries=None
+            if preparation is None
+            else lambda: (
+                (connection, library)
+                for connection, library, _ in preparation.libraries
+            ),
         )
     )
     overrides = {name: value for name, value in policy_libraries if value is not None}

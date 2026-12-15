@@ -15,7 +15,7 @@ from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 import httpx
 import pytest
@@ -76,6 +76,7 @@ from mechanical_librarian.application.metadata_report import (
     UnsupportedMediaError,
 )
 from mechanical_librarian.application.operations import (
+    OperationalStatus,
     StageTimer,
     aggregate_incidents,
     needs_owner,
@@ -6769,9 +6770,9 @@ def test_owner_stop_signals_tell_a_refused_key_from_a_failure_that_retries(
     assert waiting == [
         ("authentication_failure", "target_connection", "primary", None),
         ("authentication_failure", "target_connection", "quaternary", None),
-        ("automatic_recovery", "preparation_failure", None, "transient"),
+        ("automatic_recovery", "preparation_failure", "primary", "transient"),
         ("automatic_recovery", "target_connection", "secondary", None),
-        ("owner_action_required", "preparation_failure", None, "configuration"),
+        ("owner_action_required", "preparation_failure", "primary", "configuration"),
     ]
     # Status reads the same signals: one definition.
     assert all(signal in status_signals for signal in owner_signals)
@@ -6781,8 +6782,8 @@ def test_owner_stop_signals_tell_a_refused_key_from_a_failure_that_retries(
     assert scanned == [
         ("authentication_failure", "target_connection", "primary", None),
         ("authentication_failure", "target_connection", "quaternary", None),
-        ("automatic_recovery", "preparation_failure", None, "configuration"),
-        ("automatic_recovery", "preparation_failure", None, "transient"),
+        ("automatic_recovery", "preparation_failure", "primary", "configuration"),
+        ("automatic_recovery", "preparation_failure", "primary", "transient"),
         ("automatic_recovery", "target_connection", "secondary", None),
     ]
     assert not needs_owner(aggregate_incidents(checked["signals"]))
@@ -6829,6 +6830,18 @@ def test_a_refused_setting_in_a_removed_library_never_waits_on_the_owner(
     # The owner removes fiction; history stays.
     repository.recover_review_pipeline((("primary", "history", "lib-2", _PRODUCER),))
     removed = waiting()
+    # Fiction's book is due, but nothing scans it until fiction is added
+    # back, so status does not say it recovers by itself.
+    status = OperationalStatus(
+        snapshot=repository.operational_snapshot,
+        timings=Mock(list=lambda: ()),
+        configured_libraries=lambda: [("primary", "history")],
+    ).status()
+    shown = [
+        (item["kind"], item["library"])
+        for item in cast("list[dict[str, object]]", status["incidents"])
+        if item["cause"] == "preparation_failure"
+    ]
     rows = repository._connection.execute(
         "SELECT library_name,state,failed_retry_at FROM review_preparation_work "
         "ORDER BY library_name"
@@ -6841,6 +6854,7 @@ def test_a_refused_setting_in_a_removed_library_never_waits_on_the_owner(
 
     assert both == ["configuration", "configuration"]
     assert removed == ["configuration"]
+    assert shown == [("owner_action_required", "history")]
     assert rows == [("fiction", "failed", 0), ("history", "failed", None)]
     assert not needs_owner(aggregate_incidents(cleared))
 

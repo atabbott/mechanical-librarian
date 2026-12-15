@@ -44,6 +44,9 @@ from mechanical_librarian.application.operations import (
     provider_recovery_incidents,
     support_preparation_incidents,
 )
+from mechanical_librarian.application.review_application import (
+    provider_throttling_view,
+)
 from mechanical_librarian.bootstrap import container
 from mechanical_librarian.domain.field_effect import (
     EffectAuthority,
@@ -567,59 +570,125 @@ def test_status_counts_an_owner_stop_past_the_incident_cut() -> None:
     }
 
 
-def _throttling(*entries: dict[str, object]) -> dict[str, object]:
-    return {
-        "generation": 1,
-        "retry": "available",
-        "answered": [],
-        "entries": [
-            {
-                "library": "fiction",
-                "adapter": "hardcover",
-                "state": "waiting",
-                "reasons": [],
-                "deferred": 1,
-                "next_retry_at": 100,
-                "remedy": None,
-                "notice_at": None,
-                "untried": False,
-                **entry,
-            }
-            for entry in entries
-        ],
-    }
+def _rows(*rows: dict[str, object]) -> tuple[dict[str, object], ...]:
+    """Provider recovery store rows, one per instance, library and source."""
+    return tuple(
+        {
+            "connection": "hardcover-main",
+            "adapter": "hardcover",
+            "scope": "fiction",
+            "state": "waiting",
+            "next_eligible_at": 100,
+            "reason": None,
+            "deferred": 1,
+            "waiting_since": None,
+            **row,
+        }
+        for row in rows
+    )
 
 
 def test_provider_recovery_waits_on_the_owner_only_when_nothing_retries() -> None:
     dormant = provider_recovery_incidents(
-        _throttling({"state": "dormant", "reasons": ["authentication"]})
+        _rows({"state": "dormant", "reason": "authentication"})
     )
-    assert [(item.kind, item.cause, item.scope, item.library) for item in dormant] == [
-        ("authentication_failure", "provider_recovery", "library", "fiction")
+    assert [
+        (item.kind, item.cause, item.scope, item.connection, item.library)
+        for item in dormant
+    ] == [
+        (
+            "authentication_failure",
+            "provider_recovery",
+            "library",
+            "hardcover",
+            "fiction",
+        )
     ]
     assert needs_owner(dormant)
     exhausted = provider_recovery_incidents(
-        _throttling({"state": "exhausted", "reasons": ["unavailable"], "deferred": 3})
+        _rows({"state": "exhausted", "reason": "unavailable", "deferred": 3})
     )
     assert [(item.kind, item.cause) for item in exhausted] == [
         ("owner_action_required", "provider_recovery")
     ]
     assert needs_owner(exhausted)
-    # Nothing deferred, a missing key's remedy, a day-long wait and a source
-    # still retrying by itself say nothing to the monitor.
-    quiet: tuple[dict[str, object], ...] = (
-        {"state": "exhausted", "deferred": 0, "reasons": ["rate_limited"]},
-        {"state": "waiting", "remedy": "add_api_key", "reasons": ["rate_limited"]},
-        {"state": "waiting", "remedy": "check_api_key", "reasons": ["rate_limited"]},
-        {"state": "waiting", "notice_at": 0, "reasons": ["unavailable"]},
-        {"state": "checking"},
+    # A dormant source the Activity view shows while nothing waits counts.
+    assert needs_owner(
+        provider_recovery_incidents(
+            _rows({"state": "dormant", "reason": "rate_limited", "deferred": 0})
+        )
     )
-    for entry in quiet:
-        assert provider_recovery_incidents(_throttling(entry)) == (), entry
-    assert provider_recovery_incidents(_throttling()) == ()
-    for malformed in ({}, {"entries": [1]}, {"entries": [{"deferred": "1"}]}):
+    # Nothing deferred, a long wait and an instance still retrying by
+    # itself say nothing to the monitor.
+    quiet: tuple[dict[str, object], ...] = (
+        {"state": "exhausted", "deferred": 0, "reason": "rate_limited"},
+        {"state": "dormant", "deferred": 0, "reason": "authentication"},
+        {"state": "waiting", "reason": "rate_limited"},
+        {"state": "waiting", "waiting_since": 0, "reason": "unavailable"},
+        {"state": "checking"},
+        {"state": "fanout"},
+    )
+    for row in quiet:
+        assert provider_recovery_incidents(_rows(row)) == (), row
+    assert provider_recovery_incidents(()) == ()
+    malformed: tuple[object, ...] = (
+        (1,),
+        ({"state": "dormant"},),
+        _rows({"deferred": "1"}),
+        _rows({"adapter": None}),
+        _rows({"scope": 3}),
+    )
+    for rows in malformed:
         with pytest.raises(OperationsError):
-            provider_recovery_incidents(malformed)
+            provider_recovery_incidents(cast("tuple[dict[str, object], ...]", rows))
+
+
+def test_each_provider_instance_is_counted_before_the_view_groups_it() -> None:
+    """Two instances of one source in one library are one Activity entry,
+    which shows the one still retrying; the instance that waits on the owner
+    still counts (#2208)."""
+    mixed = provider_recovery_incidents(
+        _rows(
+            {"connection": "hardcover-main", "state": "waiting"},
+            {
+                "connection": "hardcover-spare",
+                "state": "dormant",
+                "reason": "authorization",
+            },
+        )
+    )
+    assert [(item.kind, item.connection, item.count) for item in mixed] == [
+        ("authentication_failure", "hardcover", 1)
+    ]
+    assert needs_owner(mixed)
+    # Only instances still retrying by themselves: nothing counts.
+    assert (
+        provider_recovery_incidents(
+            _rows(
+                {"connection": "hardcover-main", "state": "waiting"},
+                {"connection": "hardcover-spare", "state": "checking"},
+            )
+        )
+        == ()
+    )
+
+
+def test_a_provider_stop_past_the_views_256_entries_still_counts() -> None:
+    """The Activity view keeps 256 library and source entries; the stop that
+    sorts after them is still counted (#2208)."""
+    waiting: list[dict[str, object]] = [
+        {"scope": f"library-{index:03d}", "state": "waiting"} for index in range(300)
+    ]
+    rows = _rows(
+        *waiting,
+        {"scope": "zzz-last", "state": "exhausted", "deferred": 2},
+    )
+    view = provider_throttling_view(rows, {}, 1, "available")
+    assert len(cast("list[object]", view["entries"])) == 256
+    incidents = provider_recovery_incidents(rows)
+    assert [(item.kind, item.library) for item in incidents] == [
+        ("owner_action_required", "zzz-last")
+    ]
 
 
 def test_status_carries_provider_recovery_incidents() -> None:
@@ -627,7 +696,7 @@ def test_status_carries_provider_recovery_incidents() -> None:
         snapshot=lambda: {"signals": []},
         timings=LocalTimingStore(Path("unused"), enabled=False),
         provider_incidents=lambda: provider_recovery_incidents(
-            _throttling({"state": "dormant", "reasons": ["authorization"]})
+            _rows({"state": "dormant", "reason": "authorization"})
         ),
     )
     service.start()
@@ -707,6 +776,118 @@ def test_owner_word_is_read_from_the_cache_and_ages_into_needs_owner() -> None:
     assert service.owner_word() == "draining"
 
 
+def test_the_owner_word_is_as_old_as_the_reads_it_comes_from() -> None:
+    """A read slower than the word's life cannot pass old evidence off as
+    fresh; a prompt refresh still replaces an aged word (#2208)."""
+    now = [1_000.0]
+    stops = _OwnerStops()
+    slow = [0.0]
+
+    def owner_stops() -> dict[str, object]:
+        answer = stops()
+        now[0] += slow[0]
+        return answer
+
+    service = OperationalStatus(
+        snapshot=lambda: {"signals": []},
+        timings=LocalTimingStore(Path("unused"), enabled=False),
+        owner_stops=owner_stops,
+        monotonic=lambda: now[0],
+    )
+    service.start()
+    assert service.owner_word() == "ok"
+    slow[0] = operations.OWNER_WORD_STALE_SECONDS + 100
+    service.refresh_owner_word()
+    assert service.owner_word() == "needs_owner"
+    slow[0] = 0.0
+    service.refresh_owner_word()
+    assert service.owner_word() == "ok"
+
+
+def test_unreadable_provider_recovery_is_no_answer_rather_than_no_stops() -> None:
+    """Status fails the read; the owner word keeps its last value for five
+    minutes, as for any failed read, then needs the owner (#2208)."""
+    now = [1_000.0]
+    failure: list[Exception] = []
+
+    def provider() -> tuple[Incident, ...]:
+        if failure:
+            raise failure[0]
+        return ()
+
+    service = OperationalStatus(
+        snapshot=lambda: {"signals": []},
+        timings=LocalTimingStore(Path("unused"), enabled=False),
+        provider_incidents=provider,
+        owner_stops=lambda: {"signals": []},
+        monotonic=lambda: now[0],
+    )
+    service.start()
+    assert service.owner_word() == "ok"
+    failure.append(RuntimeError("provider recovery persistence is unavailable"))
+    with pytest.raises(OperationsError) as raised:
+        service.status()
+    assert raised.value.code == "provider_recovery_unavailable"
+    now[0] += 60
+    service.refresh_owner_word()
+    assert service.owner_word() == "ok"
+    now[0] += operations.OWNER_WORD_STALE_SECONDS
+    service.refresh_owner_word()
+    assert service.owner_word() == "needs_owner"
+    failure.clear()
+    service.refresh_owner_word()
+    assert service.owner_word() == "ok"
+
+
+def test_a_removed_librarys_failed_book_is_no_incident() -> None:
+    """Nothing scans a removed library's failed book until the library is
+    added back, so status does not say it recovers by itself (#2208)."""
+    retrying = {
+        "kind": "automatic_recovery",
+        "cause": "preparation_failure",
+        "scope": "work",
+        "diagnostic_reference": "prep-0123456789abcdef",
+        "stage": "extraction",
+        "code": "unknown",
+        "attempt": 3,
+    }
+    signals = [
+        {**retrying, "connection": "abs", "library": "fiction"},
+        {
+            **retrying,
+            "connection": "abs",
+            "library": "removed",
+            "diagnostic_reference": "prep-fedcba9876543210",
+        },
+        {
+            **_A3,
+            "connection": "abs",
+            "library": "removed",
+            "diagnostic_reference": "prep-00000000000000aa",
+        },
+    ]
+    service = OperationalStatus(
+        snapshot=lambda: {"signals": signals},
+        timings=LocalTimingStore(Path("unused"), enabled=False),
+        owner_stops=lambda: {"signals": signals},
+        configured_libraries=lambda: [("abs", "fiction")],
+    )
+    service.start()
+    status = service.status()
+    assert [
+        (item["kind"], item["library"])
+        for item in cast("list[dict[str, object]]", status["incidents"])
+    ] == [("automatic_recovery", "fiction")]
+    assert cast("dict[str, object]", status["summary"])["needs_owner"] is False
+    assert service.owner_word() == "ok"
+    # Without the configured libraries nothing is left out.
+    unfiltered = OperationalStatus(
+        snapshot=lambda: {"signals": signals},
+        timings=LocalTimingStore(Path("unused"), enabled=False),
+    )
+    assert len(cast("list[object]", unfiltered.status()["incidents"])) == 3
+
+
 def test_owner_word_counts_runtime_and_provider_stops_and_needs_a_first_value() -> None:
     timings = LocalTimingStore(Path("unused"), enabled=False)
     restart = operations.preparation_restart_incident(
@@ -724,7 +905,7 @@ def test_owner_word_counts_runtime_and_provider_stops_and_needs_a_first_value() 
         snapshot=lambda: {"signals": []},
         timings=timings,
         provider_incidents=lambda: provider_recovery_incidents(
-            _throttling({"state": "exhausted", "deferred": 2})
+            _rows({"state": "exhausted", "deferred": 2})
         ),
         owner_stops=lambda: {"signals": []},
     )

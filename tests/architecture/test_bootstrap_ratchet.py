@@ -142,8 +142,9 @@ CEILING = {
     # loaded bootstrap itself, so the server picks store mode by whether one
     # was loaded, as before, rather than by its type. 3400 since #2187 asks
     # both served generations to delete the restore point after 30 days: one
-    # keyword each, no decision added.
-    "composition.py": 3402,
+    # keyword each, no decision added. 3404 since #2208 hands both served
+    # generations' provider recovery rows to status: one keyword each.
+    "composition.py": 3404,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -233,8 +234,9 @@ RESIDUAL: dict[str, int | None] = {
     # marked that repository as the request connection: one keyword. 279
     # since #2151 opens the cover-download store for its owner search, passes
     # it, and closes it with the generation. 280 since #2187 asks it to delete
-    # the restore point after 30 days: one keyword.
-    _C + "compose_store_runtime_generation": 280,
+    # the restore point after 30 days: one keyword. 281 since #2208 hands
+    # status the provider recovery rows: one keyword.
+    _C + "compose_store_runtime_generation": 281,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file-authority branch still duplicates
@@ -250,8 +252,9 @@ RESIDUAL: dict[str, int | None] = {
     # mode's cover-download store for its owner search, passes it, and closes
     # it with the generation. 368 since #2163 moved its listener loading
     # into _review_listener. 369 since #2187 asks file mode's generation to
-    # delete the restore point after 30 days: one keyword.
-    _C + "run_review_server": 369,
+    # delete the restore point after 30 days: one keyword. 370 since #2208
+    # hands status the provider recovery rows: one keyword.
+    _C + "run_review_server": 370,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79
