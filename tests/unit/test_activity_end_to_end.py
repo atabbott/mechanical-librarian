@@ -39,7 +39,6 @@ from mechanical_librarian.application.field_effects import (
     AuthoritySnapshot,
     GuardedFieldApplication,
 )
-from mechanical_librarian.application.regenerate_derived import Reason
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
 from mechanical_librarian.domain.automatic_decision import (
     F19A_QUALIFICATION_MANIFEST_SHA256,
@@ -430,24 +429,23 @@ def test_a_qualified_automatic_no_change_is_recorded_by_normal_scheduling(
         assert_ledger_copies(effects.repository)["activity_no_change_automatic_policy"]
         == 1
     )
-    # The subtitle write Audiobookshelf may have received stops
-    # `regenerate-derived` at its gate, even with its flag, until it finishes
-    # on the previous build (ADR-0108, "The offline command"); so no
-    # regeneration meets this store as it stands.
-    outcome = run_regeneration(
-        copied_store(effects.repository, effects.database_path.parent / "copy"),
-        retire_pending=True,
-    )
-    assert outcome.kind == "gate"
-    assert [(item.reason, item.destination) for item in outcome.items] == [
-        (Reason.MAY_HAVE_RECEIVED, "subtitle")
-    ]
+    # The subtitle write Audiobookshelf may have received stops no run: the
+    # run keeps it for its read-back, which the next start reads (#2200), and
+    # the store it leaves opens.
+    path = copied_store(effects.repository, effects.database_path.parent / "copy")
+    outcome = run_regeneration(path, retire_pending=True)
+    assert outcome.kind == "regenerated"
+    assert [report.readback for report in outcome.reports] == [1]
+    assert opens(path)
     # While Automatic's decision is there the row agrees with it in full; the
-    # command's ledger-only admission cannot see that, so it reaches the gate.
+    # command's ledger-only admission cannot see that. The run drops the
+    # derived decision it was checked against, so the store it leaves opens,
+    # as any regeneration's does.
     path = copied_store(effects.repository, effects.database_path.parent / "changed")
     rewrite_no_change(path, "target_version", "0" * 64)
     assert not opens(path)
-    assert run_regeneration(path, retire_pending=True).kind == "gate"
+    assert run_regeneration(path, retire_pending=True).kind == "regenerated"
+    assert opens(path)
 
 
 # Activity's rows whose source is ledger (ADR-0108), by the identifier each

@@ -687,7 +687,6 @@ _UPGRADE_WAITING_EVENT_FIELDS: dict[str, FieldCheck] = {
         "backup_unsafe",
         "in_use",
         "newer_build",
-        "may_have_received",
         "stopped",
     ),
 }

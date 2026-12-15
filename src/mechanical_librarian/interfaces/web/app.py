@@ -3011,6 +3011,9 @@ class _UpgradeNotice(_ClosedModel):
     policy_check_settled: bool
     # Questions preparation has sent the reviewer since, with no kept answer.
     reviewer_requests: int = Field(ge=0)
+    # Writes Audiobookshelf may have received before the upgrade, each read
+    # back when the server started (#2200).
+    writes_kept_for_readback: int = Field(ge=0)
 
 
 class _UpgradeNoticeResponse(_ClosedModel):
