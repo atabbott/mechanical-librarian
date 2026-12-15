@@ -51,10 +51,15 @@ from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.field_effects import (
     CAPABILITY,
     DEPENDENCY,
+    _authorize,
     _EffectEnvironment,
     _plan,
     _replan,
+    envelope,
     metadata_report,
+)
+from tests.support.field_effects import (
+    decision as effect_decision,
 )
 from tests.support.field_effects import (
     effects as effects,
@@ -1756,4 +1761,58 @@ def test_a_cover_sent_before_a_regeneration_is_read_back_and_cleaned_up(
         assert not effects.recovery.exists(plan_id)
     finally:
         after.close()
+    assert opens(copy)
+
+
+def test_a_sent_write_is_kept_before_its_decision_closes_an_unsent_one(
+    effects: _EffectEnvironment, tmp_path: Path
+) -> None:
+    """The run keeps a write that may have reached Audiobookshelf before it
+    closes the writes never sent (#2200): closing an unsent plan revokes its
+    decision, which would close a sent retry of the same decision unread.
+    Here one decision has both: the sent retry is kept for its read-back
+    with its targeted read pending, and only the unsent plan closes."""
+    sent = _plan(effects, suffix="1")
+    effects.target.fail_next = True
+    assert effects.service.apply(sent.plan.plan_id).state == "retryable"
+    selected = envelope("title", "new")
+    source = effect_decision("title", selected, "1")
+    _authorize(effects, source, target_version="version-2")
+    unsent = effects.service.plan(
+        source,
+        connection="primary",
+        library="books",
+        work_id="book-1",
+        destination="title",
+        pre_value="old",
+        desired_value=selected,
+        target_fingerprint="d" * 64,
+        target_version="version-2",
+        dependency_digests=(DEPENDENCY,),
+        capability_digest=CAPABILITY,
+    )
+    assert unsent is not None and unsent.state == "planned"
+    assert unsent.plan.authority.decision_id == sent.plan.authority.decision_id
+    assert unsent.plan.plan_id != sent.plan.plan_id
+    copy = copied_store(effects.repository, tmp_path / "both")
+    assert run_regeneration(copy).kind == "regenerated"
+    connection = sqlite3.connect(copy)
+    try:
+        rows = dict(
+            (plan_id, (state, failure))
+            for plan_id, state, failure in connection.execute(
+                "SELECT plan_id,state,json_extract(document,'$.failure') "
+                "FROM field_effects"
+            )
+        )
+        actions = connection.execute(
+            "SELECT plan_id,kind,state FROM field_effect_actions"
+        ).fetchall()
+    finally:
+        connection.close()
+    assert rows == {
+        sent.plan.plan_id: ("reconciling", "restart_readback"),
+        unsent.plan.plan_id: ("superseded", "authority_superseded"),
+    }
+    assert actions == [(sent.plan.plan_id, "targeted_read", "pending")]
     assert opens(copy)
