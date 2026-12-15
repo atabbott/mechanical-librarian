@@ -340,7 +340,17 @@ function FindThisBookDialog({
     target?.focus()
     if (body.current) body.current.scrollTop = 0
   }, [step])
+  // A write answered after the owner closed this dialog, and perhaps opened
+  // another, closes, announces and focuses nothing.
+  const shown = useRef(false)
+  useLayoutEffect(() => {
+    shown.current = true
+    return () => {
+      shown.current = false
+    }
+  }, [])
   const end = (said?: string) => {
+    if (!shown.current) return
     dialog.current?.close()
     close(said)
   }

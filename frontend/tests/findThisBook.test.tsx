@@ -639,6 +639,52 @@ describe('the dialog', () => {
     )
   })
 
+  it('leaves a dialog opened since alone when an earlier write is answered', async () => {
+    const held: (() => void)[] = []
+    let wait = false
+    const getCaseDetail = vi.fn<ReviewHttp['getCaseDetail']>(async () => {
+      if (wait) await new Promise<void>((resolve) => held.push(resolve))
+      return detail
+    })
+    const http = withView(
+      { ...offered, link: linked() },
+      {
+        getCaseDetail,
+        withdrawOwnerLink: vi.fn(async () => {
+          wait = true
+          return {
+            action: 'withdraw' as const,
+            link_row_id: `owner_link_${'b'.repeat(64)}`,
+            scan_requested: true,
+            schema_version: 'owner-link-change-v1' as const,
+          }
+        }),
+      },
+    )
+    const user = userEvent.setup()
+    const actions = await openCase(http)
+    const pill = await within(actions).findByRole('button', { name: 'Linked on Hardcover' })
+    await user.click(pill)
+    const first = await screen.findByRole('dialog', { name: 'Book link' })
+    await user.click(within(first).getByRole('button', { name: 'Withdraw the link' }))
+    await user.click(within(first).getByRole('button', { name: 'Withdraw' }))
+    // The write landed; the open case is still being read.
+    await waitFor(() => expect(held).toHaveLength(1))
+    await user.click(within(first).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(first).not.toBeInTheDocument())
+    await user.click(pill)
+    const second = await screen.findByRole('dialog', { name: 'Book link' })
+    within(second).getByRole('button', { name: 'Close' }).focus()
+    await act(async () => {
+      held.forEach((release) => release())
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(second).toBeInTheDocument()
+    expect(second).toHaveAttribute('open')
+    expect(within(second).getByRole('button', { name: 'Close' })).toHaveFocus()
+    expect(screen.queryByText('Link withdrawn.')).toBeNull()
+  })
+
   it('keeps a link it wrote to its own work, so the next work selected offers Find this book', async () => {
     // Two unlinked works whose rows read alike; preparation stays paused, so
     // neither row changes after the first is linked (#1477).

@@ -41,6 +41,9 @@ const unread = (row: { link: { state: string } | null } | undefined) =>
 // Library's own spacing apart; then the next frame, focus or return asks.
 const maxRetries = 3
 
+// The most pages of a Library search read to find one work.
+const maxSearchPages = 8
+
 export const useLinkPendingArrival = ({
   preview,
   caseless,
@@ -132,10 +135,18 @@ export const useLinkPendingArrival = ({
     if (searched.current === read) return undefined
     // Library's search takes this much of an item, in any lens.
     const q = address.item.slice(0, 128)
-    const found = await http.getLibrary({ lens: 'all', q }, undefined, 'background')
-    const first = found.works.find((item) => item.workId === work)?.reviewCaseId
-    if (!first) searched.current = read
-    return first
+    // An item id is any text its library gives, so others can contain this one.
+    let cursor: string | undefined
+    for (let page = 0; page < maxSearchPages; page += 1) {
+      const search = { lens: 'all' as const, q, ...(cursor ? { cursor } : {}) }
+      const found = await http.getLibrary(search, undefined, 'background')
+      const first = found.works.find((item) => item.workId === work)?.reviewCaseId
+      if (first) return first
+      cursor = found.nextCursor
+      if (!cursor) break
+    }
+    searched.current = read
+    return undefined
   })
 
   const refreshLists = useEffectEvent(() =>

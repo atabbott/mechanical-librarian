@@ -38,8 +38,8 @@ from mechanical_librarian.domain.owner_link import (
 )
 from mechanical_librarian.interfaces.web.app import _LinkPending
 from tests.support.evidence_led_titles import isbn_title_report
+from tests.support.owner_links import link_lane, linked_candidate
 from tests.support.owner_values import OwnerStore
-from tests.unit.test_owner_link_report import _candidate, _link_lane
 
 UNLINKED = isbn_title_report()
 ITEM = OwnerLinkItem(
@@ -58,7 +58,9 @@ FILE = OwnerLinkTarget(OwnerLinkScope.EDITION, None, "9780306406157", None)
 def _read(outcome: str) -> MetadataReport:
     """The same work prepared again with its link read, to `outcome`."""
     kept = (
-        _candidate("open_library", "open-library-edition-1", "open-library-work-OL1W")
+        linked_candidate(
+            "open_library", "open-library-edition-1", "open-library-work-OL1W"
+        )
         if outcome == "admitted"
         else None
     )
@@ -70,7 +72,7 @@ def _read(outcome: str) -> MetadataReport:
         () if kept is None else (kept,),
         ProviderQueryKind.LINK,
         authority="open_library",
-        lanes=(_link_lane("open_library", kept, status=status),),
+        lanes=(link_lane("open_library", LINKED.identity, kept, status=status),),
     )
     return MetadataReport.create(
         target=UNLINKED.target,

@@ -1085,7 +1085,7 @@ def test_a_chosen_link_hides_the_old_options_until_the_new_ones_come_in_place(
         # asks for less motion.
         assert line.evaluate(_DOT)["name"] == "live-state-pulse"
         page.emulate_media(reduced_motion="reduce")
-        assert line.evaluate(_DOT)["name"] == "none"
+        assert line.evaluate(_DOT) == _STILL
         page.emulate_media(reduced_motion="no-preference")
 
         # No key chooses, enters a value or undoes.

@@ -1230,6 +1230,25 @@ describe('when a work opened with no case is linked', () => {
     expect(scrolled).not.toHaveBeenCalled()
   })
 
+  it('finds its first case past a first page of works whose item ids contain its own', async () => {
+    const { http, router, server, given, announce } = await openWork()
+    leaveIdle()
+    given()
+    const asked: (string | undefined)[] = []
+    http.getLibrary = vi.fn<ReviewHttp['getLibrary']>(async (search) => {
+      if (search.q !== address.item) return { ...library, works: [other] }
+      asked.push(search.cursor)
+      return search.cursor === 'page-2'
+        ? { ...library, works: server.works }
+        : { ...library, works: [other], nextCursor: 'page-2' }
+    })
+    announce('case-2')
+    await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'), {
+      timeout: 3_000,
+    })
+    expect(asked.slice(0, 2)).toEqual([undefined, 'page-2'])
+  })
+
   it('brings its first case though the lens it was opened in no longer lists it', async () => {
     const { router, lens, given, announce } = await openWork()
     given()
@@ -1468,6 +1487,10 @@ describe('when a work opened with no case is linked', () => {
     )
     await userEvent.click(screen.getByRole('button', { name: /^Other\./u }))
     await screen.findByRole('heading', { level: 2, name: 'Other' })
+    // Opening the other work moves the focus once, to its header.
+    await waitFor(() =>
+      expect(document.querySelector('#main-content [data-route-focus]')).toHaveFocus(),
+    )
     const focused = document.activeElement
     await act(async () => {
       answer()
