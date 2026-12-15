@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sqlite3
 import stat
 import sys
@@ -14,6 +15,7 @@ from typing import Any, Final, Iterator, cast
 from urllib.parse import quote
 
 from mechanical_librarian.adapters.persistence.binding import (
+    _journal_applied_copy,
     _LinuxDirectoryChain,
 )
 from mechanical_librarian.adapters.persistence.schema import (
@@ -352,16 +354,42 @@ class SQLiteCatalogueRepository:
         return CatalogueSchemaAdmission.key_of(information, wal)
 
     def _validate_existing_readonly(self) -> None:
-        connection = sqlite3.connect(
-            f"file:{quote(str(self._path))}?mode=ro",
-            uri=True,
-            timeout=_BUSY_TIMEOUT_SECONDS,
-            isolation_level=None,
+        """Validate the file before anything writes it.
+
+        A read-only open cannot roll back a hot journal, so with one beside
+        the file the checks run on a disposable copy with the journal
+        applied; only an exact current copy lets the read-write open roll
+        back the original. Any other file stays as it was, journal included.
+        """
+        if not os.path.lexists(f"{self._path}-journal"):
+            connection = sqlite3.connect(
+                f"file:{quote(str(self._path))}?mode=ro",
+                uri=True,
+                timeout=_BUSY_TIMEOUT_SECONDS,
+                isolation_level=None,
+            )
+            try:
+                _validate_schema(connection, read_only=True)
+            finally:
+                connection.close()
+            return
+        scratch = self._path.with_name(
+            f".{self._path.name}-check-{secrets.token_hex(8)}"
         )
         try:
-            _validate_schema(connection, read_only=True)
-        finally:
-            connection.close()
+            with _journal_applied_copy(self._path, scratch) as copy:
+                connection = sqlite3.connect(
+                    f"file:{quote(str(copy))}?mode=rw",
+                    uri=True,
+                    timeout=0,
+                    isolation_level=None,
+                )
+                try:
+                    _validate_schema(connection)
+                finally:
+                    connection.close()
+        except OSError as error:
+            raise CatalogueError("catalogue database is unavailable") from error
 
     def _verify_or_create(self, *, full: bool = True) -> None:
         rows = self._connection.execute(

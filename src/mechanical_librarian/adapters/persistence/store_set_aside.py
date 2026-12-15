@@ -37,6 +37,7 @@ from mechanical_librarian.adapters.persistence import (
     review_sessions,
 )
 from mechanical_librarian.adapters.persistence.binding import (
+    _journal_applied_copy,
     _validate_delete_mode_header,
 )
 from mechanical_librarian.application.failure_diagnostics import (
@@ -221,15 +222,8 @@ def _differs(
         # A read-only open cannot apply a hot journal, so the check reads a
         # private copy of the file and its journal with the journal applied.
         folder.mkdir(mode=0o700, exist_ok=True)
-        probe = folder / _PROBE
-        probe.mkdir(mode=0o700)
-        try:
-            copy = probe / main.name
-            for suffix in ("", *(value for value in present if value != "-shm")):
-                shutil.copyfile(f"{main}{suffix}", f"{copy}{suffix}")
+        with _journal_applied_copy(main, folder / _PROBE) as copy:
             return _healthy_other(copy, other_schema, name, "rw")
-        finally:
-            shutil.rmtree(probe)
     except (OSError, sqlite3.Error, MetadataReportError):
         return False
 

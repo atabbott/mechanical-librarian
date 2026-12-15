@@ -13,11 +13,13 @@ from __future__ import annotations
 import hashlib
 import os
 import secrets
+import shutil
 import sqlite3
 import stat
 import sys
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
@@ -667,6 +669,38 @@ def _unlink_created(path: Path, expected: tuple[int, int]) -> None:
             path.unlink()
     except OSError:
         pass
+
+
+@contextmanager
+def _journal_applied_copy(path: Path, scratch: Path) -> Iterator[Path]:
+    """Copy `path` and any `-journal` or `-wal` file beside it into the new
+    owner-only directory `scratch`, which is removed on exit.
+
+    Opening the copy read-write applies a hot journal to the copy, never to
+    `path`: decide on the copy, and let SQLite roll back the original only
+    when the copy proved it should (#2202). Each source is opened without
+    following a link and must be a regular file.
+    """
+    os.mkdir(scratch, 0o700)
+    try:
+        copy = scratch / path.name
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        for suffix in ("", "-journal", "-wal"):
+            try:
+                reader = open(  # noqa: SIM115 - closed by the `with` below
+                    f"{path}{suffix}", "rb", opener=lambda name, _: os.open(name, flags)
+                )
+            except FileNotFoundError:
+                if not suffix:
+                    raise
+                continue
+            with reader, open(f"{copy}{suffix}", "xb") as writer:
+                if not stat.S_ISREG(os.fstat(reader.fileno()).st_mode):
+                    raise OSError("database copy source is not a regular file")
+                shutil.copyfileobj(reader, writer)
+        yield copy
+    finally:
+        shutil.rmtree(scratch)
 
 
 def _open_private_cache(
