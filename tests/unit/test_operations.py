@@ -674,6 +674,23 @@ def test_each_provider_instance_is_counted_before_the_view_groups_it() -> None:
     )
 
 
+def test_a_removed_librarys_provider_rows_are_not_counted() -> None:
+    """The store keeps a removed library's rows, dormant until a Retry now
+    that would retry nothing the owner still has (#2208)."""
+    rows = _rows(
+        {"scope": "removed", "state": "dormant", "reason": "authentication"},
+        {"scope": "fiction", "state": "waiting"},
+    )
+    assert needs_owner(provider_recovery_incidents(rows))
+    assert provider_recovery_incidents(rows, {"fiction"}) == ()
+    kept = provider_recovery_incidents(
+        _rows({"scope": "fiction", "state": "exhausted", "deferred": 1}), {"fiction"}
+    )
+    assert [(item.kind, item.library) for item in kept] == [
+        ("owner_action_required", "fiction")
+    ]
+
+
 def test_a_provider_stop_past_the_views_256_entries_still_counts() -> None:
     """The Activity view keeps 256 library and source entries; the stop that
     sorts after them is still counted (#2208)."""

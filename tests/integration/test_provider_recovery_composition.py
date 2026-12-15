@@ -2697,12 +2697,13 @@ def test_paused_preparation_still_runs_scheduled_provider_recovery() -> None:
 
 def test_a_store_generation_counts_provider_stops_from_the_recovery_rows() -> None:
     """Status counts each provider instance's recovery row the generation's
-    own store reads, before Activity groups and cuts them (#2208)."""
+    own store reads, before Activity groups and cuts them, and only in a
+    configured library (#2208)."""
     rows = (
         {
             "connection": "hardcover-main",
             "adapter": "hardcover",
-            "scope": "fiction",
+            "scope": "books",
             "state": "waiting",
             "next_eligible_at": 60_000,
             "reason": "unavailable",
@@ -2712,11 +2713,22 @@ def test_a_store_generation_counts_provider_stops_from_the_recovery_rows() -> No
         {
             "connection": "hardcover-spare",
             "adapter": "hardcover",
-            "scope": "fiction",
+            "scope": "books",
             "state": "dormant",
             "next_eligible_at": None,
             "reason": "authorization",
             "deferred": 2,
+            "waiting_since": 40_000,
+        },
+        # A library the store still has rows for, no longer configured.
+        {
+            "connection": "hardcover-main",
+            "adapter": "hardcover",
+            "scope": "removed",
+            "state": "dormant",
+            "next_eligible_at": None,
+            "reason": "authentication",
+            "deferred": 3,
             "waiting_since": 40_000,
         },
     )
@@ -2733,5 +2745,5 @@ def test_a_store_generation_counts_provider_stops_from_the_recovery_rows() -> No
         (item["kind"], item["cause"], item["connection"], item["library"])
         for item in cast("list[dict[str, object]]", status["incidents"])
         if item["cause"] == "provider_recovery"
-    ] == [("authentication_failure", "provider_recovery", "hardcover", "fiction")]
+    ] == [("authentication_failure", "provider_recovery", "hardcover", "books")]
     assert cast("dict[str, object]", status["summary"])["needs_owner"] is True

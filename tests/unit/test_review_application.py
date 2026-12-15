@@ -532,6 +532,61 @@ def test_status_and_the_owner_word_read_only_the_configured_libraries(
     assert reads == [("word", configured), ("status", configured)]
 
 
+def test_a_removed_librarys_provider_stop_never_waits_on_the_owner(
+    repository: FakeReviewRepository,
+) -> None:
+    """#2208: a dormant source in a library no longer configured is neither
+    in the owner word nor in status's needs_owner."""
+
+    def row(library: str) -> dict[str, object]:
+        return {
+            "connection": "hardcover-main",
+            "adapter": "hardcover",
+            "scope": library,
+            "state": "dormant",
+            "next_eligible_at": None,
+            "reason": "authentication",
+            "deferred": 2,
+            "waiting_since": 10,
+        }
+
+    rows = [row("removed")]
+
+    class Preparation:
+        libraries = (("primary", "fiction", "lib-1"),)
+        recovery_incidents = ()
+
+        def attach_updates(self, announce: object) -> None:
+            return None
+
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        preparation=cast("ReviewPreparationSupervisor", Preparation()),
+        operational_timings=cast("TimingRepository", SimpleNamespace(list=lambda: ())),
+        provider_recovery_rows=lambda: rows,
+    )
+    operations = application._operations
+    assert operations is not None
+    operations.start()
+    summary = cast("dict[str, object]", application.operations_status()["summary"])
+    assert (operations.owner_word(), summary["needs_owner"]) == ("ok", False)
+    rows.append(row("fiction"))
+    operations.refresh_owner_word()
+    summary = cast("dict[str, object]", application.operations_status()["summary"])
+    assert (operations.owner_word(), summary["needs_owner"]) == ("needs_owner", True)
+
+
 def test_activity_projection_bypasses_the_owner_operation_gate(
     repository: FakeReviewRepository,
 ) -> None:

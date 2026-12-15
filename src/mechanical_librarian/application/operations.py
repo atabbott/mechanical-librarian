@@ -548,6 +548,7 @@ def _aggregate(signals: object) -> tuple[Incident, ...]:
 
 def provider_recovery_incidents(
     rows: Iterable[Mapping[str, object]],
+    libraries: Iterable[str] | None = None,
 ) -> tuple[Incident, ...]:
     """A source whose lookups wait for the owner's Retry now (#2208).
 
@@ -559,7 +560,12 @@ def provider_recovery_incidents(
     deferred has used up its retries. A missing key's remedy, a long wait and
     an instance still retrying by itself do not count. The incident names the
     source, never the instance.
+
+    A row's scope is the library its lookups were for. `libraries` names the
+    configured ones: the store keeps a removed library's rows, and their
+    Retry now retries nothing the owner still has (#2208). None counts all.
     """
+    configured = None if libraries is None else frozenset(libraries)
     signals: list[dict[str, object]] = []
     for row in rows:
         if not isinstance(row, Mapping):
@@ -577,6 +583,8 @@ def provider_recovery_incidents(
             or type(library) is not str
         ):
             raise OperationsError("invalid_status")
+        if configured is not None and library not in configured:
+            continue
         if state == "dormant" and (deferred > 0 or reason in PROVIDER_THROTTLE_REASONS):
             kind = "authentication_failure"
         elif state == "exhausted" and deferred > 0:

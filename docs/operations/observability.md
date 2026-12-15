@@ -24,8 +24,8 @@ or access; a book failed on a refused key or setting and waits for Scan now or
 Retry; a source's lookups wait for Retry now; Audiobookshelf refused the
 permission to write a field you allowed; Automatic was suspended because a
 decision could not be recorded; or preparation stopped. A book, connection or
-field that is tried again by itself, a book in a library you removed, your own
-pause or suspension, and fields to review do not count. A server whose word
+field that is tried again by itself, a book or source in a library you
+removed, your own pause or suspension, and fields to review do not count. A server whose word
 could not be checked for five minutes answers `503 needs_owner`, and a ready
 server whose first check failed answers it at once. The word says nothing else
 ([ADR-0114](../architecture/decisions/0114-tell-a-monitor-when-work-waits-on-the-owner.md)).

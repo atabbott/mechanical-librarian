@@ -2840,7 +2840,12 @@ def compose_review_application(
             provider_incidents=lambda: (
                 ()
                 if provider_recovery_rows is None
-                else provider_recovery_incidents(provider_recovery_rows())
+                else provider_recovery_incidents(
+                    provider_recovery_rows(),
+                    None
+                    if preparation is None
+                    else {library for _, library, _ in preparation.libraries},
+                )
             ),
             owner_stops=owner_stops,
         )
