@@ -80,6 +80,10 @@ model.
   ([ADR-0107](0107-write-description-formatting.md)). After that the owner can
   choose a source's description or the adviser's, but the replaced text is
   only in a backup of the library service.
+- Many descriptions can change at once. An unchanged book is not prepared
+  again on its own, but an upgrade that regenerates the library, or saving any AI
+  reviewer or a description setting, prepares every book, and with the
+  switch on each ready result is then written. The changelog says so.
 - Nothing here can tell that a source was matched to the wrong book. The
   work-matching rules own that.
 

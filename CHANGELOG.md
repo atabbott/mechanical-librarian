@@ -833,11 +833,11 @@ brackets are GitHub issues.
   your choice of the adviser's text, and Automatic may write it there too
   (#1905).
 - Automatically apply ready description advice writes the text of whichever
-  description adviser you chose, with any model, but nothing prepared before
-  you changed the book's link. It can replace a description you have, so read
-  some of your adviser's descriptions first. If the switch was already on,
-  turn it off and save, then on and save, to apply advice already prepared
-  (#2229).
+  description adviser you chose, with any model, and can replace a description
+  you have. If the switch is already on, writing starts as each book is next
+  prepared. That is every book when an upgrade prepares the library again, or
+  when you save any AI reviewer or a description setting. Turn it off first if
+  you do not want that (#2229).
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 
