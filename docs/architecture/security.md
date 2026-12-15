@@ -399,7 +399,7 @@ write ([ADR-0107](decisions/0107-write-description-formatting.md)). Markup
 built to hide a path is an accepted risk.
 
 **Images.** JPEG, PNG and static WebP are decoded only in a constrained
-child that also computes the perceptual hash.
+child that computes the perceptual hash.
 
 ## AI reviewer boundary
 

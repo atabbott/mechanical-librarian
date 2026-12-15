@@ -414,7 +414,7 @@ brackets are GitHub issues.
   (#1064).
 - A clean rebuild can keep those answers, so a rebuilt library does not ask
   every source again for every book.
-  [Upgrades](docs/operations/upgrades.md#keeping-provider-answers) says how
+  [Upgrades](docs/operations/upgrades.md#keeping-earlier-answers) says how
   (#1064).
 - Every finished book is searched again every 90 days, spread evenly across
   the library. Its review case changes only when the new answers would propose
