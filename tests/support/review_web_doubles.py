@@ -268,7 +268,11 @@ class FakeReviewRepository:
         self.previous_values: tuple[tuple[str, object], ...] = ()
         # An attribute rather than a method so a test can substitute a
         # degraded or failing status read; the default is a quiet store.
-        self.operational_snapshot: Callable[[], dict[str, object]] = lambda: {
+        # Each takes the configured libraries, as the store does.
+        self.operational_snapshot: Callable[..., dict[str, object]] = lambda *_: {
+            "signals": []
+        }
+        self.owner_stop_snapshot: Callable[..., dict[str, object]] = lambda *_: {
             "signals": []
         }
 
@@ -1364,9 +1368,10 @@ def _seeded_projection() -> ContinuousGuardedApplication:
     chip, search box, date range and page control on it had only ever been
     exercised against text no event produces (#636).
 
-    Seeding costs well under a tenth of a second, but it is built once per
-    process because the ledger is immutable once written and every caller
-    wants the identical one.
+    Seeding takes about half a second, and several on a loaded runner. It is
+    built once per process because the ledger is immutable once written and
+    every caller wants the identical one. A served page must not wait for it:
+    the browser servers build it before they open (#2215).
     """
     global _SEEDED_PROJECTION
     if _SEEDED_PROJECTION is None:

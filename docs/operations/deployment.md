@@ -154,7 +154,8 @@ that says to open the published address and which forwarding headers the proxy
 must send.
 
 Allow the container outbound access only to your Audiobookshelf server, the
-metadata providers you enable and, if used, OpenRouter.
+metadata providers you enable and, if used, the reviewer services whose keys
+you saved: Anthropic, OpenAI or OpenRouter.
 Open Library covers also need `archive.org` and `*.us.archive.org`, which
 serve its older covers. What each client contacts is in
 [security](../architecture/security.md#credentials-and-egress).
@@ -249,9 +250,11 @@ empty volume (kept answers and covers aside), a resumable setup, or
 exact-current stores with complete settings. It stops without changing anything if it finds a
 schema mismatch, missing or incomplete settings, a volume owned by another
 user, an invalid configuration or bootstrap file, or a permission failure. It
-never falls back, imports or repairs. The one exception is an upgrade that
-needs an index update, a regeneration or a ledger migration: the container
-runs it before the server starts, as `regenerate-derived` does. When an
+never falls back, imports or repairs. The exceptions are an upgrade that
+needs an index update, a regeneration or a ledger migration, which the
+container runs before the server starts, and a catalogue, provider-recovery
+or session database of another schema, which it moves to `/data/set-aside/`
+and replaces with a fresh one. When an
 upgrade cannot go ahead, it stays up and shows the
 [waiting page](upgrades.md#the-waiting-page) instead of exiting; a database
 that needs a clean rebuild, or whose ledger was altered, still stops it with
@@ -283,8 +286,12 @@ A worker still running at the deadline resumes from its checkpoint on restart.
 **Health.** The image's `HEALTHCHECK` and the Compose `healthcheck` both run
 `mechanical-librarian-container-health`, which reads `/health/ready` over the
 container's loopback without a credential. With direct TLS it verifies the
-configured certificate against the canonical host name. The endpoints are
-described in [observability](observability.md).
+configured certificate against the canonical host name. It stays on
+`/health/ready`, so Docker never restarts a container that only waits for
+you. To hear when work waits on you, point a monitor such as Uptime Kuma at
+`/health/owner`: it answers `503 needs_owner` until you act. Setup mode
+does not serve it. The endpoints are described in
+[observability](observability.md#health-endpoints).
 
 ## Owner sessions
 
@@ -334,9 +341,10 @@ The sign-in page links here.
 
 ## Live updates
 
-Each open browser tab holds one long-lived `text/event-stream` response on the
-same listener. The server accepts at most 100 concurrent connections in all,
-and at most 32 live-update streams. Each stream:
+Each visible browser tab holds one long-lived `text/event-stream` response on
+the same listener; a tab in the background holds none. The server accepts at
+most 100 concurrent connections in all, and at most 32 live-update streams.
+Each stream:
 
 - sends `X-Accel-Buffering: no` and a heartbeat comment every 15 seconds;
 - ends after at most 10 minutes, after which the browser reconnects;
@@ -344,8 +352,9 @@ and at most 32 live-update streams. Each stream:
 
 A page names the stream position it was served at, so its first connect
 replays only what changed since, or asks for a full re-read when that position
-is gone. The browser's own reconnect resumes from the last frame it saw; a
-stream reopened after a refusal presents the page's position again.
+is gone. The browser's own reconnect resumes from the last frame it saw. A tab
+shown again, or a stream reopened after a refusal, presents the last position
+it saw.
 
 A proxy that buffers or times out idle responses turns live pages into polling
 ones; the pages say so. Freshness suffers but correctness does not. Shutdown
@@ -380,7 +389,7 @@ but keeps its history.
 
 **Upgrading from a build with Codex.** Earlier builds could also run a
 contained Codex reviewer. A task you had given to Codex is off until you choose
-an OpenRouter model for it in Settings → Reviewer; advice and history Codex
+a model for it in Settings → Reviewer; advice and history Codex
 wrote stay readable. The image no longer creates or uses `/data/reviewer`, so
 you may delete it, and a bootstrap's `cover_reviewer_profile_file` is accepted
 but has no effect.
@@ -421,8 +430,8 @@ until you grant consent for a library in Activity. Every write then passes
 the checks listed in
 [security](../architecture/security.md#consent-and-guarded-effects), is read
 back afterwards, and uses Audiobookshelf's API with your API key. Pause and revoking consent stop new
-writes. A build that changes the set of write destinations lapses existing
-consent; see [upgrades](upgrades.md).
+writes. An upgrade keeps consent and extends it to fields the new build
+writes; see [upgrades](upgrades.md).
 Recovery of interrupted writes is in
 [backups and recovery](backups-and-recovery.md#guarded-field-effect-recovery).
 

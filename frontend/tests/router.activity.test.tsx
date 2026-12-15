@@ -2300,7 +2300,7 @@ describe('Activity route', () => {
   it.each([
     [
       'a lapse',
-      [{ connection: 'primary', library: 'fiction', reason: 'destinations_changed' as const }],
+      [{ connection: 'primary', library: 'fiction', reason: 'policy_changed' as const }],
       'Nothing is written until you give permission again.',
     ],
     [
@@ -2338,7 +2338,7 @@ describe('Activity route', () => {
     // with nothing waiting, the status copy is hidden rather than restating
     // it (#1370, #1765).
     const reason =
-      'Write permission for fiction lapsed because this version of Mechanical Librarian can write a different set of fields.'
+      'Write permission for fiction lapsed because it was given under a policy that is no longer active.'
     if (lapsed.length) {
       const card = await screen.findByRole('region', { name: 'Writes are off.' })
       expect(card).toHaveTextContent(reason)

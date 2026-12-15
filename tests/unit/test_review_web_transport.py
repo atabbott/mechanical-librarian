@@ -36,6 +36,9 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
 )
 from mechanical_librarian.adapters.persistence.owner_settings import OwnerSettingsStore
+from mechanical_librarian.adapters.persistence.provider_recovery import (
+    ProviderRecoveryStoreError,
+)
 from mechanical_librarian.adapters.persistence.review_preparation import _FAILURE_CODES
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.configuration import (
@@ -730,7 +733,7 @@ def test_book_matching_saves_only_through_the_guarded_settings_write(
 def test_operational_status_and_support_are_authenticated_bounded_surfaces(
     web: ReviewWebContext[FakeReviewRepository],
 ) -> None:
-    web.repository.operational_snapshot = lambda: {
+    web.repository.operational_snapshot = lambda *_: {
         "signals": [
             {
                 "attempt": 1,
@@ -810,12 +813,163 @@ def test_operational_status_and_support_are_authenticated_bounded_surfaces(
         exported.json()["sections"]["operational_incidents"]
         == preview.json()["payload"]["sections"]["operational_incidents"]
     )
-    web.repository.operational_snapshot = lambda: (_ for _ in ()).throw(
+    web.repository.operational_snapshot = lambda *_: (_ for _ in ()).throw(
         FieldEffectError("persistence")
     )
     failed = web.client.get("/api/v1/operations/status")
     assert failed.status_code == 503
     assert failed.json()["error"]["code"] == "operations_unavailable"
+
+
+_REFUSED_BOOK = {
+    "attempt": 1,
+    "cause": "preparation_failure",
+    "code": "configuration",
+    "diagnostic_reference": "prep-0123456789abcdef",
+    "kind": "owner_action_required",
+    "scope": "work",
+    "stage": "extraction",
+}
+
+
+def test_owner_health_tells_a_monitor_one_cached_word_without_a_session(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """#2208: `/health/owner` answers `ok` or `needs_owner` from the word the
+    background refresh keeps; a request never reads the store."""
+    reads: list[bool] = []
+    signals: list[dict[str, object]] = []
+
+    def owner_stops(*_: object) -> dict[str, object]:
+        reads.append(True)
+        return {"signals": list(signals)}
+
+    web.repository.owner_stop_snapshot = owner_stops
+    configuration = ReviewWebConfiguration(
+        tls_certificate_file="/synthetic/review.crt",
+        tls_private_key_file="/synthetic/review.key",
+        canonical_origin="https://review.test",
+        owner_password_hash_file=str(web.hash_path),
+        session_lifetime_seconds=600,
+    )
+    web.client.close()
+    app = create_transport_test_app(
+        web.repository,
+        configuration,
+        clock=lambda: web.now,
+        operational_timings=LocalTimingStore(Path(web.temporary.name) / "t.json"),
+    )
+    web.client = TestClient(app, base_url="https://review.test")
+    web.cleanup.enter_context(web.client)
+    application = cast(ReviewApplication, app.state.review_application)
+    operations = application._operations
+    assert operations is not None
+    ready = web.client.get("/health/ready")
+    ok = web.client.get("/health/owner")
+    assert (ok.status_code, ok.text) == (200, "ok\n")
+    assert ok.headers["content-type"] == "text/plain; charset=utf-8"
+    # The same security headers as the readiness word, and no cookie.
+    assert {
+        key: value for key, value in ok.headers.items() if key != "content-length"
+    } == {key: value for key, value in ready.headers.items() if key != "content-length"}
+    assert "set-cookie" not in ok.headers
+    # No origin is checked, and a hundred probes read nothing.
+    before = len(reads)
+    for _ in range(100):
+        probe = web.client.get("/health/owner", headers={"Host": "elsewhere.invalid"})
+        assert (probe.status_code, probe.text) == (200, "ok\n")
+    assert len(reads) == before
+    signals.append(_REFUSED_BOOK)
+    assert web.client.get("/health/owner").text == "ok\n"
+    operations.refresh_owner_word()
+    waiting = web.client.get("/health/owner")
+    assert (waiting.status_code, waiting.text) == (503, "needs_owner\n")
+    # A book tried again by itself is not the owner's to fix.
+    signals[:] = [{**_REFUSED_BOOK, "kind": "automatic_recovery"}]
+    operations.refresh_owner_word()
+    assert web.client.get("/health/owner").text == "ok\n"
+    # A currentness conflict is ordinary review, not a stop.
+    signals[:] = [
+        {
+            "kind": "owner_action_required",
+            "cause": "currentness_conflict",
+            "scope": "field",
+            "connection": "primary",
+            "library": "books",
+            "work_id": "one",
+            "field": "title",
+        }
+    ]
+    operations.refresh_owner_word()
+    assert web.client.get("/health/owner").status_code == 200
+    # Not ready answers exactly what readiness answers.
+    application.begin_drain()
+    drained = web.client.get("/health/owner")
+    readiness = web.client.get("/health/ready")
+    assert (drained.status_code, drained.text) == (503, "draining\n")
+    assert (readiness.status_code, readiness.text) == (503, "draining\n")
+
+
+def test_unreadable_provider_recovery_fails_status_rather_than_hiding_stops(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """#2208: status that cannot read the provider recovery store answers the
+    route's documented 503, not a status without provider stops."""
+    web.repository.owner_stop_snapshot = lambda *_: {"signals": []}
+    rows: list[dict[str, object]] = []
+    failure: list[Exception] = []
+
+    def provider_recovery_rows() -> list[dict[str, object]]:
+        if failure:
+            raise failure[0]
+        return rows
+
+    configuration = ReviewWebConfiguration(
+        tls_certificate_file="/synthetic/review.crt",
+        tls_private_key_file="/synthetic/review.key",
+        canonical_origin="https://review.test",
+        owner_password_hash_file=str(web.hash_path),
+        session_lifetime_seconds=600,
+    )
+    web.client.close()
+    web.client = TestClient(
+        create_transport_test_app(
+            web.repository,
+            configuration,
+            clock=lambda: web.now,
+            operational_timings=LocalTimingStore(Path(web.temporary.name) / "t.json"),
+            provider_recovery_rows=provider_recovery_rows,
+        ),
+        base_url="https://review.test",
+    )
+    web.cleanup.enter_context(web.client)
+    web.login()
+    assert web.client.get("/api/v1/operations/status").status_code == 200
+    rows.append(
+        {
+            "connection": "hardcover-main",
+            "adapter": "hardcover",
+            "scope": "fiction",
+            "state": "dormant",
+            "next_eligible_at": None,
+            "reason": "authentication",
+            "deferred": 2,
+            "waiting_since": 10,
+        }
+    )
+    counted = web.client.get("/api/v1/operations/status")
+    assert counted.json()["summary"]["needs_owner"] is True
+    failure.append(ProviderRecoveryStoreError("provider recovery is unavailable"))
+    failed = web.client.get("/api/v1/operations/status")
+    assert failed.status_code == 503
+    assert failed.json()["error"]["code"] == "operations_unavailable"
+
+
+def test_owner_health_without_operational_status_cannot_say_nothing_waits(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    answer = web.client.get("/health/owner")
+    assert (answer.status_code, answer.text) == (503, "needs_owner\n")
 
 
 def test_real_terminal_configuration_failure_correlates_library_and_support_without_raw_work_values() -> (
@@ -1015,6 +1169,14 @@ def test_host_header_cannot_relabel_a_routed_path_as_a_health_probe(
     )
     assert read.status_code == 400
     assert read.json()["error"]["code"] == "invalid_origin"
+    # The owner word's exemption is the routed path's too (#2208).
+    for health in ("/health/ready", "/health/owner"):
+        relabelled = web.client.get(
+            f"/api/v1/review-cases/{web.case.review_case_id}",
+            headers={"Host": f"review.test{health}#"},
+        )
+        assert relabelled.status_code == 400, health
+        assert relabelled.json()["error"]["code"] == "invalid_origin"
     # Login is the one mutating route with no CSRF-token requirement of its
     # own, so the origin check is the whole of its cross-site defence.
     forged_login = web.client.post(
@@ -1048,7 +1210,12 @@ def test_an_encoded_fragment_cannot_borrow_the_health_exemption(
     # divergence here comes from the request path rather than the `Host`
     # header, so no amount of header validation in the framework closes
     # it and this keeps the routed-path decision pinned on its own.
-    for path in ("/health/live%23x", "/health/live%3Fx"):
+    for path in (
+        "/health/live%23x",
+        "/health/live%3Fx",
+        "/health/owner%23x",
+        "/health/owner%3Fx",
+    ):
         refused = web.client.get(path, headers={"Host": "elsewhere.invalid"})
         assert refused.status_code == 400, refused.text
         assert refused.json()["error"]["code"] == "invalid_origin"
@@ -2087,7 +2254,11 @@ def test_preparation_dismissal_is_authenticated_guarded_and_stale_safe(
 
 
 def _regeneration(
-    *, kept: int, asked_again: int, not_yet_checked: int = 0
+    *,
+    kept: int,
+    asked_again: int,
+    not_yet_checked: int = 0,
+    added_destinations: tuple[str, ...] = (),
 ) -> RegenerationNotice:
     return RegenerationNotice(
         regeneration_id=7,
@@ -2097,6 +2268,7 @@ def _regeneration(
         asked_again=asked_again,
         not_yet_checked=not_yet_checked,
         dismissed=False,
+        added_destinations=added_destinations,
     )
 
 
@@ -2120,6 +2292,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
     "set_aside_total": 0,
     "policy_check_settled": False,
     "reviewer_requests": 0,
+    "writes_kept_for_readback": 0,
 }
 
 
@@ -2136,6 +2309,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "asked_again": 3,
                 "not_yet_checked": 0,
                 **_NOTHING_SET_ASIDE,
+                "added_destinations": [],
             },
         ),
         (
@@ -2147,6 +2321,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "asked_again": 0,
                 "not_yet_checked": 0,
                 **_NOTHING_SET_ASIDE,
+                "added_destinations": [],
             },
         ),
         # Answers not yet checked can stay so for good, so they never make it
@@ -2161,6 +2336,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "asked_again": 1,
                 "not_yet_checked": 4,
                 **_NOTHING_SET_ASIDE,
+                "added_destinations": [],
             },
         ),
         # What the run set aside, in its order, with the record's title and
@@ -2191,6 +2367,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 set_aside_total=2,
                 policy_check_settled=True,
                 reviewer_requests=5,
+                writes_kept_for_readback=4,
             ),
             {
                 "regeneration_id": "7",
@@ -2221,6 +2398,23 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "set_aside_total": 2,
                 "policy_check_settled": True,
                 "reviewer_requests": 5,
+                "writes_kept_for_readback": 4,
+                "added_destinations": [],
+            },
+        ),
+        # The fields the upgrade's build writes for the first time (#2184).
+        (
+            _regeneration(
+                kept=0, asked_again=0, added_destinations=("explicit", "narrators")
+            ),
+            {
+                "regeneration_id": "7",
+                "preparing": False,
+                "kept": 0,
+                "asked_again": 0,
+                "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
+                "added_destinations": ["explicit", "narrators"],
             },
         ),
         (replace(_regeneration(kept=2, asked_again=1), dismissed=True), None),
@@ -4240,7 +4434,8 @@ def test_composition_uses_one_application_owner_for_worker_threads(
         ),
         patch(
             "mechanical_librarian.bootstrap.composition.create_review_pipeline",
-            return_value=Mock(),
+            # Status reads the pipeline's configured libraries (#2208).
+            return_value=Mock(libraries=()),
         ),
         patch(
             "mechanical_librarian.bootstrap.composition.CoverArtifactStore",
@@ -4386,7 +4581,8 @@ def test_served_composition_keeps_automatic_safety_reachable(
             ),
             patch(
                 "mechanical_librarian.bootstrap.composition.create_review_pipeline",
-                return_value=Mock(),
+                # Status reads the pipeline's configured libraries (#2208).
+                return_value=Mock(libraries=()),
             ),
             patch(
                 "mechanical_librarian.bootstrap.composition.CoverArtifactStore",
@@ -4459,6 +4655,9 @@ def test_browser_transport_cookie_hsts_and_session_contract(mode: str) -> None:
             ("/login", 200),
             ("/api/v1/library", 401),
             ("/health/ready", 200),
+            # No operational status is composed here, so nothing can say no
+            # work waits on the owner (#2208).
+            ("/health/owner", 503),
         ]:
             response = web.client.get(path)
             assert response.status_code == status

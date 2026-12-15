@@ -23,6 +23,7 @@ database rows, pointers or artifact files to force a store open.
 | Session database | `/data/private/review-sessions.sqlite` | Optional. Losing it costs one sign-in. Holds only token and client digests. |
 | Catalogue database | `/data/catalogue.sqlite3` | Optional; regenerable. |
 | Regeneration restore point | `/data/regeneration-backup/` | Present after a start or a `regenerate-derived` run that regenerated or migrated, until the next regeneration replaces it, you delete it in Settings, or 30 days after it was taken: a verified copy of the application database from before the run, secrets included in store mode. Beside each copy is a list of the cover files that existed then, which are kept while it is. See [the restore point](upgrades.md#the-restore-point). |
+| Set-aside stores | `/data/set-aside/` | Optional. Catalogue, provider-recovery and session databases the container moved aside after a schema change. Each is deleted at a later start once 30 days old. |
 | Retired reviewer directory | `/data/reviewer/` | Left by builds that ran the contained Codex reviewer, and may hold its sign-in. No reviewer uses it now; delete it rather than back it up. |
 | Deploy-side files | outside `/data` | Store mode: `review-bootstrap.json` and its TLS files. File mode: `/data/config.json` and every secret, password-hash and TLS file it names. |
 
@@ -85,7 +86,10 @@ of them is a way to export credentials.
    backup, build it as you start it: `docker compose up --build -d`.
 
 Restore only into a build whose schemas match the backup. Otherwise startup
-refuses the stores without changing them. When only what preparation makes
+refuses the stores without changing them, except that it moves a healthy
+catalogue, provider-recovery or session database of another schema to
+`/data/set-aside/` and starts it fresh, without the backup's pending retries
+or sign-ins. When only what preparation makes
 differs, or your answers and settings are in an earlier format this build
 converts, the container regenerates or migrates the database when it starts,
 taking the restore point first; otherwise you need a clean rebuild. Both are in [upgrades](upgrades.md). To go back to the build before
@@ -116,7 +120,9 @@ reports from the library but loses history and, in store mode, settings.
 ### Session database refused
 
 The session database opens only when absent or at its exact current schema.
-Anything else stops startup without changing the file. To recover:
+A container start moves a healthy file of another schema to
+`/data/set-aside/` and creates a fresh one. Anything else stops startup
+without changing the file. To recover:
 
 1. Stop the container.
 2. Move the file out of `/data/private/` (keep it if you need to diagnose it).
@@ -187,6 +193,7 @@ and excluded destination, and the server refuses the consent if a fresh probe
 no longer matches what you saw.
 
 Problems that block the runtime itself (permissions, disk space, a read-only
-filesystem, failed cleanup) show as degraded status in
-[observability](observability.md). Fix the cause and restart; do not edit the
-database or recovery files to get past them.
+filesystem) show as degraded status in [observability](observability.md). Fix
+the cause and restart. A cleanup that has failed three times shows in neither
+status nor `/health/owner`, and a restart does not try it again. Do not edit
+the database or recovery files to get past either.

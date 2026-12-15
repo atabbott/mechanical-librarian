@@ -27,12 +27,11 @@ const http = new ReviewApiClient({
   ...(buildIdentity ? { buildIdentity } : {}),
   onBuildMismatch: () => dispatchEvent(new Event('ml:build-mismatch')),
 })
-// One stream for the tab, opened once and shared by every surface. Its first
-// subscribe presents the position this page was served at, so the server
-// answers it exactly rather than with a resync that reads every surface again.
-const updates = createLiveUpdateStream(
-  livePosition ? { path: `/api/v1/updates?after=${encodeURIComponent(livePosition)}` } : {},
-)
+// One stream for the tab, shared by every surface and held only while the tab
+// is visible. Its first subscribe presents the position this page was served
+// at, so the server answers it exactly rather than with a resync that reads
+// every surface again.
+const updates = createLiveUpdateStream(livePosition ? { after: livePosition } : {})
 const router = createApplicationRouter(http, queryClient, undefined, updates)
 
 createRoot(mount).render(

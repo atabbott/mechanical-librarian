@@ -48,8 +48,7 @@ leaves preparation to make it again. It closes an open Resume automatic
 handling request and a policy change still checking works, as
 `--retire-pending` does, and Activity's notice lists what it set aside
 ([After a regeneration](#after-a-regeneration)). It contacts neither
-Audiobookshelf nor any provider. A write that may have reached Audiobookshelf
-stops it: see [Writes still under way](#writes-still-under-way).
+Audiobookshelf nor any provider.
 
 Startup opens the existing stores, and restart recovery resumes any work that
 was in flight. Reload any browser tab left open: the workspace refuses changes
@@ -62,6 +61,9 @@ a regeneration closes it, run `regenerate-derived` yourself on the stopped
 volume before you start the new build. It stops at its report only when one
 of those is listed; otherwise it regenerates at once and prints the report as
 done. It refuses while a server holds the volume.
+
+Each library keeps its write permission, which also covers any field the new
+build writes for the first time. The notice in Activity names those fields.
 
 1. Stop the container and back up `/data`, as in
    [Before every upgrade](#before-every-upgrade).
@@ -94,9 +96,7 @@ A write still under way does not stop it. If the volume fills while it takes
 the restore point, it leaves the database as it was and the
 [waiting page](#the-waiting-page) says the volume is too full. If the volume
 or its temporary space fills while it builds the indexes, it undoes the
-change and goes on as a regeneration with the same restore point, unless a
-write may have reached Audiobookshelf: then the waiting page says so, as in
-[Writes still under way](#writes-still-under-way).
+change and goes on as a regeneration with the same restore point.
 `regenerate-derived` does the same update when you run it, printing
 `Updated in place.`, with no report and no `--retire-pending`. Any
 other index difference is a regeneration or a refusal, as before. The update
@@ -107,15 +107,14 @@ removed by hand is put right the same way.
 
 ### Writes still under way
 
-A start and the command first check for work the previous build has to
-finish. A write that may have reached Audiobookshelf always stops a
-regeneration, including an index update that fell back to one; an index
-update that succeeds goes ahead. The
-start then changes nothing and the [waiting page](#the-waiting-page) says
-"Audiobookshelf may have received a write the previous build sent, so
-nothing was changed. Start the previous build with the connection reachable
-and let it finish. Upgrades has the steps." The command lists such work
-grouped by reason, then each work by library, work item id and field.
+A write the previous build sent but had not confirmed does not stop an
+upgrade. When the server starts, it reads that field back from
+Audiobookshelf before writing anything else to it. If the field holds the
+change, it is recorded as written. If it holds the value from before, it is
+recorded as not written, and your answer is written again if the next
+reading asks the same question. If it holds something else, the write stops
+for your decision. While Audiobookshelf can't be reached, the field waits and
+is checked once it can. Nothing is sent again.
 
 A Resume automatic handling waiting for its scan and a policy change still
 checking works do not stop a start: it closes them and lists them. The
@@ -157,7 +156,10 @@ nothing in it is left out:
 - an original you put back or a larger copy of the current cover, not yet
   written, each asked again;
 - writes stopped for your decision, which Activity no longer counts as
-  needing you.
+  needing you;
+- writes Audiobookshelf may have received, as a count: each is checked in
+  Audiobookshelf when the server starts and recorded as written or not, and
+  none is sent again.
 
 Counts can include answers from earlier reads, so they are upper limits. When
 anything is listed above the report, the command stops after the report and
@@ -177,9 +179,7 @@ Every run, on start or by the command, closes a write that was never sent,
 and keeps your answer: the next
 read writes it once if it asks the same question, and asks again otherwise. A
 field whose write stopped for your decision is asked again on the next read,
-or decided again by Automatic where Automatic chose it. A write that was sent
-once and is waiting to be tried again may have reached Audiobookshelf, so it
-stops the run like any other.
+or decided again by Automatic where Automatic chose it.
 
 ### The restore point
 
@@ -222,7 +222,17 @@ To go back to the build before the regeneration:
 1. Stop the container.
 2. Move `/data/private/provider-recovery.sqlite` out of the volume. Keep
    `private/provider-responses.sqlite`, `private/reviewer-answers.sqlite`
-   and `private/cover-downloads.sqlite`.
+   and `private/cover-downloads.sqlite`. The previous build refuses a
+   catalogue or session database whose schema it does not know, when it
+   starts or when it first uses the file. If it does, stop it, move only the
+   refused file (`/data/catalogue.sqlite3` or
+   `/data/private/review-sessions.sqlite`) out with any `-journal`, `-wal`
+   or `-shm` file beside it, and start it again. It creates the file again;
+   the next scan fills the catalogue and every browser signs in again. A
+   `catalogue-<time>` or `review_sessions-<time>` folder in
+   `/data/set-aside/` from a start of the new build shows which file is
+   likely to be refused; you can move that file now to save the second
+   stop.
 3. From the volume's directory on the host, put the copy in place of the
    database, owned by the container user:
 
@@ -238,8 +248,7 @@ To go back to the build before the regeneration:
    sudo sh -c 'rm -f regeneration-backup/epoch-*.files'
    ```
 
-5. Start the previous build, as in
-   [Writes still under way](#writes-still-under-way).
+5. Start the previous build.
 
 Anything you did in Mechanical Librarian since the regeneration is lost.
 Values already written to Audiobookshelf stay written.
@@ -283,11 +292,15 @@ Activity shows a notice until you dismiss it. It counts the answers kept and
 asked again, and lists what the run set aside: each Resume request it closed,
 with its work and field; a policy change it stopped, which reads as finished
 with failures; and each description chosen before 0.40.0 and each Put back or
-larger cover copy it asks again. It also says how many questions the reviewer
-was asked that it had not answered before, which write permissions lapsed,
-and the day the restore point is deleted, with a link to delete it in
-Settings. A listed work that has been read again links to the field it asks
-again in Library, as Attention does. The Attention rail shows its first sentence.
+larger cover copy it asks again. It also says how many writes Audiobookshelf
+may have received just before the upgrade, each checked there as
+[Writes still under way](#writes-still-under-way) describes, how many
+questions the reviewer was asked that it had not answered before, which fields
+the new build writes for the first time, and the day the restore point is
+deleted, with a link to delete it in Settings. A listed work that has been
+read again links to the field it asks again in Library, as Attention does.
+The Attention rail shows one sentence, never the writes checked in
+Audiobookshelf: the new fields', when there are any, or else its first.
 
 ## Clean rebuild
 
@@ -382,12 +395,19 @@ cover file never stops startup either: covers are downloaded and a
 
 Some refusals affect one store only. Fix only that store.
 
+When a build changes the schema of the catalogue, the provider-recovery
+database or the session database, the container moves the old file into
+`/data/set-aside/` when it starts and creates a fresh one. A `store_set_aside`
+log line names the store. The next scan fills the catalogue, pending provider
+retries are lost, and every browser signs in again. Each folder is deleted at a
+later start once 30 days old.
+
 | Refused | What to do |
 | --- | --- |
 | Session database (`/data/private/review-sessions.sqlite`) | Follow [Session database refused](backups-and-recovery.md#session-database-refused). |
 | Incomplete first-run setup state | Start setup again on an empty `/data` volume. |
 | Configuration document | Replace it with the current version (`config-v14` or `review-bootstrap-v2`). No conversion is provided. |
-| Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Stop the container, move the file aside, restart. A fresh store is created; the next refresh rebuilds the catalogue. Pending provider recovery jobs, retry backoff and their history are lost. |
+| Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Damaged, unreadable, or not the runtime user's own file: stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. |
 | Provider-response database (`/data/private/provider-responses.sqlite`) | It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and providers are asked again. |
 | Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and the reviewer is asked again. |
 | Cover-download database (`/data/private/cover-downloads.sqlite`) | It never stops startup: while refused, every cover is downloaded and a `cover_download_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and covers are downloaded again. |
@@ -398,11 +418,6 @@ one whose `private/` holds kept stores.
 
 ## Changes that need owner action without a rebuild
 
-- **Consent lapses when write destinations change.** Library consent is bound
-  to the whole set of write destinations. A build that changes that set lapses
-  every existing consent. Activity and the Library write notice say why. Grant
-  consent again in Activity; nothing is planned, claimed or scheduled until you
-  do. Activating a new metadata policy does not lapse consent.
 - **A different Python can need a regeneration.** If the new build's Python
   has different Unicode data, the container regenerates when it starts
   ([Compatibility](../reference/compatibility.md#the-clean-state-rule)), as
@@ -418,11 +433,12 @@ what to do. A start that stopped during an index update or a regeneration may al
 taken the [restore point](#the-restore-point), replacing a copy of the same
 database, or removed that copy to make room for it. It
 needs no sign-in and shows nothing from your library. `/health/ready` answers
-`503 upgrade_waiting`, so Docker reports the container unhealthy, and the log
-has one `upgrade_waiting` line naming the reason
+`503 upgrade_waiting`, so Docker reports the container unhealthy,
+`/health/owner` answers `503 needs_owner`, and the log has one
+`upgrade_waiting` line naming the reason
 ([Observability](observability.md)). Each start makes one attempt; if another
-container holds `/data`, it waits up to 10 minutes first, and nothing answers
-at the address until that wait ends. After you act, restart the container:
+container holds `/data`, it waits up to 10 minutes first, and up to 10 more
+before it moves a store aside; nothing answers at the address until then. After you act, restart the container:
 that is the next attempt.
 
 | The page says | What to do |
@@ -432,8 +448,8 @@ that is the next attempt.
 | "/data/regeneration-backup is not a private folder Mechanical Librarian made. Move it out of /data, then restart the container." | Move the folder out of the volume, then restart. |
 | "Another container is using /data. When it stops, restart this one." | Let the other container or `regenerate-derived` run finish, or stop it, then restart. |
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | As in [What is refused](#what-is-refused). |
-| "Audiobookshelf may have received a write the previous build sent, so nothing was changed. Start the previous build with the connection reachable and let it finish. Upgrades has the steps." | [Writes still under way](#writes-still-under-way). |
 | "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your backup. |
+| "A database was partly moved to /data/set-aside/. Do not restore a backup. Free space on /data or fix its ownership, then restart the container to finish the move." | Free space, or give the runtime user ownership of `/data`, then restart. |
 
 ## What is refused
 

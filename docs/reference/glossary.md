@@ -19,7 +19,9 @@ The only database shape the application accepts. Earlier schemas are refused
 before any change. Same-schema report replay works. Only `regenerate-derived`,
 which the container's start runs first, migrates the ledger, regenerates
 derived state and updates plain derived indexes in place; there is no import
-or compatibility parser.
+or compatibility parser. A start also moves a catalogue, provider-recovery or
+session database of another schema to `/data/set-aside/` and creates a fresh
+one.
 See the [clean-state rule](compatibility.md#the-clean-state-rule).
 
 **Local claim**

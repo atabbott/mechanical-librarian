@@ -151,9 +151,14 @@ export const startLiveInvalidation = (
   let lastActivityAt = now()
   let lastIdleRefreshAt = lastActivityAt
   let wasVisible = visible()
+  // A tab that has been live reopening its stream, as on return from the
+  // background. A read taken now is as good as a live one: the reopened stream
+  // presents the last position this tab saw, and the server replays everything
+  // since or answers with a resync that reads every surface again.
+  const resuming = () => stream.state === 'connecting' && stream.hasBeenLive === true
   let confirmationBeganLive =
     queryClient.getQueryState(['review-preparation'])?.fetchStatus === 'fetching' &&
-    stream.state === 'live'
+    (stream.state === 'live' || resuming())
 
   const setPreparationDebt = (debt: boolean) =>
     queryClient.setQueryData(preparationInvalidationDebtKey, debt)
@@ -165,7 +170,7 @@ export const startLiveInvalidation = (
     const observedQuery = queryClient.getQueryCache().get(event.query.queryHash)
     if (!observedQuery || observedQuery !== event.query) return
     if (event.action.type === 'fetch') {
-      confirmationBeganLive = stream.state === 'live'
+      confirmationBeganLive = stream.state === 'live' || resuming()
       return
     }
     if (event.query.state.fetchStatus !== 'idle') return
@@ -241,7 +246,8 @@ export const startLiveInvalidation = (
       if (
         queryKey[0] === 'review-preparation' &&
         stream.hasBeenLive === true &&
-        stream.state !== 'live'
+        stream.state !== 'live' &&
+        !resuming()
       ) {
         setPreparationDebt(true)
         continue

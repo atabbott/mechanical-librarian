@@ -687,8 +687,8 @@ _UPGRADE_WAITING_EVENT_FIELDS: dict[str, FieldCheck] = {
         "backup_unsafe",
         "in_use",
         "newer_build",
-        "may_have_received",
         "stopped",
+        "set_aside_unfinished",
     ),
 }
 
@@ -697,6 +697,21 @@ def emit_upgrade_waiting(reason: str) -> None:
     """One line for a start that waits, naming why."""
     event = {"event": "upgrade_waiting", "reason": reason}
     _emit_events(_UPGRADE_WAITING_EVENT_FIELDS, lambda: (event,), {})
+
+
+# A container start that moves a store of another schema aside (#2202), and
+# one that deletes such a copy 30 days later, has its own allow-list: which
+# store. Never a path or a date.
+_STORE_SET_ASIDE_EVENT_FIELDS: dict[str, FieldCheck] = {
+    "event": one_of("store_set_aside", "set_aside_deleted"),
+    "store": one_of("catalogue", "provider_recovery", "review_sessions"),
+}
+
+
+def emit_store_set_aside(event: str, store: str) -> None:
+    """One line for one store moved aside, or one copy deleted."""
+    line = {"event": event, "store": store}
+    _emit_events(_STORE_SET_ASIDE_EVENT_FIELDS, lambda: (line,), {})
 
 
 # Delete restore point in Settings (#2164) has its own allow-list: what the

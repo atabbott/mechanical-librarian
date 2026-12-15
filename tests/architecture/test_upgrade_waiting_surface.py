@@ -1,10 +1,11 @@
 """The upgrade waiting page composes nothing but its page (#2163, AC5).
 
 While a container start waits, its listener answers without a session. These
-checks pin that surface to five routes, the page module to the few imports
+checks pin that surface to six routes, the page module to the few imports
 that build it, and the composition root's server for it to the listener and
-the page; the composition root names no regeneration at all, so the server
-process never drops, migrates or regenerates.
+the page; the composition root names no regeneration and no set-aside at
+all, so the server process never drops, migrates, regenerates or moves a store
+aside.
 """
 
 from __future__ import annotations
@@ -29,9 +30,9 @@ def _tree(path: Path) -> ast.Module:
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
-def test_the_page_app_has_exactly_five_read_only_routes() -> None:
+def test_the_page_app_has_exactly_six_read_only_routes() -> None:
     application = create_upgrade_waiting_app(
-        Waiting.MAY_HAVE_RECEIVED,
+        Waiting.NEWER_BUILD,
         canonical_origin="https://library.example",
         trusted_proxy_ips=(),
         require_forwarding=False,
@@ -43,6 +44,7 @@ def test_the_page_app_has_exactly_five_read_only_routes() -> None:
     ] == [
         ("/health/live", _READ),
         ("/health/ready", _READ),
+        ("/health/owner", _READ),
         ("/assets/waiting.css", _READ),
         ("/assets/theme.js", _READ),
         ("/{path:path}", _READ),
@@ -130,6 +132,23 @@ def test_the_waiting_server_composes_only_the_listener_and_the_page() -> None:
     }
 
 
+def _named(path: Path) -> set[str]:
+    """Every name, attribute and imported module part in `path`."""
+    named: set[str] = set()
+    for node in ast.walk(_tree(path)):
+        if isinstance(node, ast.Name):
+            named.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            named.add(node.attr)
+        elif isinstance(node, ast.ImportFrom):
+            named.update((node.module or "").split("."))
+            named.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                named.update(alias.name.split("."))
+    return named
+
+
 _REGENERATION = {
     "SQLiteRegenerationStore",
     "regenerate_derived",
@@ -142,16 +161,13 @@ _REGENERATION = {
 def test_the_composition_root_names_no_regeneration() -> None:
     """The negative control for "the server process never regenerates": the
     only place the server is built never reaches the regeneration store."""
-    named: set[str] = set()
-    for node in ast.walk(_tree(COMPOSITION)):
-        if isinstance(node, ast.Name):
-            named.add(node.id)
-        elif isinstance(node, ast.Attribute):
-            named.add(node.attr)
-        elif isinstance(node, ast.ImportFrom):
-            named.update((node.module or "").split("."))
-            named.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                named.update(alias.name.split("."))
-    assert named & _REGENERATION == set()
+    assert _named(COMPOSITION) & _REGENERATION == set()
+
+
+_SET_ASIDE = {"store_set_aside", "set_aside_stores", "other_schema", "SET_ASIDE"}
+
+
+def test_the_composition_root_names_no_set_aside() -> None:
+    """Only the container entry point moves a store aside (#2202): the
+    server's own open of each store keeps refusing another schema."""
+    assert _named(COMPOSITION) & _SET_ASIDE == set()

@@ -126,18 +126,15 @@ export const writesOffSentence = (
 
 const lapseReason = (reason: ActivityLapsedConsentView['reason'], libraries: number) =>
   ({
-    destinations_changed:
-      'this version of Mechanical Librarian can write a different set of fields',
     library_unresolved: `the active policy does not cover ${libraries === 1 ? 'that library' : 'those libraries'}`,
     policy_changed: 'it was given under a policy that is no longer active',
   })[reason]
 
 /**
  * Each lapse as one sentence per reason. A lapse is never calm: write
- * permission ended without the owner withdrawing it (#1370). The upgrade
- * notice says the same sentence (#2155).
+ * permission ended without the owner withdrawing it (#1370).
  */
-export const lapsedSentence = (
+const lapsedSentence = (
   lapses: readonly ActivityLapsedConsentView[],
   libraryName: (name: string) => string,
 ) => {

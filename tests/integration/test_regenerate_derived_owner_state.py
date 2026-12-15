@@ -839,7 +839,7 @@ def _policy_processing(tmp_path: Path) -> Path:
     [
         (_plan_in("planned"), "regenerated"),
         (_plan_in("claimed"), "regenerated"),
-        (_plan_in("applying"), "gate"),
+        (_plan_in("applying"), "regenerated"),
         (_plan_in("retryable"), "regenerated"),
         (_open_resume, "report"),
         (_policy_processing, "report"),
@@ -856,12 +856,13 @@ def _policy_processing(tmp_path: Path) -> Path:
 def test_an_index_update_keeps_the_ledger_and_everything_waiting(
     tmp_path: Path, make: Callable[[Path], Path], expected: str
 ) -> None:
-    """With only a plain index changed, the run updates it in place with no
-    gate: every ledger table's rows, `ledger_meta` and the regeneration count
-    are as they were, so a plan in any state, an open Resume and a running
-    policy check are still waiting (#2149). A later regeneration still stops
-    for a write that may have reached Audiobookshelf, an open Resume and a
-    running policy check, and closes a write never sent (#2162)."""
+    """With only a plain index changed, the run updates it in place: every
+    ledger table's rows, `ledger_meta` and the regeneration count are as
+    they were, so a plan in any state, an open Resume and a running policy
+    check are still waiting (#2149). A later regeneration still stops for an
+    open Resume and a running policy check, closes a write never sent
+    (#2162), and keeps one that may have reached Audiobookshelf for its
+    read-back (#2200)."""
     path = make(tmp_path)
     rewrite(path, "DROP INDEX review_cases_report")
     before = _ledger_digests(path)

@@ -1,6 +1,6 @@
 # Observability
 
-Mechanical Librarian reports its state through two anonymous health endpoints,
+Mechanical Librarian reports its state through three anonymous health endpoints,
 authenticated status and Activity pages, short value-free JSON lines on
 stderr, optional stage timings and an owner-reviewed support bundle. It sends
 no telemetry and raises no external alerts.
@@ -14,18 +14,43 @@ database; see [SQLite topology](../architecture/sqlite-topology.md).
 | --- | --- | --- |
 | `GET /health/live` | None | The process responds. |
 | `GET /health/ready` | None | `200 ready` once the stores are open and Activity's history is loaded; `503 draining` before that and from the start of shutdown; `503 upgrade_waiting` while a start waits on the [waiting page](upgrades.md#the-waiting-page). |
+| `GET /health/owner` | None | `200 ok` when nothing waits on you; `503 needs_owner` when unattended work has stopped until you act, checked once a minute; the same word as `/health/ready` while not ready. The waiting page answers `503 needs_owner`. |
 
 The container's own health check reads `/health/ready`; see
 [deployment](deployment.md#starting-stopping-and-restarting).
 
+Work waits on you when Audiobookshelf refused a connection's certificate, key
+or access; a book failed on a refused key or setting and waits for Scan now or
+Retry; a source's lookups wait for Retry now; Audiobookshelf refused the
+permission to write a field you allowed; Automatic was suspended because a
+decision could not be recorded; or preparation stopped. A book, connection or
+field that is tried again by itself, a book or source in a library you
+removed, your own pause or suspension, and fields to review do not count. A
+server whose word could not be checked for five minutes answers
+`503 needs_owner`, and a ready server whose first check failed answers it at
+once. The word says nothing else
+([ADR-0114](../architecture/decisions/0114-tell-a-monitor-when-work-waits-on-the-owner.md)).
+
 ## Operational status
 
-`GET /api/v1/operations/status` (signed in) returns `operational-status-v2`:
-readiness, aggregate counts, bounded stage timing and typed incidents. An
+`GET /api/v1/operations/status` (signed in) returns `operational-status-v3`:
+readiness, aggregate counts, bounded stage timing and typed incidents. The
+counts cover every incident, including any past the 64 listed, and
+`summary.needs_owner` follows the same rule as `/health/owner`. An
 incident is one of healthy activity, owner action needed, automatic recovery,
 field or category suspension, authentication failure, backup failure or service
 incompatibility. Common causes are grouped by connection, library or category;
 a currentness conflict stays with its work item and field.
+
+A failed book that is tried again by itself is automatic recovery; one in a
+library you removed is not listed. A refused
+or unavailable connection is `target_connection`. A refused write permission
+is `write_permission`; an unavailable field, a lost connection and a held
+field are `write_field_unavailable`, `write_connection` and `write_hold`, which
+clear by themselves. A source waiting for Retry now is `provider_recovery`.
+Your Writes pause is `owner_pause`, your Automatic pause `automatic_pause` and
+your suspension `owner_suspension`; a suspension set because an automatic decision
+could not be recorded is `automatic_suspension`.
 
 ## Activity
 
@@ -103,9 +128,11 @@ text, credential or path.
 | `owner_password_change` | An owner password change reached the sign-in throttle. `outcome` is `changed` or the refusal code; `sessions_ended` counts the other session rows removed, or is null when nothing changed or their removal failed. Info, or WARNING for `persistence`, `runtime` or a failed removal. |
 | `owner_sign_out_others` | Sign out other browsers reached the session store. `outcome` is `signed_out`, `csrf`, `unauthorized` or `persistence`; `sessions_ended` counts the other session rows removed, or is null for a refusal or a failure. Info, or WARNING for `persistence`. |
 | `identifier_import` | An identifiers file preview, import or withdrawal finished. `action` is `preview`, `import` or `withdraw`; `outcome` is `previewed`, `recorded`, `replayed`, a refusal code or `failed`; `rows` counts the file's rows and `linked` the links made or withdrawn. Never a path, row, title or item ID. |
-| `derived_index_update` | `regenerate-derived` or a container start met a database whose only difference is its plain indexes on derived tables. `outcome` is `updated`, with `tables` counting the derived tables updated, up to 1,000, or `full` when the volume or temporary space filled and the change was undone. The run then goes on as a regeneration, unless something stops one: a start logs `upgrade_waiting` when a write may have reached Audiobookshelf. Never a table or index name. |
+| `derived_index_update` | `regenerate-derived` or a container start met a database whose only difference is its plain indexes on derived tables. `outcome` is `updated`, with `tables` counting the derived tables updated, up to 1,000, or `full` when the volume or temporary space filled and the change was undone. The run then goes on as a regeneration, unless something stops one, which a start logs as `upgrade_waiting`. Never a table or index name. |
 | `derived_regeneration` | `regenerate-derived` or a container start regenerated the database's derived state, migrating an earlier ledger in the same run. `outcome` is `started`, before the run's transaction (and before its restore point, except when an index update fell back to a full run and has already taken it), or `regenerated`, once the run is saved. An interrupted run logs only `started`. Never a count, title or path. |
-| `upgrade_waiting` | A container start could not go ahead and is showing the [waiting page](upgrades.md#the-waiting-page). `reason` is `no_space`, `integrity`, `backup_unsafe`, `in_use`, `newer_build`, `may_have_received` (a write the previous build sent may have reached Audiobookshelf) or `stopped`. |
+| `upgrade_waiting` | A container start could not go ahead and is showing the [waiting page](upgrades.md#the-waiting-page). `reason` is `no_space`, `integrity`, `backup_unsafe`, `in_use`, `newer_build`, `stopped` or `set_aside_unfinished` (a store was partly moved to `/data/set-aside/`). |
+| `store_set_aside` | A container start found the catalogue, provider-recovery or session database in another build's schema, moved it to `/data/set-aside/` and started with a fresh one. `store` is `catalogue`, `provider_recovery` or `review_sessions`. |
+| `set_aside_deleted` | A container start deleted a store it set aside at least 30 days earlier. `store` is `catalogue`, `provider_recovery` or `review_sessions`. Never a path or a date. |
 | `restore_point_delete` | Delete restore point in Settings passed the Host, Origin, session, build and CSRF checks and reached the delete; a request those checks refuse writes none. `outcome` is `deleted`, `absent` (nothing was kept), `changed` (the restore point changed since the page read it), `unsafe` (the folder is not a private folder Mechanical Librarian made, or holds something it did not make) or `failed`. |
 | `restore_point_lapse` | The server deleted, or tried to delete, the restore point 30 days after its newest copy was taken. `outcome` is `deleted`, `changed` (it changed during the delete), `unsafe` (the folder is not one Mechanical Librarian made) or `failed`; it tries again within an hour. Never a path or a date. |
 | `reviewer_answer_store` | The reviewer-answer store could not be used, so a request was sent or an answer was not kept (WARNING). `store_fault` is `unavailable` (not opened), `read_failed`, `write_failed`, `row_corrupt` (a kept answer failed its check and was deleted) or `answer_refused` (a kept answer failed admission, was deleted and the request was sent). It carries only `reviewer_task`, when known. |

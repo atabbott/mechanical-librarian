@@ -140,9 +140,6 @@ class SQLiteReviewSessionRepository:
                 )
             connection.execute("PRAGMA synchronous=FULL")
             connection.execute("PRAGMA busy_timeout=5000")
-            objects = connection.execute(
-                "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
-            ).fetchall()
             if created_identity is not None:
                 connection.execute("BEGIN IMMEDIATE")
                 try:
@@ -153,12 +150,7 @@ class SQLiteReviewSessionRepository:
                     if connection.in_transaction:
                         connection.execute("ROLLBACK")
                     raise
-                objects = connection.execute(
-                    "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
-                ).fetchall()
-                _validate_session_schema(connection, objects)
-            else:
-                _validate_session_schema(connection, objects)
+            _validate_session_schema(connection)
             return cls(connection)
         except MetadataReportError:
             if connection is not None:
@@ -387,10 +379,20 @@ class SQLiteReviewSessionRepository:
             self._connection.execute("ROLLBACK")
 
 
-def _validate_session_schema(
-    connection: sqlite3.Connection, objects: list[tuple[str, str, str | None]]
-) -> None:
-    if tuple(tuple(value) for value in objects) != _EXPECTED_OBJECTS:
+def other_schema(connection: sqlite3.Connection) -> bool:
+    """Whether the session database's objects are not this build's.
+
+    Shared with the container's check before the server starts (#2202). A
+    failed read raises `sqlite3.Error`.
+    """
+    objects = connection.execute(
+        "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
+    ).fetchall()
+    return tuple(tuple(value) for value in objects) != _EXPECTED_OBJECTS
+
+
+def _validate_session_schema(connection: sqlite3.Connection) -> None:
+    if other_schema(connection):
         raise MetadataReportError(
             "review session database is unavailable or incompatible"
         )

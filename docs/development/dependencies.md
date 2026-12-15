@@ -60,13 +60,14 @@ licence files.
 
 - **Pydantic** validates hostile input: the configuration document, owner
   settings, the setup and review APIs' request and response bodies, and
-  OpenRouter reviewer responses and model output. It is reachable from
+  reviewer responses and model output. It is reachable from
   unauthenticated HTTP, so review an update as a parser update. Pydantic
   Settings is not installed and no environment-variable loading is enabled.
 - **HTTPX and HTTPcore** carry all application HTTP traffic except remote cover
   downloads: Audiobookshelf requests (`adapters/library_services/`), including
   the production writes (a metadata `PATCH` and a cover `POST`); metadata
-  provider requests (`adapters/providers/`); and the OpenRouter reviewer.
+  provider requests (`adapters/providers/`); and the reviewers
+  (`adapters/reviewers/`).
 
   `infrastructure/security/credentials.py` builds the target and provider
   clients with `follow_redirects=False`, `trust_env=False`, `verify=True`, an
@@ -78,9 +79,10 @@ licence files.
   URL. An optional Google Books API key, from the provider's secret file or a
   stored owner credential, goes only to the fixed Google Books URL as the `key`
   query parameter. Every other provider client, and the raw-cover read, is
-  credential-free. The OpenRouter reviewer (`adapters/reviewers/openrouter.py`)
-  builds its own client, pinned to `https://openrouter.ai` with redirects
-  refused and `trust_env=False`; it alone carries the reviewer key.
+  credential-free. Each reviewer engine builds its own client
+  (`adapters/reviewers/transport.py`), pinned to `https://openrouter.ai`,
+  `https://api.anthropic.com` or `https://api.openai.com` with redirects
+  refused and `trust_env=False`; it alone carries that service's key.
 
   HTTPX performs a write; it does not authorise one. Consent, backup
   readiness, exact-current plan validation, read-back verification and audit

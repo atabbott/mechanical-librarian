@@ -21,7 +21,11 @@
   (#2155, accepted 2026-12-11) decides that the container entry point runs
   that command's own steps before the server starts, and that **Clean
   rebuild required** stays only for a database with no `ledger_meta` or an
-  altered object
+  altered object; its
+  [three-stores amendment](0108-ledger-and-derived-state.md#amendment-three-stores-set-aside-on-start-2202)
+  (#2202, accepted 2026-12-15) has the container move the catalogue, provider-recovery
+  and session databases aside on start when their schema is another build's,
+  while the server's own open still refuses them
 
 ## Context
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 
 import { reviewKey } from '../reviewKey'
 import type { ReviewKey } from '../reviewKey'
@@ -173,17 +173,18 @@ const openList = (
   list.scrollTop = 0
 }
 
+// Two names are the first and last of a run of keys.
 const rows: readonly (readonly [readonly string[], string])[] = [
   [['J'], 'Next field, then the next work'],
   [['K'], 'Previous field, then the previous work'],
-  [['1', '2', '3'], 'Choose the value with that number'],
+  [['1', '9'], 'Choose the value with that number'],
   [['E'], 'Enter your own value'],
   [['U'], 'Withdraw your decision on this field'],
   [['?'], 'Show these keys'],
 ]
 
 export function KeyBadge({ position }: { position: number | undefined }) {
-  if (position === undefined || position > 3) return null
+  if (position === undefined || position > 9) return null
   return (
     <kbd className="review-key-badge" aria-hidden="true">
       {position}
@@ -255,8 +256,11 @@ export function ReviewKeys({ ready }: { ready: boolean }) {
           {rows.map(([names, action]) => (
             <div key={action}>
               <dt>
-                {names.map((name) => (
-                  <kbd key={name}>{name}</kbd>
+                {names.map((name, index) => (
+                  <Fragment key={name}>
+                    {index > 0 && ' to '}
+                    <kbd>{name}</kbd>
+                  </Fragment>
                 ))}
               </dt>
               <dd>{action}</dd>

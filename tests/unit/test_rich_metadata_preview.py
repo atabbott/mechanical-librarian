@@ -374,11 +374,6 @@ def test_series_elects_existing_superset_with_exact_order_values_and_own_evidenc
             (("Reading Order", "1"), ("Two", "2")),
             False,
         ),
-        (
-            (("Reading Order", "1"), ("Umbrella", "2")),
-            (("Umbrella", "2"), ("Reading Order", "1")),
-            False,
-        ),
     ),
 )
 def test_series_bundle_dominance_is_unique_complete_and_position_compatible(
@@ -402,6 +397,91 @@ def test_series_bundle_dominance_is_unique_complete_and_position_compatible(
         assert [
             (item.name, item.sequence) for item in result.alternatives[0].value.value
         ] == list(larger)
+
+
+_TRILOGY_FIRST = (("Tawny Order", "3"), ("Elder Realm", "9"))
+_REALM_FIRST = (("Elder Realm", "9"), ("Tawny Order", "3"))
+
+
+@pytest.mark.parametrize(
+    ("sources", "kept"),
+    (
+        # Two sources against one: theirs, though the other order sorts first.
+        (
+            (
+                ("audnexus", _TRILOGY_FIRST),
+                ("hardcover", _TRILOGY_FIRST),
+                ("audible_catalog", _REALM_FIRST),
+            ),
+            _TRILOGY_FIRST,
+        ),
+        # Three records from one source are one source.
+        (
+            (
+                ("hardcover", _REALM_FIRST),
+                ("hardcover", _REALM_FIRST),
+                ("hardcover", _REALM_FIRST),
+                ("open_library", _TRILOGY_FIRST),
+                ("google_books", _TRILOGY_FIRST),
+            ),
+            _TRILOGY_FIRST,
+        ),
+        # A tie keeps the order whose document sorts first.
+        (
+            (("hardcover", _TRILOGY_FIRST), ("open_library", _REALM_FIRST)),
+            _REALM_FIRST,
+        ),
+        # One series named twice, with and without a number, still sorts.
+        (
+            (
+                ("hardcover", (("The Elder Realm", "1"), ("Elder Realm", None))),
+                ("open_library", (("Elder Realm", None), ("The Elder Realm", "1"))),
+            ),
+            (("Elder Realm", None), ("The Elder Realm", "1")),
+        ),
+    ),
+    ids=("majority", "distinct_sources", "tie", "same_series_twice"),
+)
+def test_a_reordered_series_list_is_one_option_in_the_order_most_sources_give(
+    sources, kept
+):
+    claims = [
+        _series_source_bundle(f"source-{index}", f"edition-{index}", memberships)
+        for index, (_, memberships) in enumerate(sources)
+    ]
+    report = _automatic_series_report(
+        *(
+            _series_provider(
+                f"source-{index}", f"edition-{index}", authority, claims[index]
+            )
+            for index, (authority, _) in enumerate(sources)
+        )
+    )
+    result = _result(evaluate_report(report), TargetDestination.SERIES)
+
+    assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
+    (option,) = result.alternatives
+    assert tuple((item.name, item.sequence) for item in option.value.value) == kept
+    assert set(option.evidence_references) == {
+        claim.reference for bundle in claims for claim in bundle
+    }
+    assert len(option.correlations) == len({authority for authority, _ in sources})
+
+
+def test_a_series_named_twice_is_not_the_list_that_names_it_once():
+    once = _series_source_bundle("first", "a", (("Elder Realm", "1"),))
+    twice = _series_source_bundle(
+        "second", "b", (("Elder Realm", "1"), ("The Elder Realm Series", "1"))
+    )
+    report = _automatic_series_report(
+        _series_provider("first", "a", "hardcover", once),
+        _series_provider("second", "b", "open_library", twice),
+    )
+    (option,) = _result(evaluate_report(report), TargetDestination.SERIES).alternatives
+
+    # Two options, of which the single name covers the other and is elected on
+    # its own evidence: grouped as one, it would cite both sources.
+    assert set(option.evidence_references) == {claim.reference for claim in once}
 
 
 def _local_series_claims(name="Reading Order", sequence="2"):

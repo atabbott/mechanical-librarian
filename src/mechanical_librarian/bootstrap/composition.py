@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import stat
@@ -267,8 +266,7 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
 )
 from mechanical_librarian.application.reviewer_contracts import (
-    lab_profile,
-    openrouter_profile,
+    description_reviewer_identity,
 )
 from mechanical_librarian.application.setup_connection import (
     SetupConnectionOperation,
@@ -376,7 +374,6 @@ if TYPE_CHECKING:
     from mechanical_librarian.application.review_pipeline import (
         ReviewPipelineRepository,
     )
-    from mechanical_librarian.domain.reviewer_access import LabEngine
 
 
 class _StoreRuntimeActivation:
@@ -2551,6 +2548,7 @@ def compose_store_runtime_generation(
                     provider_recovery, configuration, credentials, "available"
                 ),
                 provider_recovery=provider_recovery,
+                provider_recovery_rows=provider_recovery.throttling_snapshot,
                 owner_search=_compose_owner_search(
                     configuration,
                     repository,
@@ -3144,6 +3142,7 @@ def run_review_server(
                         provider_recovery, configuration, credentials, "managed_by_file"
                     ),
                     provider_recovery=provider_recovery,
+                    provider_recovery_rows=provider_recovery.throttling_snapshot,
                     owner_search=_compose_owner_search(
                         configuration,
                         repository,
@@ -3249,20 +3248,8 @@ def _bind_description_authority(
 ) -> None:
     """Bind each connection to passive, bounded current profile reads."""
 
-    def identity(engine: str, model: str | None) -> tuple[str, str] | None:
-        if model is None:
-            return None
-        if engine == "openrouter":
-            return model, hashlib.sha256(openrouter_profile(model)).hexdigest()
-        if engine in {"anthropic", "openai"}:
-            profile = lab_profile(
-                cast("LabEngine", engine), model, "description_rewrite"
-            )
-            return model, hashlib.sha256(profile).hexdigest()
-        return None
-
     store = repository.description_advice_store()
-    store.bind_identity(identity)
+    store.bind_identity(description_reviewer_identity)
     if review is not None:
         store.bind_settings(
             DescriptionAdviceSettings(

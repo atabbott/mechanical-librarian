@@ -24,7 +24,12 @@ def chain(
     monkeypatch: pytest.MonkeyPatch, *steps: LedgerMigration, current: int
 ) -> None:
     """This build as one whose ledger format is `current` and whose chain is
-    `steps`: every reader of either name sees the patch."""
+    `steps`: every reader of either name sees the patch. A synthetic format
+    keeps this build's consent envelope inputs (`CONSENT_ENVELOPES`)."""
+    envelopes = ledger_migrations.CONSENT_ENVELOPES
+    monkeypatch.setitem(
+        envelopes, current, envelopes.get(current, envelopes[max(envelopes)])
+    )
     monkeypatch.setattr(ledger_migrations, "LEDGER_MIGRATIONS", steps)
     monkeypatch.setattr(schema, "LEDGER_FORMAT_VERSION", current)
     monkeypatch.setattr(regeneration, "LEDGER_FORMAT_VERSION", current)

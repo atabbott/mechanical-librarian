@@ -6,7 +6,9 @@ registry, and run the real command over a store the product's own writers
 made, or over the frozen fixture of this format. The real chain's steps
 (format 1 to 2, `reviewer-access-v7`; format 2 to 3, the question of an
 owner's chosen description; and format 3 to 4, a cover's outcome) are proved
-last, over the frozen v1, v2 and v3 fixtures.
+last, over the frozen v1, v2 and v3 fixtures. Format 4 to 5 changes no row;
+the consent carry every run makes after the chain (#2184) is proved through
+a synthetic earlier format whose destination set lacks `explicit`.
 """
 
 from __future__ import annotations
@@ -24,19 +26,43 @@ from typing import Any
 import pytest
 
 from mechanical_librarian.adapters.persistence import (
+    field_effect_activity,
     ledger_migrations,
+    metadata_policy,
     question_check,
     regeneration,
     schema,
+)
+from mechanical_librarian.adapters.persistence.field_effect_activity import (
+    FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
+    consent_envelope_identity,
+)
+from mechanical_librarian.adapters.persistence.field_effect_validation import (
+    FIELD_EFFECT_CONSENT_STATE_SCHEMA,
 )
 from mechanical_librarian.adapters.persistence.ledger_migrations import (
     LedgerMigration,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.metadata_report import MetadataReportError
-from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
+from mechanical_librarian.domain.field_effect import (
+    SUPPORTED_DESTINATIONS,
+    EffectConsent,
+    canonical_json,
+)
+from mechanical_librarian.domain.metadata_policy import (
+    MetadataPolicyError,
+    MetadataPolicyProfile,
+    ResolvedMetadataPolicy,
+)
 from mechanical_librarian.domain.reviewer_access import REVIEWER_ACCESS_SCHEMA
 from mechanical_librarian.interfaces.cli import regenerate as cli
+from tests.support import consent_upgrade
+from tests.support.consent_upgrade import (
+    consent_counts,
+    earlier_consents,
+    from_the_earlier_format,
+)
 from tests.support.ledger_chain import chain, identity
 from tests.support.ledger_fixture import ledger_dump
 from tests.support.ledger_partition import opens, rewrite
@@ -165,6 +191,66 @@ def _rewrite_resolution(connection: sqlite3.Connection) -> None:
     )
 
 
+def _carried_rows(
+    rows: list[tuple[Any, ...]], resolved_policy_id: str, epoch: int
+) -> list[tuple[Any, ...]]:
+    """`field_effect_consents` in stored order after a run at the test
+    clock that carries each current row to this build's envelope over
+    `resolved_policy_id`: each retired in place, then each carried under its
+    own scope, in its predecessor's id order."""
+    at = 1_700_000_000
+    after: list[tuple[Any, ...]] = []
+    carried_rows: list[tuple[Any, ...]] = []
+    for consent_id, current, updated_at, document in rows:
+        raw = json.loads(document)
+        if not current:
+            after.append((consent_id, current, updated_at, document))
+            continue
+        after.append(
+            (
+                consent_id,
+                0,
+                at,
+                canonical_json({**raw, "current": False, "updated_at": at}),
+            )
+        )
+        prior = raw["consent"]
+        carried = EffectConsent.create(
+            connection=prior["connection"],
+            library=prior["library"],
+            destination=prior["destination"],
+            envelope_identity=consent_envelope_identity(
+                prior["library"],
+                resolved_policy_id,
+                destinations=SUPPORTED_DESTINATIONS,
+                schema_version=FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
+            ),
+            granted_at=at,
+        )
+        carried_rows.append(
+            (
+                consent_id,
+                carried.consent_id,
+                1,
+                at,
+                canonical_json(
+                    {
+                        "basis": {
+                            "carried_from": consent_id,
+                            "derived_epoch": epoch,
+                            "kind": "upgrade",
+                        },
+                        "consent": carried.to_data(),
+                        "current": True,
+                        "schema_version": FIELD_EFFECT_CONSENT_STATE_SCHEMA,
+                        "updated_at": at,
+                    }
+                ),
+            )
+        )
+    return after + [row[1:] for row in sorted(carried_rows)]
+
+
 def _rewritten(document: str) -> tuple[str, str]:
     resolved = ResolvedMetadataPolicy.from_data(json.loads(document))
     assert dict(resolved.options)["tags"] == "off"
@@ -176,6 +262,40 @@ def _rewritten(document: str) -> tuple[str, str]:
         ),
     )
     return moved.resolved_id, moved.canonical_json
+
+
+def _activity(path: Path) -> dict[str, Any]:
+    repository = open_repository(path, create=False)
+    try:
+        return repository.field_effect_activity_summary()
+    finally:
+        repository.close()
+
+
+def _query(path: Path, sql: str) -> list[tuple[Any, ...]]:
+    connection = sqlite3.connect(path)
+    try:
+        return connection.execute(sql).fetchall()
+    finally:
+        connection.close()
+
+
+def _consents(path: Path) -> list[tuple[Any, ...]]:
+    return _query(path, "SELECT * FROM field_effect_consents ORDER BY consent_id")
+
+
+def _resolved_policy_ids(path: Path) -> list[str]:
+    """The active generation's resolutions."""
+    return [
+        value
+        for (value,) in _query(
+            path,
+            "SELECT resolution.resolved_policy_id "
+            "FROM metadata_policy_resolutions resolution "
+            "JOIN metadata_policy_state state "
+            "ON state.generation=resolution.generation",
+        )
+    ]
 
 
 # --- The chain in the command ------------------------------------------------
@@ -211,17 +331,17 @@ def test_the_chain_runs_in_order_after_the_drop_and_the_backup(
 
         return LedgerMigration(source, migrate)
 
-    chain(monkeypatch, step(6), step(7), current=8)
+    chain(monkeypatch, step(7), step(8), current=9)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
     assert seen == [
-        (6, 6, True, False, False),
         (7, 7, True, False, False),
-        (6, 6, True, False, True),
+        (8, 8, True, False, False),
         (7, 7, True, False, True),
+        (8, 8, True, False, True),
     ]
-    assert _format(path) == 8
-    assert _audit(path) == [(6, 8)]
+    assert _format(path) == 9
+    assert _audit(path) == [(7, 9)]
     assert opens(path)
 
 
@@ -233,11 +353,11 @@ def test_a_pending_migration_beside_exact_derived_state_is_not_nothing_to_do(
     has nothing to do."""
     path = _copy(tmp_path / "data")
     _exact(path)
-    chain(monkeypatch, identity(6), current=7)
+    chain(monkeypatch, identity(7), current=8)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
-    assert _format(path) == 7
-    assert _audit(path)[-1] == (6, 7)
+    assert _format(path) == 8
+    assert _audit(path)[-1] == (7, 8)
     assert _run(path)[:2] == (0, [cli.NOTHING_TO_DO])
 
 
@@ -246,9 +366,10 @@ def test_the_frozen_fixture_migrates_a_format_on_and_matches_the_expected_dump(
 ) -> None:
     """The C6 proof, over this format's frozen fixture: the real command
     migrates it to a synthetic next format through a step that rewrites the
-    one resolution, and the ledger after the run is
-    the ledger before it with exactly that edit, every decision, its order,
-    the record, its events and every document kept."""
+    one resolution, and the ledger after the run is the ledger before it
+    with exactly that edit and the run's carry of each consent to the new
+    resolution (#2184), every decision, its order, the record, its events
+    and every document kept."""
     path = _copy(tmp_path / "data")
     expected = ledger_dump(path)
     # The active generation's resolution, the last; the fixture's policy
@@ -256,11 +377,15 @@ def test_the_frozen_fixture_migrates_a_format_on_and_matches_the_expected_dump(
     *earlier, (generation, library, _, document) = expected[
         "metadata_policy_resolutions"
     ]
+    rewritten = _rewritten(str(document))
     expected["metadata_policy_resolutions"] = [
         *earlier,
-        (generation, library, *_rewritten(str(document))),
+        (generation, library, *rewritten),
     ]
-    chain(monkeypatch, LedgerMigration(6, _rewrite_resolution), current=7)
+    expected["field_effect_consents"] = _carried_rows(
+        expected["field_effect_consents"], rewritten[0], 2
+    )
+    chain(monkeypatch, LedgerMigration(7, _rewrite_resolution), current=8)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
     after = ledger_dump(path)
@@ -268,46 +393,366 @@ def test_the_frozen_fixture_migrates_a_format_on_and_matches_the_expected_dump(
         t: r for t, r in expected.items() if t not in _WRITTEN_BY_A_RUN
     }
     assert _not_byte_for_byte(path) == []
-    assert _audit(path)[-1] == (6, 7)
+    assert _audit(path)[-1] == (7, 8)
     assert opens(path)
 
 
-def test_a_rewritten_resolution_lapses_that_librarys_consents(
+def test_a_rewritten_resolution_carries_that_librarys_consents(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The step never touches a consent: each binds the resolution it was
-    granted under, so after the rewrite Activity reports the library's
-    consents lapsed, and the consent rows are byte for byte as they were."""
+    """The step never touches a consent; the run that follows it carries
+    each one to the rewritten resolution (#2184): Activity shows the same
+    consented destinations and no lapse, and each consent is retired and
+    carried with an `upgrade` basis naming the run's epoch."""
     path = _copy(tmp_path / "data")
     _exact(path)
-
-    def activity() -> dict[str, Any]:
-        repository = open_repository(path, create=False)
-        try:
-            return repository.field_effect_activity_summary()
-        finally:
-            repository.close()
-
-    def consents() -> list[tuple[object, ...]]:
-        connection = sqlite3.connect(path)
-        try:
-            return connection.execute(
-                "SELECT * FROM field_effect_consents ORDER BY consent_id"
-            ).fetchall()
-        finally:
-            connection.close()
-
-    before, rows = activity(), consents()
+    before, rows = _activity(path), _consents(path)
     assert len(before["consented_destinations"]) == len(rows) == 4
     assert before["lapsed_consents"] == []
-    chain(monkeypatch, LedgerMigration(6, _rewrite_resolution), current=7)
+    chain(monkeypatch, LedgerMigration(7, _rewrite_resolution), current=8)
     assert _run(path)[2].kind == "regenerated"
-    after = activity()
-    assert consents() == rows
-    assert after["consented_destinations"] == []
+    after = _activity(path)
+    assert after["consented_destinations"] == before["consented_destinations"]
+    assert after["lapsed_consents"] == []
+    (resolved_policy_id,) = _resolved_policy_ids(path)
+    # The run's epoch, read back: `_exact` regenerates first wherever the
+    # fixture's derived partition is from another build (its Unicode data).
+    (epoch,) = _query(path, "SELECT derived_epoch FROM ledger_meta")[0]
+    assert _consents(path) == sorted(_carried_rows(rows, resolved_policy_id, epoch))
+    assert consent_counts(path)[-1][:2] == (4, 0)
+
+
+# --- The upgrade carry (#2184) -------------------------------------------------
+
+
+def _current_rows(path: Path) -> list[tuple[str, str, dict[str, Any]]]:
+    return [
+        (consent["library"], consent["destination"], raw["basis"])
+        for (document,) in _query(
+            path,
+            "SELECT document FROM field_effect_consents WHERE current=1 "
+            "ORDER BY json_extract(document,'$.consent.library'),"
+            "json_extract(document,'$.consent.destination')",
+        )
+        for raw in (json.loads(document),)
+        for consent in (raw["consent"],)
+    ]
+
+
+def test_an_upgrade_carries_current_consent_and_adds_the_new_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real command over a store an earlier build left: each consent
+    current under the earlier format's envelope is carried with an `upgrade`
+    basis, and `explicit`, which this build adds, is granted to that library
+    alone, held by its lowest carried consent. A revoked library, one with
+    none, an unresolved one and one lapsed by a policy change get nothing
+    and keep their lapse; a consent bound to a set the earlier format never
+    had is not carried (#2184)."""
+    path = _fresh(tmp_path / "data")
+    earlier_consents(path, monkeypatch)
+    before = {
+        (library, destination): basis
+        for library, destination, basis in _current_rows(path)
+    }
+    assert sorted(before) == [
+        ("again", "narrators"),
+        ("again", "title"),
+        ("audiobooks", "narrators"),
+        ("audiobooks", "title"),
+        ("fullset", "title"),
+        ("gone", "narrators"),
+        ("gone", "title"),
+    ]
+    from_the_earlier_format(monkeypatch)
+    assert _run(path)[2].kind == "regenerated"
+    (epoch,) = _query(path, "SELECT derived_epoch FROM ledger_meta")[0]
+    after = _current_rows(path)
+    carried = {
+        (library, destination): basis
+        for library, destination, basis in after
+        if basis["kind"] == "upgrade"
+    }
+    assert carried == {
+        key: {
+            "carried_from": carried[key]["carried_from"],
+            "derived_epoch": epoch,
+            "kind": "upgrade",
+        }
+        for key in (("audiobooks", "narrators"), ("audiobooks", "title"))
+    }
+    retired = dict(
+        _query(
+            path,
+            "SELECT consent_id,current FROM field_effect_consents WHERE consent_id IN "
+            + str(tuple(basis["carried_from"] for basis in carried.values())),
+        )
+    )
+    assert set(retired.values()) == {0}
     assert [
-        (lapsed["connection"], lapsed["library"]) for lapsed in after["lapsed_consents"]
-    ] == [("primary", "ebooks")]
+        (library, destination, basis)
+        for library, destination, basis in after
+        if basis["kind"] == "upgrade_added"
+    ] == [
+        (
+            "audiobooks",
+            "explicit",
+            {"derived_epoch": epoch, "held_by": min(retired), "kind": "upgrade_added"},
+        )
+    ]
+    assert {key: basis for key, basis in before.items() if key[0] != "audiobooks"} == {
+        (library, destination): basis
+        for library, destination, basis in after
+        if library != "audiobooks"
+    }
+    activity = _activity(path)
+    assert activity["consented_destinations"] == [
+        {"connection": "primary", "library": "audiobooks", "destination": name}
+        for name in ("explicit", "narrators", "title")
+    ]
+    assert activity["lapsed_consents"] == [
+        {"connection": "primary", "library": "again", "reason": "policy_changed"},
+        {"connection": "primary", "library": "fullset", "reason": "policy_changed"},
+        {"connection": "primary", "library": "gone", "reason": "library_unresolved"},
+    ]
+    assert consent_counts(path)[-1] == (2, 1)
+    assert opens(path)
+
+
+def _tamper(path: Path, destination: str, change: Callable[[dict[str, Any]], None]):
+    """Edit the basis of `audiobooks`' current `destination` consent."""
+    ((consent_id, document),) = _query(
+        path,
+        "SELECT consent_id,document FROM field_effect_consents WHERE current=1 "
+        "AND json_extract(document,'$.consent.library')='audiobooks' "
+        f"AND json_extract(document,'$.consent.destination')='{destination}'",
+    )
+    raw = json.loads(document)
+    change(raw)
+    rewrite(
+        path,
+        "UPDATE field_effect_consents SET document="
+        f"'{canonical_json(raw)}' WHERE consent_id='{consent_id}'",
+    )
+    return raw
+
+
+def _make_current(path: Path) -> Callable[[dict[str, Any]], None]:
+    def change(raw: dict[str, Any]) -> None:
+        predecessor = raw["basis"]["held_by"]
+        ((document,),) = _query(
+            path,
+            f"SELECT document FROM field_effect_consents WHERE consent_id='{predecessor}'",
+        )
+        rewrite(
+            path,
+            "UPDATE field_effect_consents SET current=1,document='"
+            + canonical_json({**json.loads(document), "current": True})
+            + f"' WHERE consent_id='{predecessor}'",
+        )
+
+    return change
+
+
+def _held_by_another_library(path: Path) -> Callable[[dict[str, Any]], None]:
+    ((other,),) = _query(
+        path,
+        "SELECT consent_id FROM field_effect_consents WHERE current=0 "
+        "AND json_extract(document,'$.consent.library')='revoked' LIMIT 1",
+    )
+    return lambda raw: raw["basis"].update(held_by=other)
+
+
+@pytest.mark.parametrize(
+    ("destination", "fault"),
+    [
+        (
+            "title",
+            lambda _path: (
+                lambda raw: raw["basis"].update(
+                    carried_from="effect_consent_" + "f" * 64
+                )
+            ),
+        ),
+        (
+            "explicit",
+            lambda _path: (
+                lambda raw: raw["basis"].update(held_by="effect_consent_" + "f" * 64)
+            ),
+        ),
+        ("explicit", _make_current),
+        ("title", lambda _path: lambda raw: raw["basis"].update(derived_epoch=99)),
+        ("explicit", lambda _path: lambda raw: raw["basis"].update(derived_epoch=99)),
+        ("explicit", _held_by_another_library),
+        ("title", lambda _path: lambda raw: raw["basis"].update(kind="upgrade_added")),
+        ("explicit", None),
+    ],
+    ids=[
+        "carried_from_missing",
+        "held_by_missing",
+        "predecessor_current",
+        "carried_by_no_run",
+        "added_by_no_run",
+        "held_by_another_library",
+        "carried_as_added",
+        "added_destination_the_earlier_format_had",
+    ],
+)
+def test_an_upgrade_basis_that_does_not_hold_rejects_the_store(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    destination: str,
+    fault: Callable[[Path], Callable[[dict[str, Any]], None]] | None,
+) -> None:
+    """A carried or added consent names a retired predecessor of its scope
+    and the run that wrote it, and an added destination is one the format
+    the run started from did not have; otherwise the store does not open
+    (#2184)."""
+    path = _fresh(tmp_path / "data")
+    earlier_consents(path, monkeypatch)
+    from_the_earlier_format(monkeypatch)
+    assert _run(path)[2].kind == "regenerated"
+    assert opens(path)
+    if fault is None:
+        # The earlier format had every destination this build has.
+        monkeypatch.setitem(
+            ledger_migrations.CONSENT_ENVELOPES,
+            schema.LEDGER_FORMAT_VERSION - 1,
+            (
+                FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
+                tuple(sorted(SUPPORTED_DESTINATIONS)),
+            ),
+        )
+    else:
+        _tamper(path, destination, fault(path))
+    with pytest.raises(MetadataReportError):
+        open_repository(path, create=False)
+
+
+def test_a_derived_only_run_writes_no_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run with no migration finds every envelope where it was and writes
+    no consent row."""
+    path = _fresh(tmp_path / "data")
+    earlier_consents(path, monkeypatch)
+    rows = _consents(path)
+    rewrite(
+        path, f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}"
+    )
+    assert _run(path)[2].kind == "regenerated"
+    assert _consents(path) == rows
+    assert consent_counts(path) == [(0, 0)]
+
+
+def _unresolve(connection: sqlite3.Connection) -> None:
+    connection.execute("DELETE FROM metadata_policy_resolutions")
+
+
+class _UnreadableProfile:
+    @staticmethod
+    def from_data(_value: object) -> MetadataPolicyProfile:
+        raise MetadataPolicyError("policy document is invalid")
+
+
+@pytest.mark.parametrize("fault", ["resolution_removed", "profile_unreadable"], ids=str)
+def test_a_run_that_would_lapse_a_consent_rolls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """A library whose consent was current resolving no policy after the
+    chain, or a first generation whose profile cannot be read before it,
+    rolls the run back rather than lapse the consent (#2184): the database
+    is unchanged and the restore point kept."""
+    if fault == "resolution_removed":
+        path = _copy(tmp_path / "data")
+        calls: list[int] = []
+        counted = _calls(calls)
+
+        def migrate(connection: sqlite3.Connection) -> None:
+            if counted(connection) == 2:
+                _unresolve(connection)
+
+        chain(monkeypatch, LedgerMigration(7, migrate), current=8)
+    else:
+        path = _fresh(tmp_path / "data")
+        repository = open_repository(path, create=False)
+        try:
+            repository.grant_field_effect_consents("primary", ("books",), ("title",), 1)
+        finally:
+            repository.close()
+        chain(monkeypatch, identity(7), current=8)
+        monkeypatch.setattr(regeneration, "MetadataPolicyProfile", _UnreadableProfile)
+    before = _sha(path)
+    status, lines, outcome = _run(path)
+    assert outcome.refusal is regeneration.Refusal.ROLLED_BACK, lines
+    assert _sha(path) == before
+    # One restore point, with its list of files beside it (#2187).
+    assert {
+        name.rsplit(".", 1)[1]
+        for name in os.listdir(path.parent / "regeneration-backup")
+    } == {"files", "sqlite3"}
+    assert len(os.listdir(path.parent / "regeneration-backup")) == 2
+
+
+def _grant_at_the_first_generation(
+    path: Path, monkeypatch: pytest.MonkeyPatch, resolved: Callable[[str], str]
+) -> None:
+    """`primary` grants narrators and title for `books` under the earlier
+    format's set, at the unbound first generation, its resolution the one
+    `resolved` makes of this build's."""
+    real = metadata_policy.resolve_policy
+    repository = open_repository(path, create=False)
+    try:
+        assert _query(path, "SELECT generation FROM metadata_policy_state") == [(1,)]
+        with monkeypatch.context() as earlier:
+            earlier.setattr(
+                field_effect_activity, "SUPPORTED_DESTINATIONS", consent_upgrade.EARLIER
+            )
+            earlier.setattr(
+                metadata_policy,
+                "resolve_policy",
+                lambda profile, library: SimpleNamespace(
+                    resolved_id=resolved(real(profile, library).resolved_id)
+                ),
+            )
+            repository.grant_field_effect_consents(
+                "primary", ("books",), ("narrators", "title"), 2
+            )
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    "resolved",
+    [lambda identity: identity, lambda identity: identity[:-1] + "0"],
+    ids=["this_builds_resolution", "an_earlier_builds_resolution"],
+)
+def test_an_upgrade_carries_every_consent_of_the_first_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resolved: Callable[[str], str]
+) -> None:
+    """At an unbound first generation, whose resolution is this build's
+    code, every consent current for a resolved library carries, even one an
+    earlier build's resolution bound, and the destination this build adds is
+    granted to it; Activity shows no lapse (#2184)."""
+    path = _fresh(tmp_path / "data")
+    _grant_at_the_first_generation(path, monkeypatch, resolved)
+    from_the_earlier_format(monkeypatch)
+    assert _run(path)[2].kind == "regenerated"
+    assert consent_counts(path)[-1] == (2, 1)
+    activity = _activity(path)
+    assert [
+        destination["destination"] for destination in activity["consented_destinations"]
+    ] == ["explicit", "narrators", "title"]
+    assert activity["lapsed_consents"] == []
+    assert [
+        (library, destination, basis["kind"])
+        for library, destination, basis in _current_rows(path)
+    ] == [
+        ("books", "explicit", "upgrade_added"),
+        ("books", "narrators", "upgrade"),
+        ("books", "title", "upgrade"),
+    ]
+    assert opens(path)
 
 
 def test_an_inconsistent_resolution_rewrite_is_refused_by_the_dry_run(
@@ -326,7 +771,7 @@ def test_an_inconsistent_resolution_rewrite_is_refused_by_the_dry_run(
         )
 
     path = _copy(tmp_path / "data")
-    chain(monkeypatch, LedgerMigration(6, inconsistent), current=7)
+    chain(monkeypatch, LedgerMigration(7, inconsistent), current=8)
     _, lines, outcome = _refuses_unchanged(path)
     assert (outcome.kind, lines) == ("failed", [cli.FAILED])
     assert not (path.parent / "regeneration-backup").exists()
@@ -352,11 +797,11 @@ def test_an_earlier_ledger_is_checked_against_its_own_formats_objects(
     chain(
         monkeypatch,
         LedgerMigration(
-            6,
+            7,
             _drop_planted,
             replaced=(("index", "planted_v2", "human_decisions", _PLANTED),),
         ),
-        current=7,
+        current=8,
     )
     if not planted:
         _, lines, outcome = _refuses_unchanged(path)
@@ -398,11 +843,11 @@ def test_dropping_with_this_builds_ledger_list_would_lose_the_earlier_object(
     chain(
         monkeypatch,
         LedgerMigration(
-            6,
+            7,
             migrate,
             replaced=(("index", "planted_v2", "human_decisions", _PLANTED),),
         ),
-        current=7,
+        current=8,
     )
     real = regeneration._drop_derived
     monkeypatch.setattr(
@@ -434,7 +879,7 @@ def test_a_step_the_guard_refuses_on_the_copy_stops_before_the_restore_point(
                 "UPDATE owner_field_answers SET recorded_at=recorded_at+1"
             )
 
-    chain(monkeypatch, LedgerMigration(6, migrate), current=7)
+    chain(monkeypatch, LedgerMigration(7, migrate), current=8)
     _, lines, outcome = _refuses_unchanged(path)
     assert (outcome.kind, lines) == ("failed", [cli.FAILED])
     assert calls == [1]
@@ -542,7 +987,7 @@ def test_a_step_that_changes_what_the_chain_keeps_rolls_the_run_back(
             violation(connection)
             done.append(2)
 
-    chain(monkeypatch, LedgerMigration(6, migrate), current=7)
+    chain(monkeypatch, LedgerMigration(7, migrate), current=8)
     refused: list[str] = []
     real = regeneration.migrate_ledger
 
@@ -582,7 +1027,7 @@ def test_invalidated_authority_stays_as_history_and_is_not_current(
     finally:
         connection.close()
     assert any(current for _, current in before)
-    chain(monkeypatch, identity(6), current=7)
+    chain(monkeypatch, identity(7), current=8)
     assert _run(path)[2].kind == "regenerated"
     connection = sqlite3.connect(path)
     try:
@@ -597,7 +1042,7 @@ def test_invalidated_authority_stays_as_history_and_is_not_current(
         current == 0 and json.loads(document)["current"] is False
         for _, current, document in after
     )
-    assert _audit(path)[-1] == (6, 7)
+    assert _audit(path)[-1] == (7, 8)
 
 
 # --- The dry run's scratch copy (design ruling on Q1) ---------------------------
@@ -612,7 +1057,7 @@ def test_the_reserve_counts_the_dry_runs_scratch_copy(
     changed."""
     measured = _fresh(tmp_path / "measured")
     path = _fresh(tmp_path / "data")
-    chain(monkeypatch, identity(6), current=7)
+    chain(monkeypatch, identity(7), current=8)
     sizes: list[int] = []
     real_scratch = regeneration._scratch
 
@@ -675,7 +1120,7 @@ def test_the_scratch_copy_is_removed_on_every_exit(
     kind: str,
 ) -> None:
     path = _copy(tmp_path / "data")
-    chain(monkeypatch, LedgerMigration(6, migrate), current=7)
+    chain(monkeypatch, LedgerMigration(7, migrate), current=8)
     entered = _scratch_entries(monkeypatch)
     before = _sha(path)
     assert _run(path)[2].kind == kind
@@ -758,8 +1203,8 @@ def test_the_frozen_v1_fixture_migrates_to_reviewer_access_v7(tmp_path: Path) ->
     assert {t: r for t, r in after.items() if t not in kept} == {
         t: r for t, r in before.items() if t not in kept
     }
-    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 6
-    assert _audit(path)[-1] == (1, 6)
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 7
+    assert _audit(path)[-1] == (1, 7)
     assert _not_byte_for_byte(path) == []
     assert opens(path)
 
@@ -922,8 +1367,8 @@ def test_the_frozen_v2_fixture_migrates_to_format_3_keeping_every_description(
     ) == [(None, None)]
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
-    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 6
-    assert _audit(path)[-1] == (2, 6)
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 7
+    assert _audit(path)[-1] == (2, 7)
     assert _rows(path, "SELECT * FROM owner_authored_description_questions") == []
     assert _rows(path, "SELECT * FROM owner_authored_descriptions") == authored
     assert _rows(path, "SELECT * FROM owner_field_answers ORDER BY 1,2,3,4") == record
@@ -1001,8 +1446,8 @@ def test_the_frozen_v3_fixture_migrates_to_format_4_keeping_every_carry_outcome(
         rewrite(_copy(tmp_path / "scratch", _V3), insert, cover)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
-    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 6
-    assert _audit(path)[-1] == (3, 6)
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 7
+    assert _audit(path)[-1] == (3, 7)
     assert _rows(path, "SELECT * FROM carry_outcomes ORDER BY 1,2,3") == outcomes
     after = ledger_dump(path)
     assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
@@ -1060,8 +1505,8 @@ def test_the_frozen_v4_fixture_migrates_on_keeping_every_ledger_row(
     before = ledger_dump(path)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
-    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 6
-    assert _audit(path)[-1] == (4, 6)
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 7
+    assert _audit(path)[-1] == (4, 7)
     assert _rows(path, "SELECT * FROM regeneration_set_aside") == []
     after = ledger_dump(path)
     assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
@@ -1102,12 +1547,40 @@ def test_the_frozen_v5_fixture_migrates_to_format_6_keeping_every_ledger_row(
     before = ledger_dump(path)
     status, lines, outcome = _run(path)
     assert (status, outcome.kind) == (0, "regenerated"), lines
-    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 6
-    assert _audit(path)[-1] == (5, 6)
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 7
+    assert _audit(path)[-1] == (5, 7)
     assert _rows(path, "SELECT * FROM field_effect_hold_steps") == []
     after = ledger_dump(path)
     assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
         t: r for t, r in before.items() if t not in _WRITTEN_BY_A_RUN
     } | {"field_effect_hold_steps": []}
+    assert _not_byte_for_byte(path) == []
+    assert opens(path)
+
+
+# --- The real chain: format 6 to 7, an upgrade run carries consent (#2184) ---
+
+_V6 = _fixture(6)
+
+
+def test_the_frozen_v6_fixture_migrates_to_format_7_keeping_every_ledger_row(
+    tmp_path: Path,
+) -> None:
+    """The step changes nothing, and with the same envelope inputs the run's
+    carry finds every consent already current under this build's envelope:
+    the real command over the frozen v6 ledger changes no ledger row."""
+    step = ledger_migrations.LEDGER_MIGRATIONS[5]
+    assert (step.source, step.replaced, step.created) == (6, (), frozenset())
+    path = _copy(tmp_path / "data", _V6)
+    before = ledger_dump(path)
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    assert _format(path) == schema.LEDGER_FORMAT_VERSION == 7
+    assert _audit(path)[-1] == (6, 7)
+    assert consent_counts(path)[-1] == (0, 0)
+    after = ledger_dump(path)
+    assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
+        t: r for t, r in before.items() if t not in _WRITTEN_BY_A_RUN
+    }
     assert _not_byte_for_byte(path) == []
     assert opens(path)
