@@ -33,7 +33,7 @@ _GUIDE = (
 
 
 def _client(
-    reason: Waiting = Waiting.MAY_HAVE_RECEIVED,
+    reason: Waiting = Waiting.NEWER_BUILD,
     origin: str = _ORIGIN,
     *,
     trusted_proxy_ips: tuple[str, ...] = (),
@@ -112,7 +112,7 @@ def test_the_guide_is_linked_and_nothing_is_code(reason: Waiting) -> None:
     names a command to run (#2155): a start runs the regeneration itself."""
     (paragraph,) = re.findall(r"<p>(.*?)</p>", waiting_html(reason))
     links = re.findall(r"<a [^>]*>[^<]*</a>", paragraph)
-    named = reason in {Waiting.NEWER_BUILD, Waiting.MAY_HAVE_RECEIVED}
+    named = reason is Waiting.NEWER_BUILD
     assert links == (
         [f'<a href="{_GUIDE}" rel="noreferrer">Upgrades</a>'] if named else []
     )

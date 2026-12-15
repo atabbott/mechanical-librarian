@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,9 @@ from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
+)
+from mechanical_librarian.adapters.persistence.regeneration_notice import (
+    SQLiteRegenerationNoticeStore,
 )
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.configuration import ApplicationConfiguration
@@ -50,6 +54,7 @@ from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS
 from tests.integration import test_authored_description_carry as carry
 from tests.integration.test_owner_field_record import _write_all, _writes
 from tests.support.description_advice import qualify_description_advice
+from tests.support.ledger_fixture import FIXTURE as LEDGER_FIXTURE
 from tests.support.ledger_partition import opens, rewrite
 from tests.support.owner_values import OwnerStore, rewritten
 from tests.support.prepared_library import (
@@ -829,3 +834,42 @@ def _start_again(path: Path) -> None:
         )
         is None
     )
+
+
+def _read_back_counted(path: Path) -> int:
+    """The count the store's own read gives, over the frozen store as it is:
+    its derived partition is of an earlier build, so the server's open would
+    regenerate it first and write a newer audit row."""
+    connection = sqlite3.connect(path, isolation_level=None)
+    try:
+        notice = SQLiteRegenerationNoticeStore(connection).read_regeneration_notice(
+            _CONFIGURED
+        )
+    finally:
+        connection.close()
+    assert notice is not None
+    return notice.writes_kept_for_readback
+
+
+def test_the_notice_counts_the_writes_its_run_kept_for_their_read_back(
+    tmp_path: Path,
+) -> None:
+    """The frozen format-6 store's audit row predates the count, so its
+    notice says no write was kept for its read-back; a run that kept some
+    says how many (#2200)."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    path = root / "application.sqlite3"
+    shutil.copyfile(LEDGER_FIXTURE, path)
+    path.chmod(0o600)
+    assert _read_back_counted(path) == 0
+
+    assert (
+        rewrite(
+            path,
+            "UPDATE derived_regenerations SET counts_document=json_set("
+            "counts_document,'$.writes_kept_for_readback',2)",
+        )
+        == 1
+    )
+    assert _read_back_counted(path) == 2

@@ -24,10 +24,11 @@ import { Button } from './Button'
  * After an upgrade regenerated the derived rows, Activity and the Attention
  * rail say how many of the owner's answers were kept and how many are asked
  * again, until the owner dismisses it (ADR-0108, #2039). Activity also lists
- * what the upgrade set aside, each linking to the field asked again, and says whether a policy
- * check was stopped, how many questions the reviewer was asked, which write
- * permissions lapsed and that a restore point is kept; the Attention rail
- * says the first sentence only (#2155). Both places read one query, so a
+ * what the upgrade set aside, each linking to the field asked again, and says
+ * how many writes Audiobookshelf may have received just before it (#2200),
+ * whether a policy check was stopped, how many questions the reviewer was
+ * asked, which write permissions lapsed and that a restore point is kept; the
+ * Attention rail says the first sentence only, never the writes (#2155). Both places read one query, so a
  * dismissal in either hides it in both.
  */
 const upgradeNoticeKey = ['upgrade-notice'] as const
@@ -89,6 +90,12 @@ const upgradeNoticeCopy = {
     questions === 1
       ? 'Since the upgrade, the reviewer has been asked 1 question it had not answered before.'
       : `Since the upgrade, the reviewer has been asked ${count(questions)} questions it had not answered before.`,
+  // Writes Audiobookshelf may have received before the upgrade, each read
+  // back after it (#2200).
+  writesKeptForReadback: (writes: number) =>
+    writes === 1
+      ? 'Audiobookshelf may have received 1 change just before the upgrade. It is checked there, and Activity shows what was found.'
+      : `Audiobookshelf may have received ${count(writes)} changes just before the upgrade. Each is checked there, and Activity shows what was found.`,
   // `day` is Settings' day, on one line, until it passes (#2187).
   restorePointKept: (day: string | null) =>
     day === null
@@ -287,7 +294,12 @@ export const UpgradeNotice = ({
   ]
   const lapsed = lapsedSentence(lapses, names.name)
   const kept = !!restorePoint.data?.revision
+  // The Attention rail leaves out the writes read back after the upgrade:
+  // only Activity says them, first in its tail (#2200).
   const tail = [
+    ...(!brief && notice.writes_kept_for_readback >= 1
+      ? [copy.writesKeptForReadback(notice.writes_kept_for_readback)]
+      : []),
     ...(notice.policy_check_settled ? [copy.policySettled] : []),
     ...(notice.reviewer_requests >= 1 ? [copy.reviewerRequests(notice.reviewer_requests)] : []),
     ...(lapsed ? [lapsed] : []),

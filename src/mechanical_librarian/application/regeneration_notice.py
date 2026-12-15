@@ -77,6 +77,9 @@ class RegenerationNotice:
     # Reviewer requests preparation sent since the regeneration for a
     # question with no kept answer, retries not counted.
     reviewer_requests: int = 0
+    # Writes that may have reached Audiobookshelf, which the regeneration
+    # kept for their read-back (#2200); 0 for one before it counted them.
+    writes_kept_for_readback: int = 0
 
 
 class RegenerationNoticeStore(Protocol):

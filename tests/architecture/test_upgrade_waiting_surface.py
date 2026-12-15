@@ -31,7 +31,7 @@ def _tree(path: Path) -> ast.Module:
 
 def test_the_page_app_has_exactly_six_read_only_routes() -> None:
     application = create_upgrade_waiting_app(
-        Waiting.MAY_HAVE_RECEIVED,
+        Waiting.NEWER_BUILD,
         canonical_origin="https://library.example",
         trusted_proxy_ips=(),
         require_forwarding=False,

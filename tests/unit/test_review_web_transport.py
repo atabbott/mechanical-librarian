@@ -2287,6 +2287,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
     "set_aside_total": 0,
     "policy_check_settled": False,
     "reviewer_requests": 0,
+    "writes_kept_for_readback": 0,
 }
 
 
@@ -2358,6 +2359,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 set_aside_total=2,
                 policy_check_settled=True,
                 reviewer_requests=5,
+                writes_kept_for_readback=4,
             ),
             {
                 "regeneration_id": "7",
@@ -2388,6 +2390,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "set_aside_total": 2,
                 "policy_check_settled": True,
                 "reviewer_requests": 5,
+                "writes_kept_for_readback": 4,
             },
         ),
         (replace(_regeneration(kept=2, asked_again=1), dismissed=True), None),
