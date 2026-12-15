@@ -15,6 +15,7 @@ from mechanical_librarian.adapters.persistence.schema import (
 )
 from mechanical_librarian.domain.provider_recovery import (
     DEFERRED_RECOVERY_FAILURES,
+    DORMANT_RECOVERY_FAILURES,
     MAX_RECOVERY_ATTEMPT,
     MAX_TIMESTAMP,
     RECOVERY_FAILURES,
@@ -1278,7 +1279,8 @@ class SQLiteProviderRecoveryStore:
         spent before it recovered (``interrupt_fanout`` counts only its own
         cohort's failures) gives them one try at once. Any other scope is left
         as it is, so its spent members stay given up. A scope whose provider
-        has a checking or fanout owner is left to that owner's settlement.
+        has a checking or fanout owner is left to that owner's settlement, and
+        one whose provider has a dormant scope waits for Retry now.
         """
         self._connection.execute(
             "UPDATE provider_recovery_jobs SET state='failed',claim_token=NULL,"
@@ -1298,7 +1300,7 @@ class SQLiteProviderRecoveryStore:
             "AND j.state='failed' AND j.attempt>=5) AND NOT EXISTS (SELECT 1 "
             "FROM provider_recovery_health owner WHERE owner.connection=h.connection "
             "AND owner.adapter=h.adapter AND owner.generation=h.generation "
-            "AND owner.state IN ('checking','fanout')) "
+            "AND owner.state IN ('checking','fanout','dormant')) "
             "ORDER BY connection,adapter,scope",
             (generation, MAX_RECOVERY_ATTEMPT),
         ).fetchall()
@@ -1348,8 +1350,8 @@ class SQLiteProviderRecoveryStore:
         ``0`` gives them five new tries while the source keeps failing; ``4``
         gives them one more once the source answered. Only members that
         stopped on their fifth attempt come back; one ended earlier by an
-        answer that cannot be retried stays failed. Runs inside the caller's
-        transaction.
+        answer that cannot be retried, or given up by ``finish_fanout``, stays
+        failed. Runs inside the caller's transaction.
         """
         return self._connection.execute(
             "UPDATE provider_recovery_jobs SET state='queued',attempt=?,cohort_epoch=NULL,"
@@ -2809,6 +2811,22 @@ class SQLiteProviderRecoveryStore:
                 ).fetchone()
                 if active is not None:
                     raise ProviderRecoveryStoreError("provider recovery members remain")
+                # A member that spent its fifth attempt in this cohort failed
+                # while its source answered, so it is given up (#2206): kept
+                # below the fifth attempt, no later rule queues it again. Its
+                # events keep the attempt it used.
+                self._connection.execute(
+                    "UPDATE provider_recovery_jobs SET attempt=4 WHERE connection=? "
+                    "AND adapter=? AND generation=? AND cohort_epoch=? "
+                    "AND enrollment_ordinal<=? AND state='failed' AND attempt>=5",
+                    (
+                        recovery.connection,
+                        recovery.adapter,
+                        recovery.generation,
+                        owner[0],
+                        owner[1],
+                    ),
+                )
                 scopes = self._connection.execute(
                     "SELECT DISTINCT scope FROM provider_recovery_jobs WHERE connection=? "
                     "AND adapter=? AND generation=? AND cohort_epoch=? AND enrollment_ordinal<=? "
@@ -3071,6 +3089,7 @@ class SQLiteProviderRecoveryStore:
                     if (
                         successor.state == "exhausted"
                         and successor.attempt == MAX_RECOVERY_ATTEMPT
+                        and failure not in DORMANT_RECOVERY_FAILURES
                         and self._requeue_spent(
                             recovery.connection,
                             recovery.adapter,

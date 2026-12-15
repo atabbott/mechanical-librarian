@@ -1811,23 +1811,22 @@ def test_expired_attempt_five_fanout_member_does_not_strand_sibling() -> None:
             retry=lambda _, member, __: calls.append(member.member_id),
             classify_failure=lambda _: ("transient", None),
         )
-        # The source answered, so the spent member gets one try at once (#2206).
-        assert "waiting" == runner.run_one(now=2, token="reclaimed").state
+        # The member spent its fifth attempt in the cohort in which the source
+        # answered, so it is given up (#2206): held below its fifth attempt.
+        assert "exhausted" == runner.run_one(now=2, token="reclaimed").state
         assert ["sibling"] == calls
         assert [
             ("canary", "complete", 1),
-            ("crashed", "queued", 4),
+            ("crashed", "failed", 4),
             ("sibling", "complete", 1),
         ] == store._connection.execute(
             "SELECT member_id,state,attempt FROM provider_recovery_jobs ORDER BY member_id"
         ).fetchall()
-        assert ("waiting", 0, 2) == (
+        assert ("exhausted", 1, None) == (
             store.snapshot()[0].state,
             store.snapshot()[0].attempt,
             store.snapshot()[0].next_eligible_at,
         )
-        assert "recovered" == runner.run_one(now=3, token="one-more").state
-        assert ["sibling", "crashed"] == calls
         assert "idle" == runner.run_one(now=303, token="finite").state
         store.close()
 
@@ -2404,6 +2403,65 @@ def test_a_terminal_answer_stays_failed_and_a_spent_one_is_requeued_once(
     store.close()
 
 
+def test_a_terminal_answer_in_an_answered_fanout_stays_failed(
+    tmp_path: Path,
+) -> None:
+    # The source failed one check; an older member is spent and set aside.
+    store = _due_store(tmp_path / "recovery.sqlite", attempt=1)
+    canary = replace(
+        _job("canary"), dispatch_reason="missing_corroboration", dispatch_rank=0
+    )
+    fifth = replace(
+        _job("fifth"),
+        attempt=4,
+        dispatch_reason="zero_provider_evidence",
+        dispatch_rank=1,
+    )
+    store.enqueue_jobs((canary, fifth, replace(_job("old"), attempt=5)), enqueued_at=0)
+    calls: list[str] = []
+
+    def retry(_, job: ProviderRecoveryJob, __) -> None:
+        calls.append(job.member_id)
+        if job.member_id == "fifth":
+            raise RuntimeError("not found")
+
+    runner = ScopedProviderRecoveryRunner(
+        store=store,
+        generation=1,
+        retry=retry,
+        classify_failure=lambda _: ("terminal", None),
+    )
+    # The canary answered; "fifth" drew a non-retryable answer on its fifth
+    # attempt in that fanout, so it stays failed, while "old", spent before
+    # the source answered, gets one try at once.
+    assert "waiting" == runner.run_one(now=1, token="answered").state
+    assert ["canary", "fifth"] == calls
+    assert [
+        ("canary", "complete", 1),
+        ("fifth", "failed", 4),
+        ("old", "queued", 4),
+    ] == store._connection.execute(
+        "SELECT member_id,state,attempt FROM provider_recovery_jobs ORDER BY member_id"
+    ).fetchall()
+    assert ("waiting", 0, 1) == (
+        store.snapshot()[0].state,
+        store.snapshot()[0].attempt,
+        store.snapshot()[0].next_eligible_at,
+    )
+    # A later check the source answers gives "fifth" no further try.
+    assert "exhausted" == runner.run_one(now=2, token="one-more").state
+    assert ["canary", "fifth", "old"] == calls
+    assert [("fifth", "failed", 4), ("old", "complete", 5)] == (
+        store._connection.execute(
+            "SELECT member_id,state,attempt FROM provider_recovery_jobs "
+            "WHERE member_id<>'canary' ORDER BY member_id"
+        ).fetchall()
+    )
+    assert "idle" == runner.run_one(now=3 * 86_400, token="later").state
+    assert ["canary", "fifth", "old"] == calls
+    store.close()
+
+
 @pytest.mark.parametrize(
     ("settled", "health_attempt", "job_attempt", "expected"),
     (
@@ -2483,16 +2541,33 @@ def test_the_sweep_leaves_spent_members_to_a_live_owner_of_their_provider(
 
 
 @pytest.mark.parametrize(
-    ("attempt", "expected", "spent"),
+    ("attempt", "failure", "expected", "spent"),
     (
-        (5, ("waiting", 5, 86_402, "transient"), ("crashed", "queued", 0)),
-        (4, ("exhausted", 4, None, "transient"), ("crashed", "failed", 5)),
+        (
+            5,
+            "transient",
+            ("waiting", 5, 86_402, "transient"),
+            ("crashed", "queued", 0),
+        ),
+        (
+            4,
+            "transient",
+            ("exhausted", 4, None, "transient"),
+            ("crashed", "failed", 5),
+        ),
+        (
+            5,
+            "authentication",
+            ("exhausted", 5, None, "authentication"),
+            ("crashed", "failed", 5),
+        ),
     ),
-    ids=("last_backoff_step", "below"),
+    ids=("last_backoff_step", "below", "dormant_failure"),
 )
 def test_a_fanout_failure_rearms_a_sibling_scope_only_at_the_last_backoff_step(
     tmp_path: Path,
     attempt: int,
+    failure: str,
     expected: tuple[str, int, int | None, str],
     spent: tuple[str, str, int],
 ) -> None:
@@ -2544,9 +2619,12 @@ def test_a_fanout_failure_rearms_a_sibling_scope_only_at_the_last_backoff_step(
         token="resumed",
         recovery=resumed,
         now=2,
-        failure="transient",
+        failure=failure,
         retry_after=None,
     )
+    # A later recovery cycle's sweep leaves a sibling of a dormant scope to
+    # Retry now.
+    assert store.resume_fanout(generation=1, now=3, token="cycle") is None
     assert (
         expected
         == store._connection.execute(
@@ -4142,38 +4220,69 @@ def test_failed_rejects_a_retry_after_outside_the_permitted_range(value) -> None
         )
 
 
-def test_rearm_waits_a_day_only_after_failed_checks_and_reopen_is_due_now() -> None:
-    exhausted = ProviderRecovery(
-        "primary", "hardcover", "books", 1, "exhausted", 5, None
-    )
-    recovered = ProviderRecovery(
-        "primary", "hardcover", "books", 1, "recovered", 0, None
-    )
-    waiting = ProviderRecovery("primary", "hardcover", "books", 1, "waiting", 5, 0)
-    assert replace(waiting, next_eligible_at=86_410) == exhausted.rearm(now=10)
-    assert exhausted.rearm(now=MAX_TIMESTAMP - 86_400).next_eligible_at == (
-        MAX_TIMESTAMP
-    )
-    for recovery, now in (
-        (waiting, 10),
-        (replace(exhausted, attempt=4), 10),
-        (recovered, 10),
-        (exhausted, MAX_TIMESTAMP - 86_399),
-        (exhausted, -1),
-    ):
-        with pytest.raises(ProviderRecoveryError):
-            recovery.rearm(now=now)
-    for settled in (replace(exhausted, attempt=2), recovered):
-        assert replace(waiting, attempt=0, next_eligible_at=10) == settled.reopen(
-            now=10
-        )
-    for recovery, now in (
-        (waiting, 10),
-        (exhausted, -1),
-        (exhausted, MAX_TIMESTAMP + 1),
-    ):
-        with pytest.raises(ProviderRecoveryError):
-            recovery.reopen(now=now)
+_EXHAUSTED_AT_LAST_STEP = ProviderRecovery(
+    "primary", "hardcover", "books", 1, "exhausted", 5, None
+)
+_RECOVERED = ProviderRecovery("primary", "hardcover", "books", 1, "recovered", 0, None)
+_WAITING_AT_LAST_STEP = ProviderRecovery(
+    "primary", "hardcover", "books", 1, "waiting", 5, 0
+)
+
+
+def test_rearm_waits_a_day_after_failed_checks() -> None:
+    assert replace(
+        _WAITING_AT_LAST_STEP, next_eligible_at=86_410
+    ) == _EXHAUSTED_AT_LAST_STEP.rearm(now=10)
+    assert _EXHAUSTED_AT_LAST_STEP.rearm(
+        now=MAX_TIMESTAMP - 86_400
+    ).next_eligible_at == (MAX_TIMESTAMP)
+
+
+@pytest.mark.parametrize(
+    ("recovery", "now"),
+    (
+        (_WAITING_AT_LAST_STEP, 10),
+        (replace(_EXHAUSTED_AT_LAST_STEP, attempt=4), 10),
+        (_RECOVERED, 10),
+        (_EXHAUSTED_AT_LAST_STEP, MAX_TIMESTAMP - 86_399),
+        (_EXHAUSTED_AT_LAST_STEP, -1),
+    ),
+    ids=("waiting", "below_last_step", "recovered", "past_maximum", "negative"),
+)
+def test_rearm_rejects_anything_but_an_exhausted_last_step(
+    recovery: ProviderRecovery, now: int
+) -> None:
+    with pytest.raises(ProviderRecoveryError):
+        recovery.rearm(now=now)
+
+
+@pytest.mark.parametrize(
+    "settled",
+    (replace(_EXHAUSTED_AT_LAST_STEP, attempt=2), _RECOVERED),
+    ids=("exhausted", "recovered"),
+)
+def test_reopen_is_due_now_with_the_attempt_restarted(
+    settled: ProviderRecovery,
+) -> None:
+    assert replace(
+        _WAITING_AT_LAST_STEP, attempt=0, next_eligible_at=10
+    ) == settled.reopen(now=10)
+
+
+@pytest.mark.parametrize(
+    ("recovery", "now"),
+    (
+        (_WAITING_AT_LAST_STEP, 10),
+        (_EXHAUSTED_AT_LAST_STEP, -1),
+        (_EXHAUSTED_AT_LAST_STEP, MAX_TIMESTAMP + 1),
+    ),
+    ids=("waiting", "negative", "past_maximum"),
+)
+def test_reopen_rejects_an_unsettled_scope_or_a_bad_time(
+    recovery: ProviderRecovery, now: int
+) -> None:
+    with pytest.raises(ProviderRecoveryError):
+        recovery.reopen(now=now)
 
 
 def test_atomic_claim_restart_and_corruption_fail_closed() -> None:
