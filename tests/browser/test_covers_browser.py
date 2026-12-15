@@ -278,6 +278,37 @@ def test_a_phone_shows_the_list_then_one_book(browser: Browser) -> None:
         context.close()
 
 
+@pytest.mark.parametrize("width", [800, 1024])
+def test_between_phone_and_desktop_the_list_shows_alone_until_a_book_opens(
+    browser: Browser, width: int
+) -> None:
+    """As Works' compact layout: the list or the open book, never the list
+    over an empty main area or a row nobody chose."""
+    context = _context(browser, width)
+    try:
+        for tab in ("decide", "kept", "switched"):
+            page = _open(context, f"{_COVERS}&tab={tab}")
+            column = _column(page)
+            row = column.locator("[data-cover-case]").first
+            expect(row).to_be_visible()
+            expect(page.locator(".covers-frame .workspace-detail")).to_be_hidden()
+            # The list scrolls with the page, not in a box of its own.
+            assert column.evaluate(
+                "node => getComputedStyle(node).position === 'static'"
+                " && node.scrollHeight <= node.clientHeight + 1"
+            ), tab
+            row.click()
+            expect(column).to_be_hidden()
+            back = page.get_by_role("button", name="Back to works")
+            back.click()
+            expect(column).to_be_visible()
+            # Focus returns to the row of the book that was open.
+            expect(row).to_be_focused()
+            page.close()
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_320_pixels_with_200_percent_text_reads_whole_on_every_tab(
     browser: Browser, scheme: str

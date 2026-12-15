@@ -1263,6 +1263,19 @@ describe('Covers view (#1633)', () => {
     const { router } = renderRoute('/library?lens=all&view=covers&cover=case-1', http)
     await user.click(await screen.findByRole('button', { name: 'Back to works' }))
     await waitFor(() => expect(router.state.location.search.cover).toBeUndefined())
+    // Focus returns to the book's row in the list (#2194).
+    await waitFor(() => expect(screen.getByRole('button', { name: /^First Book/u })).toHaveFocus())
+  })
+
+  it('gives focus back to the tile after a choice on All (#2194)', async () => {
+    const user = userEvent.setup()
+    const http = coversHttp({
+      all: page('all', [work('case-1', 'proposal'), work('case-2', 'kept')]),
+    })
+    renderRoute('/library?lens=all&view=covers&tab=all&cover=case-1', http)
+    await chooseOther(user)
+    expect(await screen.findByText('Switched First Book.')).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('button', { name: /First Book/u })).toHaveFocus())
   })
 
   it('says Loading covers while the first page is read', async () => {
@@ -4865,6 +4878,9 @@ describe("Covers in Works' frame (#2194)", () => {
     expect(detail.querySelectorAll('.covers-switched-row')).toHaveLength(1)
     await user.click(within(detail).getByRole('button', { name: 'Back to works' }))
     await waitFor(() => expect(router.state.location.search.cover).toBeUndefined())
+    await waitFor(() =>
+      expect(within(side()).getByRole('button', { name: /^Second Book/u })).toHaveFocus(),
+    )
   })
 
   it("shows All's wall in the main area, with the tabs and pager in the list column", async () => {

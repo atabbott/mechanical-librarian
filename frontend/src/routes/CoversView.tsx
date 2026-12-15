@@ -136,6 +136,15 @@ const switchedLead = (seconds: number, now: Date) => {
 const focusLater = (find: () => HTMLElement | null | undefined) =>
   requestAnimationFrame(() => find()?.focus({ preventScroll: false }))
 
+/** Once a book closes, focus goes back to its row in the list or its tile on
+ * All's wall, so the keyboard picks up where the owner was (#2194). */
+const focusBook = (reviewCaseId: string) =>
+  focusLater(() =>
+    document.querySelector<HTMLElement>(
+      `:is(.covers-side, .covers-wall) [data-cover-case="${CSS.escape(reviewCaseId)}"]`,
+    ),
+  )
+
 const outcomeCopy = (outcome: Outcome, title: string) =>
   ({
     switched: `Switched ${title}.`,
@@ -523,6 +532,7 @@ function QueueItem({
         className={`covers-queue-item${selected ? ' is-selected' : ''}`}
         aria-current={selected ? 'true' : undefined}
         data-cover-index={index}
+        data-cover-case={work.review_case_id}
         onClick={onSelect}
       >
         <CoverImage cover={work.cover} unreadable={work.unreadable_cover} quiet />
@@ -608,6 +618,7 @@ function CoverWall({
               type="button"
               aria-expanded={isOpen}
               data-cover-index={index}
+              data-cover-case={work.review_case_id}
               onClick={() => select(isOpen ? undefined : work.review_case_id)}
             >
               <CoverImage cover={work.cover} unreadable={work.unreadable_cover} />
@@ -920,6 +931,7 @@ function useCoverQueue(
     if (!stillShown(work)) return
     if (tab === 'all') {
       select(undefined)
+      focusBook(work.review_case_id)
       return
     }
     const index = ordered.indexOf(work)
@@ -1226,7 +1238,13 @@ export default function CoversView() {
       onReplaced={queue.replaced}
       focusTitle={!holdFocus}
       {...(inQueue
-        ? { onSkip: () => queue.advance(work, 'skipped'), onBack: () => select(undefined) }
+        ? {
+            onSkip: () => queue.advance(work, 'skipped'),
+            onBack: () => {
+              select(undefined)
+              focusBook(work.review_case_id)
+            },
+          }
         : {})}
     />
   )
@@ -1237,11 +1255,7 @@ export default function CoversView() {
         type="button"
         onClick={() => {
           select(undefined)
-          focusLater(() =>
-            document.querySelector<HTMLElement>(
-              `.covers-wall [data-cover-index="${String(works.indexOf(work))}"]`,
-            ),
-          )
+          focusBook(work.review_case_id)
         }}
       >
         Close
@@ -1365,7 +1379,14 @@ export default function CoversView() {
         switchedShown ? (
           <>
             {selected ? (
-              <button className="covers-back" type="button" onClick={() => select(undefined)}>
+              <button
+                className="covers-back"
+                type="button"
+                onClick={() => {
+                  select(undefined)
+                  focusBook(selected.review_case_id)
+                }}
+              >
                 Back to works
               </button>
             ) : null}

@@ -1789,6 +1789,10 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
   .variant-m-workspace .library-workspace.covers-frame-stacked .library-works { display:block; }
   .variant-m-workspace .library-workspace.covers-frame-stacked .workspace-detail { display:grid; }
   .variant-m-workspace .library-workspace.covers-frame-stacked .library-works { position:static; max-height:none; min-height:0; border-right:0; border-bottom:1px solid var(--line); }
+  /* To decide, Kept and Switched with nothing open show the list alone,
+     scrolling with the page, as Works' compact layout does. */
+  .variant-m-workspace .library-workspace.covers-frame:not(.covers-frame-stacked, .has-selection) .library-works { position:static; max-height:none; min-height:0; overflow:visible; border-right:0; }
+  .variant-m-workspace .library-workspace.covers-frame:not(.covers-frame-stacked, .has-selection) .workspace-detail { display:none; }
 }
 @media (max-width:1024px) {
   .covers-page.has-selection .covers-back { display:inline-flex; }
