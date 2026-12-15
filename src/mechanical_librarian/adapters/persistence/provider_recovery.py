@@ -524,15 +524,20 @@ class SQLiteProviderRecoveryStore:
                         if state == "waiting" and later is not None
                         else None,
                     )
-                    # The source answered: spent members get one try at once.
-                    if state == "exhausted" and self._requeue_spent(
-                        recovery.connection,
-                        recovery.adapter,
-                        scope,
-                        recovery.generation,
-                        attempt=4,
+                    # The chain ended stale, so no provider answered: spent
+                    # members come back only while the source keeps failing.
+                    if (
+                        state == "exhausted"
+                        and attempt == MAX_RECOVERY_ATTEMPT
+                        and self._requeue_spent(
+                            recovery.connection,
+                            recovery.adapter,
+                            scope,
+                            recovery.generation,
+                            attempt=0,
+                        )
                     ):
-                        successor = successor.reopen(now=now)
+                        successor = successor.rearm(now=now)
                     self._connection.execute(
                         "UPDATE provider_recovery_health SET state=?,attempt=?,next_eligible_at=?,"
                         "claim_token=NULL,claim_expires_at=NULL,cohort_epoch=NULL,cohort_cutoff=NULL "

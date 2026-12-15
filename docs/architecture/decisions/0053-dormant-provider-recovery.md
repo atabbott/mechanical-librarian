@@ -180,28 +180,31 @@ keeps its five execution attempts, and a job that has spent them is still no
 longer claimed, so a member whose own lookup keeps failing cannot hold the
 scope's canary and the next member is checked instead. When a scope would
 otherwise end `exhausted` while members stopped only because their attempts
-were spent, it looks at whether its source is still failing. After five failed
-checks in a row (the recovery attempt at its last backoff step) those members
-are queued again with no attempts used and the scope keeps its wait, or waits
-24 hours if it has none; retries therefore continue once a day for as long as
-the source keeps failing, one canary at a time, with no change to pacing,
-quotas or the egress of a check. After a check that succeeded, they are queued
-with one attempt left and are due at once, and the recovery attempt restarts;
-a member that then fails again while its source answers others is ended, as
-before. A scope whose only member never succeeds cannot be told apart from an
-outage and is retried daily. Members spent by lost leases do not raise the
-recovery attempt, so a member that keeps losing its lease is ended.
+were spent, it looks at whether its source is still failing. Once its recovery
+attempt has reached its last backoff step, so that the provider has kept
+failing, those members are queued again with no attempts used and the scope
+keeps its wait, or waits 24 hours if it has none; retries therefore continue
+once a day for as long as the source keeps failing, one canary at a time, with
+no change to pacing, quotas or the egress of a check. After a check in which
+the provider answered, they are queued with one attempt left and are due at
+once, and the recovery attempt restarts; a member that then fails again while
+its source answers others is ended, as before. A scope whose only member never
+succeeds cannot be told apart from an outage and is retried daily. A check
+whose lookups all went stale got no answer, so it counts as failed. Members
+spent by lost leases do not raise the recovery attempt, so a member that keeps
+losing its lease is ended unless the recovery attempt is already at its last
+backoff step.
 
 A job ended by a non-retryable answer stays failed. A scope still ends
 `exhausted` when a lookup gets an answer that cannot be retried, when a member
 is ended as above, or when it has no lookups left to retry. Attempts are not
 recorded per outcome, so a job whose fifth attempt drew a non-retryable answer
-after five failed checks is queued again once and ends failed on its next such
-answer. Dormant authentication, authorization and configuration failures,
-burst and daily-quota waits, and Retry now are unchanged.
+at the last backoff step is queued again once and ends failed on its next such
+answer. Dormant authentication, authorization and configuration failures, burst
+and daily-quota waits, and Retry now are unchanged.
 
 The same rule applies to scopes settled this way when the build starts: the
-recovery cycle requeues the spent members of a scope exhausted after five
-failed checks, which then waits 24 hours, and gives members spent before a
-scope recovered one attempt at once. The recovery-store schema is unchanged,
-so no rebuild or migration follows.
+recovery cycle requeues the spent members of a scope exhausted at its last
+backoff step, which then waits 24 hours, and gives members spent before a scope
+recovered one attempt at once. The recovery-store schema is unchanged, so no
+rebuild or migration follows.

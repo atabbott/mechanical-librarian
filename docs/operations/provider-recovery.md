@@ -33,8 +33,9 @@ stepped aside get one more try at once; an item that keeps failing while the
 source answers others is given up. A source whose only item never succeeds
 looks the same as an outage and is retried once a day. A scope shows as
 exhausted when a lookup gets an answer that cannot be retried, when an item is
-given up, or when it has no lookups left to retry. Burst, daily-quota and pacing waits do not use up an attempt. A later
-throttle can lengthen a scheduled retry but never bring it forward.
+given up, or when it has no lookups left to retry. Burst, daily-quota and
+pacing waits do not use up an attempt. A later throttle can lengthen a
+scheduled retry but never bring it forward.
 
 Provider specifics:
 
