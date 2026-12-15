@@ -123,7 +123,7 @@ if TYPE_CHECKING:
 # v87: a Hardcover January 1 date states its year alone and keeps its supplied
 # text, where v86 read it as a full date, so a v86 report cannot be read as
 # current (#2218).
-REPORT_SCHEMA = "metadata-report-v87"
+REPORT_SCHEMA = "metadata-report-v88"
 COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v6"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.

@@ -237,6 +237,9 @@ about the work, and it should steer what preparation reads.
     ([ADR-0013](0013-pre-release-clean-schema.md)).
     The `preparation_failed` link state (#1941) is read, not stored: it moves
     `review-library-v11` and `owner-link-view-v3` and needs no rebuild.
+    `metadata-report-v88` adds `owner_link.runtime_confirmed` (#2220). It is a
+    derived document, so the container regenerates it on start; the ledger
+    and the link digest do not change.
 
 ## Consequences
 
