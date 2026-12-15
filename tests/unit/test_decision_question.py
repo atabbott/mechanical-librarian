@@ -270,8 +270,12 @@ def _ordered_series_key(destination: TargetDestination, value: ProposalValue) ->
     ),
     ids=["reordered", "same_order"],
 )
+@pytest.mark.parametrize("destination", ("series", "title", "subtitle", "genres"))
 def test_only_a_book_whose_series_options_merged_is_asked_again(
-    second: tuple[tuple[str, str], ...], carried: bool, monkeypatch: pytest.MonkeyPatch
+    destination: str,
+    second: tuple[tuple[str, str], ...],
+    carried: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Merging two orders of one list changes the question that series shares
     with title and subtitle (#2216); a book whose sources agree on the order
@@ -295,17 +299,15 @@ def test_only_a_book_whose_series_options_merged_is_asked_again(
         provider("hardcover", (("Tawny Order", "3"), ("Elder Realm", "9"))),
         provider("open_library", second),
     )
-    now = _case(report)
+    asked = _question(_case(report), destination)
     with monkeypatch.context() as before:
         before.setattr(proposal_set, "_observation_key", _ordered_series_key)
-        earlier = _case(report)
+        answered = _question(_case(report), destination)
 
-    for destination in ("series", "title", "subtitle", "genres"):
-        asked, answered = _question(now, destination), _question(earlier, destination)
-        assert (asked.offer_part == answered.offer_part) is (
-            carried or destination == "genres"
-        )
-        assert asked.target_part == answered.target_part
+    assert (asked.offer_part == answered.offer_part) is (
+        carried or destination == "genres"
+    )
+    assert asked.target_part == answered.target_part
 
 
 def test_field_the_offer_does_not_have_has_no_question() -> None:
