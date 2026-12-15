@@ -77,13 +77,14 @@ model.
   only when nothing is left to decide
   ([ADR-0105](0105-going-back-after-a-write.md)). A description that held a
   link or formatting the app cannot write has no way back there
-  ([ADR-0107](0107-write-description-formatting.md)). After that the owner can
-  choose a source's description or the adviser's, but the replaced text is
-  only in a backup of the library service.
+  ([ADR-0107](0107-write-description-formatting.md)). After that the
+  owner can choose a source's description or the adviser's. Activity still
+  shows the replaced text, but the app cannot put it back.
 - Many descriptions can change at once. An unchanged book is not prepared
-  again on its own, but an upgrade that regenerates the library, or saving any AI
-  reviewer or a description setting, prepares every book, and with the
-  switch on each ready result is then written. The changelog says so.
+  again on its own, but some changes prepare every book with something to
+  review, for example an upgrade that regenerates the library, or saving the
+  description adviser or a description setting. With the switch on, each
+  ready result is then written. The changelog says so.
 - Nothing here can tell that a source was matched to the wrong book. The
   work-matching rules own that.
 

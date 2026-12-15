@@ -19,9 +19,10 @@ import pytest
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
-from mechanical_librarian.adapters.persistence import decisions
+from mechanical_librarian.adapters.persistence import decisions, description_advice
 from mechanical_librarian.adapters.persistence.owner_links import (
     OwnerLinkItem,
+    OwnerLinkStoreError,
     owner_link_bound,
     record_owner_link,
 )
@@ -228,3 +229,20 @@ def test_admitted_automatic_advice_does_not_write_after_a_link_change(
     with pytest.raises(FieldEffectError) as error:
         authority.resolve(decision)
     assert error.value.code == "authority_binding"
+
+
+def test_an_unreadable_link_store_is_a_storage_fault_at_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository, store, binding, candidate, _ = _prepared(tmp_path)
+    decision = store.admit(
+        candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
+    )
+
+    def unreadable(*_: object) -> bool:
+        raise OwnerLinkStoreError("persisted owner link is unavailable")
+
+    monkeypatch.setattr(description_advice, "owner_link_bound", unreadable)
+    with pytest.raises(FieldEffectError) as error:
+        PersistedFieldEffectAuthority(repository).resolve(decision)
+    assert error.value.code == "persistence"

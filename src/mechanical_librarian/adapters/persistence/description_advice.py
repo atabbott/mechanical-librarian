@@ -18,7 +18,10 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
     record_answer,
     resumed_ordinal_sql,
 )
-from mechanical_librarian.adapters.persistence.owner_links import owner_link_bound
+from mechanical_librarian.adapters.persistence.owner_links import (
+    OwnerLinkStoreError,
+    owner_link_bound,
+)
 from mechanical_librarian.adapters.persistence.regeneration_notice import (
     count_reviewer_request,
 )
@@ -827,14 +830,18 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             # An owner's choice keeps its authority when the offer changes;
             # an automatic one writes only while the field offers a choice.
             choosable = self._description_choosable(decision.review_case_id)
+            # The book link may have changed since the case's report (#1477 L9).
+            try:
+                linked = owner_link_bound(self._connection, decision.review_case_id)
+            except OwnerLinkStoreError as error:
+                raise FieldEffectError("persistence") from error
             if (
                 not self.current_settings().automatic_application
                 or candidate.output.disposition != "ready"
                 or not automatic_description_floor_met(candidate.output.description)
                 or owner_final is not None
                 or not choosable
-                # The book link changed since the case's report (#1477 L9).
-                or not owner_link_bound(self._connection, decision.review_case_id)
+                or not linked
                 or posture != (AUTOMATIC_POSTURE,)
                 or safety is None
                 or not automatic_safety_row_permits(safety, "description")
