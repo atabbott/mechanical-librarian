@@ -907,6 +907,20 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                     "WHERE scan_id=? AND state IN ('queued','discovering','processing')",
                     (scan_id,),
                 )
+            # A refused key or setting waits for the owner's Scan now or
+            # Retry, which a library no longer configured does not offer: its
+            # failed works read as due, so nothing waits on the owner and a
+            # library added back tries them at once (#2208).
+            waiting = self._connection.execute(
+                "SELECT DISTINCT connection_name,library_name "
+                "FROM review_preparation_work "
+                "WHERE state='failed' AND failed_retry_at IS NULL"
+            ).fetchall()
+            for connection, library in waiting:
+                if (connection, library) not in configured_scopes:
+                    make_failed_preparation_work_due(
+                        self._connection, connection, library
+                    )
             for connection, library, library_id, producer_fingerprint in producers:
                 row = self._connection.execute(
                     "SELECT scan_id,state,library_id,producer_fingerprint "

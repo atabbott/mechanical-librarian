@@ -78,6 +78,11 @@ from tests.unit.test_waiting_plan_identity import cover as cover
 
 _CLOSED = ("superseded", "authority_superseded")
 
+_WRITE_RECOVERING = {
+    ("automatic_recovery", "in_progress"),
+    ("automatic_recovery", "reconciliation"),
+}
+
 
 class _FieldLane:
     """The library fixture's applier, with its connection observable."""
@@ -233,7 +238,9 @@ def test_a_policy_change_closes_a_waiting_field_write(
     # after it: neither a waiting nor a closed plan holds the decision.
     assert library.root.pending_field_effect_decision_counts() == ()
     assert _decision_plans(library.root, decision_id) == [(waiting_id, *_CLOSED)]
-    assert all(kind != "automatic_recovery" for kind, _ in _signals(library.root))
+    # The closed write no longer recovers; the lost connection's own
+    # hold still shows as `write_connection` (#2208).
+    assert not _WRITE_RECOVERING & set(_signals(library.root))
     assert (waiting_id, "superseded") in lane.waiting_rows()
     assert (waiting_id, "stale") not in lane.waiting_rows()
 
@@ -282,7 +289,7 @@ def test_leaving_automatic_closes_a_waiting_automatic_field_write(
     assert _decision_plans(library.root, automatic.decision_id) == [
         (waiting_id, *_CLOSED)
     ]
-    assert all(kind != "automatic_recovery" for kind, _ in _signals(library.root))
+    assert not _WRITE_RECOVERING & set(_signals(library.root))
     # Preparation admits the same case again, and Confirm Automatic makes the
     # earlier generation's decision pending again; it still writes nothing.
     library.now[0] = 30
@@ -296,7 +303,7 @@ def test_leaving_automatic_closes_a_waiting_automatic_field_write(
         (waiting_id, *_CLOSED)
     ]
     assert lane.sent == []
-    assert all(kind != "automatic_recovery" for kind, _ in _signals(library.root))
+    assert not _WRITE_RECOVERING & set(_signals(library.root))
     _reopen_fields(library, tmp_path)
 
 
@@ -390,7 +397,7 @@ def test_a_policy_change_closes_a_field_write_whose_case_did_not_return(
 
     assert _decision_plans(library.root, decision_id) == [(waiting_id, *_CLOSED)]
     assert library.root.pending_field_effect_decision_counts() == ()
-    assert all(kind != "automatic_recovery" for kind, _ in _signals(library.root))
+    assert not _WRITE_RECOVERING & set(_signals(library.root))
     assert (waiting_id, "superseded") in lane.waiting_rows()
     assert (waiting_id, "stale") not in lane.waiting_rows()
     library.now[0] = 30
@@ -463,7 +470,7 @@ def test_a_policy_change_closes_a_waiting_cover_and_its_restore_point(
     left = cover.repository.get_field_effect(waiting_id)
     assert (left.state, left.failure) == _CLOSED
     assert _cleanup(cover.repository, waiting_id) == [("pending",)]
-    assert all(kind != "automatic_recovery" for kind, _ in _signals(cover.repository))
+    assert not _WRITE_RECOVERING & set(_signals(cover.repository))
     lane = _cover_lane(cover)
     cover.capabilities.category = "allowed"
     for _ in range(4):
@@ -542,7 +549,7 @@ def test_a_later_activation_closes_a_cover_whose_case_did_not_return(
         lane._run_until_idle()
     assert _cleanup(cover.repository, waiting_id) == [("completed",)]
     assert not cover.recovery.exists(waiting_id)
-    assert all(kind != "automatic_recovery" for kind, _ in _signals(cover.repository))
+    assert not _WRITE_RECOVERING & set(_signals(cover.repository))
     cover.reopen()
 
 
