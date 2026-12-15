@@ -109,7 +109,7 @@ status line that says who accepted it and when.
 | [0096](0096-owner-chosen-work-identity-strictness.md) | accepted; amended by 0108; Duplicates amendment accepted 2026-12-07 | Let the owner choose how strictly title and creator agreement establishes work identity |
 | [0097](0097-keep-the-bibliographic-combination-gate.md) | accepted | Keep the bibliographic combination gate and extend the would-admit note to rich-preview fields |
 | [0098](0098-revised-cover-observation-vocabulary.md) | proposed | Revise the cover observation vocabulary and keep observations advisory |
-| [0099](0099-qualify-automatic-description-advice.md) | accepted 2026-12-07 | Qualify automatic description advice on the owner's decisions before it writes without asking |
+| [0099](0099-qualify-automatic-description-advice.md) | accepted 2026-12-07; superseded by 0115 | Qualify automatic description advice on the owner's decisions before it writes without asking |
 | [0100](0100-confine-parser-helpers.md) | accepted 2026-12-07 | Confine parser helpers, and keep parsing where Landlock is missing |
 | [0101](0101-reuse-stored-provider-answers.md) | accepted 2026-12-07; amended by 0102, 0112 and 0113 | Reuse stored provider answers, with live fallback |
 | [0102](0102-search-every-finished-book-again.md) | accepted 2026-12-07 | Search every finished book again every 90 days |
@@ -125,3 +125,4 @@ status line that says who accepted it and when.
 | [0112](0112-keep-the-reviewers-answers.md) | accepted; amended by 0113 | Keep the reviewer's answers and reuse them, checked like live ones |
 | [0113](0113-keep-downloaded-covers.md) | accepted | Keep downloaded covers and reuse them, checked like live ones |
 | [0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md) | accepted | Tell an outside monitor when work waits on the owner |
+| [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted | Let Automatic write the chosen adviser's descriptions without per-model approval |

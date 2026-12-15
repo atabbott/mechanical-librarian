@@ -7,12 +7,13 @@ import { authoredOwnerRecorded } from '../fieldDecision'
 import type { ReviewField } from '../fieldDecision'
 import { optionalChoice } from '../fieldDecisionMode'
 import { destinationLabel } from '../labels'
+import { ownerAnswered } from '../linkPending'
 import { actionable } from '../reviewDecisionController'
 
 // A recording's settled fill stays choosable without asking for review (#1249).
 // A field tab says where its field stands in words, never a glyph: an
 // undecided optional field and a decided one both drew a check (#1290).
-const fieldStatus = (field: ReviewField) =>
+const decidedStatus = (field: ReviewField) =>
   actionable(field)
     ? (['needs', 'Needs you'] as const)
     : field.pin?.state === 'in_force'
@@ -28,10 +29,16 @@ const fieldStatus = (field: ReviewField) =>
             ? (['optional', 'Optional'] as const)
             : (['unchanged', 'No change'] as const)
 
+// While a book link is unread, every field the owner has not answered says what
+// its options are doing (#2219).
+const fieldStatus = (field: ReviewField, pending: string | null) =>
+  pending !== null && !ownerAnswered(field) ? (['pending', pending] as const) : decidedStatus(field)
+
 export function FieldFilmstrip({
   title,
   fields,
   omittedCount,
+  pendingStatus,
   selectedDestination,
   fieldRail,
   activeFieldButton,
@@ -47,6 +54,8 @@ export function FieldFilmstrip({
   fields: readonly ReviewField[]
   /** How many empty fields are left out of the rail. */
   omittedCount: number
+  /** What a field the owner has not answered says while no preparation has read the book link. */
+  pendingStatus: string | null
   selectedDestination: string | undefined
   fieldRail: RefObject<HTMLElement | null>
   activeFieldButton: RefObject<HTMLButtonElement | null>
@@ -81,33 +90,34 @@ export function FieldFilmstrip({
           if (by) rail.scrollLeft += by
         }}
       >
-        {fields.map((field) => (
-          <button
-            key={field.destination}
-            ref={
-              revealFocusDestination === field.destination
-                ? (button) => {
-                    if (button) {
-                      clearRevealFocus()
-                      button.focus()
-                      const rail = fieldRail.current
-                      if (rail) centreFieldRail(rail, button)
+        {fields.map((field) => {
+          const [kind, status] = fieldStatus(field, pendingStatus)
+          return (
+            <button
+              key={field.destination}
+              ref={
+                revealFocusDestination === field.destination
+                  ? (button) => {
+                      if (button) {
+                        clearRevealFocus()
+                        button.focus()
+                        const rail = fieldRail.current
+                        if (rail) centreFieldRail(rail, button)
+                      }
                     }
-                  }
-                : selectedDestination === field.destination
-                  ? activeFieldButton
-                  : undefined
-            }
-            aria-current={selectedDestination === field.destination}
-            className={!actionable(field) ? 'is-recorded' : undefined}
-            onClick={() => onSelectField(field.destination)}
-          >
-            <strong>{destinationLabel(field.destination)}</strong>{' '}
-            <span className={`field-status is-${fieldStatus(field)[0]}`}>
-              {fieldStatus(field)[1]}
-            </span>
-          </button>
-        ))}
+                  : selectedDestination === field.destination
+                    ? activeFieldButton
+                    : undefined
+              }
+              aria-current={selectedDestination === field.destination}
+              className={!actionable(field) ? 'is-recorded' : undefined}
+              onClick={() => onSelectField(field.destination)}
+            >
+              <strong>{destinationLabel(field.destination)}</strong>{' '}
+              <span className={`field-status is-${kind}`}>{status}</span>
+            </button>
+          )
+        })}
         {omittedCount ? (
           <button type="button" className="field-more" onClick={onShowMore}>
             {`Show ${String(omittedCount)} more field${omittedCount === 1 ? '' : 's'}`}

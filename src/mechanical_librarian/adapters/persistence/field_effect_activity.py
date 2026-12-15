@@ -2912,7 +2912,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     projected is not None
                     and replace(projected, source="persisted_review_case") == authority
                 )
-            except (ValueError, FieldEffectError):
+            except ValueError as error:
+                # An unreadable book link is an outage, not a revocation.
+                if getattr(error, "code", None) == "persistence":
+                    raise
                 return False
         owner_cover = self._connection.execute(
             "SELECT consideration.document,json_extract(selection.document,'$.candidate_artifact_id'),report.document,report.document_digest,consideration.document_digest,consideration.report_id FROM owner_cover_selections selection JOIN cover_considerations consideration ON consideration.consideration_id=selection.consideration_id LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id WHERE selection.decision_id=?",

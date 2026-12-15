@@ -64,7 +64,6 @@ from tests.integration.test_cover_rules_activation import (
 from tests.integration.test_cover_taste_automatic import _republished
 from tests.integration.test_owner_field_record import _write_all, _writes
 from tests.support import ledger_fixture
-from tests.support.description_advice import qualify_description_advice
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_partition import opens, rewrite
@@ -635,7 +634,7 @@ def test_the_recurring_case_writes_only_what_was_decided_after_the_run(
     negative control. `waiting_on_start`: the container start's run, as the
     command's (#2155)."""
     if field == "description":
-        _recurring_description(tmp_path, monkeypatch)
+        _recurring_description(tmp_path)
         return
     if field == "cover":
         _recurring_cover(tmp_path, monkeypatch, frozen=epoch == "never_increments")
@@ -699,12 +698,11 @@ def test_the_recurring_case_writes_only_what_was_decided_after_the_run(
         assert_record_recomputes(library.root._connection)
 
 
-def _recurring_description(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _recurring_description(tmp_path: Path) -> None:
     """The description case of the test above: the run needs no flag, the
     chosen description is never pending after it, the question check carries
     it on the work's next case, and once consent is given the one write the
     fake library receives is the carried row's, recorded after the run."""
-    qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         carry._store(library)
         _, chosen = carry._choose(library, carry._book())

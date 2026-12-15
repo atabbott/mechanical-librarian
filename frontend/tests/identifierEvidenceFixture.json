@@ -1230,9 +1230,10 @@
         "pin_control": null
       }
     ],
+    "link_pending": null,
     "media_health": [],
     "review_case_id": "review_case_1290ef8f0db7647d0ba4c7881d3e399b5fedc6df195cd46eb484afca996465eb",
-    "schema_version": "review-case-detail-v18",
+    "schema_version": "review-case-detail-v19",
     "target": {
       "authors": ["Example Author"],
       "connection": "primary",

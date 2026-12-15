@@ -166,9 +166,11 @@ from mechanical_librarian.domain.value_flags import value_flags
 # or not it offers Resume (ADR-0108), and why the record's earlier answer is
 # asked again, with classification cause `asked_again` (#2039).
 # v18: a cover asked again names its earlier choice's picture URL (#2154).
-ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v18"]
+# v19: a case whose report was prepared before its current book link state
+# says so in `link_pending` (#2219).
+ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v19"]
 REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
-    "review-case-detail-v18"
+    "review-case-detail-v19"
 )
 
 ReviewCaseEvidenceSchemaVersion = Literal["review-case-evidence-v6"]
@@ -418,6 +420,10 @@ class CurrentReviewCaseSnapshot:
     # Whether that check gave up: its work is neither queued, delayed nor
     # running, as Policy's count of works that could not be checked reads it.
     check_given_up: bool = False
+    # Set when no preparation has read the work's current book link state:
+    # the current link, or None once withdrawn, and the failure code of the
+    # work's latest preparation if it could not finish (#2219).
+    link_pending: tuple[OwnerLinkTarget | None, str | None] | None = None
     # Whether the library is in Preview, so a held field says turning on
     # Automatic leaves it as it is.
     preview: bool = False
@@ -2083,6 +2089,10 @@ class InspectCurrentReviewCase:
                 # configured level (#1355, S10).
                 "checking": snapshot.checking,
                 "check_given_up": snapshot.check_given_up,
+                # No preparation has read the current book link state, so every
+                # choice is refused `link_changed` and the page shows no
+                # options until one has (#2219).
+                "link_pending": _link_pending(snapshot.link_pending),
                 "fields": fields,
                 # An admitted audiobook opens its case, not its report, so the
                 # media-health section has to reach the owner here too -- and
@@ -5449,9 +5459,7 @@ def owner_link_view(
             raise ReviewWebError("unavailable") from error
         link = {
             "creators": list(target.display_creators),
-            "identifier": None
-            if target.scope is OwnerLinkScope.WORK
-            else target.identity,
+            "identifier": _link_identifier(target),
             "link_row_id": current.row_id,
             "paused": state.paused,
             "provider": target.provider,
@@ -5463,6 +5471,36 @@ def owner_link_view(
             "title": target.display_title,
         }
     return {**offer, "link": link, "schema_version": OWNER_LINK_VIEW_SCHEMA}
+
+
+def _link_identifier(target: OwnerLinkTarget) -> str | None:
+    """The edition's ISBN or the recording's ASIN; None for a whole book."""
+    return None if target.scope is OwnerLinkScope.WORK else target.identity
+
+
+def _link_pending(
+    pending: tuple[OwnerLinkTarget | None, str | None] | None,
+) -> dict[str, object] | None:
+    """A case's `link_pending`: the link no preparation has read, null where
+    it was withdrawn, and the next step its Library row gives when the latest
+    preparation could not finish, null otherwise."""
+    if pending is None:
+        return None
+    target, failure = pending
+    guidance = None if failure is None else _TERMINAL_PREPARATION_GUIDANCE.get(failure)
+    if failure is not None and guidance is None:
+        raise ReviewWebError("unavailable")
+    return {
+        "link": None
+        if target is None
+        else {
+            "identifier": _link_identifier(target),
+            "provider": target.provider,
+            "scope": target.scope.value,
+            "title": target.display_title,
+        },
+        "recovery": None if guidance is None else guidance[1],
+    }
 
 
 def _library_link(

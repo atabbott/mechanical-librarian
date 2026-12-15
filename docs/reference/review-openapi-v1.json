@@ -4365,6 +4365,16 @@
             "title": "Fields",
             "type": "array"
           },
+          "link_pending": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_LinkPending"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "media_health": {
             "items": {
               "$ref": "#/components/schemas/_MediaHealthObservation"
@@ -4398,7 +4408,7 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "review-case-detail-v18",
+            "const": "review-case-detail-v19",
             "title": "Schema Version",
             "type": "string"
           },
@@ -4418,6 +4428,7 @@
           "current",
           "checking",
           "check_given_up",
+          "link_pending",
           "fields",
           "media_health",
           "review_case_id",
@@ -9998,6 +10009,39 @@
         "title": "_LibraryWorkSummary",
         "type": "object"
       },
+      "_LinkPending": {
+        "additionalProperties": false,
+        "properties": {
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_PendingLink"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recovery": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery"
+          }
+        },
+        "required": [
+          "link",
+          "recovery"
+        ],
+        "title": "_LinkPending",
+        "type": "object"
+      },
       "_LoginRequest": {
         "additionalProperties": false,
         "properties": {
@@ -11484,6 +11528,72 @@
           "confirmation"
         ],
         "title": "_PasswordChangeRequest",
+        "type": "object"
+      },
+      "_PendingLink": {
+        "additionalProperties": false,
+        "description": "The current book link no preparation has read (#2219). A file link\n(#1478) names its ISBN or ASIN and no source or title.",
+        "properties": {
+          "identifier": {
+            "anyOf": [
+              {
+                "maxLength": 13,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Identifier"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "enum": [
+                  "audible_catalog",
+                  "google_books",
+                  "hardcover",
+                  "inventaire",
+                  "open_library"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "scope": {
+            "enum": [
+              "work",
+              "edition",
+              "recording"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "identifier",
+          "provider",
+          "scope",
+          "title"
+        ],
+        "title": "_PendingLink",
         "type": "object"
       },
       "_PinControl": {

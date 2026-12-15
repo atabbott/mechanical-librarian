@@ -54,7 +54,10 @@ from mechanical_librarian.adapters.persistence.level_reconciliation import (
     stored_level_offer_documents,
     target_level,
 )
-from mechanical_librarian.adapters.persistence.owner_links import current_owner_link
+from mechanical_librarian.adapters.persistence.owner_links import (
+    current_owner_link,
+    pending_owner_link,
+)
 from mechanical_librarian.adapters.persistence.review_cases import (
     ReviewAttentionPage,
     ReviewLibraryPage,
@@ -337,6 +340,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                     target_level(self._connection).value,
                     review_case_id,
                 ),
+                link_pending=pending_owner_link(self._connection, review_case_id),
                 description_advice=self.description_advice(review_case_id),
                 case_document=case_document,
                 report_document=report.to_json(),

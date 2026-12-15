@@ -43,6 +43,7 @@ export function ContextualFields({
   controller,
   choose,
   notice,
+  pinsHidden = false,
 }: {
   fields: readonly ReviewField[]
   controller: Pick<
@@ -52,6 +53,8 @@ export function ContextualFields({
   choose: (field: ReviewField, outcome: 'pin' | 'unpin') => unknown
   // What the owner is told on the case that replaced the one a pin was pressed on.
   notice: { destination: string; text: string } | null
+  // No preparation has read the work's book link, so nothing is pinned (#2219).
+  pinsHidden?: boolean
 }) {
   const id = useId()
   const list = useRef<HTMLDivElement>(null)
@@ -119,7 +122,7 @@ export function ContextualFields({
           const { destination } = field
           // Only a row that reads unchanged carries a pin: a waiting or
           // unavailable row keeps its own word.
-          const pin = kind === 'unchanged' ? valuePin(field, 'current') : null
+          const pin = kind === 'unchanged' && !pinsHidden ? valuePin(field, 'current') : null
           const pinned = kind === 'unchanged' && field.pin?.state === 'in_force'
           const here = pressed === destination
           const locked = controller.reloadRequired ? controller.messageFor(destination) : undefined

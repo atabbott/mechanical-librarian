@@ -1006,6 +1006,13 @@ export interface CaseDetailView {
   // That check gave up: saving Book matching again, or a restart in file
   // mode, retries it. Its choices stay disabled (#1355).
   checkGivenUp: boolean
+  // No preparation has read the work's current book link, null once it was
+  // withdrawn: its choices are refused until one has (#2219).
+  linkPending: {
+    link: Pick<OwnerLinkCurrent, 'identifier' | 'provider' | 'scope' | 'title'> | null
+    /** The next step when the work's latest preparation could not finish. */
+    recovery: string | null
+  } | null
   fields: readonly ReviewFieldView[]
 }
 export interface EvidenceObservationView {
@@ -3545,6 +3552,7 @@ export const mapCaseDetail = (value: CaseDetailDto): CaseDetailView => {
     writesConsented: value.writes_consented,
     checking: value.checking,
     checkGivenUp: value.check_given_up,
+    linkPending: value.link_pending,
     fields: value.fields.map(mapReviewField),
   }
 }
