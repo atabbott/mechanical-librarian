@@ -24,11 +24,15 @@ from mechanical_librarian.domain.metadata_policy import (
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
+    FieldState,
     LocalClaim,
     MetadataReport,
+    ProviderClaim,
     TargetDestination,
     TargetField,
     TargetFieldState,
+    TargetSeries,
+    finalize_candidate_comparisons,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
@@ -36,7 +40,10 @@ from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from tests.support.audiobook_reports import (
+    audio_local_claims,
+    audiobook_candidate,
     corroborated_audiobook_report,
+    qualified_audiobook,
     synthetic_audiobook_bibliographic_report,
     synthetic_audiobook_original_date_report,
 )
@@ -574,3 +581,158 @@ def test_a_title_conflict_is_left_to_the_owner_with_no_value(
         )
     else:
         assert conflict == _result(title.draft)
+
+
+_CURRENT_ORDER = (("Reading Order", "2"), ("Umbrella", "5"))
+_OTHER_ORDER = _CURRENT_ORDER[::-1]
+
+
+def _series_recording(
+    current: tuple[tuple[str, str], ...], *sources: tuple[tuple[str, str], ...]
+) -> MetadataReport:
+    """A recording with this series list, and one admitted product per source."""
+    claims = audio_local_claims()
+    providers = []
+    for (provider, authority), memberships in zip(
+        (("catalogue", "audible_catalog"), ("registry", "audnexus")),
+        sources,
+        strict=False,
+    ):
+        product = audiobook_candidate(claims, provider=provider)
+        product = finalize_candidate_comparisons(
+            replace(
+                product,
+                claims=(
+                    *product.claims,
+                    *(
+                        ProviderClaim.create(
+                            provider=provider,
+                            candidate=product.identity,
+                            kind=kind,
+                            value=value,
+                            state=FieldState.VALID,
+                            scope=ClaimScope.WORK,
+                            applicability="not_applicable",
+                            raw_order=len(product.claims) + order,
+                        )
+                        for order, (kind, value) in enumerate(
+                            pair
+                            for name, sequence in memberships
+                            for pair in (
+                                (ClaimKind.SERIES, name),
+                                (ClaimKind.SERIES_SEQUENCE, sequence),
+                            )
+                        )
+                    ),
+                ),
+            ),
+            claims,
+            provider,
+        )
+        providers.append(
+            qualified_audiobook(
+                claims, authority=authority, provider=provider, candidates=(product,)
+            )
+        )
+    source = corroborated_audiobook_report()
+    return MetadataReport.create(
+        target=replace(
+            source.target,
+            fields=tuple(
+                TargetField(
+                    field.destination,
+                    TargetFieldState.VALUE,
+                    tuple(TargetSeries(*member) for member in current),
+                )
+                if field.destination is TargetDestination.SERIES and current
+                else field
+                for field in source.target.fields
+            ),
+        ),
+        file=source.file,
+        local_claims=claims,
+        local_reasons=source.local_reasons,
+        providers=tuple(providers),
+        audio=source.audio,
+    )
+
+
+@pytest.mark.parametrize(
+    ("option", "current", "sources", "left_to_owner"),
+    (
+        ("replace_qualified", _CURRENT_ORDER, (_OTHER_ORDER,), True),
+        ("replace_qualified", _CURRENT_ORDER, (_OTHER_ORDER, _OTHER_ORDER), True),
+        ("replace_qualified", _OTHER_ORDER, (_OTHER_ORDER, _CURRENT_ORDER), True),
+        (
+            "replace_qualified",
+            (("Reading Order", "2"),),
+            (_OTHER_ORDER, _OTHER_ORDER),
+            True,
+        ),
+        ("replace_qualified", (), (_OTHER_ORDER, _OTHER_ORDER), False),
+        (
+            "replace_qualified",
+            (("Old Shelf", "1"),),
+            (_OTHER_ORDER, _OTHER_ORDER),
+            False,
+        ),
+        (
+            "add_qualified",
+            (("Reading Order", "2"),),
+            (_OTHER_ORDER, _OTHER_ORDER),
+            False,
+        ),
+    ),
+    ids=(
+        "one_source_reorders",
+        "two_sources_reorder",
+        "sources_differ_on_order",
+        "replace_only_adds",
+        "fill",
+        "replace",
+        "add",
+    ),
+)
+def test_the_preview_leaves_a_series_to_the_owner_where_the_stored_outcome_does(
+    option: str,
+    current: tuple[tuple[str, str], ...],
+    sources: tuple[tuple[tuple[str, str], ...], ...],
+    left_to_owner: bool,
+) -> None:
+    """Replace never only reorders a recording's series or adds to it (#2230)."""
+    report = _series_recording(current, *sources)
+    library = report.target.library
+    draft = _draft({"series": option}, {"series": "automatic"})
+    preview = preview_policy(draft, (library,), {}, _Capture((report,)))
+    (case,) = preview.libraries[0].comparisons
+    row = next(field for field in case.fields if field.destination == "series").draft
+
+    policy = resolve_policy(draft, library)
+    proposal = evaluate_report(report, policy.resolved_id, dict(policy.destinations))
+    review = ReviewCase.create(proposal, report)
+    stored = next(
+        outcome
+        for outcome in ShadowOutcomeSet.create(
+            review,
+            decide_shadow_packet(
+                ShadowReviewPacket.create(
+                    review, proposal, report, include_policy_ignored=True
+                )
+            ),
+            policy,
+            2,
+            report,
+            proposal,
+            media_kind=review.media_kind,
+        ).outcomes
+        if outcome.destination == "series"
+    )
+
+    assert row.desired_value
+    assert row.desired_value != row.current_value
+    assert (row.outcome, row.reason) == (
+        ("suggested", "automatic_unqualified") if left_to_owner else ("projected", None)
+    )
+    assert (stored.disposition, stored.reason_code == "automatic_unqualified") == (
+        ("manual", True) if left_to_owner else ("candidate", False)
+    )
