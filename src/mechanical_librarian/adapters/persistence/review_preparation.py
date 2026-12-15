@@ -641,15 +641,16 @@ def make_failed_preparation_work_due(
     """Make the next discovery try failed works of a library (#2198).
 
     The owner's Scan now and Retry run this for every work of the library,
-    and a Resume for its own book's work, in the transaction that requests
-    the scan, so a failed work waits for no backoff and a refused key or
-    setting is tried again. A scan already past its last rediscovery leaves
-    the marks for the next one.
+    in the transaction that requests the scan, so a failed work waits for no
+    backoff and a refused key or setting is tried again. A Resume runs it for
+    its own book's work, which skips a refused key or setting: only Scan now,
+    Retry or a changed producer tries that again (ADR-0031, #2198). A scan
+    already past its last rediscovery leaves the marks for the next one.
     """
     connection.execute(
         "UPDATE review_preparation_work SET failed_retry_at=0 "
         "WHERE connection_name=? AND library_name=? AND state='failed' "
-        "AND (? IS NULL OR item_id=?)",
+        "AND (? IS NULL OR (item_id=? AND failed_retry_at IS NOT NULL))",
         (connection_name, library, item_id, item_id),
     )
 
