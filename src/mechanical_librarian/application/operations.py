@@ -64,9 +64,9 @@ NEEDS_OWNER: Final = frozenset(
         # A source's lookups wait for Retry now.
         ("authentication_failure", "provider_recovery"),
         ("owner_action_required", "provider_recovery"),
-        # A consented field Audiobookshelf will not let the key write.
+        # A consented field Audiobookshelf will not let the key write. An
+        # unavailable field is checked again when its next decision is planned.
         ("field_suspended", "write_permission"),
-        ("field_suspended", "write_field_unavailable"),
         # Automatic stopped, for every field or one category, because an
         # automatic decision could not be recorded: only Recover clears it.
         ("field_suspended", "automatic_suspension"),

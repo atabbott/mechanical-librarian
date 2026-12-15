@@ -361,15 +361,42 @@ _WAITING_FAILURES_SQL: Final = (
 _RETRYING_FAILURES_SQL: Final = (
     _FAILED_WORK_SQL + "IS NOT NULL ORDER BY updated_at DESC,work_id LIMIT 64"
 )
-# Each write suspension's status signal (#2208): a refused permission or
-# field waits on the owner; a lost connection is observed again every pass
-# and an unexpected answer's hold lifts after its step's wait.
+# Each write suspension's status signal (#2208): a refused permission waits
+# on the owner; a lost connection is observed again every pass, an
+# unexpected answer's hold lifts after its step's wait, and an unavailable
+# field is checked again when the field's next decision is planned.
 _SUSPENSION_SIGNALS: Final = {
     "insufficient_permission": ("field_suspended", "write_permission"),
-    "field_unavailable": ("field_suspended", "write_field_unavailable"),
+    "field_unavailable": ("automatic_recovery", "write_field_unavailable"),
     "connection_unavailable": ("automatic_recovery", "write_connection"),
     "unexpected_effect_behavior": ("automatic_recovery", "write_hold"),
 }
+# A suspension on a destination the owner currently consents to write.
+_CONSENTED_SUSPENSION_SQL = (
+    "EXISTS(SELECT 1 FROM field_effect_consents consent WHERE consent.current=1 "
+    "AND json_extract(consent.document,'$.consent.connection')="
+    "suspension.connection_name AND json_extract(consent.document,"
+    "'$.consent.destination')=suspension.destination)"
+)
+_SUSPENSIONS_SQL = (
+    "SELECT scope,connection_name,destination,reason "
+    "FROM field_effect_suspensions suspension WHERE "
+)
+_SUSPENSIONS_ORDER_SQL = " ORDER BY connection_name,scope,destination LIMIT 64"
+_OWNER_SUSPENSIONS_SQL: Final = (
+    _SUSPENSIONS_SQL
+    + "reason='insufficient_permission' AND "
+    + _CONSENTED_SUSPENSION_SQL
+    + _SUSPENSIONS_ORDER_SQL
+)
+_AUTOMATIC_SUSPENSIONS_SQL: Final = (
+    _SUSPENSIONS_SQL
+    + "(reason IN ('connection_unavailable','unexpected_effect_behavior') OR "
+    + "(reason='field_unavailable' AND "
+    + _CONSENTED_SUSPENSION_SQL
+    + "))"
+    + _SUSPENSIONS_ORDER_SQL
+)
 # The reasons recording an automatic decision gives the suspension it sets
 # (docs/product/automation-policy.md); any other reason is the owner's.
 _RECORDING_SUSPENSIONS: Final = frozenset(
@@ -6447,11 +6474,46 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         """
         try:
             return {"signals": self._owner_stop_signals()}
-        except (sqlite3.Error, FieldEffectError) as error:
+        except (json.JSONDecodeError, sqlite3.Error, FieldEffectError) as error:
             raise FieldEffectError("persistence") from error
 
     def _owner_stop_signals(self) -> list[dict[str, object]]:
         signals: list[dict[str, object]] = []
+        safety = self._connection.execute(_AUTOMATIC_SAFETY_ROW_SQL).fetchone()
+        if safety is None:
+            raise FieldEffectError("persistence")
+        # The owner's Automatic pause and Writes pause are two controls,
+        # each with its own cause. A suspension is the owner's unless
+        # recording an automatic decision failed (#2208).
+        if safety[0]:
+            signals.append(
+                _operational_signal("field_suspended", "automatic_pause", "runtime")
+            )
+        if safety[1] is not None:
+            signals.append(
+                _operational_signal(
+                    "field_suspended", _suspension_cause(safety[1]), "runtime"
+                )
+            )
+        categories = json.loads(safety[2])
+        if type(categories) is not list:
+            raise FieldEffectError("persistence")
+        for entry in categories[:64]:
+            if type(entry) is not list or len(entry) != 2 or type(entry[0]) is not str:
+                raise FieldEffectError("persistence")
+            category = entry[0]
+            signals.append(
+                _operational_signal(
+                    "category_suspended",
+                    _suspension_cause(entry[1]),
+                    "category",
+                    category=category,
+                )
+            )
+        if self.field_effect_paused():
+            signals.append(
+                _operational_signal("field_suspended", "owner_pause", "runtime")
+            )
         # Audiobookshelf refused the certificate, key or access: only the
         # owner's Check connection again tries it. An unavailable connection
         # is checked again by itself.
@@ -6502,31 +6564,28 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         attempt=attempt,
                     )
                 )
-        # A write suspension. A refused permission or field waits on the
-        # owner only for a field they consented to write; a lost connection
-        # and an unexpected answer's hold clear by themselves.
-        for scope, connection, destination, reason in self._connection.execute(
-            "SELECT scope,connection_name,destination,reason "
-            "FROM field_effect_suspensions suspension WHERE reason NOT IN "
-            "('insufficient_permission','field_unavailable') OR EXISTS("
-            "SELECT 1 FROM field_effect_consents consent WHERE consent.current=1 "
-            "AND json_extract(consent.document,'$.consent.connection')="
-            "suspension.connection_name AND json_extract(consent.document,"
-            "'$.consent.destination')=suspension.destination) "
-            "ORDER BY connection_name,scope,destination LIMIT 64"
-        ).fetchall():
-            if reason not in _SUSPENSION_SIGNALS or type(connection) is not str:
-                raise FieldEffectError("persistence")
-            kind, cause = _SUSPENSION_SIGNALS[reason]
-            signals.append(
-                _operational_signal(
-                    kind,
-                    cause,
-                    "connection" if scope == "connection" else "field",
-                    connection=connection,
-                    field=destination if scope == "destination" else None,
+        # A write suspension. A refused permission waits on the owner only
+        # for a field they consented to write, and is read on its own so the
+        # suspensions that clear by themselves never push it past the limit.
+        # A lost connection, an unexpected answer's hold and an unavailable
+        # field clear by themselves: planning the field's next decision
+        # checks it again.
+        for sql in (_OWNER_SUSPENSIONS_SQL, _AUTOMATIC_SUSPENSIONS_SQL):
+            for scope, connection, destination, reason in self._connection.execute(
+                sql
+            ).fetchall():
+                if reason not in _SUSPENSION_SIGNALS or type(connection) is not str:
+                    raise FieldEffectError("persistence")
+                kind, cause = _SUSPENSION_SIGNALS[reason]
+                signals.append(
+                    _operational_signal(
+                        kind,
+                        cause,
+                        "connection" if scope == "connection" else "field",
+                        connection=connection,
+                        field=destination if scope == "destination" else None,
+                    )
                 )
-            )
         return signals
 
     @local_operation
@@ -6534,45 +6593,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         """Return only bounded codes and scopes; never persisted effect values."""
         try:
             signals: list[dict[str, object]] = []
-            safety = self._connection.execute(_AUTOMATIC_SAFETY_ROW_SQL).fetchone()
-            if safety is None:
-                raise FieldEffectError("persistence")
-            # The owner's Automatic pause and Writes pause are two controls,
-            # each with its own cause. A suspension is the owner's unless
-            # recording an automatic decision failed (#2208).
-            if safety[0]:
-                signals.append(
-                    _operational_signal("field_suspended", "automatic_pause", "runtime")
-                )
-            if safety[1] is not None:
-                signals.append(
-                    _operational_signal(
-                        "field_suspended", _suspension_cause(safety[1]), "runtime"
-                    )
-                )
-            categories = json.loads(safety[2])
-            if type(categories) is not list:
-                raise FieldEffectError("persistence")
-            for entry in categories[:64]:
-                if (
-                    type(entry) is not list
-                    or len(entry) != 2
-                    or type(entry[0]) is not str
-                ):
-                    raise FieldEffectError("persistence")
-                category = entry[0]
-                signals.append(
-                    _operational_signal(
-                        "category_suspended",
-                        _suspension_cause(entry[1]),
-                        "category",
-                        category=category,
-                    )
-                )
-            if self.field_effect_paused():
-                signals.append(
-                    _operational_signal("field_suspended", "owner_pause", "runtime")
-                )
             authentication = self._connection.execute(
                 "SELECT work.failure_root,work.report_id,report.report_id,"
                 "report.document FROM review_preparation_work AS work "

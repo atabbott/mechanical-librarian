@@ -483,6 +483,8 @@ _NOT_OWNER_STOPS = (
     ("automatic_recovery", "target_connection"),
     ("automatic_recovery", "write_connection"),
     ("automatic_recovery", "write_hold"),
+    ("automatic_recovery", "write_field_unavailable"),
+    ("field_suspended", "write_field_unavailable"),
     ("automatic_recovery", "in_progress"),
     ("automatic_recovery", "reconciliation"),
     ("field_suspended", "owner_pause"),
@@ -510,7 +512,6 @@ def test_needs_owner_names_each_owner_stop_and_nothing_else() -> None:
         ("authentication_failure", "provider_recovery"),
         ("owner_action_required", "provider_recovery"),
         ("field_suspended", "write_permission"),
-        ("field_suspended", "write_field_unavailable"),
         ("field_suspended", "automatic_suspension"),
         ("category_suspended", "automatic_suspension"),
     }
