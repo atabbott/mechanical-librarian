@@ -2452,6 +2452,10 @@ class SQLiteProviderRecoveryStore:
                     )
                 ):
                     successor = successor.rearm(now=now)
+                if recovery.attempt != MAX_RECOVERY_ATTEMPT:
+                    # A non-retryable answer below the last backoff step is
+                    # final even on the fifth attempt: given up (#2206).
+                    _give_up(self._connection, job, state="failed")
                 self._connection.execute(
                     "UPDATE provider_recovery_health SET state=?,next_eligible_at=?,"
                     "claim_token=NULL,claim_expires_at=NULL,cohort_epoch=NULL,cohort_cutoff=NULL WHERE connection=? AND adapter=? AND scope=?",
@@ -3011,6 +3015,10 @@ class SQLiteProviderRecoveryStore:
                     != 1
                 ):
                     raise ProviderRecoveryStoreError("provider recovery claim is owned")
+                if failure in TRANSIENT_RECOVERY_FAILURES:
+                    # The canary answered, so a member that spent its fifth
+                    # attempt here failed while its source answered: given up.
+                    _give_up(self._connection, job, state="queued")
                 scopes = self._shared_failure_scopes(
                     recovery=recovery,
                     cohort_epoch=state[4],
@@ -3099,6 +3107,23 @@ class SQLiteProviderRecoveryStore:
                         )
                     ):
                         successor = successor.rearm(now=now)
+                        if failure in DEFERRED_RECOVERY_FAILURES:
+                            # Never due before the provider's own reset.
+                            deferred = ProviderRecovery(
+                                recovery.connection,
+                                recovery.adapter,
+                                scope,
+                                recovery.generation,
+                                "waiting",
+                                successor.attempt,
+                                now,
+                            ).after_failure(
+                                failure=failure, now=now, retry_after=retry_after
+                            )
+                            if (deferred.next_eligible_at or 0) > (
+                                successor.next_eligible_at or 0
+                            ):
+                                successor = deferred
                     self._connection.execute(
                         "UPDATE provider_recovery_health SET state=?,attempt=?,next_eligible_at=?,"
                         "claim_token=NULL,claim_expires_at=NULL,cohort_epoch=NULL,cohort_cutoff=NULL "
@@ -3154,6 +3179,22 @@ class SQLiteProviderRecoveryStore:
                 )
                 self._connection.execute("COMMIT")
                 return owner_successor
+
+
+def _give_up(
+    connection: sqlite3.Connection, job: ProviderRecoveryJob, *, state: str
+) -> None:
+    """End a member that spent its fifth attempt, for good (#2206).
+
+    It is failed below that attempt, so no rule that queues spent members
+    again picks it up; its events keep the attempt it used.
+    """
+    connection.execute(
+        "UPDATE provider_recovery_jobs SET state='failed',attempt=4 WHERE connection=? "
+        "AND adapter=? AND scope=? AND generation=? AND member_id=? AND state=? "
+        "AND attempt>=5",
+        (job.connection, job.adapter, job.scope, job.generation, job.member_id, state),
+    )
 
 
 def _validate(connection: sqlite3.Connection, *, read_only: bool) -> None:
