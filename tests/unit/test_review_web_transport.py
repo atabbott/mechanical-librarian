@@ -818,6 +818,102 @@ def test_operational_status_and_support_are_authenticated_bounded_surfaces(
     assert failed.json()["error"]["code"] == "operations_unavailable"
 
 
+_REFUSED_BOOK = {
+    "attempt": 1,
+    "cause": "preparation_failure",
+    "code": "configuration",
+    "diagnostic_reference": "prep-0123456789abcdef",
+    "kind": "owner_action_required",
+    "scope": "work",
+    "stage": "extraction",
+}
+
+
+def test_owner_health_tells_a_monitor_one_cached_word_without_a_session(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """#2208: `/health/owner` answers `ok` or `needs_owner` from the word the
+    background refresh keeps; a request never reads the store."""
+    reads: list[bool] = []
+    signals: list[dict[str, object]] = []
+
+    def owner_stops() -> dict[str, object]:
+        reads.append(True)
+        return {"signals": list(signals)}
+
+    web.repository.owner_stop_snapshot = owner_stops
+    configuration = ReviewWebConfiguration(
+        tls_certificate_file="/synthetic/review.crt",
+        tls_private_key_file="/synthetic/review.key",
+        canonical_origin="https://review.test",
+        owner_password_hash_file=str(web.hash_path),
+        session_lifetime_seconds=600,
+    )
+    web.client.close()
+    app = create_transport_test_app(
+        web.repository,
+        configuration,
+        clock=lambda: web.now,
+        operational_timings=LocalTimingStore(Path(web.temporary.name) / "t.json"),
+    )
+    web.client = TestClient(app, base_url="https://review.test")
+    web.cleanup.enter_context(web.client)
+    application = cast(ReviewApplication, app.state.review_application)
+    operations = application._operations
+    assert operations is not None
+    ready = web.client.get("/health/ready")
+    ok = web.client.get("/health/owner")
+    assert (ok.status_code, ok.text) == (200, "ok\n")
+    assert ok.headers["content-type"] == "text/plain; charset=utf-8"
+    # The same security headers as the readiness word, and no cookie.
+    assert {
+        key: value for key, value in ok.headers.items() if key != "content-length"
+    } == {key: value for key, value in ready.headers.items() if key != "content-length"}
+    assert "set-cookie" not in ok.headers
+    # No origin is checked, and a hundred probes read nothing.
+    before = len(reads)
+    for _ in range(100):
+        probe = web.client.get("/health/owner", headers={"Host": "elsewhere.invalid"})
+        assert (probe.status_code, probe.text) == (200, "ok\n")
+    assert len(reads) == before
+    signals.append(_REFUSED_BOOK)
+    assert web.client.get("/health/owner").text == "ok\n"
+    operations.refresh_owner_word()
+    waiting = web.client.get("/health/owner")
+    assert (waiting.status_code, waiting.text) == (503, "needs_owner\n")
+    # A book tried again by itself is not the owner's to fix.
+    signals[:] = [{**_REFUSED_BOOK, "kind": "automatic_recovery"}]
+    operations.refresh_owner_word()
+    assert web.client.get("/health/owner").text == "ok\n"
+    # A currentness conflict is ordinary review, not a stop.
+    signals[:] = [
+        {
+            "kind": "owner_action_required",
+            "cause": "currentness_conflict",
+            "scope": "field",
+            "connection": "primary",
+            "library": "books",
+            "work_id": "one",
+            "field": "title",
+        }
+    ]
+    operations.refresh_owner_word()
+    assert web.client.get("/health/owner").status_code == 200
+    # Not ready answers exactly what readiness answers.
+    application.begin_drain()
+    drained = web.client.get("/health/owner")
+    readiness = web.client.get("/health/ready")
+    assert (drained.status_code, drained.text) == (503, "draining\n")
+    assert (readiness.status_code, readiness.text) == (503, "draining\n")
+
+
+def test_owner_health_without_operational_status_cannot_say_nothing_waits(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    answer = web.client.get("/health/owner")
+    assert (answer.status_code, answer.text) == (503, "needs_owner\n")
+
+
 def test_real_terminal_configuration_failure_correlates_library_and_support_without_raw_work_values() -> (
     None
 ):
@@ -1015,6 +1111,14 @@ def test_host_header_cannot_relabel_a_routed_path_as_a_health_probe(
     )
     assert read.status_code == 400
     assert read.json()["error"]["code"] == "invalid_origin"
+    # The owner word's exemption is the routed path's too (#2208).
+    for health in ("/health/ready", "/health/owner"):
+        relabelled = web.client.get(
+            f"/api/v1/review-cases/{web.case.review_case_id}",
+            headers={"Host": f"review.test{health}#"},
+        )
+        assert relabelled.status_code == 400, health
+        assert relabelled.json()["error"]["code"] == "invalid_origin"
     # Login is the one mutating route with no CSRF-token requirement of its
     # own, so the origin check is the whole of its cross-site defence.
     forged_login = web.client.post(
@@ -1048,7 +1152,12 @@ def test_an_encoded_fragment_cannot_borrow_the_health_exemption(
     # divergence here comes from the request path rather than the `Host`
     # header, so no amount of header validation in the framework closes
     # it and this keeps the routed-path decision pinned on its own.
-    for path in ("/health/live%23x", "/health/live%3Fx"):
+    for path in (
+        "/health/live%23x",
+        "/health/live%3Fx",
+        "/health/owner%23x",
+        "/health/owner%3Fx",
+    ):
         refused = web.client.get(path, headers={"Host": "elsewhere.invalid"})
         assert refused.status_code == 400, refused.text
         assert refused.json()["error"]["code"] == "invalid_origin"
@@ -4459,6 +4568,9 @@ def test_browser_transport_cookie_hsts_and_session_contract(mode: str) -> None:
             ("/login", 200),
             ("/api/v1/library", 401),
             ("/health/ready", 200),
+            # No operational status is composed here, so nothing can say no
+            # work waits on the owner (#2208).
+            ("/health/owner", 503),
         ]:
             response = web.client.get(path)
             assert response.status_code == status

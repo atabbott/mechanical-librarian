@@ -1,6 +1,6 @@
 """The upgrade waiting page's HTTP surface (#2163).
 
-The app serves two health words, the sign-in stylesheet and theme script, and
+The app serves three health words, the sign-in stylesheet and theme script, and
 one fixed page per reason, with the review app's Host check and security
 headers. It reads nothing from the request into what it answers.
 """
@@ -66,6 +66,21 @@ def test_the_health_words_say_not_ready() -> None:
     assert (ready.status_code, ready.text) == (503, "upgrade_waiting\n")
     assert ready.headers["content-type"] == "text/plain; charset=utf-8"
     _secured(ready.headers, hsts=True)
+
+
+@pytest.mark.parametrize("reason", _REASONS, ids=[reason.value for reason in _REASONS])
+def test_every_reason_waits_on_the_owner(reason: Waiting) -> None:
+    """#2208: the page is never checked again until the owner acts and
+    restarts, so a monitor hears needs_owner whatever the reason, from any
+    host."""
+    owner = _client(reason).get("/health/owner", headers={"host": "x.example"})
+    assert (owner.status_code, owner.text) == (503, "needs_owner\n")
+    assert owner.headers["content-type"] == "text/plain; charset=utf-8"
+    _secured(owner.headers, hsts=True)
+    _secured(
+        _client(reason, origin="http://library.example").get("/health/owner").headers,
+        hsts=False,
+    )
 
 
 @pytest.mark.parametrize("reason", _REASONS, ids=[reason.value for reason in _REASONS])
@@ -155,7 +170,13 @@ def test_a_proxy_is_trusted_only_as_configured() -> None:
 )
 def test_no_unsafe_method_is_accepted(method: str) -> None:
     client = _client()
-    for path in ("/", "/health/ready", "/assets/waiting.css", "/api/v1/session/login"):
+    for path in (
+        "/",
+        "/health/ready",
+        "/health/owner",
+        "/assets/waiting.css",
+        "/api/v1/session/login",
+    ):
         answer = client.request(method, path, content=b"{}")
         assert answer.status_code == 405, path
         _secured(answer.headers, hsts=True)
