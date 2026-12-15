@@ -32,7 +32,6 @@ from tests.support.description_advice import (
     _guarded_application,
     _prepared,
     _preserved_description_report,
-    qualify_description_advice,
 )
 from tests.support.ledger_copies import assert_ledger_copies
 from tests.support.ledger_partition import (
@@ -47,12 +46,6 @@ from tests.support.owner_field_record import (
     record_recomputes,  # noqa: F401
 )
 from tests.support.pending_case_reads import assert_case_reads_partition
-
-
-@pytest.fixture(autouse=True)
-def _qualified_adviser(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These proofs admit automatic advice, so a record names their adviser."""
-    qualify_description_advice(monkeypatch)
 
 
 @pytest.mark.parametrize("version_drift", [False, True])

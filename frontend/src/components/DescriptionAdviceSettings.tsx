@@ -158,11 +158,10 @@ const Editor = ({ http, view }: { http: ReviewHttp; view: SettingsView }) => {
   return (
     <div className="cm-policy-settings-editor">
       <div className="cm-policy-settings-note">
-        {/* No release records a qualified adviser yet (ADR-0099 Decision 10); the
-            first record changes this line to name the advisers that write. */}
         <p>
-          Ready advice is only suggested until a release shows, from your decisions, that the
-          adviser is right often enough.
+          With automatic application on, the adviser’s text is written without asking and can
+          replace a description you have. If its descriptions are wrong or poor, turn it off before
+          you choose another adviser.
         </p>
         {locked ? <p>These preferences are set in the deployment configuration.</p> : null}
       </div>

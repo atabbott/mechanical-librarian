@@ -96,7 +96,8 @@ compares two models on it.
 ### Neutral or deferred
 
 - The pack does not replace ADR-0099's in-app bar, which alone governs
-  automatic description writes.
+  automatic description writes. (ADR-0115 replaces that bar; the pack still
+  gates no write.)
 - Whether the cover answers also serve as the fresh labels ADR-0098 asks for
   is the owner's call.
 

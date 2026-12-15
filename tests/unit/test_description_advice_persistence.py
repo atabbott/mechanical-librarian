@@ -12,18 +12,11 @@ from mechanical_librarian.adapters.persistence.metadata_reports import open_repo
 from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceCandidate,
 )
-from tests.support.description_advice import qualify_description_advice
 from tests.support.owner_field_record import (
     hold_token,
     record_recomputes,  # noqa: F401
     resume,
 )
-
-
-@pytest.fixture(autouse=True)
-def _qualified_adviser(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These proofs admit automatic advice, so a record names their adviser."""
-    qualify_description_advice(monkeypatch)
 
 
 def test_attempt_persisted_before_dispatch_and_success_rebinds_without_call(
@@ -1022,7 +1015,7 @@ def test_a_pinned_description_admits_no_automatic_advice(tmp_path):
 
 
 @pytest.mark.parametrize("beneath", ["keep_current", "nothing", "nothing_repeated"])
-def test_a_pin_never_reopens_a_description_choice(tmp_path, monkeypatch, beneath):
+def test_a_pin_never_reopens_a_description_choice(tmp_path, beneath):
     """ADR-0085 Amendment 2 (#1346, K-D11): where the owner's advice choice
     stands on the description, alone or over an earlier answer, a pin is
     refused. Accepting it would drop the advice choice, so the chosen text
@@ -1040,7 +1033,6 @@ def test_a_pin_never_reopens_a_description_choice(tmp_path, monkeypatch, beneath
         _preserved_description_report,
     )
 
-    qualify_description_advice(monkeypatch)
     repository, store, binding, original, _ = _prepared(
         tmp_path,
         report_override=_preserved_description_report()

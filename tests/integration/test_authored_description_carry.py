@@ -58,10 +58,8 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.description_advice import (
-    DESCRIPTION_MODEL,
     DescriptionOpenRouter,
     _description_candidate,
-    qualify_description_advice,
     select_openrouter_description,
 )
 from tests.support.ledger_partition import rewrite
@@ -338,13 +336,12 @@ def _written(library: Library, tmp_path: Path, at: int) -> list[tuple[str, objec
     "path", ["regeneration", "reread"], ids=["regeneration", "reread"]
 )
 def test_an_unwritten_description_is_kept_and_written_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+    tmp_path: Path, path: str
 ) -> None:
     """AC1 and AC2: the same question on the next case carries the chosen
     description. Attention does not ask it, the case page shows the owner's
     text as current, Automatic stays off it, nothing plans before consent,
     and after consent the carried row alone plans and writes the text once."""
-    qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -401,7 +398,7 @@ def test_an_unwritten_description_is_kept_and_written_once(
     ids=["sources", "cleanup", "target", "nothing_to_advise"],
 )
 def test_a_changed_question_asks_the_description_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str, outcome: str
+    tmp_path: Path, change: str, outcome: str
 ) -> None:
     """AC3: other source descriptions, other cleanup choices, another
     description in Audiobookshelf, or a reading with nothing to advise (the
@@ -409,7 +406,6 @@ def test_a_changed_question_asks_the_description_again(
     refusal and a field that no longer offers a choice) ask the description
     again: no carried row, no plan and no write, while History
     keeps the original's row and text."""
-    qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -439,14 +435,11 @@ def test_a_changed_question_asks_the_description_again(
         assert_record_recomputes(library.root._connection)
 
 
-def test_a_new_reviewer_model_still_carries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_new_reviewer_model_still_carries(tmp_path: Path) -> None:
     """AC4: after the choice the owner picks another description model. The
     question names no reviewer, so the next reading carries the choice and
     writes it; advice prepared there under the new model leaves the owner's
     choice shown and current, and Automatic still may not decide."""
-    qualify_description_advice(monkeypatch, DESCRIPTION_MODEL, _OTHER_MODEL)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -474,13 +467,10 @@ def test_a_new_reviewer_model_still_carries(
         assert_record_recomputes(library.root._connection)
 
 
-def test_the_check_sends_no_reviewer_request(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_check_sends_no_reviewer_request(tmp_path: Path) -> None:
     """AC6: after the choice the reviewer is one that fails the test if it
     is asked anything. The run, the reading, the carry, the plan and the
     write all go ahead without it."""
-    qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -496,12 +486,11 @@ def test_the_check_sends_no_reviewer_request(
 
 
 def test_a_description_chosen_before_format_3_is_asked_again_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """AC5: a choice with no question, as the earlier producer left it, is
     asked again on the next reading; the owner's next choice keeps its
     question, so the reading after that carries it."""
-    qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -539,15 +528,12 @@ def test_a_description_chosen_before_format_3_is_asked_again_once(
         assert_record_recomputes(library.root._connection)
 
 
-def test_a_written_description_carries_settled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_written_description_carries_settled(tmp_path: Path) -> None:
     """S12: a chosen description already written is carried while the work
     still holds it, and its carried row is settled, as a carried human
     answer of a written chain is: it plans nothing, records no change, adds
     no Activity row, and is no change waiting, so Pin is accepted. Its case
     page shows the chain's write as applied."""
-    qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -603,13 +589,10 @@ def test_a_written_description_carries_settled(
         assert_record_recomputes(library.root._connection)
 
 
-def test_resume_over_a_carried_description_hands_it_back(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_resume_over_a_carried_description_hands_it_back(tmp_path: Path) -> None:
     """Resume takes the carried description back as it takes any answer:
     the record leaves the field to Automatic and the carried row never
     plans."""
-    qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -623,12 +606,9 @@ def test_resume_over_a_carried_description_hands_it_back(
         assert_record_recomputes(library.root._connection)
 
 
-def test_choosing_again_replaces_the_carried_description(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_choosing_again_replaces_the_carried_description(tmp_path: Path) -> None:
     """The owner's next choice on the case replaces the carried one: it is
     the record's answer, and only it plans."""
-    qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -661,13 +641,12 @@ def test_choosing_again_replaces_the_carried_description(
     ids=["names_the_root", "other_episode"],
 )
 def test_the_open_validator_holds_a_carried_description_to_its_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+    tmp_path: Path, broken: str
 ) -> None:
     """The ledger rule for a carried description: its outcome names a row
     carried from the answer's root, on the outcome's case and episode,
     through the question rows. The real carry passes; an outcome naming the
     root itself, or the carried row on another episode, refuses the store."""
-    qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -711,7 +690,6 @@ def test_a_kept_text_that_no_longer_reads_is_not_carried(
 ) -> None:
     """A chosen text the description reader now refuses is never written:
     the check records `invalid`, no carried row exists and nothing plans."""
-    qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -738,7 +716,6 @@ def test_a_carried_descriptions_authority_after_the_carry(
     """The carried row's authority names no reviewer: another description
     model chosen after the carry leaves it writing its kept text. Other
     cleanup choices, or a kept text the reader now refuses, end it."""
-    qualify_description_advice(monkeypatch, DESCRIPTION_MODEL, _OTHER_MODEL)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -808,14 +785,13 @@ _BROKEN_HISTORY = {
 
 @pytest.mark.parametrize("broken", list(_BROKEN_HISTORY), ids=list(_BROKEN_HISTORY))
 def test_the_open_validator_refuses_a_broken_description_question(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+    tmp_path: Path, broken: str
 ) -> None:
     """The real carry's question rows validate; a carried row whose root is
     carried from it, names another item, comes after it or answers another
     advice request, a question row whose offer part is not its kept
     candidate's request or whose target part is not what its case read, or
     one whose owner row is gone, refuses the store."""
-    qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())
@@ -856,7 +832,7 @@ _READ_BACK = {
 
 @pytest.mark.parametrize("read_back", list(_READ_BACK), ids=list(_READ_BACK))
 def test_a_description_the_library_already_held_expects_its_own_text(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_back: str
+    tmp_path: Path, read_back: str
 ) -> None:
     """The owner chooses a text Audiobookshelf already holds but for its
     spacing, which the description comparison ignores: the choice records
@@ -864,7 +840,6 @@ def test_a_description_the_library_already_held_expects_its_own_text(
     chosen text itself (ADR-0108, step 3), or the text the no-change found
     held, and carries it where the library holds either; any other edit
     changes the target."""
-    qualify_description_advice(monkeypatch)
     spaced = _SPACED
     current, expected = _READ_BACK[read_back]
     with prepared(tmp_path, automatic=True, library_model="publication") as library:

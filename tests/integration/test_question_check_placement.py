@@ -533,7 +533,7 @@ def test_a_carried_row_plans_only_once_its_case_is_published(
 
 
 def test_a_carried_description_plans_only_once_its_case_is_published(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """The same for an owner's chosen description (#2153): carried on a case
     that is not yet its book's published one (here, its package taken back
@@ -541,9 +541,7 @@ def test_a_carried_description_plans_only_once_its_case_is_published(
     it is neither pending nor counted; once the case is published, it is
     pending and the root is not."""
     from tests.integration import test_authored_description_carry as carry
-    from tests.support.description_advice import qualify_description_advice
 
-    qualify_description_advice(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         root = library.root
         carry._store(library)
