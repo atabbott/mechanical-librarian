@@ -366,6 +366,59 @@ describe('Activity route', () => {
     expect(within(row).queryByRole('alert')).toBeNull()
   })
 
+  it('says a Try again on an earlier build was not sent, with Reload (#2245)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(stoppedWrite('retry_stopped'))
+    vi.mocked(http.retryFieldEffect).mockRejectedValue(new BuildMismatchError())
+    renderRoute('/activity', http)
+    const row = await stoppedRow(user, /stopped trying/u)
+    await user.click(within(row).getByRole('button', { name: 'Try again' }))
+    expect(await within(row).findByText('This change was not tried again.')).toBeVisible()
+    expect(within(row).getByRole('button', { name: 'Reload' })).toHaveFocus()
+    expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it("moves focus to the row's Details once Try again has worked (#2245)", async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    let retried = false
+    vi.mocked(http.getActivity).mockImplementation(() =>
+      Promise.resolve(
+        retried
+          ? activity({
+              events: [
+                {
+                  event_id: 'effect_event_' + 'e'.repeat(64),
+                  transition_id: 'effect_plan_' + 'a'.repeat(64),
+                  change_id: 'effect_plan_' + 'a'.repeat(64),
+                  state: 'verified',
+                  work_label: 'Stopped Work',
+                },
+              ],
+            })
+          : stoppedWrite('retry_stopped'),
+      ),
+    )
+    vi.mocked(http.retryFieldEffect).mockImplementation(() => {
+      retried = true
+      return Promise.resolve()
+    })
+    renderRoute('/activity', http)
+    const row = await stoppedRow(user, /stopped trying/u)
+    await user.click(within(row).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull())
+    const details = await waitFor(() => {
+      const control = document.querySelector<HTMLElement>(
+        `[data-activity-focus="details-effect_plan_${'a'.repeat(64)}"]`,
+      )
+      expect(control).not.toBeNull()
+      expect(control).toHaveFocus()
+      return control
+    })
+    expect(details).not.toBe(document.getElementById('activity-ledger-title'))
+  })
+
   it.each([
     [
       'a refusal',
