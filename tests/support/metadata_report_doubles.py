@@ -7,10 +7,14 @@ builds the same application without redefining its collaborators.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import cast
+
 from mechanical_librarian.application.metadata_report import (
     AudioInspectionResult,
     CurrentnessError,
     InspectionResult,
+    ReportRepository,
     TargetSnapshot,
 )
 from mechanical_librarian.domain.audio_inspection import (
@@ -222,3 +226,47 @@ class FakeReportRepository:
 
     def close(self) -> None:
         self.closed = True
+
+
+class _Repository:
+    def __init__(self, report: MetadataReport) -> None:
+        self.values = {report.report_id: report.to_json()}
+        self.current_id = report.report_id
+        self.package: tuple[str | None, str, str | None, int | None, str] = (
+            None,
+            report.report_id,
+            None,
+            None,
+            "report_only",
+        )
+
+    def get(self, report_id: str) -> str:
+        return self.values[report_id]
+
+    def current_optional(self, *_args: object) -> str:
+        return self.values[self.current_id]
+
+    def current_review_package(
+        self, *_args: object
+    ) -> tuple[str | None, str, str | None, int | None, str]:
+        return self.package
+
+    def publish(
+        self,
+        report: MetadataReport,
+        currentness: Callable[[], bool],
+        expected_current: str | None = None,
+        after_publication: Callable[[ReportRepository, MetadataReport], object]
+        | None = None,
+        *,
+        expected_package: object = None,
+    ) -> str:
+        assert expected_current == self.current_id and currentness()
+        self.values[report.report_id] = report.to_json()
+        self.current_id = report.report_id
+        if after_publication is not None:
+            after_publication(cast(ReportRepository, self), report)
+        return report.to_json()
+
+    def close(self) -> None:
+        pass

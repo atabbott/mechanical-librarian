@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from contextlib import nullcontext
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -18,7 +18,6 @@ import pytest
 
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.metadata_reports import (
-    SQLiteMetadataReportRepository,
     open_repository,
 )
 from mechanical_librarian.application.contained_reviewer_contract import canonical_json
@@ -50,7 +49,6 @@ from mechanical_librarian.domain.cover_rules import (
     CoverMeasures,
 )
 from mechanical_librarian.domain.cover_taste import (
-    COVER_TASTE_PROFILE_SCHEMA,
     TASTE_JUDGE_MAX_ALTERNATIVES,
 )
 from mechanical_librarian.domain.metadata_report import (
@@ -64,7 +62,7 @@ from tests.support.cover_producers import (
     _qualified_cover_report,
     incumbent_identity,
 )
-from tests.support.cover_taste import judge_profile
+from tests.support.cover_taste import _Library, _version
 from tests.support.owner_field_record import insert_record_row, mark_cover_taken_over
 
 NOW = 10_000
@@ -170,23 +168,6 @@ def _report(root: Path, item: str, options: dict[str, object]) -> MetadataReport
         providers=base.providers,
         cover_sources=tuple(sorted(sources, key=lambda source: source.source_id)),
     )
-
-
-@dataclass
-class _Library:
-    repository: SQLiteMetadataReportRepository
-    artifacts: CoverArtifactStore
-    service: CoverConsiderationService
-    cases: dict[str, str]
-    considerations: dict[str, dict[str, Any]] = field(default_factory=dict)
-
-    def item(self, consideration_id: str) -> str:
-        row = self.repository._connection.execute(
-            "SELECT json_extract(currentness_document,'$.item') "
-            "FROM cover_considerations WHERE consideration_id=?",
-            (consideration_id,),
-        ).fetchone()
-        return cast(str, row[0])
 
 
 def _library(root: Path, works: dict[str, dict[str, object]]) -> _Library:
@@ -296,31 +277,6 @@ def _took_over_for_owner(library: _Library, item: str) -> None:
         answer_id="human_decision_" + "7" * 64,
         cover_selection_id=selection,
     )
-
-
-def _version(repository: SQLiteMetadataReportRepository, created_at: int = 0) -> int:
-    """Append one owner-edited profile version holding `judge_profile`'s rules."""
-    connection = repository._connection
-    version = connection.execute(
-        "SELECT coalesce(max(version),0)+1 FROM cover_taste_profile_versions"
-    ).fetchone()[0]
-    connection.execute(
-        "INSERT INTO cover_taste_profile_versions VALUES(?,NULL,?,?)",
-        (
-            version,
-            created_at,
-            canonical_json(
-                {
-                    "removed": [],
-                    "rules": [rule.to_data() for rule in judge_profile().rules],
-                    "schema_version": COVER_TASTE_PROFILE_SCHEMA,
-                    "source": "edit",
-                    "version": version,
-                }
-            ),
-        ),
-    )
-    return cast(int, version)
 
 
 class _Client:

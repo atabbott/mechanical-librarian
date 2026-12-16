@@ -9,9 +9,7 @@ import pytest
 from mechanical_librarian.application import metadata_policy as policy_application
 from mechanical_librarian.application.metadata_policy import (
     PolicyFieldComparison,
-    PolicyPreviewCapture,
     PolicyPreviewCover,
-    PolicyPreviewLibraryCapture,
     preview_policy,
 )
 from mechanical_librarian.domain import shadow_outcome
@@ -51,9 +49,8 @@ from tests.support.audiobook_reports import (
 from tests.support.cover_producers import adapter_cover_value
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.language_reports import language_report
+from tests.support.policy_preview import BUILTIN, _Capture
 from tests.support.proposal_evidence import _fields, _report
-
-BUILTIN = MetadataPolicyProfile.builtin()
 
 
 def _draft(
@@ -66,41 +63,6 @@ def _draft(
         dict(active.options) | (options or {}),
         dict(active.destinations) | (destinations or {}),
     )
-
-
-class _Capture:
-    """The capture seam over in-memory reports, bound to the active policy."""
-
-    def __init__(
-        self,
-        reports: tuple[MetadataReport, ...],
-        active: MetadataPolicyProfile = BUILTIN,
-        covers: tuple[PolicyPreviewCover | None, ...] = (),
-    ) -> None:
-        self.reports, self.active, self.covers = reports, active, covers
-
-    def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
-    ) -> PolicyPreviewCapture:
-        captured = []
-        for library in libraries:
-            resolved = resolve_policy(self.active, library)
-            pairs = tuple(
-                (
-                    report,
-                    evaluate_report(
-                        report, resolved.resolved_id, dict(resolved.destinations)
-                    ),
-                )
-                for report in self.reports
-                if report.target.library == library
-            )
-            captured.append(
-                PolicyPreviewLibraryCapture(
-                    library, resolved, len(pairs), pairs, self.covers
-                )
-            )
-        return PolicyPreviewCapture(self.active, 2, tuple(captured))
 
 
 def _rows(

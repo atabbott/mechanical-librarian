@@ -30,8 +30,16 @@ from mechanical_librarian.interfaces.web.app import (
     _EvidenceResponse,
     _ReportDetailResponse,
 )
-from tests.integration import test_owner_link_preparation as prep
+from tests.integration.test_owner_link_preparation import (
+    EDITION_LINK,
+    _linked_book,
+    _open_library,
+    _volume,
+    _work_link_report,
+)
+from tests.support import owner_link_preparation as prep
 from tests.support.hardcover_evidence import books_envelope
+from tests.support.owner_links import LINKED_AUTHOR, LINKED_TITLE
 
 _ANCHORED = "Returned possible matches for the linked record's title and authors."
 
@@ -68,10 +76,10 @@ def _lanes(report: MetadataReport) -> set[tuple[object, ...]]:
 
 
 def test_a_work_link_and_its_anchored_search_reach_the_wire(tmp_path: Path) -> None:
-    report, _, _ = prep._work_link_report(
+    report, _, _ = _work_link_report(
         tmp_path,
-        lambda: prep._json(books_envelope(prep._linked_book())),
-        lambda _: prep._volume(prep.LINKED_TITLE, prep.LINKED_AUTHOR),
+        lambda: prep._json(books_envelope(_linked_book())),
+        lambda _: _volume(LINKED_TITLE, LINKED_AUTHOR),
     )
     assert _lanes(report) == {
         ("Hardcover", "link", False, "Read the linked record."),
@@ -89,7 +97,7 @@ def test_an_unlinked_work_s_search_is_not_anchored(tmp_path: Path) -> None:
                 "google_books",
                 True,
                 lambda: prep._google(
-                    [], lambda _: prep._volume(prep.LOCAL_TITLE, prep.LOCAL_AUTHOR)
+                    [], lambda _: _volume(prep.LOCAL_TITLE, prep.LOCAL_AUTHOR)
                 ),
                 authority="google_books",
             ),
@@ -115,7 +123,7 @@ def test_an_unlinked_work_s_search_is_not_anchored(tmp_path: Path) -> None:
 def test_a_link_the_source_no_longer_has_says_so(
     tmp_path: Path, books: list[dict[str, object]], reason: str
 ) -> None:
-    report, _, _ = prep._work_link_report(
+    report, _, _ = _work_link_report(
         tmp_path, lambda: prep._json(books_envelope(books))
     )
     # No anchor was read, so no other source was asked.
@@ -133,7 +141,7 @@ def test_a_link_the_source_no_longer_has_says_so(
 def test_a_link_the_source_did_not_answer_keeps_the_failure_reason(
     tmp_path: Path,
 ) -> None:
-    report, _, _ = prep._work_link_report(tmp_path, lambda: httpx.Response(502))
+    report, _, _ = _work_link_report(tmp_path, lambda: httpx.Response(502))
     ((kind, anchored, reason),) = {
         lane[1:] for lane in _lanes(report) if lane[0] == "Hardcover"
     }
@@ -155,14 +163,14 @@ def test_an_edition_link_s_isbn_lane_says_what_the_re_check_found(
     tmp_path: Path, physical_format: str, reason: str
 ) -> None:
     path = prep._store(tmp_path)
-    prep._link(path, "ebooks", "ebook", prep.EDITION_LINK)
+    prep._link(path, "ebooks", "ebook", EDITION_LINK)
     report = prep._prepare_ebook(
         path,
         (
             ProviderBinding(
                 "open_library",
                 True,
-                lambda: prep._open_library([], physical_format),
+                lambda: _open_library([], physical_format),
                 authority="open_library",
             ),
         ),

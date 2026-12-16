@@ -72,8 +72,7 @@ from mechanical_librarian.domain.owner_link import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.infrastructure.security.credentials import inventaire_client
-from tests.integration import test_owner_link_preparation as prep
-from tests.integration import test_owner_link_shadow_first as shadow
+from tests.support import owner_link_preparation as prep
 from tests.support.audiobook_providers import payload
 from tests.support.hardcover_evidence import (
     books_envelope,
@@ -81,6 +80,12 @@ from tests.support.hardcover_evidence import (
     isbn_claim,
 )
 from tests.support.metadata_report_doubles import FakeTarget, audio_result
+from tests.support.owner_link_audiobooks import (
+    AUDIO_AUTHOR,
+    AUDIO_TITLE,
+    _audio_report,
+)
+from tests.support.owner_links import LINKED_AUTHOR, LINKED_TITLE
 
 ASIN = payload("audible_search")["products"][0]["asin"]
 DESCRIPTION = "A keeper mends the harbour lamp before the long night arrives."
@@ -439,7 +444,7 @@ def _ebook(
             scope,
             provider,
             identity if scope is OwnerLinkScope.WORK else prep.ISBN,
-            prep.LINKED_TITLE,
+            LINKED_TITLE,
         ),
     )
     return prep._prepare_ebook(
@@ -448,7 +453,7 @@ def _ebook(
             ProviderBinding(
                 provider,
                 True,
-                lambda: source(prep.LINKED_TITLE, prep.LINKED_AUTHOR),  # type: ignore[arg-type,return-value]
+                lambda: source(LINKED_TITLE, LINKED_AUTHOR),  # type: ignore[arg-type,return-value]
                 authority=provider,
             ),
         ),
@@ -490,38 +495,29 @@ def _audiobook(
 ) -> MetadataReport:
     path.mkdir(mode=0o700)
     identity = ASIN if provider == "audible_catalog" else _SOURCES[provider][0]
-    binding = ProviderBinding
-
-    def bound(
-        name: str, enabled: bool, factory: Callable[[], object], *, authority: str
-    ) -> ProviderBinding:
-        if name == "hardcover" and provider in _SOURCES:
-            return binding(
-                provider,
-                enabled,
-                lambda: _SOURCES[provider][1](shadow.AUDIO_TITLE, shadow.AUDIO_AUTHOR),  # type: ignore[arg-type,return-value]
-                authority=provider,
+    instead = (
+        {}
+        if provider not in _SOURCES
+        else {
+            "hardcover": (
+                ProviderBinding(
+                    provider,
+                    True,
+                    lambda: _SOURCES[provider][1](AUDIO_TITLE, AUDIO_AUTHOR),  # type: ignore[arg-type,return-value]
+                    authority=provider,
+                ),
             )
-        return binding(name, enabled, factory, authority=authority)  # type: ignore[arg-type]
-
-    with mock.patch.object(shadow, "ProviderBinding", bound):
-        report = shadow._audio_report(
-            path,
-            link=OwnerLinkTarget(scope, provider, identity, shadow.AUDIO_TITLE),
-            audio=audio_result(
-                (
-                    (
-                        ClaimKind.DURATION,
-                        duration,
-                        "embedded_tag",
-                        None,
-                    ),
-                )
-            ),
-            current=current,
-            audible=_full_audible,
-            cover_observer=_Covers(),
-        )
+        }
+    )
+    report = _audio_report(
+        path,
+        link=OwnerLinkTarget(scope, provider, identity, AUDIO_TITLE),
+        audio=audio_result(((ClaimKind.DURATION, duration, "embedded_tag", None),)),
+        current=current,
+        audible=_full_audible,
+        cover_observer=_Covers(),
+        instead=instead,
+    )
     assert admitted_audiobook_identity(report) is (
         duration == MATCHED or scope is OwnerLinkScope.RECORDING
     )

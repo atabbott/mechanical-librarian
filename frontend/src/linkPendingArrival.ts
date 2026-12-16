@@ -43,8 +43,14 @@ const unread = (row: { link: { state: string } | null } | undefined) =>
 // Library's own spacing apart; then the next frame, focus or return asks.
 const maxRetries = 3
 
-// The most pages of a Library search read to find one work.
-const maxSearchPages = 8
+// Library's search takes this much text, and reads any run of spaces as one
+// plain one. An item id is any text, so its longest part that stays as it is
+// is what finds it.
+const searchFor = (itemId: string) =>
+  itemId
+    .split(/\s{2,}|[^\S ]/u)
+    .reduce((longest, part) => (part.length > longest.length ? part : longest))
+    .slice(0, 128)
 
 export const useLinkPendingArrival = ({
   preview,
@@ -129,23 +135,23 @@ export const useLinkPendingArrival = ({
   // each report: only this work's next preparation asks for another.
   const searched = useRef<string | null>(null)
   const find = useEffectEvent(
-    async (itemId: string, wanted: (item: LibraryWorkView) => boolean) => {
-      // Library's search takes this much of an item, in any lens.
-      const q = itemId.slice(0, 128)
-      // An item id is any text its library gives, so others can contain this one.
+    async (itemId: string, wanted: (item: LibraryWorkView) => boolean, left: () => boolean) => {
+      const q = searchFor(itemId)
+      // Other works can match the same text, so only the last page says that
+      // this one is not there.
       let cursor: string | undefined
-      for (let page = 0; page < maxSearchPages; page += 1) {
+      do {
+        if (left()) throw new Error('left')
         const search = { lens: 'all' as const, q, ...(cursor ? { cursor } : {}) }
         const found = await http.getLibrary(search, undefined, 'background')
         const first = found.works.find(wanted)
         if (first) return first
         cursor = found.nextCursor
-        if (!cursor) break
-      }
+      } while (cursor)
       return undefined
     },
   )
-  const firstCase = useEffectEvent(async () => {
+  const firstCase = useEffectEvent(async (left: () => boolean) => {
     if (listedCase) return listedCase
     const address = caseless && addressOf(caseless)
     if (!address || !caseless.detailUrl) return undefined
@@ -162,6 +168,7 @@ export const useLinkPendingArrival = ({
     const first = await find(
       address.item,
       (item) => item.workId === work && item.reviewCaseId !== undefined,
+      left,
     )
     if (!first) searched.current = read
     return first?.reviewCaseId
@@ -297,7 +304,7 @@ export const useLinkPendingArrival = ({
       if (work !== undefined) {
         // The dialog is the replaced page's own, so the owner finishes there first.
         if (linkDialog()) return request(true)
-        const first = await firstCase()
+        const first = await firstCase(ended)
         if (first && !ended()) await bring(first)
         return
       }
@@ -326,14 +333,18 @@ export const useLinkPendingArrival = ({
           const target = queryClient.getQueryData<CaseDetailView>(queryKey)?.target
           const found =
             target &&
-            (await find(target.item, (item) => {
-              const address = item.reviewCaseId === undefined ? addressOf(item) : undefined
-              return (
-                address?.item === target.item &&
-                address.library === target.library &&
-                address.connection === target.connection
-              )
-            }))
+            (await find(
+              target.item,
+              (item) => {
+                const address = item.reviewCaseId === undefined ? addressOf(item) : undefined
+                return (
+                  address?.item === target.item &&
+                  address.library === target.library &&
+                  address.connection === target.connection
+                )
+              },
+              ended,
+            ))
           if (ended()) return
           // Opened while the row was looked for, the dialog is waited for the same way.
           if (linkDialog()) return request(true)

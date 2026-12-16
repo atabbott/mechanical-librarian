@@ -1455,11 +1455,16 @@ def recording_runtime_refused(
     observation: ProviderObservation,
     candidate: ProviderCandidate,
 ) -> bool:
-    """`candidate_recording_runtime_veto` over a report, less the owner's band."""
+    """`candidate_recording_runtime_veto` over a report, less the owner's band.
+
+    A source's lookup candidates may repeat a product it retains, so the copy
+    itself must be inside the band, not only its name.
+    """
     return candidate_recording_runtime_veto(
         candidate, report.local_claims, report.audio
-    ) and (observation.provider, candidate.identity) not in owner_band_recordings(
-        report
+    ) and not (
+        close_recording_runtime(candidate, report.local_claims)
+        and (observation.provider, candidate.identity) in owner_band_recordings(report)
     )
 
 
@@ -2043,7 +2048,7 @@ def recording_admitted(report: MetadataReport) -> bool:
     It is the admission `admitted_recording_asin` carries, read without its
     carrying rules: an item whose own surfaces name an ASIN, or one whose
     admitted products disagree on the edition, still admitted a recording, and
-    so did the owner's link inside its own band (#2220).
+    so did the owner's link inside its own band (#2220, ADR-0089).
     An audiobook that admitted none is searched again on a later preparation
     (#1451).
     """

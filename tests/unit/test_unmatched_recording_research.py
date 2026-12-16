@@ -52,7 +52,10 @@ from mechanical_librarian.domain.metadata_report import (
     default_target_fields,
     provider_access_time,
 )
+from mechanical_librarian.domain.owner_link import OwnerLinkTarget
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
+from tests.support.close_recordings import CLOSE, LINK, STATED, _recreated
+from tests.support.close_recordings import _report as _linked_report
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.review_cases import _report
 from tests.unit.test_review_pipeline import (
@@ -529,6 +532,33 @@ def test_an_unmatched_audiobook_without_a_case_takes_the_new_evidence(
     )
     assert current == second.report_id
     assert package == (second.report_id, None)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "link", "weekly"),
+    [
+        pytest.param(CLOSE, LINK, False, id="linked-past-the-tight-band"),
+        pytest.param(STATED, LINK, False, id="linked-inside-it"),
+        pytest.param(CLOSE, None, True, id="not-linked"),
+    ],
+)
+def test_a_recording_the_owner_linked_waits_for_its_slot(
+    application_path: Path,
+    tmp_path: Path,
+    seconds: int,
+    link: OwnerLinkTarget | None,
+    weekly: bool,
+) -> None:
+    """The owner named it, so it is matched whichever band keeps it (#2220)."""
+    report = _linked_report(tmp_path / "linked", seconds, link=link)
+    report = _recreated(
+        report, target=replace(report.target, library="fiction", item="item")
+    )
+    assert _audio_scan(application_path, report, 10) is not None
+    slot = next_research_slot(
+        preparation_work_id("primary", "fiction", "item"), 14 + _WEEK
+    )
+    assert _state(application_path)[0][5] == (14 + _WEEK if weekly else slot)
 
 
 def test_a_changed_file_clears_the_research_mark(application_path: Path) -> None:

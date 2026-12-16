@@ -87,7 +87,8 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.unit.test_cover_taste_judge import WORKS, _Library, _library, _version
+from tests.support.cover_taste import _Library, _version
+from tests.unit.test_cover_taste_judge import WORKS, _library
 from tests.unit.test_cover_taste_suggestions import (
     _choose,
     _judge,

@@ -175,6 +175,28 @@ const published = (subject: string | null): Pick<LiveUpdate, 'topic' | 'subject'
   { topic: 'library', subject },
   ...(subject === null ? [] : [{ topic: 'case' as const, subject }]),
 ]
+/**
+ * Library's search as the server runs it: runs of spaces are read as one, and
+ * the text must be in the item. The work is on the page numbered `page`.
+ */
+const searchedOnPage =
+  (page: number, item: string, works: () => LibraryView['works'], lens: LibraryView['works']) =>
+  async (search: Parameters<ReviewHttp['getLibrary']>[0]): Promise<LibraryView> => {
+    if (!search.q) return { ...library, works: lens }
+    const read = Number(search.cursor ?? 1)
+    const found = read === page && item.includes(search.q.trim().replace(/\s+/gu, ' '))
+    return {
+      ...library,
+      works: found ? works() : [],
+      ...(read < page ? { nextCursor: String(read + 1) } : {}),
+    }
+  }
+/** The items, and the pages, a search finds only when nothing about them is assumed. */
+const hardToFind: [string, string, number][] = [
+  ['whose ID has two spaces together', 'part  one', 1],
+  ['whose ID has another kind of space', 'part\u00a0one', 1],
+  ['on the ninth page of its search', 'book', 9],
+]
 const canvas = () => {
   const element = document.querySelector<HTMLElement>('.decision-canvas')
   if (!element) throw new Error('the decision canvas is required')
@@ -926,8 +948,11 @@ describe('when no new options come', () => {
       coverPresent: false,
     } as unknown as Awaited<ReturnType<ReviewHttp['getReportDetail']>>
 
-    const openWithdrawn = async (lens: LibraryView['works'] = [caseless]) => {
-      const served = await open(waiting({ link: null, recovery: null }))
+    const openWithdrawn = async (
+      lens: LibraryView['works'] = [caseless],
+      opened = waiting({ link: null, recovery: null }),
+    ) => {
+      const served = await open(opened)
       const { http, server } = served
       expect(line()).toHaveTextContent(withdrawn)
       server.works = [{ ...row, link: null, findOffered: true }]
@@ -969,6 +994,21 @@ describe('when no new options come', () => {
       expect(screen.getByRole('button', { name: 'Find this book' })).toHaveFocus()
       expect(scrolled).not.toHaveBeenCalled()
       await waitFor(() => expect(http.getReportDetail).toHaveBeenCalled())
+    })
+
+    it.each(hardToFind)('finds a work %s', async (_, item, page) => {
+      const { http, router, announce, ended } = await openWithdrawn([], {
+        ...waiting({ link: null, recovery: null }),
+        target: { ...target, item },
+      })
+      ended()
+      const { connection, library: name } = target
+      const address = new URLSearchParams({ connection, library: name, item })
+      const works = () => [{ ...caseless, detailUrl: `/api/v1/library/report?${address}` }]
+      vi.mocked(http.getLibrary).mockImplementation(searchedOnPage(page, item, works, []))
+      await announce(...published(null))
+      await screen.findByText(nothing, undefined, { timeout: 3_000 })
+      expect(router.state.location.search).toMatchObject({ work: 'library_work_1' })
     })
 
     it('gives focus lost with a field to the work’s header', async () => {
@@ -1415,11 +1455,11 @@ describe('when a work opened with no case is linked', () => {
   const used = { state: 'linked', source: 'search', provider: 'hardcover' } as const
   const nothing = 'Nothing to decide for this work.'
 
-  const openWork = async (link: LibraryWorkView['link'] = caseless.link) => {
+  const openWork = async (link: LibraryWorkView['link'] = caseless.link, opened = caseless) => {
     const updates = createLiveStream()
     const served = serve(waiting())
     const { http, server } = served
-    server.works = [{ ...caseless, link }, other]
+    server.works = [{ ...opened, link }, other]
     server.cases = { 'case-3': { ...detail, id: 'case-3', title: 'Other' } }
     // The lens the page shows; a search in every lens finds any of its works.
     const lens = { works: undefined as readonly LibraryWorkView[] | undefined }
@@ -1572,6 +1612,20 @@ describe('when a work opened with no case is linked', () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
     if (leaves) expect(document.activeElement).not.toBe(document.body)
     else expect(screen.getByRole('button', { name: /^A Book\./u })).toHaveFocus()
+  })
+
+  it.each(hardToFind)('brings the first case of a work %s', async (_, item, page) => {
+    const address = new URLSearchParams({ connection: 'primary', library: 'ebooks', item })
+    const opened = { ...caseless, detailUrl: `/api/v1/library/report?${address}` }
+    const { http, router, server, given, announce } = await openWork(caseless.link, opened)
+    given()
+    vi.mocked(http.getLibrary).mockImplementation(
+      searchedOnPage(page, item, () => server.works, [opened, other]),
+    )
+    announce('case-2')
+    await waitFor(() => expect(router.state.location.search.preview).toBe('case-2'), {
+      timeout: 4_000,
+    })
   })
 
   it('waits for an open dialog before it replaces the page under it', async () => {

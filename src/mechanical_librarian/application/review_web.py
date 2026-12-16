@@ -3822,17 +3822,17 @@ def _withheld_by_owner_band(
     """Whether Automatic would decide the field but for the owner's band (#2220).
 
     Its value is settled and the change is one Automatic is offered for; a
-    cover's is the replacement its comparison reached. A field with nothing to
+    cover's is the one its comparison would set. A field with nothing to
     choose leaves nothing to the owner, so it keeps its usual words. Asked only
     of a report whose recording the owner's link alone keeps.
     """
     if not field["decision_actions"]:
         return False
     if destination == "cover":
-        return (
-            _cover_stage_outcome(destination, field.get("cover_consideration"))
-            == "replace"
-        )
+        return _cover_stage_outcome(destination, field.get("cover_consideration")) in {
+            "fill",
+            "replace",
+        }
     return (
         outcome is not None
         and outcome.disposition == "manual"

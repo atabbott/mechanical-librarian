@@ -155,10 +155,11 @@ def settle_owner_link(
 
     The wide band follows the running time the owner saw, which is Audible's
     own (#2220). Another source's copy past the tight band is kept only beside
-    Audible's product when that one was kept past it too; otherwise the copy
-    is refused on its running time, as under a link from a file. While Audible
-    has not answered, that refusal is no contradiction, so the link waits for
-    it. `others` are the observations a recovery retry leaves as they were.
+    a product of Audible's that was kept past it too; otherwise the copy is
+    refused on its running time, as under a link from a file. While an Audible
+    connection has not answered, that refusal is no contradiction, so the link
+    waits for it. `others` are the observations a recovery retry leaves as they
+    were.
     """
 
     def contradiction(candidate: ProviderCandidate) -> OwnerLinkContradiction | None:
@@ -178,14 +179,13 @@ def settle_owner_link(
             candidate, plan.local_claims, plan.audio
         )
 
-    linked = _linked_source_lane(lookup, (*observations, *others))
-    awaited = linked is not None and linked[1].status not in _ANSWERED
-    band_open = linked is not None and any(
+    linked = _linked_source_lanes(lookup, (*observations, *others))
+    awaited = any(lane.status not in _ANSWERED for _, lane in linked)
+    band_open = any(
         past_tight_band(value) and contradiction(value) is None
-        for value in linked[0].candidates
-        if any(
-            value.identity == member.edition_identity for member in linked[1].candidates
-        )
+        for observation, lane in linked
+        for value in observation.candidates
+        if any(value.identity == member.edition_identity for member in lane.candidates)
     )
     kept: list[tuple[str, ProviderCandidate]] = []
     reasons: list[OwnerLinkContradiction] = []
@@ -221,24 +221,21 @@ def settle_owner_link(
     return OwnerLinkPhase(facts, plan, tuple(settled), descriptors)
 
 
-def _linked_source_lane(
+def _linked_source_lanes(
     lookup: OwnerLinkLookup, observations: tuple[ProviderObservation, ...]
-) -> tuple[ProviderObservation, ProviderLaneObservation] | None:
-    """The link's own lane at the source a recording link is made from.
+) -> tuple[tuple[ProviderObservation, ProviderLaneObservation], ...]:
+    """The link's own lane at each connection to a recording link's source.
 
-    A retried observation comes before the one it replaces.
+    A connection's retried observation comes before the one it replaces.
     """
     identity = owner_link_discovery_lane(lookup).identity
-    return next(
-        (
-            (observation, lane)
-            for observation in observations
-            if observation.authority == RECORDING_LINK_SOURCE
-            for lane in observation.lanes
-            if lane.identity == identity
-        ),
-        None,
-    )
+    lanes: dict[str, tuple[ProviderObservation, ProviderLaneObservation]] = {}
+    for observation in observations:
+        if observation.authority == RECORDING_LINK_SOURCE:
+            for lane in observation.lanes:
+                if lane.identity == identity:
+                    lanes.setdefault(observation.provider, (observation, lane))
+    return tuple(lanes.values())
 
 
 def _settled_facts(

@@ -89,13 +89,14 @@ Choose opens a confirmation, "Link this work to {title} by {authors} from
 {source}?", with a line for each thing about the record that disagrees with
 the work: another ISBN or ASIN, a collection of several books, a language
 outside the library's or none of the work's authors. An audiobook whose
-running time differs shows both times: "Your files run 16 h 6 min; this
-listing says 16 h 10 min." These lines inform the choice and do not block it.
+running time is outside the usual tolerance shows both times: "Your files run
+16 h 6 min; this listing says 16 h 10 min." These lines inform the choice and
+do not block it.
 
 The confirmation offers This book, and also This edition (an ebook record
 with an ISBN that is not a print or audio edition) or This recording (an
-Audible record whose narrators and version agree with the file and whose
-running time is within ten minutes of it). A scope that is not offered says
+Audible record whose narrators and version do not disagree with the file and
+whose running time is within ten minutes of it). A scope that is not offered says
 why. Above the buttons, a line for each scope names the fields it uses, such
 as "This recording also uses its subtitle, authors, narrators, publisher,
 language, and cover." A scope that adds none has no line. The line names what
@@ -197,9 +198,10 @@ a link as this edition or this recording, in one import, and each work is
 prepared again. A row whose work is already linked is left alone.
 
 A recording linked from a file must have a running time that automatic
-matching would accept, because nobody has compared the two times. Otherwise
-the link reads contradicted. Choosing the same recording in Find this book
-keeps it.
+matching would accept, because nobody has compared the two times, unless the
+chapters explain the difference, such as closing credits your files leave
+out. Otherwise the link reads contradicted. Choosing the same recording in
+Find this book keeps it only when it runs within ten minutes of your files.
 
 The import's Activity row offers Withdraw this import in its Details. After a
 confirmation that names the count, it withdraws each link from the import

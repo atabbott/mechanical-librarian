@@ -6,9 +6,11 @@ import hashlib
 import io
 import json
 import random
+import uuid
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any, cast
 
 from PIL import Image
 
@@ -16,6 +18,7 @@ from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtif
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
 )
+from mechanical_librarian.application.contained_reviewer_contract import canonical_json
 from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
 )
@@ -30,7 +33,11 @@ from mechanical_librarian.application.cover_taste_judge_contract import (
     admit_taste_judge_request,
 )
 from mechanical_librarian.application.review_web import RecordHumanDecision
-from mechanical_librarian.domain.cover_taste import TasteProfile
+from mechanical_librarian.domain.cover_taste import (
+    COVER_TASTE_PROFILE_SCHEMA,
+    COVER_TASTE_VERDICT_SCHEMA,
+    TasteProfile,
+)
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.domain.review_case import ReviewCase
@@ -205,3 +212,101 @@ def judge_request(
         judge_images(alternatives, current=current),
         nonce=nonce,
     )
+
+
+@dataclass
+class _Library:
+    repository: SQLiteMetadataReportRepository
+    artifacts: CoverArtifactStore
+    service: CoverConsiderationService
+    cases: dict[str, str]
+    considerations: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def item(self, consideration_id: str) -> str:
+        row = self.repository._connection.execute(
+            "SELECT json_extract(currentness_document,'$.item') "
+            "FROM cover_considerations WHERE consideration_id=?",
+            (consideration_id,),
+        ).fetchone()
+        return cast(str, row[0])
+
+
+def _version(repository: SQLiteMetadataReportRepository, created_at: int = 0) -> int:
+    """Append one owner-edited profile version holding `judge_profile`'s rules."""
+    connection = repository._connection
+    version = connection.execute(
+        "SELECT coalesce(max(version),0)+1 FROM cover_taste_profile_versions"
+    ).fetchone()[0]
+    connection.execute(
+        "INSERT INTO cover_taste_profile_versions VALUES(?,NULL,?,?)",
+        (
+            version,
+            created_at,
+            canonical_json(
+                {
+                    "removed": [],
+                    "rules": [rule.to_data() for rule in judge_profile().rules],
+                    "schema_version": COVER_TASTE_PROFILE_SCHEMA,
+                    "source": "edit",
+                    "version": version,
+                }
+            ),
+        ),
+    )
+    return cast(int, version)
+
+
+NOW = 1_000_000
+
+
+def _stored_choose(library: _Library, item: str, now: int = NOW + 5) -> str:
+    """A `choose` verdict stored through the judge repository's real
+    `succeed`, bypassing J1 (which never judges an owner-answered field)."""
+    store = library.repository.cover_taste_judge_store()
+    consideration = library.considerations[item]
+    version = library.repository._connection.execute(
+        "SELECT max(version) FROM cover_taste_profile_versions"
+    ).fetchone()[0]
+    judgement = store.claim(
+        consideration["consideration_id"], version, now, "example/vision", 50
+    )
+    if judgement is None:
+        # Already judged under this version: a retry attempt, running.
+        judgement = "taste_judgement_" + uuid.uuid4().hex
+        library.repository._connection.execute(
+            "INSERT INTO cover_taste_judgements SELECT ?,consideration_id,version,"
+            "'retry',judgement_id,'running',NULL,'example/vision',0,?,? "
+            "FROM cover_taste_judgements WHERE consideration_id=? AND version=? "
+            "ORDER BY rowid DESC LIMIT 1",
+            (judgement, now, now, consideration["consideration_id"], version),
+        )
+        library.repository._connection.commit()
+    chosen = [
+        candidate["reference"]
+        for candidate in consideration["candidates"]
+        if not candidate["incumbent"] and candidate["selectable"]
+    ][-1]
+    assert store.succeed(
+        judgement,
+        now,
+        canonical_json(
+            {
+                "candidate_reference": chosen,
+                "candidate_set_sha256": "1" * 64,
+                "confidence": 90,
+                "consideration_id": consideration["consideration_id"],
+                "current_marker": True,
+                "decision": "choose",
+                "engine": "openrouter",
+                "instruction_sha256": "2" * 64,
+                "model": "example/vision",
+                "packet_sha256": "3" * 64,
+                "profile_digest": "4" * 64,
+                "rules": [1],
+                "schema_sha256": "5" * 64,
+                "schema_version": COVER_TASTE_VERDICT_SCHEMA,
+                "version": version,
+            }
+        ),
+    )
+    return chosen

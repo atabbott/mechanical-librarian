@@ -147,3 +147,9 @@ weekly search keeps this ADR's rule. A search on the slot, of any book, keeps
 everything only when its proposals equal the current ones, when it failed at a
 provider over a complete report, or when it now identifies nothing over a
 case. A matched report sets the slot mark rather than clearing it.
+
+## Amendment: a recording the owner linked counts as matched (#2220)
+
+A recording the owner's link keeps past the tight band is one the owner named,
+so `recording_admitted` counts the work as matched, as it does for a link
+inside that band, and the work waits for its slot.

@@ -15,44 +15,24 @@ have decided, been proposed or verified.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from contextlib import ExitStack, closing
 from dataclasses import replace
 from pathlib import Path
-from types import MappingProxyType
-from typing import Any, cast
+from typing import Any
 from unittest import mock
 
 import httpx
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
-from mechanical_librarian.adapters.providers.audible_catalog_metadata import (
-    AudibleCatalogMetadataProvider,
-)
-from mechanical_librarian.adapters.providers.audnexus_metadata import (
-    AudnexusMetadataProvider,
-)
 from mechanical_librarian.adapters.providers.hardcover_metadata import (
     HardcoverMetadataProvider,
 )
 from mechanical_librarian.application import cover_identity
-from mechanical_librarian.application.configuration import (
-    LibraryConfiguration,
-    MediaMountConfiguration,
-    ReportLimits,
-    TargetConnectionConfiguration,
-)
 from mechanical_librarian.application.cover_consideration import _IDENTITY_ELIGIBLE
 from mechanical_librarian.application.metadata_report import (
-    AudioInspectionResult,
-    GenerateMetadataReport,
-    InspectionResult,
-    MetadataReportError,
     ProviderBinding,
-    ProviderCoverDescriptor,
-    TargetFile,
-    TargetSnapshot,
     _link_stands,
 )
 from mechanical_librarian.application.owner_link_preparation import (
@@ -77,8 +57,6 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderQueryKind,
     ProviderStatus,
     TargetDestination,
-    TargetField,
-    TargetFieldState,
 )
 from mechanical_librarian.domain.owner_link import (
     OwnerLink,
@@ -94,21 +72,27 @@ from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
-from tests.integration import test_owner_link_preparation as prep
+from tests.integration.test_owner_link_preparation import (
+    EDITION_LINK,
+    WORK_LINK,
+    _hardcover,
+    _linked_book,
+    _open_library,
+    _volume,
+)
+from tests.support import owner_link_preparation as prep
 from tests.support.audiobook_providers import payload
 from tests.support.cover_producers import _preview
 from tests.support.genre_reports import publish_genre_case
 from tests.support.hardcover_evidence import books_envelope, hardcover_answer
-from tests.support.metadata_report_doubles import (
-    FakeAudioInspector,
-    FakeInspector,
-    FakeTarget,
-    audio_result,
+from tests.support.owner_link_audiobooks import (
+    AUDIO_AUTHOR,
+    AUDIO_TITLE,
+    _audio_report,
+    _DescriptorObserver,
 )
+from tests.support.owner_links import LINKED_AUTHOR, LINKED_TITLE
 
-AUDIO_TITLE = "Ember Tide Protocol"
-AUDIO_AUTHOR = "Corin Halloway"
-AUDIO_LINK = OwnerLinkTarget(OwnerLinkScope.WORK, "hardcover", "4321", AUDIO_TITLE)
 LEAD_ASIN = "B0SYNL0NG3"
 
 
@@ -217,7 +201,7 @@ def _cover_outcomes(report: MetadataReport) -> list[str]:
 
 def _ebook_report(tmp_path: Path) -> MetadataReport:
     path = prep._store(tmp_path)
-    prep._link(path, "ebooks", "ebook", prep.WORK_LINK)
+    prep._link(path, "ebooks", "ebook", WORK_LINK)
     isbn = LocalClaim.create(
         kind=ClaimKind.ISBN,
         observed=prep.ISBN,
@@ -233,16 +217,14 @@ def _ebook_report(tmp_path: Path) -> MetadataReport:
             ProviderBinding(
                 "hardcover",
                 True,
-                lambda: prep._hardcover(
-                    lambda: prep._json(books_envelope(prep._linked_book()))
-                ),
+                lambda: _hardcover(lambda: prep._json(books_envelope(_linked_book()))),
                 authority="hardcover",
             ),
             ProviderBinding(
                 "google_books",
                 True,
                 lambda: prep._google(
-                    [], lambda _: prep._volume(prep.LINKED_TITLE, prep.LINKED_AUTHOR)
+                    [], lambda _: _volume(LINKED_TITLE, LINKED_AUTHOR)
                 ),
                 authority="google_books",
             ),
@@ -298,174 +280,6 @@ def test_an_ebook_work_link_decides_nothing_on_what_only_it_reached(
 
 
 # --- Audiobook: a Hardcover work link, Audible search and the Audnexus feed --
-
-
-def _audible(request: httpx.Request, *, search: bool) -> httpx.Response:
-    body = payload("audible_search")
-    if request.url.path.endswith("/products"):
-        return httpx.Response(
-            200,
-            json=body if search else {**body, "products": [], "total_results": 0},
-        )
-    return httpx.Response(200, json={"product": body["products"][0]})
-
-
-def _audnexus(request: httpx.Request) -> httpx.Response:
-    if request.url.path.endswith("/chapters"):
-        return httpx.Response(404, json={})
-    book = payload("audnexus_book")
-    book["asin"] = request.url.path.split("/")[2]
-    return httpx.Response(200, json=book)
-
-
-def _hardcover_audio(
-    editions: tuple[dict[str, object], ...],
-) -> HardcoverMetadataProvider:
-    def handler(request: httpx.Request) -> httpx.Response:
-        operation = json.loads(request.content)["operationName"]
-        if operation == "BookById":
-            return prep._json(
-                books_envelope(
-                    [
-                        {
-                            "id": 4321,
-                            "title": AUDIO_TITLE,
-                            "contributions": [
-                                {
-                                    "id": 1,
-                                    "contribution": None,
-                                    "author": {"id": 9, "name": AUDIO_AUTHOR},
-                                }
-                            ],
-                        }
-                    ]
-                )
-            )
-        if operation == "AudioEditions":
-            offset = json.loads(request.content)["variables"]["offset"]
-            return prep._json(
-                {"data": {"editions": list(editions) if offset == 0 else []}}
-            )
-        if operation == "EditionCovers":
-            return prep._json({"data": {"editions": []}})
-        return prep._json({"data": {"books": [], "tags": []}})
-
-    return HardcoverMetadataProvider(
-        "hardcover",
-        httpx.Client(transport=httpx.MockTransport(handler)),
-        65_536,
-        sleep=lambda _: None,
-        jitter=lambda: 0.0,
-    )
-
-
-def _audio_client(
-    cls: Any, name: str, handler: Callable[[httpx.Request], httpx.Response]
-) -> Any:
-    return cls(
-        name,
-        httpx.Client(transport=httpx.MockTransport(handler)),
-        262_144,
-        5.0,
-        marketplaces=("us",),
-        clock=lambda: 0.0,
-        wall_clock=lambda: 1_700_000_000.0,
-        sleep=lambda _: None,
-        jitter=lambda: 0.0,
-    )
-
-
-_AUDIO = audio_result(((ClaimKind.DURATION, "58200.000", "embedded_tag", None),))
-
-
-def _audio_report(
-    tmp_path: Path,
-    *,
-    search: bool = True,
-    editions: tuple[dict[str, object], ...] = (),
-    link: OwnerLinkTarget = AUDIO_LINK,
-    cover_observer: Any = None,
-    titled: bool = True,
-    audio: AudioInspectionResult = _AUDIO,
-    current: Mapping[TargetDestination, object] = MappingProxyType({}),
-    audible: Callable[[httpx.Request], httpx.Response] | None = None,
-) -> MetadataReport:
-    path = prep._store(tmp_path)
-    prep._link(path, "audio", "audiobook", link)
-    selected = TargetFile("a" * 64, "book.m4b", "m4b")
-    fields = prep._fields()
-    if not titled:
-        fields = tuple(
-            TargetField(TargetDestination.TITLE, TargetFieldState.EMPTY, None)
-            if field.destination is TargetDestination.TITLE
-            else field
-            for field in fields
-        )
-    fields = tuple(
-        field
-        if field.destination not in current
-        else TargetField(field.destination, TargetFieldState.EMPTY, None)
-        if current[field.destination] is None
-        else TargetField(
-            field.destination,
-            TargetFieldState.VALUE,
-            current[field.destination],  # type: ignore[arg-type]
-        )
-        for field in fields
-    )
-    snapshot = TargetSnapshot(
-        "audiobook",
-        cast(str, current.get(TargetDestination.TITLE, prep.LOCAL_TITLE))
-        if titled
-        else None,
-        (selected,),
-        prep._cover(fields),
-        fields=fields,
-    )
-    bindings = (
-        ProviderBinding(
-            "audible_catalog",
-            True,
-            lambda: _audio_client(
-                AudibleCatalogMetadataProvider,
-                "audible_catalog",
-                audible or (lambda request: _audible(request, search=search)),
-            ),
-            authority="audible_catalog",
-        ),
-        ProviderBinding(
-            "audnexus",
-            True,
-            lambda: _audio_client(AudnexusMetadataProvider, "audnexus", _audnexus),
-            authority="audnexus",
-        ),
-        ProviderBinding(
-            "hardcover", True, lambda: _hardcover_audio(editions), authority="hardcover"
-        ),
-    )
-    return MetadataReport.from_json(
-        GenerateMetadataReport(
-            target=FakeTarget([snapshot, snapshot]),
-            inspector=FakeInspector(InspectionResult("c" * 64, ())),
-            repository_factory=lambda: open_repository(path),
-            providers=bindings,
-            connection=TargetConnectionConfiguration(
-                prep.CONNECTION, "https://example.invalid", "/private/target"
-            ),
-            library=LibraryConfiguration(
-                "audio",
-                prep.CONNECTION,
-                "library-id",
-                "audiobook",
-                "audiobooks",
-                tuple(sorted(binding.name for binding in bindings)),
-            ),
-            mount=MediaMountConfiguration("audiobooks", "/media", "/library", True),
-            limits=ReportLimits(),
-            audio_inspector=FakeAudioInspector(audio),
-            cover_observer=cover_observer,
-        ).run(prep.ITEM, 0)
-    )
 
 
 def test_an_audiobook_work_link_publishes_and_decides_nothing_it_alone_reached(
@@ -550,29 +364,6 @@ def test_any_standing_audiobook_link_supersedes_the_carried_admission(
     )
     assert _link_stands(link, "audiobook") is stands
     assert not _link_stands(None, "audiobook")
-
-
-class _DescriptorObserver:
-    """Admits provider descriptors as the cover observer does: one per source."""
-
-    def __init__(self) -> None:
-        self.descriptors: tuple[ProviderCoverDescriptor, ...] = ()
-
-    def observe_current(self, *_: object, **__: object) -> tuple[CoverSource, ...]:
-        return ()
-
-    def observe(
-        self,
-        target: object,
-        providers: object,
-        local_sources: object,
-        descriptors: tuple[ProviderCoverDescriptor, ...] = (),
-        *_: object,
-    ) -> tuple[CoverSource, ...]:
-        if len({value.source_id for value in descriptors}) != len(descriptors):
-            raise MetadataReportError("provider cover result is invalid")
-        self.descriptors = descriptors
-        return ()
 
 
 def test_a_recording_link_the_anchored_search_also_finds_prepares(
@@ -701,7 +492,7 @@ def test_a_title_less_item_s_link_leads_without_inputs_ask_nothing(
 @pytest.mark.parametrize(
     ("book", "anchor"),
     [
-        pytest.param(prep._linked_book, (prep.LINKED_TITLE,), id="anchor"),
+        pytest.param(_linked_book, (LINKED_TITLE,), id="anchor"),
         pytest.param(list, None, id="no-anchor-read"),
     ],
 )
@@ -720,7 +511,7 @@ def test_a_wider_level_reads_the_standing_link_not_the_local_values(
     # author is not admitted by a wider Book matching level while the owner's
     # link stands, whether it anchors the linked book or no anchor was read.
     path = prep._store(tmp_path)
-    prep._link(path, "ebooks", "ebook", prep.WORK_LINK)
+    prep._link(path, "ebooks", "ebook", WORK_LINK)
     isbn = LocalClaim.create(
         kind=ClaimKind.ISBN,
         observed=prep.ISBN,
@@ -736,14 +527,14 @@ def test_a_wider_level_reads_the_standing_link_not_the_local_values(
             ProviderBinding(
                 "hardcover",
                 True,
-                lambda: prep._hardcover(lambda: prep._json(books_envelope(book()))),
+                lambda: _hardcover(lambda: prep._json(books_envelope(book()))),
                 authority="hardcover",
             ),
             ProviderBinding(
                 "google_books",
                 True,
                 lambda: prep._google(
-                    [], lambda _: prep._volume(prep.LOCAL_TITLE, prep.LOCAL_AUTHOR)
+                    [], lambda _: _volume(prep.LOCAL_TITLE, prep.LOCAL_AUTHOR)
                 ),
                 authority="google_books",
             ),
@@ -804,8 +595,8 @@ def test_a_link_record_stays_when_the_phases_together_pass_the_bound(
             OwnerLinkScope.EDITION,
             "google_books",
             prep.ISBN,
-            prep.LINKED_TITLE,
-            (prep.LINKED_AUTHOR,),
+            LINKED_TITLE,
+            (LINKED_AUTHOR,),
         ),
     )
     opening = LocalClaim.create(
@@ -826,7 +617,7 @@ def test_a_link_record_stays_when_the_phases_together_pass_the_bound(
                 lambda: prep._google(
                     [],
                     lambda query: (
-                        prep._volume(prep.LINKED_TITLE, prep.LINKED_AUTHOR)
+                        _volume(LINKED_TITLE, LINKED_AUTHOR)
                         if query == f"isbn:{prep.ISBN}"
                         else _volumes(OTHER_ISBN, 5)
                         if query == f"isbn:{OTHER_ISBN}"
@@ -842,7 +633,7 @@ def test_a_link_record_stays_when_the_phases_together_pass_the_bound(
     assert facts is not None
     assert (facts.outcome, facts.anchor) == (
         "admitted",
-        (prep.LINKED_TITLE, (prep.LINKED_AUTHOR,)),
+        (LINKED_TITLE, (LINKED_AUTHOR,)),
     )
     google = prep._provider(report, "google_books")
     by_family = {lane.matched_family: lane for lane in google.lanes}
@@ -863,7 +654,7 @@ _DESCRIPTION = (
 
 def _genre_book() -> dict[str, object]:
     """The linked book, carrying one Hardcover genre."""
-    (book,) = prep._linked_book()
+    (book,) = _linked_book()
     return {
         **book,
         "description": _DESCRIPTION,
@@ -887,7 +678,7 @@ def _anchored_hardcover() -> HardcoverMetadataProvider:
         titles = (json.loads(request.content).get("variables") or {}).get(
             "titles"
         ) or []
-        books = [_genre_book()] if prep.LINKED_TITLE in titles else []
+        books = [_genre_book()] if LINKED_TITLE in titles else []
         return prep._json(hardcover_answer(request, [], books))
 
     return HardcoverMetadataProvider(
@@ -913,7 +704,7 @@ def _genre_report(tmp_path: Path, basis: str) -> MetadataReport:
         lambda: prep._google(
             [],
             lambda query: (
-                prep._volume(prep.LINKED_TITLE, prep.LINKED_AUTHOR)
+                _volume(LINKED_TITLE, LINKED_AUTHOR)
                 if query == f"isbn:{prep.ISBN}"
                 else {"totalItems": 0}
             ),
@@ -922,24 +713,22 @@ def _genre_report(tmp_path: Path, basis: str) -> MetadataReport:
     )
     bindings: tuple[ProviderBinding, ...]
     if basis == "owner_link":
-        prep._link(path, "ebooks", "ebook", prep.WORK_LINK)
+        prep._link(path, "ebooks", "ebook", WORK_LINK)
         bindings = (
             ProviderBinding(
                 "hardcover",
                 True,
-                lambda: prep._hardcover(
-                    lambda: prep._json(books_envelope([_genre_book()]))
-                ),
+                lambda: _hardcover(lambda: prep._json(books_envelope([_genre_book()]))),
                 authority="hardcover",
             ),
         )
     else:
-        prep._link(path, "ebooks", "ebook", prep.EDITION_LINK)
+        prep._link(path, "ebooks", "ebook", EDITION_LINK)
         bindings = (
             ProviderBinding(
                 "open_library",
                 True,
-                lambda: prep._open_library([], "eBook"),
+                lambda: _open_library([], "eBook"),
                 authority="open_library",
             ),
             google,

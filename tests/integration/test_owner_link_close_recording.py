@@ -9,11 +9,10 @@ an identifiers file, keep the tight band.
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import sqlite3
-from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from collections.abc import Callable
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,9 +34,6 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _cover_automatic_decision_value,
     _validate_automatic_decision_authority,
 )
-from mechanical_librarian.adapters.persistence.metadata_policy import (
-    cover_aware_qualified_policy_options,
-)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.owner_links import (
     OwnerLinkItem,
@@ -45,8 +41,14 @@ from mechanical_librarian.adapters.persistence.owner_links import (
     owner_link_bound,
     record_owner_link,
 )
+from mechanical_librarian.adapters.providers.audible_catalog_metadata import (
+    AudibleCatalogMetadataProvider,
+)
 from mechanical_librarian.adapters.providers.audiosilo_metadata import (
     AudioSiloMetadataProvider,
+)
+from mechanical_librarian.adapters.providers.audnexus_metadata import (
+    AudnexusMetadataProvider,
 )
 from mechanical_librarian.application.configuration import (
     MediaMountConfiguration,
@@ -58,14 +60,12 @@ from mechanical_librarian.application.cover_consideration import (
 from mechanical_librarian.application.cover_policy import (
     SCHEMA_VERSION as POLICY_REPORT_SCHEMA_VERSION,
 )
-from mechanical_librarian.application.cover_policy import CoverPolicy
 from mechanical_librarian.application.cover_taste_switching import CoverTasteSwitching
 from mechanical_librarian.application.description_advice import (
     admit_staged_description,
 )
 from mechanical_librarian.application.metadata_policy import _cell, preview_policy
 from mechanical_librarian.application.metadata_report import (
-    AudioInspectionResult,
     InspectionResult,
     ProviderBinding,
     TargetFile,
@@ -93,18 +93,11 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_recording_asin,
     owner_band_recordings,
     recording_identity_decides,
+    recording_runtime_refused,
     recording_unmatched,
-)
-from mechanical_librarian.domain.cover_evidence import (
-    CoverArtifact,
-    CoverSource,
-    CoverSourceKind,
-    CoverSourceState,
-    cover_source_id,
 )
 from mechanical_librarian.domain.human_decision import HumanDecisionError
 from mechanical_librarian.domain.metadata_policy import (
-    DEFAULT_OPTIONS,
     MetadataPolicyProfile,
     human_review_destinations,
     resolve_policy,
@@ -116,7 +109,6 @@ from mechanical_librarian.domain.metadata_report import (
     OwnerLinkFacts,
     ProviderStatus,
     TargetDestination,
-    TargetFieldState,
     owner_link_lanes,
 )
 from mechanical_librarian.domain.owner_link import (
@@ -135,32 +127,49 @@ from mechanical_librarian.domain.owner_link import (
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report, owner_link_reached
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.integration import test_owner_link_preparation as prep
-from tests.integration import test_owner_link_shadow_first as shadow
-from tests.integration.test_cover_taste_automatic import NOW, _stored_choose
+from tests.support import owner_link_preparation as prep
 from tests.support.audiobook_providers import payload
-from tests.support.cover_producers import _preview, adapter_cover_value
+from tests.support.close_recordings import (
+    _EMPTY,
+    _NAMED,
+    ASIN,
+    CLOSE,
+    LINK,
+    STATED,
+    SUBTITLE,
+    _audible,
+    _audnexus,
+    _beside_another_listing,
+    _Covers,
+    _local,
+    _own_cover_beside,
+    _profile,
+    _recreated,
+    _report,
+    cover_library,
+)
+from tests.support.cover_consideration_store import InMemoryCoverConsiderationStore
+from tests.support.cover_producers import _preview
+from tests.support.cover_taste import NOW, _Library, _stored_choose, _version
+from tests.support.description_advice import _DescriptionRepository
 from tests.support.metadata_report_doubles import (
     FakeAudioInspector,
     FakeInspector,
     FakeTarget,
+    _Repository,
     audio_result,
 )
-from tests.unit.test_cover_consideration import _audiobook_case
-from tests.unit.test_cover_taste_judge import _Library, _version
-from tests.unit.test_owner_link_recovery import _Repository
-from tests.unit.test_owner_link_report import _DescriptionRepository
-from tests.unit.test_policy_draft_fields import _Capture
+from tests.support.owner_link_audiobooks import (
+    _audio_client,
+)
+from tests.support.owner_link_audiobooks import _audnexus as _captured_audnexus
+from tests.support.policy_preview import _Capture
 
-ASIN = payload("audible_search")["products"][0]["asin"]
-STATED = 58_200  # 970 minutes, in every source's copy of the recording.
-CLOSE = STATED - 230
-FAR = STATED - 660
-LINK = OwnerLinkTarget(OwnerLinkScope.RECORDING, "audible_catalog", ASIN, "A")
-FILED = OwnerLinkTarget(OwnerLinkScope.RECORDING, None, ASIN, None)
-SUBTITLE = "A Drowned Moon Story"
-_OWN_ASIN = (ClaimKind.ASIN, ASIN, "embedded_tag", None)
 _D = TargetDestination
+
+FAR = STATED - 660
+FILED = OwnerLinkTarget(OwnerLinkScope.RECORDING, None, ASIN, None)
+_OWN_ASIN = (ClaimKind.ASIN, ASIN, "embedded_tag", None)
 # The file agrees with the linked record, so its values do not rest on the
 # link alone.
 _SAME_VALUES = (
@@ -169,56 +178,6 @@ _SAME_VALUES = (
     (ClaimKind.LANGUAGE, "English", "embedded_tag", None),
     (ClaimKind.CONTRIBUTOR, "Ilsa Brandt", "embedded_tag", "narrator"),
 )
-_EMPTY = dict.fromkeys(set(_D) - {_D.TITLE, _D.AUTHORS, _D.COVER})
-# An item already named as the record is, which a search may match itself.
-_NAMED = _EMPTY | {_D.TITLE: shadow.AUDIO_TITLE, _D.AUTHORS: (shadow.AUDIO_AUTHOR,)}
-
-
-def _local(
-    seconds: int | None, *facts: tuple[ClaimKind, str, str, str | None]
-) -> AudioInspectionResult:
-    duration = (
-        ()
-        if seconds is None
-        else ((ClaimKind.DURATION, f"{seconds}.000", "embedded_tag", None),)
-    )
-    return audio_result((*duration, *facts))
-
-
-def _audible(
-    change: Callable[[dict[str, Any]], object] = lambda _: None,
-) -> Callable[[httpx.Request], httpx.Response]:
-    """Audible's search and product answers, with a subtitle the capture lacks."""
-    body = payload("audible_search")
-    product = body["products"][0]
-    product["subtitle"] = SUBTITLE
-    body |= {"products": [product], "total_results": 1}
-    change(product)
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/products"):
-            return prep._json(body)
-        return prep._json({"product": product})
-
-    return handle
-
-
-def _report(
-    path: Path,
-    seconds: int | None = CLOSE,
-    *facts: tuple[ClaimKind, str, str, str | None],
-    link: OwnerLinkTarget | None = LINK,
-    **changes: Any,
-) -> MetadataReport:
-    path.mkdir(mode=0o700, exist_ok=True)
-    options: dict[str, Any] = {
-        "current": _EMPTY,
-        "audible": _audible(),
-        "audio": _local(seconds, *facts),
-    } | changes
-    recorded = prep._link if link is not None else lambda *_: None
-    with mock.patch.object(prep, "_link", recorded):
-        return shadow._audio_report(path, link=link or LINK, **options)
 
 
 def _outcome(report: MetadataReport) -> tuple[str, str | None]:
@@ -242,25 +201,6 @@ def _linked_references(report: MetadataReport) -> set[str]:
         if (provider.provider, candidate.identity) in band
         for claim in candidate.claims
     }
-
-
-def _profile(destination: str) -> MetadataPolicyProfile:
-    """Every category a record qualifies at one destination, the others at Ask."""
-    options = dict(DEFAULT_OPTIONS) | {
-        "genres": "fill_empty",
-        "tags": "fill_empty",
-        "explicit": "adult_product",
-        "date_precision": "full_date",
-    }
-    qualified = cover_aware_qualified_policy_options()
-    return MetadataPolicyProfile.create(
-        "Everything",
-        options,
-        {
-            key: destination if f"{key}:{value}" in qualified else "ask"
-            for key, value in options.items()
-        },
-    )
 
 
 def _automatic(
@@ -458,11 +398,11 @@ def _audiosilo() -> AudioSiloMetadataProvider:
 
 
 _AUTHORITIES: dict[str, Callable[[], Any]] = {
-    "audible_catalog": lambda: shadow._audio_client(
-        shadow.AudibleCatalogMetadataProvider, "audible_catalog", _audible()
+    "audible_catalog": lambda: _audio_client(
+        AudibleCatalogMetadataProvider, "audible_catalog", _audible()
     ),
-    "audnexus": lambda: shadow._audio_client(
-        shadow.AudnexusMetadataProvider, "audnexus", shadow._audnexus
+    "audnexus": lambda: _audio_client(
+        AudnexusMetadataProvider, "audnexus", _captured_audnexus
     ),
     "audiosilo": _audiosilo,
 }
@@ -470,15 +410,19 @@ _AUTHORITIES: dict[str, Callable[[], Any]] = {
 
 @pytest.mark.parametrize("authority", sorted(_AUTHORITIES))
 @pytest.mark.parametrize(
-    ("seconds", "provider", "outcome"),
+    ("seconds", "provider", "kept", "band"),
     [
-        pytest.param(STATED, "audible_catalog", ("admitted", None), id="tight"),
-        pytest.param(CLOSE, "audible_catalog", ("admitted", None), id="close"),
-        pytest.param(STATED - 600, "audible_catalog", ("admitted", None), id="edge"),
-        pytest.param(FAR, "audible_catalog", ("contradicted", "runtime"), id="far"),
-        pytest.param(None, "audible_catalog", ("contradicted", "runtime"), id="unread"),
-        pytest.param(STATED, None, ("admitted", None), id="file-tight"),
-        pytest.param(CLOSE, None, ("contradicted", "runtime"), id="file-close"),
+        pytest.param(STATED, "audible_catalog", True, False, id="tight"),
+        # The listing states whole minutes, so it may run up to 59 s longer.
+        pytest.param(STATED + 149, "audible_catalog", True, False, id="149-s-longer"),
+        pytest.param(STATED - 91, "audible_catalog", True, True, id="91-s-shorter"),
+        pytest.param(CLOSE, "audible_catalog", True, True, id="close"),
+        pytest.param(STATED - 600, "audible_catalog", True, True, id="edge"),
+        pytest.param(FAR, "audible_catalog", False, False, id="far"),
+        pytest.param(None, "audible_catalog", False, False, id="unread"),
+        pytest.param(STATED, None, True, False, id="file-tight"),
+        pytest.param(STATED - 91, None, False, False, id="file-91-s-shorter"),
+        pytest.param(CLOSE, None, False, False, id="file-close"),
     ],
 )
 def test_preparation_keeps_a_close_recording_the_owner_chose_from_a_search(
@@ -486,30 +430,32 @@ def test_preparation_keeps_a_close_recording_the_owner_chose_from_a_search(
     authority: str,
     seconds: int | None,
     provider: str | None,
-    outcome: tuple[str, str | None],
+    kept: bool,
+    band: bool,
 ) -> None:
     # Each authority alone reads the linked ASIN, as when the others are off.
     # Only Audible's own product, whose running time the owner saw, opens the
     # wide band.
-    if authority != "audible_catalog" and seconds in {CLOSE, STATED - 600}:
-        outcome = ("contradicted", "runtime")
-    with mock.patch.object(prep, "ASIN", ASIN):
-        report = prep._recording_report(
-            tmp_path,
-            None,
-            provider=provider,
-            binding=ProviderBinding(
-                authority, True, _AUTHORITIES[authority], authority=authority
-            ),
-            audio=_local(seconds),
-        )
-    assert _outcome(report) == outcome
+    if authority != "audible_catalog" and band:
+        kept = band = False
+    report = prep._recording_report(
+        tmp_path,
+        None,
+        provider=provider,
+        binding=ProviderBinding(
+            authority, True, _AUTHORITIES[authority], authority=authority
+        ),
+        audio=_local(seconds),
+        asin=ASIN,
+    )
+    assert _outcome(report) == (
+        ("admitted", None) if kept else ("contradicted", "runtime")
+    )
     facts = report.owner_link
     assert facts is not None
     assert facts.runtime_confirmed is (provider is not None)
-    assert bool(facts.anchor) is (outcome[0] == "admitted")
-    close = seconds is not None and 150 < STATED - seconds <= 600
-    assert bool(owner_band_recordings(report)) is (close and outcome[0] == "admitted")
+    assert bool(facts.anchor) is kept
+    assert bool(owner_band_recordings(report)) is band
 
 
 @pytest.mark.parametrize(
@@ -560,7 +506,7 @@ def test_a_gap_the_chapters_explain_keeps_either_link(
         for index, end in enumerate(ends)
     )
 
-    book = shadow._audnexus
+    book = _captured_audnexus
 
     def audnexus(request: httpx.Request) -> httpx.Response:
         if not request.url.path.endswith("/chapters"):
@@ -577,19 +523,19 @@ def test_a_gap_the_chapters_explain_keeps_either_link(
             }
         )
 
-    with mock.patch.object(shadow, "_audnexus", audnexus):
-        report = _report(
-            tmp_path,
-            link=link,
-            current=_NAMED if named else _EMPTY,
-            audible=_audible()
-            if listed
-            else lambda _: prep._json({"products": [], "total_results": 0}),
-            audio=audio_result(
-                ((ClaimKind.DURATION, f"{CLOSE}.000", "embedded_tag", None),),
-                chapters=chapters,
-            ),
-        )
+    report = _report(
+        tmp_path,
+        link=link,
+        current=_NAMED if named else _EMPTY,
+        audible=_audible()
+        if listed
+        else lambda _: prep._json({"products": [], "total_results": 0}),
+        audnexus=audnexus,
+        audio=audio_result(
+            ((ClaimKind.DURATION, f"{CLOSE}.000", "embedded_tag", None),),
+            chapters=chapters,
+        ),
+    )
     assert _outcome(report) == ("admitted", None)
     band = {provider for provider, _ in owner_band_recordings(report)}
     assert band == ({"audible_catalog"} if listed else set())
@@ -641,15 +587,6 @@ def test_a_medium_change_keeps_whose_band_the_link_has() -> None:
     assert (facts.outcome, facts.runtime_confirmed) == ("medium_changed", True)
     assert facts.reads(link.lookup)
     assert not facts.reads(replace(link, provider=None).lookup)
-
-
-def _recreated(report: MetadataReport, **changes: Any) -> MetadataReport:
-    values = {
-        name: getattr(report, name)
-        for name in inspect.signature(MetadataReport.create).parameters
-        if hasattr(report, name)
-    }
-    return MetadataReport.create(**values | changes)
 
 
 def _unconfirmed(report: MetadataReport) -> MetadataReport:
@@ -757,19 +694,6 @@ def _answers_none(request: httpx.Request) -> httpx.Response:
     return httpx.Response(404, json={})
 
 
-def _audnexus(minutes: int) -> Callable[[httpx.Request], httpx.Response]:
-    """Audnexus's copy of whichever ASIN it is asked, at its own running time."""
-    book = shadow._audnexus
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/chapters"):
-            return book(request)
-        body = json.loads(book(request).content)
-        return prep._json(body | {"runtimeLengthMin": minutes})
-
-    return handle
-
-
 def _disagreeing(
     path: Path,
     minutes: int,
@@ -777,8 +701,7 @@ def _disagreeing(
     *facts: tuple[ClaimKind, str, str, str | None],
     **changes: Any,
 ) -> MetadataReport:
-    with mock.patch.object(shadow, "_audnexus", _audnexus(minutes)):
-        return _report(path, seconds, *facts, **changes)
+    return _report(path, seconds, *facts, audnexus=_audnexus(minutes), **changes)
 
 
 @pytest.mark.parametrize("gap", [4, 9], ids=["230-seconds", "9-minutes"])
@@ -867,6 +790,69 @@ def test_without_audibles_product_another_source_keeps_the_tight_band(
     assert admitted_audiobook_identity(searched)
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "outcome"),
+    [
+        pytest.param(None, _audible(), "admitted", id="the-first-is-off"),
+        pytest.param(_answers_none, _audible(), "admitted", id="the-second-has-it"),
+        pytest.param(_audible(), _answers_none, "admitted", id="the-first-has-it"),
+        pytest.param(_answers_none, _fails, "unavailable", id="the-second-is-awaited"),
+        pytest.param(None, _answers_none, "contradicted", id="neither-has-it"),
+    ],
+)
+def test_every_audible_connection_can_show_the_running_time(
+    tmp_path: Path,
+    first: Callable[[httpx.Request], httpx.Response] | None,
+    second: Callable[[httpx.Request], httpx.Response],
+    outcome: str,
+) -> None:
+    def connection(
+        name: str, answer: Callable[[httpx.Request], httpx.Response] | None
+    ) -> ProviderBinding:
+        return ProviderBinding(
+            name,
+            answer is not None,
+            lambda: _audio_client(
+                AudibleCatalogMetadataProvider, name, answer or _fails
+            ),
+            authority="audible_catalog",
+        )
+
+    report = _report(
+        tmp_path,
+        instead={
+            "audible_catalog": (
+                connection("audible_catalog", first),
+                connection("audible_second", second),
+            )
+        },
+    )
+    assert _outcome(report)[0] == outcome
+    assert bool(owner_band_recordings(report)) is (outcome == "admitted")
+
+
+def test_a_second_copy_of_the_linked_product_needs_its_own_running_time(
+    tmp_path: Path,
+) -> None:
+    # Preparation keeps one copy of a product for each source, so the one
+    # beyond the owner's band is read from a report of its own.
+    def far(product: dict[str, Any]) -> None:
+        product["runtime_length_min"] = STATED // 60 + 8
+
+    report = _report(tmp_path / "r")
+    beyond = _report(
+        tmp_path / "far",
+        audible=_audible(far),
+        link=replace(LINK, scope=OwnerLinkScope.WORK),
+    )
+    source = prep._provider(report, "audible_catalog")
+    (kept,) = source.candidates
+    (copy,) = prep._provider(beyond, "audible_catalog").candidates
+    assert copy.identity == kept.identity
+    assert not recording_runtime_refused(report, source, kept)
+    assert recording_runtime_refused(report, source, copy)
+
+
 def test_a_product_of_audibles_refused_for_its_narrators_opens_no_band(
     tmp_path: Path,
 ) -> None:
@@ -888,11 +874,11 @@ def _retried(
 ) -> tuple[MetadataReport, bool]:
     """One source's failed lanes retried, and whether the work is prepared afresh."""
     provider = {
-        "audible_catalog": shadow.AudibleCatalogMetadataProvider,
-        "audnexus": shadow.AudnexusMetadataProvider,
+        "audible_catalog": AudibleCatalogMetadataProvider,
+        "audnexus": AudnexusMetadataProvider,
     }[name]
     binding = ProviderBinding(
-        name, True, lambda: shadow._audio_client(provider, name, answer), authority=name
+        name, True, lambda: _audio_client(provider, name, answer), authority=name
     )
     snapshot = TargetSnapshot(
         "audiobook",
@@ -942,8 +928,7 @@ def test_a_retried_source_is_read_beside_what_audible_listed(
 ) -> None:
     # Audible answered; Audnexus did not, and answers the retry. The successor
     # reads what one preparation would have, whichever answered first.
-    with mock.patch.object(shadow, "_audnexus", _fails):
-        source = _report(tmp_path / "source", seconds)
+    source = _report(tmp_path / "source", seconds, audnexus=_fails)
     successor, _ = _retried(source, "audnexus", _audnexus(minutes), seconds)
     at_once = _disagreeing(tmp_path / "at-once", minutes, seconds)
     for report in (successor, at_once):
@@ -978,8 +963,9 @@ def test_a_waiting_link_reads_missing_once_audible_has_no_record(
     waiting = _report(tmp_path / "r", CLOSE, audible=_fails)
     assert _outcome(waiting) == ("unavailable", None)
     # An ordinary recording link, which Audnexus has no record of either.
-    with mock.patch.object(shadow, "_audnexus", _answers_none):
-        ordinary = _report(tmp_path / "o", CLOSE, audible=_fails, link=FILED)
+    ordinary = _report(
+        tmp_path / "o", CLOSE, audible=_fails, audnexus=_answers_none, link=FILED
+    )
     for source in (waiting, ordinary):
         successor, _ = _retried(source, "audible_catalog", _answers_none, CLOSE)
         assert _outcome(successor) == ("missing", None)
@@ -1095,29 +1081,6 @@ def test_a_record_another_lane_also_holds_counts_as_the_links(tmp_path: Path) ->
         if result.destination in {_D.ASIN, _D.ISBN}:
             for value in result.alternatives:
                 assert not linked & set(value.evidence_references)
-
-
-def _beside_another_listing(
-    path: Path, *facts: tuple[ClaimKind, str, str, str | None], **changes: Any
-) -> MetadataReport:
-    """The files' own ASIN names another listing, inside their tight band.
-
-    That listing admits a recording by itself.
-    """
-    own = (ClaimKind.ASIN, "B0SYNE7P2K", "embedded_tag", None)
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        body = payload("audible_search")
-        product = body["products"][0]
-        product["subtitle"] = SUBTITLE
-        other = product | {"asin": "B0SYNE7P2K", "runtime_length_min": CLOSE // 60}
-        if request.url.path.endswith("/products"):
-            return prep._json(body | {"products": [other], "total_results": 1})
-        linked = request.url.path.endswith(ASIN)
-        return prep._json({"product": product if linked else other})
-
-    options: dict[str, Any] = {"audible": handle, "current": _NAMED} | changes
-    return _report(path, CLOSE, own, *facts, **options)
 
 
 def test_another_record_decides_nothing_beside_a_close_link(tmp_path: Path) -> None:
@@ -1346,58 +1309,33 @@ def test_the_policy_preview_writes_nothing_beside_a_close_link(tmp_path: Path) -
         assert without[destination] == ("write", close[destination][1])
 
 
-class _Covers(shadow._DescriptorObserver):
-    """Retrieves one cover for each descriptor a source's record states."""
-
-    def observe(self, *args: Any, **keywords: Any) -> tuple[CoverSource, ...]:
-        super().observe(*args, **keywords)
-        return tuple(
-            CoverSource(
-                value.source_id,
-                value.kind,
-                CoverSourceState.RETRIEVED,
-                CoverArtifact.create(
-                    b"cover-%d" % index, _preview(51 + index), "image/png", 640, 640
-                ),
-                provenance=value.provenance,
-            )
-            for index, value in enumerate(self.descriptors)
-        )
-
-
 def _comparison(report: MetadataReport) -> dict[str, Any]:
     """The work's cover comparison, whose every cover the owner may accept."""
-    service, _document, _dispatches, proposal = _audiobook_case()
-    case = "review_case_" + "e" * 64
     previews = {
-        source.artifact.preview_digest: _preview(51 + index)
-        for index in range(4)
+        hashlib.sha256(value).hexdigest(): value
+        for value in map(_preview, range(51, 55))
+    }
+    digests = {
+        source.artifact.artifact_id: source.artifact.preview_digest
         for source in report.cover_sources
         if source.artifact is not None
-        and source.artifact.preview_digest
-        == hashlib.sha256(_preview(51 + index)).hexdigest()
     }
-    with (
-        mock.patch.object(service, "_read_preview_digest", previews.__getitem__),
-        mock.patch.object(
-            service,
-            "_read_preview",
-            lambda artifact, _variant: next(
-                previews[source.artifact.preview_digest]
-                for source in report.cover_sources
-                if source.artifact is not None
-                and source.artifact.artifact_id == artifact
-            ),
-        ),
-    ):
-        projected = service.ensure(case, report.to_json(), proposal)
-        candidates = cast("list[dict[str, object]]", projected["candidates"])
-        service.validate_decision(
-            case,
-            cast(str, projected["consideration_id"]),
-            "accept",
-            {"kind": "cover", "value": candidates[0]["artifact_id"]},
-        )
+    service = CoverConsiderationService(
+        InMemoryCoverConsiderationStore(),
+        read_preview=lambda artifact, _variant: previews[digests[artifact]],
+        read_preview_digest=previews.__getitem__,
+        clock=lambda: 10,
+    )
+    case = "review_case_" + "e" * 64
+    proposal: dict[str, object] = {"proposal_id": "review_proposal_" + "c" * 64}
+    projected = service.ensure(case, report.to_json(), proposal)
+    candidates = cast("list[dict[str, object]]", projected["candidates"])
+    service.validate_decision(
+        case,
+        cast(str, projected["consideration_id"]),
+        "accept",
+        {"kind": "cover", "value": candidates[0]["artifact_id"]},
+    )
     return projected
 
 
@@ -1416,97 +1354,6 @@ def test_a_cover_beside_a_close_link_is_the_owners_choice_alone(
         assert candidates
         assert all(value["manual_eligible"] is True for value in candidates)
         assert not any(value["selectable"] for value in candidates)
-
-
-def _own_cover_beside(path: Path, size: tuple[int, int]) -> MetadataReport:
-    """The other listing's cover is confirmed, the linked one's is not, and the
-    book's current cover has this size."""
-    orchard, own = shadow._audnexus, _audnexus(CLOSE // 60)
-
-    def audnexus(request: httpx.Request) -> httpx.Response:
-        return (own if "B0SYNE7P2K" in request.url.path else orchard)(request)
-
-    with mock.patch.object(shadow, "_audnexus", audnexus):
-        report = _beside_another_listing(path, cover_observer=_Covers())
-    current = CoverSource(
-        cover_source_id(CoverSourceKind.ABS, "current"),
-        CoverSourceKind.ABS,
-        CoverSourceState.RETRIEVED,
-        CoverArtifact.create(b"current", _preview(54), "image/png", *size),
-    )
-    fields = tuple(
-        replace(field, state=TargetFieldState.VALUE, value=adapter_cover_value())
-        if field.destination is _D.COVER
-        else field
-        for field in report.target.fields
-    )
-    return _recreated(
-        report,
-        target=replace(report.target, fields=fields),
-        cover_sources=tuple(
-            sorted((*report.cover_sources, current), key=lambda value: value.source_id)
-        ),
-    )
-
-
-@contextmanager
-def cover_library(root: Path, report: MetadataReport) -> Iterator[Any]:
-    """The work's real cover comparison, stored with cover order on Automatic."""
-    root.mkdir(mode=0o700)
-    path = prep._store(root)
-    prep._link(path, "audio", "audiobook", LINK)
-    payloads = {
-        hashlib.sha256(value).hexdigest(): value
-        for value in map(_preview, range(51, 55))
-    }
-    digests = {
-        source.artifact.artifact_id: source.artifact.preview_digest
-        for source in report.cover_sources
-        if source.artifact is not None
-    }
-    resolved = resolve_policy(_profile("automatic"), report.target.library)
-    with closing(open_repository(path, cross_thread=True)) as store:
-        service = CoverConsiderationService(
-            store,
-            read_preview=lambda artifact, _variant: payloads[digests[artifact]],
-            read_preview_digest=payloads.__getitem__,
-            require_artifact=lambda *_: None,
-            clock=lambda: 10,
-            policy=CoverPolicy(current_protection="unprotected"),
-            bind_policy=store.bind_current_cover_authority,
-            provider_fetching=lambda _report: False,
-        )
-        store.bind_cover_consideration_currentness(lambda *_: False)
-        store.bind_owner_cover_validation(service.require_owner_cover)
-        store.enter_shadow_preview(1, ())
-        store.create_metadata_policy_draft(_profile("automatic").canonical_json)
-        store.activate_metadata_policy(
-            _profile("automatic").policy_id,
-            MetadataPolicyProfile.builtin().policy_id,
-            ((report.target.library, resolved.resolved_id, resolved.canonical_json),),
-            2,
-            expected_active_generation=1,
-        )
-        store.activate_qualified_automatic(3)
-        proposals = evaluate_report(
-            report, resolved.resolved_id, human_review_destinations(resolved)
-        )
-        store.publish(report, lambda: True)
-        store.publish_proposal(proposals)
-        case_id = json.loads(store.admit_review_case(proposals))["review_case_id"]
-        case = ReviewCase.create_from_data(
-            json.loads(store.get_review_case(case_id))["case"]
-        )
-        proposal = next(row for row in case.proposals if row["destination"] == "cover")
-        comparison = service.ensure(case_id, report.to_json(), proposal)
-        service.refresh_authority()
-        yield SimpleNamespace(
-            repository=store,
-            service=service,
-            case=case,
-            proposal_id=proposal["proposal_id"],
-            comparison=comparison,
-        )
 
 
 @pytest.fixture
@@ -1615,6 +1462,7 @@ def test_no_taste_switch_is_made_or_counted_beside_a_close_link(
     [
         pytest.param(CLOSE, "replace", _RUNNING_TIME, id="close-better"),
         pytest.param(CLOSE, "keep", _FALLBACK, id="close-kept"),
+        pytest.param(CLOSE, "hold", _FALLBACK, id="close-held"),
         pytest.param(STATED, "replace", _FALLBACK, id="tight-better"),
     ],
 )
@@ -1626,11 +1474,33 @@ def test_only_a_better_cover_beside_a_close_link_names_the_running_time(
     comparison["policy"] |= {"stage": {"outcome": stage, "issues": []}}
     covers = mock.Mock(project_for_review=lambda *_: (comparison, "current"))
     cover = _case(tmp_path / "case", report, covers)[2]["cover"]
-    assert cover["classification"] == "owner_choosable"
+    optional = stage != "hold"
+    assert cover["classification"] == (
+        "owner_choosable" if optional else "needs_attention"
+    )
     assert cover["automatic_withheld_reason"] == reason
     assert ("No review is needed" in cover["classification_reason"]) is (
-        reason == _FALLBACK
+        optional and reason == _FALLBACK
     )
+
+
+@pytest.mark.parametrize(
+    ("reads", "reason"),
+    [
+        pytest.param(lambda report: report, _RUNNING_TIME, id="close"),
+        pytest.param(_unconfirmed, _FALLBACK, id="without-the-owners-word"),
+    ],
+)
+def test_a_first_cover_beside_a_close_link_names_the_running_time(
+    tmp_path: Path, reads: Callable[[MetadataReport], MetadataReport], reason: str
+) -> None:
+    report = reads(_own_cover_beside(tmp_path / "r", None))
+    comparison = _comparison(report)
+    assert comparison["policy"]["stage"]["outcome"] == "fill"
+    covers = mock.Mock(project_for_review=lambda *_: (comparison, "current"))
+    cover = _case(tmp_path / "case", report, covers)[2]["cover"]
+    assert "accept" in cover["decision_actions"]
+    assert cover["automatic_withheld_reason"] == reason
 
 
 class _Read(Exception):
@@ -1762,8 +1632,7 @@ def test_a_work_link_to_the_same_record_keeps_no_recording_value(
 def test_a_recovery_successor_settles_the_link_in_its_own_band(
     tmp_path: Path, link: OwnerLinkTarget, outcome: tuple[str, str | None]
 ) -> None:
-    with mock.patch.object(shadow, "_audnexus", _fails):
-        source = _report(tmp_path, CLOSE, link=link, audible=_fails)
+    source = _report(tmp_path, CLOSE, link=link, audible=_fails, audnexus=_fails)
     assert _outcome(source)[0] == "unavailable"
     successor, _ = _retried(source, "audible_catalog", _audible(), CLOSE)
     assert _outcome(successor) == outcome
