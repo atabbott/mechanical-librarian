@@ -26,6 +26,7 @@ from pathlib import Path
 
 from mechanical_librarian.adapters.persistence.binding import (
     _open_private_cache,
+    _other_cache_schema,
     _verified,
 )
 from mechanical_librarian.application.failure_diagnostics import emit_provider_events
@@ -244,6 +245,15 @@ class SQLiteProviderResponseStore:
                     self._connection.execute("ROLLBACK")
         except sqlite3.Error:
             pass
+
+
+def other_schema(connection: sqlite3.Connection) -> bool:
+    """Whether the provider-response database's objects are not this build's.
+
+    Shared with the container's check before the server starts (#2244). A
+    failed read raises `sqlite3.Error`.
+    """
+    return _other_cache_schema(connection, _EXPECTED_OBJECTS)
 
 
 def open_provider_response_store(path: Path) -> SQLiteProviderResponseStore | None:

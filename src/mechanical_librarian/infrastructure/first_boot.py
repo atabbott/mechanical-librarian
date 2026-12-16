@@ -127,8 +127,9 @@ def _kept_stores(private: Path, names: set[str]) -> bool:
     )
 
 
-def _only_kept_stores(private: Path) -> bool:
-    """Whether `private/` is the owner's directory holding only kept stores."""
+def _only_kept_stores(private: Path, *, emptied: bool = False) -> bool:
+    """Whether `private/` is the owner's directory holding only kept stores,
+    or, when a start has `emptied` it by moving them aside, nothing."""
     try:
         information = private.lstat()
         names = {entry.name for entry in private.iterdir()}
@@ -138,7 +139,7 @@ def _only_kept_stores(private: Path) -> bool:
         stat.S_ISDIR(information.st_mode)
         and stat.S_IMODE(information.st_mode) == 0o700
         and information.st_uid == os.geteuid()
-        and bool(names & _KEPT_STORES)
+        and (bool(names & _KEPT_STORES) or (emptied and not names))
         and names <= _KEPT_NAMES
         and _kept_stores(private, names)
     )
@@ -171,11 +172,16 @@ def select_first_boot_mode(
     if not entries or (entries == {"reviewer"} and reviewer_empty):
         return FirstBootMode.INITIALIZE_SETUP
     # A clean rebuild may keep the provider and reviewer answers and the
-    # downloaded covers, and nothing else.
+    # downloaded covers, and nothing else. A start may have moved any of them
+    # of another schema aside, perhaps leaving `private/` empty (#2244).
+    rebuilt = set(entries)
+    emptied = _SET_ASIDE in rebuilt and _private_directory(data_path / _SET_ASIDE)
+    if emptied:
+        rebuilt.discard(_SET_ASIDE)
     if (
-        entries in ({"private"}, {"private", "reviewer"})
+        rebuilt in ({"private"}, {"private", "reviewer"})
         and ("reviewer" not in entries or reviewer_empty)
-        and _only_kept_stores(data_path / "private")
+        and _only_kept_stores(data_path / "private", emptied=emptied)
     ):
         return FirstBootMode.INITIALIZE_SETUP
     if database_name not in entries:

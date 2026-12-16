@@ -785,3 +785,70 @@ def test_an_unsafe_kept_folder_entry_fails_closed(
     make(tmp_path / name)
     with pytest.raises(FirstBootError):
         _select(tmp_path, resume=True)
+
+
+def _set_aside_volume(root: Path, kept: bool) -> None:
+    """A clean-rebuild volume after a start moved a kept store of another
+    schema aside (#2244): `private/` empty, or still holding another kept
+    store."""
+    (root / "private").mkdir(mode=0o700)
+    if kept:
+        _kept_answers(root, name=_REVIEWER_ANSWERS)
+    folder = root / "set-aside" / "cover_downloads-2027-01-15T080000Z"
+    folder.mkdir(parents=True, mode=0o700)
+    (root / "set-aside").chmod(0o700)
+    (folder / _COVER_DOWNLOADS).write_bytes(b"synthetic")
+
+
+@pytest.mark.parametrize(
+    "reviewer", [False, True], ids=["no_reviewer", "empty_reviewer"]
+)
+@pytest.mark.parametrize("kept", [False, True], ids=["emptied", "kept_store"])
+def test_a_clean_rebuild_with_a_store_set_aside_still_starts_setup(
+    tmp_path: Path, kept: bool, reviewer: bool
+) -> None:
+    _set_aside_volume(tmp_path, kept)
+    if reviewer:
+        (tmp_path / "reviewer").mkdir(mode=0o700)
+        (tmp_path / "reviewer" / "auth").mkdir(mode=0o700)
+    assert _select(tmp_path) is FirstBootMode.INITIALIZE_SETUP
+
+
+@pytest.mark.parametrize(
+    "make",
+    [_wide_directory, _regular_file, _directory_link],
+    ids=["wide_directory", "regular_file", "link"],
+)
+@pytest.mark.parametrize("kept", [False, True], ids=["emptied", "kept_store"])
+def test_a_clean_rebuild_beside_an_unsafe_set_aside_entry_fails_closed(
+    tmp_path: Path, make: Callable[[Path], None], kept: bool
+) -> None:
+    (tmp_path / "private").mkdir(mode=0o700)
+    if kept:
+        _kept_answers(tmp_path, name=_REVIEWER_ANSWERS)
+    make(tmp_path / "set-aside")
+    with pytest.raises(FirstBootError):
+        _select(tmp_path)
+
+
+def test_an_empty_private_directory_without_a_set_aside_folder_fails_closed(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "private").mkdir(mode=0o700)
+    with pytest.raises(FirstBootError):
+        _select(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["catalogue.sqlite3", "notes", "private/review-sessions.sqlite"],
+    ids=["catalogue", "other_entry", "other_private_file"],
+)
+@pytest.mark.parametrize("kept", [False, True], ids=["emptied", "kept_store"])
+def test_a_set_aside_folder_beside_any_other_entry_fails_closed(
+    tmp_path: Path, other: str, kept: bool
+) -> None:
+    _set_aside_volume(tmp_path, kept)
+    (tmp_path / other).touch(mode=0o600)
+    with pytest.raises(FirstBootError):
+        _select(tmp_path)
