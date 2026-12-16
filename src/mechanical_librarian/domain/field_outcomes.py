@@ -120,7 +120,8 @@ def language_equivalence_class(value: str) -> tuple[str, str | None] | None:
 
 def language_canonical_tag(value: str) -> str | None:
     """The canonical spelling of one supported tag, recased only (`EN-us` is
-    `en-US`, `ENG` is `eng`), or None for a name or a refused tag (#2251)."""
+    `en-US`, `ENG` is `eng`), or None for a refused tag (#2251). A name that is
+    also a tag, such as `Lao`, reads as that tag; callers try the name first."""
     match = _LANGUAGE_TAG.fullmatch(value)
     if match is None or language_identity(value) is None:
         return None

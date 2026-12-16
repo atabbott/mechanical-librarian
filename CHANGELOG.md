@@ -1020,7 +1020,7 @@ brackets are GitHub issues.
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
-  "English" without asking you. A code with no display name is written in its
+  "English" without asking you, and so is an audiobook's. A code with no display name is written in its
   usual case, such as `en-Shui`. An unknown language, script or region still
   asks, and an audiobook's regional tag such as `EN-GB` still asks (#2251).
 - **Derived regeneration required.** A Hardcover date of January 1 now counts
