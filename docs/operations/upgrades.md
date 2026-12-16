@@ -399,8 +399,8 @@ In either mode, a `private/` with another owner or mode stops startup. In
 store mode, first-run setup also refuses to start if `private/` holds anything
 else or any of the files has another owner or mode. When the container
 starts, a file written by a build with another schema is moved to
-`/data/set-aside/`, unless a `-journal`, `-wal` or `-shm` file is beside it,
-and a fresh one is created. A damaged file never stops startup:
+`/data/set-aside/` and a fresh one is created, unless a `-journal`, `-wal` or
+`-shm` file is beside it. A damaged file never stops startup:
 Mechanical Librarian asks for or downloads again what it would have held, and
 the file's `provider_response_store`, `reviewer_answer_store` or
 `cover_download_store` line says `unavailable`
@@ -429,7 +429,7 @@ copy takes up to 8 GiB until then; delete its folder to free the space sooner.
 | Cover-download database (`/data/private/cover-downloads.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every cover is downloaded and a `cover_download_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and covers are downloaded again. |
 
 On a volume not yet set up after a clean rebuild, setup starts only on an
-empty volume, on one whose `private/` holds kept stores, or on one whose
+empty volume or on one whose `private/` holds kept stores. It also starts when
 `private/` is empty beside a `set-aside/` folder a start made. If moving a
 store aside by hand leaves `private/` empty, remove it, unless that folder is
 there.
