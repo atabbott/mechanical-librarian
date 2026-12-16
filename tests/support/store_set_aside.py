@@ -1,9 +1,11 @@
-"""Stores of each schema for the start's set-aside (#2202, ADR-0108).
+"""Stores of each schema for the start's set-aside (#2202, #2244, ADR-0108).
 
 Shared by the set-aside, catalogue and container-start tests: each builder
-makes a catalogue, provider-recovery or session database of this build's
-schema, an earlier one or a later one, by the real opener or by the old
-producers the opener tests use.
+makes a catalogue, provider-recovery, session, provider-response,
+reviewer-answer or cover-download database of this build's schema, an
+earlier one or a later one, by the real opener or by the old producers the
+opener tests use. A cache's earlier schema lacks one member of a vocabulary
+its CHECK admits; its later one has one more index.
 """
 
 from __future__ import annotations
@@ -16,6 +18,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 from mechanical_librarian.adapters.persistence import catalogue as catalogue_module
+from mechanical_librarian.adapters.persistence import (
+    cover_downloads,
+    provider_responses,
+    reviewer_answers,
+)
 from mechanical_librarian.adapters.persistence.catalogue import open_catalogue
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     SQLiteProviderRecoveryStore,
@@ -24,11 +31,18 @@ from mechanical_librarian.adapters.persistence.review_sessions import (
     SQLiteReviewSessionRepository,
 )
 
+# In the order the start checks them.
 PATHS = {
     "catalogue": "catalogue.sqlite3",
     "provider_recovery": "private/provider-recovery.sqlite",
     "review_sessions": "private/review-sessions.sqlite",
+    "provider_responses": "private/provider-responses.sqlite",
+    "reviewer_answers": "private/reviewer-answers.sqlite",
+    "cover_downloads": "private/cover-downloads.sqlite",
 }
+# The stores checked on a private copy when a journal sits beside them; a
+# cache with one is left for its opener.
+COPIED = ("catalogue", "provider_recovery", "review_sessions")
 
 
 def _catalogue_exact(path: Path) -> None:
@@ -131,6 +145,61 @@ def _sessions_later(path: Path) -> None:
     connection.close()
 
 
+# Each cache's statements, as its opener creates them.
+_CACHES = {
+    "provider_responses": (
+        provider_responses.SQLiteProviderResponseStore,
+        (provider_responses._TABLE_SQL, provider_responses._INDEX_SQL),
+        "'audiosilo',",
+        "CREATE INDEX later_build ON provider_responses(adapter)",
+    ),
+    "reviewer_answers": (
+        reviewer_answers.SQLiteReviewerAnswerStore,
+        (reviewer_answers._TABLE_SQL, reviewer_answers._INDEX_SQL),
+        ",'cover_taste_judge'",
+        "CREATE INDEX later_build ON reviewer_answers(task)",
+    ),
+    "cover_downloads": (
+        cover_downloads.SQLiteCoverDownloadStore,
+        (
+            cover_downloads._CONTENTS_SQL,
+            cover_downloads._CONTENTS_INDEX_SQL,
+            cover_downloads._DOWNLOADS_SQL,
+            cover_downloads._AGE_INDEX_SQL,
+            cover_downloads._CONTENT_INDEX_SQL,
+        ),
+        ",'image/webp'",
+        "CREATE INDEX later_build ON cover_downloads(media_type)",
+    ),
+}
+
+
+def _cache_builders(store: str) -> dict[str, Callable[[Path], None]]:
+    opener, statements, member, index = _CACHES[store]
+
+    def exact(path: Path) -> None:
+        opener.open(path).close()
+
+    def earlier(path: Path) -> None:
+        assert sum(member in statement for statement in statements) == 1
+        connection = sqlite3.connect(path, isolation_level=None)
+        try:
+            for statement in statements:
+                connection.execute(statement.replace(member, ""))
+        finally:
+            connection.close()
+
+    def later(path: Path) -> None:
+        exact(path)
+        connection = sqlite3.connect(path, isolation_level=None)
+        try:
+            connection.execute(index)
+        finally:
+            connection.close()
+
+    return {"exact": exact, "earlier": earlier, "later": later}
+
+
 BUILDERS: dict[str, dict[str, Callable[[Path], None]]] = {
     "catalogue": {
         "exact": _catalogue_exact,
@@ -147,6 +216,7 @@ BUILDERS: dict[str, dict[str, Callable[[Path], None]]] = {
         "earlier": _sessions_earlier,
         "later": _sessions_later,
     },
+    **{store: _cache_builders(store) for store in _CACHES},
 }
 
 

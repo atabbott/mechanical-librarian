@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from mechanical_librarian.adapters.persistence.provider_responses import (
 from mechanical_librarian.adapters.persistence.reviewer_answers import (
     SQLiteReviewerAnswerStore,
 )
+from mechanical_librarian.adapters.persistence.store_set_aside import set_aside_stores
 from mechanical_librarian.application.metadata_report import (
     CoverRedirects,
     DerivedIndexUpdateRequired,
@@ -767,9 +769,11 @@ def _regular_file(path: Path) -> None:
 
 
 def _directory_link(path: Path) -> None:
-    target = path.with_name("elsewhere")
+    # The target sits outside the data root, so only the link itself is new
+    # on the volume.
+    target = path.parent.parent / f"{path.parent.name}-elsewhere"
     target.mkdir(mode=0o700)
-    path.symlink_to(target.name)
+    path.symlink_to(target)
 
 
 @pytest.mark.parametrize("name", _KEPT_FOLDERS)
@@ -785,3 +789,111 @@ def test_an_unsafe_kept_folder_entry_fails_closed(
     make(tmp_path / name)
     with pytest.raises(FirstBootError):
         _select(tmp_path, resume=True)
+
+
+def _set_aside_volume(root: Path, kept: bool) -> None:
+    """A clean-rebuild volume after a start moved a kept store of another
+    schema aside (#2244): `private/` empty, or still holding another kept
+    store."""
+    (root / "private").mkdir(mode=0o700)
+    if kept:
+        _kept_answers(root, name=_REVIEWER_ANSWERS)
+    folder = root / "set-aside" / "cover_downloads-2027-01-15T080000Z"
+    folder.mkdir(parents=True, mode=0o700)
+    (root / "set-aside").chmod(0o700)
+    (folder / _COVER_DOWNLOADS).write_bytes(b"synthetic")
+
+
+@pytest.mark.parametrize(
+    "reviewer", [False, True], ids=["no_reviewer", "empty_reviewer"]
+)
+@pytest.mark.parametrize("kept", [False, True], ids=["emptied", "kept_store"])
+def test_a_clean_rebuild_with_a_store_set_aside_still_starts_setup(
+    tmp_path: Path, kept: bool, reviewer: bool
+) -> None:
+    _set_aside_volume(tmp_path, kept)
+    if reviewer:
+        (tmp_path / "reviewer").mkdir(mode=0o700)
+        (tmp_path / "reviewer" / "auth").mkdir(mode=0o700)
+    assert _select(tmp_path) is FirstBootMode.INITIALIZE_SETUP
+
+
+@pytest.mark.parametrize("moved", [["provider"], ["provider", "reviewer", "cover"]])
+def test_setup_starts_after_a_real_start_moved_kept_stores_aside(
+    tmp_path: Path, moved: list[str]
+) -> None:
+    # Ties first boot's set-aside rule to the folders store_set_aside writes:
+    # a renamed store or a changed time stamp would refuse a real rebuild.
+    (tmp_path / "private").mkdir(mode=0o700)
+    for key in moved:
+        path = tmp_path / "private" / _KEPT[key]
+        with sqlite3.connect(path) as connection:
+            connection.execute("CREATE TABLE another_schema(x)")
+        connection.close()
+        path.chmod(0o600)
+    set_aside_stores(tmp_path)
+    assert not any((tmp_path / "private").iterdir())
+    assert len(list((tmp_path / "set-aside").iterdir())) == len(moved)
+    assert _select(tmp_path) is FirstBootMode.INITIALIZE_SETUP
+
+
+@pytest.mark.parametrize(
+    "make",
+    [_wide_directory, _regular_file, _directory_link],
+    ids=["wide_directory", "regular_file", "link"],
+)
+@pytest.mark.parametrize("kept", [False, True], ids=["emptied", "kept_store"])
+def test_a_clean_rebuild_beside_an_unsafe_set_aside_entry_fails_closed(
+    tmp_path: Path, make: Callable[[Path], None], kept: bool
+) -> None:
+    (tmp_path / "private").mkdir(mode=0o700)
+    if kept:
+        _kept_answers(tmp_path, name=_REVIEWER_ANSWERS)
+    make(tmp_path / "set-aside")
+    with pytest.raises(FirstBootError):
+        _select(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "review_sessions-2027-01-15T080000Z",
+        "catalogue-2027-01-15T080000Z",
+        ".cover_downloads-2027-01-15T080000Z.partial",
+        "notes",
+    ],
+    ids=["session_store", "catalogue", "unfinished_move", "other_entry"],
+)
+@pytest.mark.parametrize("kept", [False, True], ids=["emptied", "kept_store"])
+def test_a_set_aside_folder_holding_more_than_kept_stores_fails_closed(
+    tmp_path: Path, folder: str, kept: bool
+) -> None:
+    """Only kept stores a start moved show a clean rebuild: a session store
+    or catalogue set aside is other runtime state (#2244)."""
+    _set_aside_volume(tmp_path, kept)
+    (tmp_path / "set-aside" / folder).mkdir(mode=0o700)
+    with pytest.raises(FirstBootError):
+        _select(tmp_path)
+
+
+def test_an_empty_private_directory_without_a_set_aside_folder_fails_closed(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "private").mkdir(mode=0o700)
+    with pytest.raises(FirstBootError):
+        _select(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["catalogue.sqlite3", "notes", "private/review-sessions.sqlite"],
+    ids=["catalogue", "other_entry", "other_private_file"],
+)
+@pytest.mark.parametrize("kept", [False, True], ids=["emptied", "kept_store"])
+def test_a_set_aside_folder_beside_any_other_entry_fails_closed(
+    tmp_path: Path, other: str, kept: bool
+) -> None:
+    _set_aside_volume(tmp_path, kept)
+    (tmp_path / other).touch(mode=0o600)
+    with pytest.raises(FirstBootError):
+        _select(tmp_path)

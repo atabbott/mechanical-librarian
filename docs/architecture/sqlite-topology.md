@@ -29,14 +29,14 @@ tables stay separate is recorded in
 
 ## Rules every database follows
 
-- **Absent or exact.** A store accepts only a missing file, which it creates
-  with the exact schema, or its exact current schema. An earlier schema, an
-  extra object, altered SQL or a failed integrity check refuses before any
-  mutation; the provider-response store checks each row's integrity when it
-  reads it instead. Nothing is migrated, imported or repaired
+- **Absent or exact.** A store accepts only a missing file (or, for a
+  kept-answer store, an empty one), which it creates with the exact schema,
+  or its exact current schema. An earlier schema, an extra object, altered SQL
+  or a failed integrity check refuses before any mutation; kept-answer stores
+  check each row when read instead. Nothing is migrated, imported or repaired
   ([ADR-0013](decisions/0013-pre-release-clean-schema.md)), apart from the
-  application database's ledger migrations. What open-time admission checks
-  is stated once in [Schema admission](security.md#schema-admission).
+  application database's ledger migrations. Open-time admission is stated in
+  [Schema admission](security.md#schema-admission).
   The container entry point runs `regenerate-derived` before the server
   opens the application database: it updates plain indexes on derived
   tables in place, regenerates derived state from another build, and
@@ -47,8 +47,7 @@ tables stay separate is recorded in
   A database with no ledger record, or a ledger format this build cannot
   convert, instead exits with status 1 and needs a
   [clean rebuild](../operations/upgrades.md#clean-rebuild). The entry point
-  also moves a catalogue, recovery or session database of another schema to
-  `/data/set-aside/`.
+  also moves every other database of another schema to `/data/set-aside/`.
 - **Owner-only files.** The application, session, provider-response and
   catalogue databases are created `0600` and must be owned by the runtime
   user. The application and catalogue databases refuse a parent directory
