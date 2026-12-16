@@ -822,9 +822,15 @@ def test_every_activity_order_ends_in_the_total_key(ledger: _Ledger) -> None:
             r"occurred_at DESC,(?:event\.)?event_id DESC(.{0,120})", statement
         )
     ]
+    # The narrow key projection names the group identity ``identity`` (#2249).
+    identity = (
+        "source_kind,CASE WHEN source_kind='field_effect' THEN source_parent_id "
+        "ELSE event_id END AS identity,"
+    )
+    assert all(identity in value for value in activity if "activity_keys" in value)
     tie = re.compile(
-        r"^,(event\.)?source_kind,CASE WHEN (event\.)?source_kind='field_effect' "
-        r"THEN (event\.)?source_parent_id ELSE (event\.)?event_id END"
+        r"^,(event\.)?source_kind,(identity(\s|$)|CASE WHEN (event\.)?source_kind="
+        r"'field_effect' THEN (event\.)?source_parent_id ELSE (event\.)?event_id END)"
     )
     # Within a partition the explicit tiebreak, not scan order, decides.
     ranked = [

@@ -149,6 +149,25 @@ def _missing_savepoint(error: BaseException, savepoint: str) -> bool:
     )
 
 
+def _query_only_outside_transaction(connection: sqlite3.Connection) -> bool:
+    """Prove a vanished savepoint left nothing to undo on a query-only connection.
+
+    SQLite ends a whole transaction on some errors, such as a full temp file,
+    taking every savepoint with it. On a connection that can write, an
+    enclosing scope may have lost writes it still means to commit, so the
+    connection is revoked. A query-only connection holds no writes to lose:
+    once it is outside any transaction its next read starts clean (#2249).
+    """
+    try:
+        return (
+            not connection.in_transaction
+            and connection.execute("PRAGMA query_only").fetchone() == (1,)
+            and not connection.in_transaction
+        )
+    except BaseException:
+        return False
+
+
 def _unwind_outer(
     connection: sqlite3.Connection,
 ) -> tuple[bool, BaseException | None]:
@@ -186,6 +205,8 @@ def _unwind_savepoint(
             break
         except BaseException as error:
             if _missing_savepoint(error, savepoint):
+                if _query_only_outside_transaction(connection):
+                    return True, failure
                 return missing_before_rollback_is_clean, failure or error
             failure = failure or error
     if not rollback_clean:

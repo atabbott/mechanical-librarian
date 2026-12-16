@@ -304,7 +304,8 @@ All application persistence goes through one re-entrant transaction scope
   read this way.
 - If rollback or release cannot be proven, the scope revokes the connection
   before releasing its lock, and keeps the lock if revocation also cannot be
-  proven.
+  proven. On a query-only connection, a savepoint SQLite already ended with
+  its transaction, as a full temp file does, counts as rolled back (#2249).
 
 These units are atomic:
 
@@ -345,12 +346,11 @@ its dependencies open for a later stop rather than closing them under a read.
 ### Shared connections
 
 A connection shared across threads runs every statement under that
-connection's serialization lock. This is required, not defensive: CPython
+connection's serialization lock, because CPython
 holds SQLite's connection mutex while it retakes the GIL to call a registered
 SQL function, while binding a parameter takes that mutex with the GIL held.
 Two threads using one connection at once can therefore deadlock the process.
-Any statement run on a shared connection without its lock reintroduces that
-hang. After changing how a shared connection is used, run:
+After changing how a shared connection is used, run:
 
 ```text
 .venv/bin/python -m pytest tests/integration/test_shared_connection_serialization.py
@@ -371,8 +371,7 @@ authority and never feeds a write path. Its rules:
 
 - A new reader generation witnesses every source row once. After that, the
   store is reused only while the database revision, file identity and store
-  version are unchanged; a change refreshes only the affected candidates, as
-  follows.
+  version are unchanged; a change refreshes only the affected candidates.
 - Mutable source tables are re-witnessed in full. Insert-only tables (those
   whose triggers refuse update and delete) record `max(rowid)` and `count(*)`;
   a refresh streams only rows above that mark. A lower mark, a reused key or an
@@ -393,15 +392,16 @@ authority and never feeds a write path. Its rules:
   matching alignment commits, because its first step's full witness is not
   bounded and could otherwise hold the database past alignment's busy
   timeout (#2122).
-- Overflow or schema drift falls back to the canonical query path.
+- Overflow or schema drift falls back to the canonical queries. They sort
+  narrow keys only and read full rows 16 groups at a time, so temp space stays
+  small (#2249).
 
 The trigger classification it relies on is read from the live schema with
 `pragma_table_list`, which needs SQLite 3.37 or later.
 
 Activity also keeps its last prepared counts and the permission check's plan
 examples (a read of at most 100 rows) on that connection and serves them only
-while the revision and file identity are unchanged. A refusal is never kept;
-it is read again every time.
+while the revision and file identity are unchanged. A refusal is never kept.
 
 The write plan file has a third query-only reader of its own, beside the
 history and permission readers, so a download never waits for, or holds up,
@@ -410,12 +410,12 @@ transaction refuses every other connection's commit; a download can last
 minutes and its browser can stall. The export reader therefore reads in
 bounded deferred transactions and holds none while bytes are sent. One short
 transaction reads the total and the ordered list of changes, at most 20,000.
-Each chunk of rows is then read in a transaction of its own, of at most 100
-rows and about a quarter of a second of work, which checks that each listed
-change is still prepared and ends before the chunk is sent. A commit waits at most
-for the read in progress, the list or one chunk. A busy begin is retried for up to 30 seconds, far
-longer than a request's read, and holds no lock meanwhile, so a writer that
-keeps committing delays the next chunk and does not fail the file. The file is therefore not one snapshot: a change that stopped being
+Each chunk, at most 100 rows and about a quarter of a second of work, is read
+in its own transaction, which checks that each listed change is still prepared
+and ends before the chunk is sent; a commit waits at most for the list or one
+chunk. A busy begin is retried for up to 30 seconds without
+holding a lock, so a writer that keeps committing delays the next chunk instead
+of failing the file. The file is therefore not one snapshot: a change that stopped being
 prepared after the list was read is left out and counted, and one prepared
 later is absent. A fault, a browser that goes away or a closing application
 ends the file at the next chunk. A download nobody is reading is stopped

@@ -326,3 +326,52 @@ def test_commit_callback_fault_preserves_committed_state_and_balances_release(
     assert lock._recursion_count() == 0
     assert _values(connection) == ["committed"]
     connection.close()
+
+
+def _ended_by_sqlite(
+    *, query_only: bool
+) -> tuple[sqlite3.Connection, RLock, TransactionScope, TransactionScope]:
+    """A read whose nested savepoint SQLite ended with its whole transaction.
+
+    SQLite rolls back the whole transaction when a statement fails on a full
+    temp file, as an explicit ROLLBACK does here (#2249).
+    """
+    connection = _connection()
+    connection.execute("INSERT INTO facts(value) VALUES('one')")
+    connection.commit()
+    if query_only:
+        connection.execute("PRAGMA query_only=ON")
+    lock = RLock()
+    outer = TransactionScope(
+        connection, "outer", deferred=True, serialization_lock=lock
+    )
+    outer.begin()
+    inner = TransactionScope(
+        connection, "inner", deferred=True, serialization_lock=lock
+    )
+    inner.begin()
+    assert inner.nested
+    assert _values(connection) == ["one"]
+    connection.execute("ROLLBACK")
+    return connection, lock, outer, inner
+
+
+def test_a_query_only_read_survives_sqlite_ending_its_transaction() -> None:
+    """Nothing can be unsaved, so the next read on the connection answers."""
+    connection, lock, outer, inner = _ended_by_sqlite(query_only=True)
+    inner.rollback()
+    outer.rollback()
+    assert not connection.in_transaction
+    assert _values(connection) == ["one"]
+    _assert_contender_acquires(lock)
+
+
+def test_a_writable_connection_is_still_revoked_when_sqlite_ends_it() -> None:
+    """An enclosing writer may have lost writes, so the connection closes."""
+    connection, lock, outer, inner = _ended_by_sqlite(query_only=False)
+    with pytest.raises(sqlite3.OperationalError, match="no such savepoint"):
+        inner.rollback()
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        _values(connection)
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        outer.rollback()

@@ -432,6 +432,11 @@ brackets are GitHub issues.
 
 ## 0.36.1 — Persistence health (in progress)
 
+- Activity keeps answering on a large history. Once a history outgrew
+  Activity's in-memory store, each read filled the container's 64 MiB temp
+  space and failed, and every later Activity read failed until a restart.
+  These reads now use little temp space and return the same pages, and a read
+  that does fail no longer breaks the next one (#2249).
 - Your decision on a field now keeps Automatic off that field on every later
   read of the work until you choose Resume automatic handling, including a
   correction made after Automatic's own change and answers given in Preview,
