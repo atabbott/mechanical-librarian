@@ -3675,6 +3675,15 @@ class _PreviewFieldOutcomeResponse(_ClosedModel):
     reason_code: str
     rule_id: str
 
+    @model_validator(mode="before")
+    @classmethod
+    def _without_would_admit(cls, value: object) -> object:
+        # The note is kept for qualifying the owner-link rules, and no page
+        # shows it (ADR-0092, ADR-0104).
+        if isinstance(value, dict):
+            return {key: item for key, item in value.items() if key != "would_admit"}
+        return value
+
 
 class _PreviewOutcomeSetResponse(_StoredDocumentCopy):
     authority: Literal["none"]

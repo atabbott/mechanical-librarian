@@ -92,6 +92,7 @@ from tests.support.owner_link_audiobooks import (
     _DescriptorObserver,
 )
 from tests.support.owner_links import LINKED_AUTHOR, LINKED_TITLE
+from tests.support.review_web_doubles import review_web_context
 
 LEAD_ASIN = "B0SYNL0NG3"
 
@@ -814,6 +815,33 @@ def test_automatic_genres_decide_nothing_only_the_link_reached(
     assert outcome["candidate_id"] is not None
     assert "would_admit" not in outcome
     assert destination in decided
+
+
+def test_preview_results_load_with_a_value_only_the_link_supports(
+    tmp_path: Path,
+) -> None:
+    """The route answers, without the stored note no page shows (#2231)."""
+    (tmp_path / "state").mkdir(mode=0o700)
+    report = _genre_report(tmp_path, "owner_link")
+    path = tmp_path / "state" / "policy.sqlite3"
+    with closing(open_repository(path, cross_thread=True)) as repository:
+        case_id, _ = publish_genre_case(repository, report)
+        stored = json.loads(repository.persist_shadow_outcome(case_id, 4))
+        notes = [value.pop("would_admit", None) for value in stored["outcomes"]]
+        assert any(notes)
+        del stored["schema_version"]
+        served: Any = repository
+        context = review_web_context(lambda *_: served)
+        web = next(context)
+        try:
+            web.login()
+            response = web.client.get(
+                "/api/v1/metadata-policy/preview-mode/outcomes?limit=10"
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["items"] == [{**stored, "evaluated_at": 4}]
+        finally:
+            next(context, None)
 
 
 @pytest.mark.parametrize("basis", ["owner_link", "owner_link_anchor"])
