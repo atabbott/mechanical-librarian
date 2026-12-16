@@ -442,9 +442,9 @@ lists suggested switches under Switch suggested, then open choices under
 Choose. Kept lists works keeping their cover while you can
 choose another. All is a wall of every cover with title and
 author. A cover you chose that is not yet written shows only under All, as
-Your choice, with the cover Audiobookshelf holds now. When the work is read
-again, it stays your choice if the same cover is offered; otherwise it moves
-to To decide.
+Your choice, with the cover Audiobookshelf holds now. It stays your choice
+while each new reading offers the same cover; otherwise it moves to To
+decide.
 
 A suggested switch is a cover the measured cover rules would replace
 ([ADR-0093](../architecture/decisions/0093-measured-cover-rules-and-current-cover-protection.md))
