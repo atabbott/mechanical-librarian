@@ -1801,7 +1801,7 @@ def _going_back_field(
     current: object = _WRITTEN_SUBTITLE,
     suggestions: list[dict[str, object]] | None = None,
     pin: dict[str, object] | None = None,
-    hold: bool = True,
+    hold: bool = False,
     attention: bool = False,
 ) -> dict[str, object]:
     return {
@@ -1850,8 +1850,10 @@ def _going_back(
     client: _GoingBackClient,
     *,
     read_back: object = None,
+    read_back_after_scan: object = None,
 ) -> tuple[dict[str, object], list[str]]:
     cases = iter((("writing", None), ("successor", "actionable")))
+    reads = iter((read_back, read_back_after_scan))
     events: list[str] = []
     result = qualification._installed_going_back(
         client,
@@ -1859,7 +1861,7 @@ def _going_back(
         _WRITTEN_SUBTITLE,
         current_case=lambda: next(cases),
         wait_written=lambda decision_id: events.append("written:" + decision_id),
-        read_back=lambda: read_back,
+        read_back=lambda: next(reads),
         rescan=lambda: events.append("rescan"),
     )
     return result, events
@@ -1934,6 +1936,21 @@ def test_a_subtitle_the_service_still_holds_fails_going_back() -> None:
         _going_back(client, read_back="")
 
 
+def test_a_scan_that_writes_over_a_pinned_clear_fails_going_back() -> None:
+    client = _GoingBackClient(
+        {
+            "writing": _going_back_field(),
+            "successor": _going_back_field(
+                current=None,
+                pin={"state": "in_force", "value": {"state": "empty", "value": None}},
+            ),
+        }
+    )
+
+    with pytest.raises(QualificationError, match="installed_going_back_clear_not_kept"):
+        _going_back(client, read_back_after_scan=_WRITTEN_SUBTITLE)
+
+
 @pytest.mark.parametrize(
     "successor",
     (
@@ -1945,10 +1962,10 @@ def test_a_subtitle_the_service_still_holds_fails_going_back() -> None:
         },
         {
             "pin": {"state": "in_force", "value": {"state": "empty", "value": None}},
-            "hold": False,
+            "hold": True,
         },
     ),
-    ids=("unpinned", "pin-changed", "asks", "not-held"),
+    ids=("unpinned", "pin-changed", "asks", "resume-offered"),
 )
 def test_a_pinned_clear_that_asks_again_fails_going_back(
     successor: dict[str, object],
