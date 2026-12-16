@@ -279,7 +279,9 @@ function StoppedWriteRetry({ planId }: { planId: string }) {
     if (next.kind !== 'stale') await invalidateForegroundQueries(client, { queryKey: ['activity'] })
   }
   return (
-    <div className="cm-activity-retry">
+    // The Details' own action block and status line, as Withdraw this import
+    // uses them, so both actions read alike.
+    <div className="identifier-withdrawal">
       {state.kind === 'stale' ? (
         <StaleBuildRead lead="This change was not tried again." ref={reload} />
       ) : (
@@ -293,7 +295,7 @@ function StoppedWriteRetry({ planId }: { planId: string }) {
             {state.kind === 'sending' ? 'Trying again…' : 'Try again'}
           </button>
           {state.kind === 'refused' || state.kind === 'unconfirmed' ? (
-            <p key={presses} role="alert">
+            <p key={presses} className="identifier-withdrawal-status" role="alert">
               {state.kind === 'refused' ? state.text : 'No answer came back. Try again.'}
             </p>
           ) : null}
