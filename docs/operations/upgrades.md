@@ -398,9 +398,9 @@ before 0.37.0 has none of them, and one before 0.40.0 has only the first.
 In either mode, a `private/` with another owner or mode stops startup. In
 store mode, first-run setup also refuses to start if `private/` holds anything
 else or any of the files has another owner or mode. When the container
-starts, a file written by a build with another schema is moved to
-`/data/set-aside/` and a fresh one is created, unless a `-journal`, `-wal` or
-`-shm` file is beside it. A damaged file never stops startup:
+starts, a file at mode `0600` written by a build with another schema is moved
+to `/data/set-aside/` and a fresh one is created, unless a `-journal`, `-wal`
+or `-shm` file is beside it. A damaged file never stops startup:
 Mechanical Librarian asks for or downloads again what it would have held, and
 the file's `provider_response_store`, `reviewer_answer_store` or
 `cover_download_store` line says `unavailable`
@@ -420,7 +420,8 @@ copy takes up to 8 GiB until then; delete its folder to free the space sooner.
 A provider-response, reviewer-answer or cover-download database with a
 `-journal`, `-wal` or `-shm` file beside it is not moved: it reads as
 `unavailable` for that run, and a later start moves it once nothing is beside
-it.
+it. One of another schema at any mode but `0600` is never moved and reads as
+`unavailable`.
 
 | Refused | What to do |
 | --- | --- |
@@ -435,9 +436,8 @@ it.
 On a volume not yet set up after a clean rebuild, setup starts only on an
 empty volume or on one whose `private/` holds kept stores. It also starts when
 `private/` is empty beside a `set-aside/` folder holding only kept stores a
-start moved. If moving a
-store aside by hand leaves `private/` empty, remove it, unless that folder is
-there.
+start moved. If moving a store aside by hand leaves `private/` empty, remove
+it, unless that folder is there.
 
 ## Changes that need owner action without a rebuild
 

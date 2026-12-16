@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from mechanical_librarian.adapters.persistence.provider_responses import (
 from mechanical_librarian.adapters.persistence.reviewer_answers import (
     SQLiteReviewerAnswerStore,
 )
+from mechanical_librarian.adapters.persistence.store_set_aside import set_aside_stores
 from mechanical_librarian.application.metadata_report import (
     CoverRedirects,
     DerivedIndexUpdateRequired,
@@ -813,6 +815,25 @@ def test_a_clean_rebuild_with_a_store_set_aside_still_starts_setup(
     if reviewer:
         (tmp_path / "reviewer").mkdir(mode=0o700)
         (tmp_path / "reviewer" / "auth").mkdir(mode=0o700)
+    assert _select(tmp_path) is FirstBootMode.INITIALIZE_SETUP
+
+
+@pytest.mark.parametrize("moved", [["provider"], ["provider", "reviewer", "cover"]])
+def test_setup_starts_after_a_real_start_moved_kept_stores_aside(
+    tmp_path: Path, moved: list[str]
+) -> None:
+    # Ties first boot's set-aside rule to the folders store_set_aside writes:
+    # a renamed store or a changed time stamp would refuse a real rebuild.
+    (tmp_path / "private").mkdir(mode=0o700)
+    for key in moved:
+        path = tmp_path / "private" / _KEPT[key]
+        with sqlite3.connect(path) as connection:
+            connection.execute("CREATE TABLE another_schema(x)")
+        connection.close()
+        path.chmod(0o600)
+    set_aside_stores(tmp_path)
+    assert not any((tmp_path / "private").iterdir())
+    assert len(list((tmp_path / "set-aside").iterdir())) == len(moved)
     assert _select(tmp_path) is FirstBootMode.INITIALIZE_SETUP
 
 
