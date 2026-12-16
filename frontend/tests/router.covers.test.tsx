@@ -592,6 +592,69 @@ describe('Covers view (#1633)', () => {
     expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1')
   })
 
+  // A late Reload answer follows the replacement only while the book it was
+  // asked for is still open, as a decision's answer does (#2241).
+  const lateSuccessor = (http: ReturnType<typeof coversHttp>) => {
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    http.getCaseSuccessor.mockImplementationOnce(async () => {
+      await gate
+      return 'case-9'
+    })
+    return async () => {
+      await act(async () => {
+        release()
+        await gate
+      })
+    }
+  }
+
+  it('leaves the book opened since when a Reload answers late (#2241)', async () => {
+    const user = userEvent.setup()
+    const http = coversHttp({
+      decide: page('decide', [...decide.items, work('case-3', 'choice')]),
+    })
+    http.recordDecision.mockRejectedValueOnce(new ApiError(409, 'stale'))
+    const answer = lateSuccessor(http)
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=decide&cover=case-1', http)
+    await chooseOther(user)
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1'))
+    await user.click(screen.getByRole('button', { name: /^Third Book/u }))
+    await waitFor(() => expect(router.state.location.search.cover).toBe('case-3'))
+    await answer()
+    expect(router.state.location.search.cover).toBe('case-3')
+    expect(screen.getByRole('heading', { level: 2, name: 'Third Book' })).toBeVisible()
+  })
+
+  it('leaves the page turned to when a Reload answers late (#2241)', async () => {
+    const user = userEvent.setup()
+    const http = coversHttp({})
+    const first = page('decide', [work('case-1', 'choice'), work('case-2', 'choice')], 'cursor-2')
+    const second = { ...page('decide', [work('case-3', 'choice')]), page: 2 }
+    http.getCovers.mockImplementation(async (view, at) =>
+      at?.cursor === 'cursor-2' ? second : view === 'decide' ? first : page(view, []),
+    )
+    http.recordDecision.mockRejectedValueOnce(new ApiError(409, 'stale'))
+    const answer = lateSuccessor(http)
+    const { router } = renderRoute('/library?lens=all&view=covers&cover=case-1', http)
+    await chooseOther(user)
+    await user.click(await screen.findByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1'))
+    const side = document.querySelector<HTMLElement>('.covers-side')
+    if (!side) throw new Error('the Covers list is required')
+    await user.click(within(side).getByRole('button', { name: /Next/u }))
+    await within(side).findByRole('button', { name: /^Third Book/u })
+    await waitFor(() => expect(router.state.location.search.cursor).toBe('cursor-2'))
+    const shown = router.state.location.search.cover
+    expect(shown).not.toBe('case-1')
+    await answer()
+    expect(router.state.location.search).toMatchObject({ cursor: 'cursor-2' })
+    expect(router.state.location.search.cover).toBe(shown)
+  })
+
   it('says when no answer came back', async () => {
     const user = userEvent.setup()
     const http = coversHttp({ decide })
@@ -1744,6 +1807,46 @@ describe('Measured cover rules (#1363)', () => {
     })
     expect(await screen.findByText('Kept First Book.')).toBeVisible()
     // The answer is recorded, but the search keeps the row it shows.
+    expect(router.state.location.search.cover).toBe('case-3')
+    expect(within(await shownSwitched()).getByRole('link', { name: 'Third Book' })).toBeVisible()
+  })
+
+  it('leaves a new search as it is when a Reload from before it answers late (#2241)', async () => {
+    wideScreen()
+    const user = userEvent.setup()
+    const before = page('switched', [
+      switchedFor('case-1', 'below_floor'),
+      switchedFor('case-2', 'below_floor'),
+    ])
+    const found = { ...page('switched', [switchedFor('case-3', 'below_floor')]), query: 'third' }
+    const http = coversHttp({ switched: before })
+    http.getCovers.mockImplementation(async (view, at) =>
+      view !== 'switched' ? page(view, []) : at?.q === 'third' ? found : before,
+    )
+    http.recordDecision.mockRejectedValueOnce(new ApiError(409, 'stale'))
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    http.getCaseSuccessor.mockImplementationOnce(async () => {
+      await gate
+      return 'case-9'
+    })
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=switched', http)
+    // The first row is shown with no book named in the address.
+    const row = await shownSwitched()
+    expect(router.state.location.search.cover).toBeUndefined()
+    await user.click(within(row).getByRole('button', { name: 'Keep' }))
+    await user.click(await within(row).findByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1'))
+    const box = screen.getByRole('searchbox', { name: 'Search title or author' })
+    await user.type(box, 'third{Enter}')
+    await shownSwitched('Third Book')
+    expect(router.state.location.search.cover).toBe('case-3')
+    await act(async () => {
+      release()
+      await gate
+    })
     expect(router.state.location.search.cover).toBe('case-3')
     expect(within(await shownSwitched()).getByRole('link', { name: 'Third Book' })).toBeVisible()
   })

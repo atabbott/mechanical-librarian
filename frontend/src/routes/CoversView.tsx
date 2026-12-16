@@ -947,9 +947,22 @@ function useCoverQueue(
     // Switched keeps its last book open, with focus on Change, once none is left.
     select(next?.review_case_id ?? (tab === 'switched' ? work.review_case_id : undefined))
   }
-  const replaced = (reviewCaseId: string) => {
+  // A Reload answer can arrive after the owner has moved to another page,
+  // search, book or tab: the replacement opens only while the book it was
+  // asked for is still the one open, as a decision's answer does (#2241).
+  // `open` says the address names that book; Switched can show its first
+  // row with none named, and then the page must be the same one too.
+  const replaced = (from: string, to: string, open = true) => {
+    const current = router.state.location.search as {
+      tab?: CoversTab
+      cover?: string
+      q?: string
+      cursor?: string
+    }
+    if ((current.tab ?? 'decide') !== tab || current.cover !== (open ? from : undefined)) return
+    if (!open && `${current.q ?? ''}\u0000${current.cursor ?? ''}` !== pageId) return
     setNotice(null)
-    select(reviewCaseId, true)
+    select(to, true)
   }
   const firstOpen = ordered.find((work) => marked[work.review_case_id] === undefined)
   // A selection the tab no longer holds is dropped, so a phone never shows
@@ -1250,7 +1263,7 @@ export default function CoversView() {
       key={work.review_case_id}
       work={work}
       onRecorded={(outcome) => queue.advance(work, outcome)}
-      onReplaced={queue.replaced}
+      onReplaced={(successor) => queue.replaced(work.review_case_id, successor)}
       focusTitle={!holdFocus}
       {...(inQueue
         ? {
@@ -1424,7 +1437,9 @@ export default function CoversView() {
                 onRecorded={(o) =>
                   queue.advance(switchedShown, o, switched.rows, Boolean(selected))
                 }
-                onReplaced={queue.replaced}
+                onReplaced={(successor) =>
+                  queue.replaced(switchedShown.review_case_id, successor, Boolean(selected))
+                }
               />
             </ul>
           </>
