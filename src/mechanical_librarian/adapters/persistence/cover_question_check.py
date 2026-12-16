@@ -232,7 +232,8 @@ def put_off_refused_check(
     Only on a published case. Before that the refusal is the missing package,
     and publication checks again. A row the case already has stays as it is,
     so a refusal that repeats writes nothing. Where the row cannot be written
-    the answer stays owed without one, and the caller's work goes on."""
+    the answer stays owed without one, and the caller's work goes on, unless
+    the fault ended the transaction that work is in."""
     try:
         if not connection.execute(_PUBLISHED_SQL, (case_id,)).fetchone()[0]:
             return
@@ -253,7 +254,8 @@ def put_off_refused_check(
             checked_at=at,
         )
     except CHECK_REFUSALS:
-        return
+        if not connection.in_transaction:
+            raise
 
 
 def _carry(

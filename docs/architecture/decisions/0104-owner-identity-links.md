@@ -10,7 +10,7 @@
 - Supersedes: none
 - Superseded by: none
 - Amended by: [a change decided under an old link
-  waits](#amendment-a-change-decided-under-an-old-link-waits-2246) (#2246)
+  waits](#amendment-a-change-decided-under-an-old-link-waits-2246) (#2246, accepted)
 
 ## Context
 

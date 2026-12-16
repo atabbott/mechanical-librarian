@@ -9,7 +9,7 @@
 - Supersedes: none
 - Superseded by: none
 - Amended by: [a search reads the current book
-  link](#amendment-a-search-reads-the-current-book-link-2246) (#2246)
+  link](#amendment-a-search-reads-the-current-book-link-2246) (#2246, accepted)
 
 ## Context
 

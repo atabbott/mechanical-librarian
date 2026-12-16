@@ -29,7 +29,7 @@
   start](#amendment-kept-answers-set-aside-on-start-2244) (#2244, accepted);
   [a chosen cover is checked on every new
   case](#amendment-a-chosen-cover-is-checked-on-every-new-case-2246-2240)
-  (#2246, #2240)
+  (#2246, #2240, accepted)
 
 ## Owner answers this record rests on
 

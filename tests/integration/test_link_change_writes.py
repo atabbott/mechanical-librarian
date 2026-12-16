@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -49,6 +50,7 @@ from mechanical_librarian.application.field_effects import (
     GuardedApplicationError,
     GuardedFieldApplication,
 )
+from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain import cover_qualification_policy
 from mechanical_librarian.domain.field_effect import FieldEffectError, FieldEffectPlan
 from mechanical_librarian.domain.metadata_report import MetadataReport
@@ -564,6 +566,40 @@ def test_a_cover_whose_check_was_refused_is_checked_again_by_the_writer(
         announced.clear()
         application._run_until_idle()
         assert announced == []
+
+
+def test_a_storage_fault_while_putting_a_check_off_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The storage fails while the put-off row is written, which ends the
+    transaction: the comparison that was not saved is reported as a failure.
+
+    Negative control (4bed0dbd7): the fault was dropped, and the unsaved
+    comparison returned."""
+    with _work(tmp_path, monkeypatch, "owner_cover") as work:
+        repository = work.repository
+        connection = repository._connection
+        report = read_under(work.report, WORK_LINK)
+        work.link(WORK_LINK)
+
+        def comparisons() -> tuple[int]:
+            return connection.execute(
+                "SELECT count(*) FROM cover_considerations"
+            ).fetchone()
+
+        def refused(*_: object) -> object:
+            raise ValueError
+
+        def fault(*_: object, **__: object) -> None:
+            connection.execute("ROLLBACK")
+            raise sqlite3.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(cover_question_check, "check_cover_question", refused)
+        monkeypatch.setattr(cover_question_check, "record_carry_outcome", fault)
+        compared = comparisons()
+        with pytest.raises(MetadataReportError, match="unavailable"):
+            _read_again(work.root, repository, report, work.report)
+        assert comparisons() == compared
 
 
 RECORDING = OwnerLinkTarget(
