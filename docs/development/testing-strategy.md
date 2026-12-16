@@ -394,7 +394,7 @@ decisions, consent, continuous scheduling, pause and resume, rescan,
 external-drift regeneration and restart recovery. On the work whose subtitle
 the owner chose, it goes back by clearing the subtitle, which offers no empty
 previous value, pins the clear, and checks that the next scan keeps the field
-held, pinned and out of Attention. It composes that
+pinned, empty and out of Attention. It composes that
 application as the product does: preparation, continuous scheduling and the
 review application all queue at the root repository's one operation
 admission.
