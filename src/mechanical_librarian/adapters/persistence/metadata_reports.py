@@ -112,6 +112,7 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     delete_restore_point,
     lapse_restore_point,
     restore_point_deletes_at,
+    restore_point_holds,
     restore_point_revision,
 )
 from mechanical_librarian.adapters.persistence.regeneration_notice import (
@@ -3366,6 +3367,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def restore_point_deletes_at(self) -> int | None:
         with database_parent(self._connection, self._binding) as parent:
             return None if parent is None else restore_point_deletes_at(parent)
+
+    def restore_point_holds(self, epoch: int) -> bool:
+        with database_parent(self._connection, self._binding) as parent:
+            return parent is not None and restore_point_holds(parent, epoch)
 
     def delete_restore_point(self, expected_revision: str) -> bool:
         binding = self._binding

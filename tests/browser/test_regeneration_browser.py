@@ -292,7 +292,7 @@ _NOTICE = "1 of your answers is asked again after the upgrade. The other one was
 # The restore point the run kept, with the day the server deletes it (#2187),
 # as Settings says it: on one line, in en-GB and UTC.
 _RESTORE_LINE = (
-    "A copy of the database from before the upgrade is kept until "
+    "A copy of the database from before the latest upgrade is kept until "
     f"{_KEPT_UNTIL.replace(' ', chr(0xA0))}. "
     "Delete it in Settings once you are satisfied."
 )
