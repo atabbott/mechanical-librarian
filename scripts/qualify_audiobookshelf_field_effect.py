@@ -4751,6 +4751,11 @@ def _owner_link_phase(
     catalogue_path = phase / "catalogue.sqlite3"
     repository = _open_root_repository(database)
     open_catalogue(catalogue_path, create=True).close()
+    # Bound as the product binds it: an identifiers file is matched against
+    # the library's catalogue (#1478).
+    repository.bind_library_catalogue(
+        catalogue_path, composition.batch_catalogue_fingerprint(configuration)
+    )
     catalogue = _LinkCatalogue()
     clients = _owner_link_catalogue(catalogue)
     try:
