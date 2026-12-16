@@ -1017,12 +1017,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
-- **Derived regeneration required.** An audiobook whose files state no running
-  time but carry their own ASIN, and whose current cover is missing or small,
-  opens again in Library and Covers. No cover is ranked or recommended until
-  the recording is confirmed, so a small current cover is kept and the book is
-  no longer listed as a suggested switch. You can still choose any cover
-  (#2239).
+- **Derived regeneration required.** Some audiobooks with a missing or small
+  cover would not open in Library or Covers. This happened when the files carry
+  their own ASIN but no running time. Such a book now opens. Until its
+  recording is confirmed, no cover is recommended, and a small current cover is
+  kept. You can still choose any cover (#2239).
 - In Covers, Reload on a book that was prepared again opens it as prepared
   again only if that book is still open when the answer comes. If you moved
   to another book, page, search, Show filter or tab meanwhile, you stay where
