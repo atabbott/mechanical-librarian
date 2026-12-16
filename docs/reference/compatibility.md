@@ -31,21 +31,24 @@ Startup refuses a ledger this build cannot convert. It also refuses one a
 newer build upgraded, and its waiting page says to go back to that build or
 its restore point.
 The other stores and documents keep the rule above, except that the
-container moves a catalogue, provider-recovery or session database of another
-schema to `/data/set-aside/` when it starts and creates a fresh one.
+container moves any other database of another schema to `/data/set-aside/`
+when it starts and creates a fresh one.
 [Upgrades](../operations/upgrades.md) says how to do each.
 [ADR-0108](../architecture/decisions/0108-ledger-and-derived-state.md) records
 the two parts and the command, and
 [ADR-0013](../architecture/decisions/0013-pre-release-clean-schema.md) the
 rule for everything else.
 
-- **Absent or exact.** Each store opens only when it is absent or at its
-  exact current schema. An absent store is created fresh; in store mode the
-  application database is created only by first-run setup, on an empty
-  `/data` volume or one that holds only kept answers. An earlier or later schema, an extra object, altered SQL,
-  an unknown vocabulary member or a failed integrity check stops startup
-  without touching the file. How open-time admission works is in
-  [Schema admission](../architecture/security.md#schema-admission); the stores
+- **Absent or exact.** Each store opens only when it is absent or at its exact
+  current schema. A kept-answer store also treats an empty `0600` file, which a
+  crash before its first commit leaves, as absent. An absent store is created
+  fresh; in store mode the application database is created only by first-run
+  setup, on an empty `/data` volume or one that holds only kept answers. An earlier
+  or later schema, an extra object, altered SQL, an unknown vocabulary member
+  or a failed integrity check is refused without touching the file;
+  [Upgrades](../operations/upgrades.md#rebuilding-one-store) says which
+  refusals stop startup. How open-time admission works is in [Schema
+  admission](../architecture/security.md#schema-admission); the stores
   themselves are in [SQLite topology](../architecture/sqlite-topology.md).
 - **Documents are checked too.** Guarded-write documents (operations, plans,
   consents, actions, cleanup and events) and their matching columns are
@@ -84,7 +87,7 @@ rule for everything else.
 | Runtime | The single non-root container built from this repository's `Dockerfile` and `compose.yaml`, as described in [Deployment](../operations/deployment.md). There is no published image. |
 | Container engine | Docker Engine 25 or newer with Compose v2.20 or newer. |
 | Python | 3.13, 3.14 or 3.15. The image ships Python 3.15, and a checkout's `.python-version` pins `uv run` to it. |
-| Audiobookshelf | 2.26.0 or later, with no upper-version promise. Writes are qualified against pinned 2.26.0, 2.36.0, 2.37.1 and 2.37.2 images. Each write destination is checked for capability on the running server; a version number alone is not proof. |
+| Audiobookshelf | 2.26.0 or later, with no upper-version promise. Writes are qualified against pinned 2.26.0, 2.36.0, 2.37.1, 2.37.2 and 2.39.0 images. Each write destination is checked for capability on the running server; a version number alone is not proof. |
 | Libraries | Explicitly configured Audiobookshelf book libraries holding ebooks (EPUB) or audiobooks. Media is read through read-only mounts and never written. |
 | Metadata providers | The built-in adapters listed in [Configuration](configuration.md): Hardcover, Inventaire, Open Library and Google Books for ebooks; Audible, Audnexus and AudioSilo for audiobooks; iTunes Search for ebook corroboration and audiobook covers. |
 | Browser | The bundled React workspace served by the container. |

@@ -143,3 +143,13 @@ must match the database, and backup tools copy links as separate files.
 - `tests/unit/test_first_boot.py`: setup starts and resumes with the file
   kept; anything else in `private/` fails closed.
 - `tests/unit/test_remote_cover.py`: unchanged.
+
+## Amendment: set aside after a schema change (#2244, ADR-0108)
+
+A file of another schema is no longer refused at every start: before the
+server opens it, the container moves it to `/data/set-aside/` and the store
+starts empty
+([ADR-0108](0108-ledger-and-derived-state.md#amendment-kept-answers-set-aside-on-start-2244)).
+Decision 9 still holds for a damaged or unsafe file, except that a move that
+cannot finish shows the waiting page. Decision 10 also admits a private
+`set-aside/` folder beside `private/`, and a `private/` that move left empty.

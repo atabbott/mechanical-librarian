@@ -1309,6 +1309,37 @@ def test_the_policy_preview_writes_nothing_beside_a_close_link(tmp_path: Path) -
         assert without[destination] == ("write", close[destination][1])
 
 
+@pytest.mark.parametrize("runtime", [STATED, CLOSE], ids=["tight", "close"])
+def test_the_policy_preview_names_the_link_where_the_stored_outcome_does(
+    tmp_path: Path, runtime: int
+) -> None:
+    """A value only the link supports is offered, never shown as a write (#2231)."""
+    report = _report(tmp_path / "linked", runtime)
+    _, outcomes = _automatic(tmp_path / "stored", report)
+    linked = {
+        destination
+        for destination, (_, reason) in outcomes.items()
+        if reason == "owner_link_unqualified"
+    }
+    # Rich fields and the others alike.
+    assert {"description", "genres", "publisher", "narrators"} <= linked
+
+    capture = _Capture((report,), _profile("ask"))
+    preview = preview_policy(
+        _profile("automatic"), (report.target.library,), {}, capture
+    )
+    (case,) = preview.libraries[0].comparisons
+    rows = {field.destination: field.draft for field in case.fields}
+    assert linked == {
+        destination
+        for destination, row in rows.items()
+        if row.reason == "owner_link_unqualified"
+    }
+    for destination in linked:
+        effect, value = _cell(rows[destination], "automatic")
+        assert (effect, value is not None) == ("ask", True), destination
+
+
 def _comparison(report: MetadataReport) -> dict[str, Any]:
     """The work's cover comparison, whose every cover the owner may accept."""
     previews = {

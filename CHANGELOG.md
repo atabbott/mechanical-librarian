@@ -118,6 +118,7 @@ brackets are GitHub issues.
   hour, and starts again after a restart. The notice says when the next check is due; Check
   connection again still checks at once. A refused key, access or
   certificate still waits for you (#2186).
+- Writes are now also tested against Audiobookshelf 2.39.0 (#2248).
 - **Derived regeneration required.** A book that cannot be prepared no longer
   stops its library's automatic scans. It stays listed as could not finish and
   is tried again after an hour, then less often, or at once when its file
@@ -495,6 +496,11 @@ brackets are GitHub issues.
   Open in Works, Policy says what Automatic does on ebooks and audiobooks, and
   Activity hides a one-page pager. Phones get a 16 px margin, and the masthead
   scrolls away when taller than a sixth of the window (#1894).
+- A schema change to the provider-response, reviewer-answer or cover-download
+  database no longer leaves it unused until you move it: the start moves that
+  file into `/data/set-aside/` (deleted at a later start once 30 days old),
+  logs `store_set_aside` and starts it fresh. What it held is asked for or
+  downloaded again (#2244).
 
 ## 0.36.0 — Standing owner instructions (in progress)
 
@@ -1027,6 +1033,11 @@ brackets are GitHub issues.
 - The policy preview no longer says Automatic will replace an audiobook's
   series when the new list only reorders the current one or adds to it.
   Automatic leaves that to you, and the preview now says so (#2230).
+- The policy preview now shows every other change Automatic leaves to you as
+  left to you, with the reason: some changes to an audiobook's tags, subtitle,
+  description, ISBN and ASIN, and any value only the book you linked supports.
+  Policy also loads its recent Preview results again when a work has such a
+  value (#2231).
 - The cover observation smoke accepts a Claude or GPT reviewer on your
   Anthropic or OpenAI key, not only an OpenRouter model (#2225).
 - Clicking a long description's text, or any empty part of a choice, now

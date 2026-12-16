@@ -19,12 +19,21 @@ from mechanical_librarian.adapters.operational_evidence import (
 )
 from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.catalogue import open_catalogue
+from mechanical_librarian.adapters.persistence.cover_downloads import (
+    open_cover_download_store,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     SQLiteProviderRecoveryStore,
 )
+from mechanical_librarian.adapters.persistence.provider_responses import (
+    open_provider_response_store,
+)
 from mechanical_librarian.adapters.persistence.review_sessions import (
     SQLiteReviewSessionRepository,
+)
+from mechanical_librarian.adapters.persistence.reviewer_answers import (
+    open_reviewer_answer_store,
 )
 from mechanical_librarian.adapters.private_recovery import PrivateCoverRecoveryStore
 from mechanical_librarian.application import operations
@@ -401,6 +410,15 @@ def test_a_start_sets_stores_of_another_schema_aside_before_serving(
         SQLiteReviewSessionRepository.open(
             root / "private" / "review-sessions.sqlite"
         ).close()
+        # The kept answers' openers degrade instead of refusing (#2244).
+        for opener, store in (
+            (open_provider_response_store, "provider_responses"),
+            (open_reviewer_answer_store, "reviewer_answers"),
+            (open_cover_download_store, "cover_downloads"),
+        ):
+            opened = opener(root / SET_ASIDE_PATHS[store])
+            assert opened is not None
+            opened.close()
 
     with (
         _patched_volume(root),
@@ -417,6 +435,44 @@ def test_a_start_sets_stores_of_another_schema_aside_before_serving(
     assert [folder.rsplit("-", 3)[0] for folder in folders] == sorted(SET_ASIDE_PATHS)
     assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
         {"event": "store_set_aside", "store": store} for store in SET_ASIDE_PATHS
+    ]
+
+
+def test_a_clean_rebuild_whose_kept_cover_store_is_set_aside_starts_setup(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A clean rebuild that kept the reviewer's answers and a cover-download
+    database of an earlier schema (#2244): the start moves the cover store
+    aside, keeps the reviewer's, and first-run setup starts."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    (root / "private").mkdir(mode=0o700)
+    for store, case in (("cover_downloads", "earlier"), ("reviewer_answers", "exact")):
+        SET_ASIDE_BUILDERS[store][case](root / SET_ASIDE_PATHS[store])
+        (root / SET_ASIDE_PATHS[store]).chmod(0o600)
+    cover = (root / SET_ASIDE_PATHS["cover_downloads"]).read_bytes()
+    reviewer = (root / SET_ASIDE_PATHS["reviewer_answers"]).read_bytes()
+
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "run_review_server") as serve,
+        patch.object(container, "serve_upgrade_waiting") as page,
+    ):
+        container.main([])
+
+    page.assert_not_called()
+    assert serve.call_args.kwargs == {"first_boot_mode": _SETUP}
+    assert sorted(os.listdir(root)) == ["private", "set-aside"]
+    (folder,) = os.listdir(root / "set-aside")
+    assert folder.startswith("cover_downloads-")
+    assert (
+        root / "set-aside" / folder / "cover-downloads.sqlite"
+    ).read_bytes() == cover
+    assert os.listdir(root / "private") == ["reviewer-answers.sqlite"]
+    assert (root / SET_ASIDE_PATHS["reviewer_answers"]).read_bytes() == reviewer
+    assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
+        {"event": "store_set_aside", "store": "cover_downloads"}
     ]
 
 

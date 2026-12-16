@@ -111,7 +111,7 @@ status line that says who accepted it and when.
 | [0098](0098-revised-cover-observation-vocabulary.md) | proposed | Revise the cover observation vocabulary and keep observations advisory |
 | [0099](0099-qualify-automatic-description-advice.md) | accepted 2026-12-07; superseded by 0115 | Qualify automatic description advice on the owner's decisions before it writes without asking |
 | [0100](0100-confine-parser-helpers.md) | accepted 2026-12-07 | Confine parser helpers, and keep parsing where Landlock is missing |
-| [0101](0101-reuse-stored-provider-answers.md) | accepted 2026-12-07; amended by 0102, 0112 and 0113 | Reuse stored provider answers, with live fallback |
+| [0101](0101-reuse-stored-provider-answers.md) | accepted 2026-12-07; amended by 0102, 0108, 0112 and 0113 | Reuse stored provider answers, with live fallback |
 | [0102](0102-search-every-finished-book-again.md) | accepted 2026-12-07 | Search every finished book again every 90 days |
 | [0103](0103-keep-the-library-visit-on-the-server.md) | accepted 2026-12-07 | Keep the owner's Library visit on the server and read New from it |
 | [0104](0104-owner-identity-links.md) | accepted 2026-12-07 | Link a work to the record that is its book, and read it through that link |
@@ -122,7 +122,7 @@ status line that says who accepted it and when.
 | [0109](0109-direct-lab-reviewer-access.md) | accepted | Replace Codex with direct Anthropic and OpenAI access |
 | [0110](0110-qualify-model-families-on-a-private-pack.md) | accepted | Qualify reviewer model families on a frozen private case pack |
 | [0111](0111-look-a-matched-record-up-before-letting-it-go.md) | accepted | Look a matched record up before a search lets it go |
-| [0112](0112-keep-the-reviewers-answers.md) | accepted; amended by 0113 | Keep the reviewer's answers and reuse them, checked like live ones |
-| [0113](0113-keep-downloaded-covers.md) | accepted | Keep downloaded covers and reuse them, checked like live ones |
+| [0112](0112-keep-the-reviewers-answers.md) | accepted; amended by 0108 and 0113 | Keep the reviewer's answers and reuse them, checked like live ones |
+| [0113](0113-keep-downloaded-covers.md) | accepted; amended by 0108 | Keep downloaded covers and reuse them, checked like live ones |
 | [0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md) | accepted | Tell an outside monitor when work waits on the owner |
 | [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted | Let Automatic write the chosen adviser's descriptions without per-model approval |
