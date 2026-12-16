@@ -688,7 +688,9 @@ def generate(root: Path) -> Path:
     repository = open_repository(database)
     try:
         notices = repository.regeneration_notice_store()
-        assert notices.dismiss_regeneration_notice(1, REGENERATED_AT + 1)
+        assert notices.dismiss_regeneration_notice(
+            1, REGENERATED_AT, REGENERATED_AT + 1
+        )
     finally:
         repository.close()
     return database

@@ -373,13 +373,14 @@ def test_the_screens_read_the_same_answers_across_a_regeneration(
                 6,
             )
             assert _notice(client) == {
-                "regeneration_id": str(pending.regeneration_id),
+                "regeneration_id": f"{pending.regeneration_id}-{pending.finished_at}",
                 "preparing": False,
                 "kept": 0,
                 "asked_again": 0,
                 "not_yet_checked": 6,
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
+                "restore_point_kept": True,
             }
 
             new_cases = {
@@ -396,13 +397,14 @@ def test_the_screens_read_the_same_answers_across_a_regeneration(
                 0,
             )
             assert _notice(client) == {
-                "regeneration_id": str(settled.regeneration_id),
+                "regeneration_id": f"{settled.regeneration_id}-{settled.finished_at}",
                 "preparing": False,
                 "kept": 3,
                 "asked_again": 3,
                 "not_yet_checked": 0,
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
+                "restore_point_kept": True,
             }
 
             # Resume asked after the run, over A's carried title (one open

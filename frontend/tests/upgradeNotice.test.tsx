@@ -12,7 +12,7 @@ import { activity, consentOf, createHttp, loadRouteModules, renderRoute } from '
 beforeAll(loadRouteModules)
 
 const view = (notice: Notice | null): UpgradeNoticeView => ({
-  schema_version: 'upgrade-notice-v3',
+  schema_version: 'upgrade-notice-v4',
   notice,
 })
 const notice = (
@@ -33,6 +33,7 @@ const notice = (
   reviewer_requests: 0,
   writes_kept_for_readback: 0,
   added_destinations: added,
+  restore_point_kept: true,
 })
 const httpWith = (current: Notice | null) => {
   const http = createHttp()
@@ -636,6 +637,31 @@ describe('what the upgrade set aside (#2155)', () => {
     expect(none.getRestorePoint).not.toHaveBeenCalled()
     expect(none.getActivityConsent).not.toHaveBeenCalled()
   })
+
+  it.each([
+    [
+      notice(12, 3),
+      '3 of your answers are asked again after the upgrade. Each one says why. The other 12 were kept.',
+    ],
+    [notice(0, 0), null],
+  ])(
+    "says no restore point when it no longer holds this upgrade's copy (#2195)",
+    async (current, text) => {
+      const http = httpWith({ ...current, restore_point_kept: false })
+      http.getRestorePoint = vi.fn(async () => ({ revision: REVISION, deletes_at: null }))
+      const { container, queryClient } = renderNotice(http)
+      await waitFor(() =>
+        expect(queryClient.getQueryState(['upgrade-notice'])?.status).toBe('success'),
+      )
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+      const paragraphs = [
+        ...container.querySelectorAll('.cm-upgrade-notice > div:first-child > p'),
+      ].map((paragraph) => paragraph.textContent)
+      expect(paragraphs.length ? paragraphs.join(' ') : null).toBe(text)
+      expect(container.textContent).not.toContain('A copy of the database')
+      expect(http.getRestorePoint).not.toHaveBeenCalled()
+    },
+  )
 
   describe('the day the restore point is deleted (#2187)', () => {
     // 1 March 2026 at noon UTC; only Date is faked, so reads still settle.

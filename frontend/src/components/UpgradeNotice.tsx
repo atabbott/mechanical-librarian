@@ -26,7 +26,9 @@ import { Button } from './Button'
  * how many writes Audiobookshelf may have received just before it (#2200),
  * whether a policy check was stopped, how many questions the reviewer was
  * asked, which fields the new version writes for the first time and that a
- * restore point is kept. The Attention rail says one sentence only, never the
+ * restore point is kept, while it still holds the copy this upgrade took
+ * (#2195). The list covers every upgrade since the last dismissed notice.
+ * The Attention rail says one sentence only, never the
  * writes: the new fields' when there are any, or else the first (#2155,
  * #2184). Both places read one query, so a dismissal in either hides it in
  * both.
@@ -279,13 +281,14 @@ export const UpgradeNotice = ({
     onError: () => queryClient.invalidateQueries({ queryKey: upgradeNoticeKey }),
   })
   const notice = query.data?.notice
-  // The restore point is read only while a notice is shown, from the query
-  // Settings already keeps current, so a delete there changes the notice too.
+  // The restore point is read only while a notice is shown that says it
+  // still holds this upgrade's own copy (#2195), from the query Settings
+  // already keeps current, so a delete there changes the notice too.
   const restorePoint = useQuery({
     queryKey: ['restore-point'],
     queryFn: (context) => http.getRestorePoint(context.signal, queryWorkClass(context)),
     retry: false,
-    enabled: !!notice,
+    enabled: !!notice?.restore_point_kept,
   })
   const keptDay = useKeptUntil(restorePoint.data?.deletes_at ?? null)
   const untitled = notice?.set_aside.some((item) => item.title === null) ?? false
@@ -299,7 +302,7 @@ export const UpgradeNotice = ({
     ...counted,
   ]
   const added = alsoWrites(notice)
-  const kept = !!restorePoint.data?.revision
+  const kept = notice.restore_point_kept && !!restorePoint.data?.revision
   // The Attention rail leaves out the writes read back after the upgrade:
   // only Activity says them, first in its tail (#2200).
   const tail = [
