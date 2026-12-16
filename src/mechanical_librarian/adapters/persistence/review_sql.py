@@ -1342,6 +1342,8 @@ _STOPPED_WRITE_CURRENT_SQL = (
 # paused, a suspension other than a hold refuses its connection or one of its
 # fields, or Automatic is paused or suspended for one of its automatic
 # decisions' lanes. Revival skips it, and Activity says nothing of a retry.
+# An authored description Automatic chose is held in its own table and is
+# always in the description lane; an owner's is in neither (#2245).
 _STOPPED_WRITE_BLOCKED_SQL = (
     "(EXISTS (SELECT 1 FROM field_effect_control control "
     "WHERE control.singleton=1 AND control.paused=1) "
@@ -1353,7 +1355,8 @@ _STOPPED_WRITE_BLOCKED_SQL = (
     "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL))) "
     "OR EXISTS (SELECT 1 FROM automatic_safety_state safety,(SELECT decision_id,"
     "json_extract(document,'$.policy_category') AS policy_category "
-    "FROM automatic_decisions) outcome WHERE safety.singleton=1 "
+    "FROM automatic_decisions UNION ALL SELECT decision_id,'description' "
+    "FROM automatic_description_decisions) outcome WHERE safety.singleton=1 "
     "AND outcome.decision_id IN (effect.decision_id,json_extract(effect.document,"
     "'$.plan.subtitle_companion.authority.decision_id')) AND ("
     + _AUTOMATIC_SAFETY_BLOCKED_SQL

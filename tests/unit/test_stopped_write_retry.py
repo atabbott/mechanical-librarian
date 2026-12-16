@@ -877,3 +877,48 @@ def test_the_retrying_count_holds_writes_waiting_to_retry(
     )
     assert _stopped_row(effects)["note"] == "retry_stopped"
     assert _retrying(effects) == 0
+
+
+@pytest.mark.parametrize("authored", (True, False))
+def test_an_automatic_authored_description_spends_no_rounds_while_suspended(
+    effects: _EffectEnvironment, authored: bool
+) -> None:
+    """CodeRabbit R1 4948168286: an authored description Automatic chose is
+    kept in `automatic_description_decisions`, always in the description lane,
+    so that lane's suspension holds its stopped write without spending a
+    round; a write no such decision names is not held by it."""
+    decision, _, operation, _ = _automatic_tags_lane(effects)
+    plan_id = operation.plan.plan_id
+    _current_case(effects, operation)
+    effects.repository.transition_field_effect(
+        plan_id, "planned", "stale", effects.clock(), "authority"
+    )
+    if authored:
+        # The write's decision is also named in the authored-description
+        # table, as an automatic authored description's is; the rows it
+        # names do not exist, so foreign keys are off for this insert.
+        connection = effects.repository._connection
+        connection.execute("PRAGMA foreign_keys=OFF")
+        try:
+            connection.execute(
+                "INSERT INTO automatic_description_decisions VALUES(?,?,?,?,?)",
+                (
+                    decision.decision_id,
+                    decision.review_case_id,
+                    "description_candidate_" + "4" * 64,
+                    "5" * 64,
+                    "{}",
+                ),
+            )
+        finally:
+            connection.execute("PRAGMA foreign_keys=ON")
+    effects.repository.set_automatic_safety_state(
+        AutomaticSafetyState(False, None, (("description", "owner"),)),
+        effects.clock(),
+    )
+    summary = effects.repository.field_effect_activity_summary()
+    assert summary["retry_waiting"] == (0 if authored else 1)
+    effects.clock.value += 2 * 86_400
+    assert effects.repository.revive_due_field_effect_retries(effects.clock()) == (
+        0 if authored else 1
+    )
