@@ -2151,12 +2151,12 @@ def test_a_write_waits_through_three_lost_connections_and_then_stops(
     ] == ["connection"] * 3 + ["connection_exhausted"]
     assert effects.target.read(planned.plan).value == "Paper Moons: Larkspur"
     # A stopped write is tried again on the hold curve while its case is
-    # current, and is noted as waiting to retry meanwhile (#2245).
+    # current (#2245). While Audiobookshelf can't be reached the write waits
+    # without a round, and is not said to be waiting to retry; once it is
+    # observed again the write is due and noted as waiting.
     _current_case(effects, planned)
     row = next(event for event in _ledger(effects) if event["state"] == "stale")
-    assert row["note"] == "retry_waiting"
-    # While Audiobookshelf can't be reached the write waits without a round;
-    # once it is observed again the write is due.
+    assert row["note"] is None
     assert effects.repository._connection.execute(
         "SELECT scope,reason FROM field_effect_suspensions"
     ).fetchall() == [("connection", "connection_unavailable")]
@@ -2170,6 +2170,8 @@ def test_a_write_waits_through_three_lost_connections_and_then_stops(
         reason="connection_unavailable",
         observed_at=effects.clock(),
     )
+    row = next(event for event in _ledger(effects) if event["state"] == "stale")
+    assert row["note"] == "retry_waiting"
     assert effects.repository.revive_due_field_effect_retries(stopped_at + 3_600) == 0
     assert effects.repository.revive_due_field_effect_retries(stopped_at + 3_601) == 1
     effects.clock.value = stopped_at + 3_601

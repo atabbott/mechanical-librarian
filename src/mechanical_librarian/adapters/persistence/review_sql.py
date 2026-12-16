@@ -1338,6 +1338,27 @@ _STOPPED_WRITE_CURRENT_SQL = (
     "AND lineage.item_id=effect.work_id AND lineage.review_case_id="
     "json_extract(effect.document,'$.plan.authority.review_case_id'))"
 )
+# A stopped write that waits without spending a round (#2245): writes are
+# paused, a suspension other than a hold refuses its connection or one of its
+# fields, or Automatic is paused or suspended for one of its automatic
+# decisions' lanes. Revival skips it, and Activity says nothing of a retry.
+_STOPPED_WRITE_BLOCKED_SQL = (
+    "(EXISTS (SELECT 1 FROM field_effect_control control "
+    "WHERE control.singleton=1 AND control.paused=1) "
+    "OR EXISTS (SELECT 1 FROM field_effect_suspensions suspension "
+    "WHERE suspension.connection_name=effect.connection_name "
+    "AND suspension.reason!='unexpected_effect_behavior' "
+    "AND (suspension.scope='connection' OR suspension.destination=effect.destination "
+    "OR (suspension.destination='subtitle' "
+    "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL))) "
+    "OR EXISTS (SELECT 1 FROM automatic_safety_state safety,(SELECT decision_id,"
+    "json_extract(document,'$.policy_category') AS policy_category "
+    "FROM automatic_decisions) outcome WHERE safety.singleton=1 "
+    "AND outcome.decision_id IN (effect.decision_id,json_extract(effect.document,"
+    "'$.plan.subtitle_companion.authority.decision_id')) AND ("
+    + _AUTOMATIC_SAFETY_BLOCKED_SQL
+    + ")))"
+)
 # A write stopped on a failure that is tried again; a cover never is (#2245).
 _RETRIED_STALE_SQL = (
     "effect.state='stale' AND effect.destination!='cover' "

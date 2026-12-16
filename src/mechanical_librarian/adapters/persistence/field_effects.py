@@ -75,7 +75,6 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
 from mechanical_librarian.adapters.persistence.review_sql import (
     _ATTENTION_FACT_CURRENT_SQL,
     _ATTENTION_FACTS_JOIN_SQL,
-    _AUTOMATIC_SAFETY_ROW_SQL,
     _CURRENT_REVIEW_FROM_SQL,
     _PLAN_AUTHORS_SQL,
     _PLAN_TITLE_SQL,
@@ -84,6 +83,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _REPORT_TITLE_SQL,
     _RETRIED_STALE_SQL,
     _RETRY_ROUNDS_SQL,
+    _STOPPED_WRITE_BLOCKED_SQL,
     _STOPPED_WRITE_CURRENT_SQL,
     _active_generation_automatic_sql,
 )
@@ -101,8 +101,6 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
     AutomaticDecisionError,
-    automatic_safety_category,
-    automatic_safety_row_permits,
 )
 from mechanical_librarian.domain.cover_automatic_decision import CoverAutomaticDecision
 from mechanical_librarian.domain.description_advice import AuthoredDescriptionDecision
@@ -2054,28 +2052,27 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         try:
             transaction.begin()
             revived = 0
-            if not self.field_effect_paused():
-                for plan_id, updated_at, rounds in self._connection.execute(
-                    "SELECT effect.plan_id,effect.updated_at,"
-                    + _RETRY_ROUNDS_SQL
-                    + " FROM field_effects effect WHERE "
-                    + _RETRIED_STALE_SQL
-                    + " AND "
-                    + _STOPPED_WRITE_CURRENT_SQL
-                    + " ORDER BY effect.updated_at,effect.plan_id"
-                ).fetchall():
-                    if revived == limit:
-                        break
-                    if not 1 <= rounds < FIELD_EFFECT_RETRY_ROUNDS or now - (
-                        updated_at
-                    ) <= field_hold_seconds(min(rounds, FIELD_HOLD_LAST_STEP)):
-                        continue
-                    operation = self._stopped_write(plan_id)
-                    if operation is not None and self._stopped_write_may_retry(
-                        operation
-                    ):
-                        self._retry_stopped_write(operation, now)
-                        revived += 1
+            for plan_id, updated_at, rounds in self._connection.execute(
+                "SELECT effect.plan_id,effect.updated_at,"
+                + _RETRY_ROUNDS_SQL
+                + " FROM field_effects effect WHERE "
+                + _RETRIED_STALE_SQL
+                + " AND "
+                + _STOPPED_WRITE_CURRENT_SQL
+                + " AND NOT "
+                + _STOPPED_WRITE_BLOCKED_SQL
+                + " ORDER BY effect.updated_at,effect.plan_id"
+            ).fetchall():
+                if revived == limit:
+                    break
+                if not 1 <= rounds < FIELD_EFFECT_RETRY_ROUNDS or now - (
+                    updated_at
+                ) <= field_hold_seconds(min(rounds, FIELD_HOLD_LAST_STEP)):
+                    continue
+                operation = self._stopped_write(plan_id)
+                if operation is not None:
+                    self._retry_stopped_write(operation, now)
+                    revived += 1
             transaction.commit()
             return revived
         except (
@@ -2156,49 +2153,29 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             return None
         return operation
 
-    def _stopped_write_may_retry(self, operation: FieldEffectOperation) -> bool:
-        """Whether a try now could send: no suspension refuses a member's
-        field (a hold only defers it), and Automatic, for an automatic
-        decision, is neither paused nor suspended for its category."""
-        safety = self._connection.execute(_AUTOMATIC_SAFETY_ROW_SQL).fetchone()
-        if safety is None:
-            raise FieldEffectError("persistence")
-        for member in (operation.plan, operation.plan.subtitle_plan()):
-            if member is None:
-                continue
-            if self.field_effect_capability_suspension(
-                member.connection, member.destination
-            ) not in {None, "unexpected_effect_behavior"}:
-                return False
-            if member.authority.origin != "automatic_policy":
-                continue
-            decision = self._connection.execute(
-                "SELECT document FROM automatic_decisions WHERE decision_id=?",
-                (member.authority.decision_id,),
-            ).fetchone()
-            if decision is None:
-                return False
-            automatic = AutomaticDecision.from_json(decision[0])
-            if not automatic_safety_row_permits(
-                safety,
-                automatic_safety_category(
-                    automatic.policy_category, automatic.policy_option
-                ),
-            ):
-                return False
-        return True
-
     def _retry_stopped_write(
         self, operation: FieldEffectOperation, changed_at: int
     ) -> FieldEffectOperation:
         """Make a stopped write retryable for one send, in the caller's
         transaction. It keeps its plan and history, as a connection's revive
-        does; its next claim spends its last attempt."""
+        does; its next claim spends its last attempt, so a round sends once."""
+        # A retry the stop interrupted keeps its failure, as a connection's
+        # revive does (#1402): a send whose outcome is unknown is read back
+        # before anything is sent again.
+        interrupted = json.loads(
+            self._connection.execute(
+                "SELECT document FROM field_effect_events WHERE plan_id=? "
+                "ORDER BY sequence DESC LIMIT 1 OFFSET 1",
+                (operation.plan.plan_id,),
+            ).fetchone()[0]
+        )
         retried = replace(
             operation,
             state="retryable",
-            failure=None,
-            attempt=min(operation.attempt, 2),
+            failure=interrupted["failure"]
+            if interrupted["state"] == "retryable"
+            else None,
+            attempt=2,
             updated_at=max(changed_at, operation.updated_at),
         )
         self._update_field_effect(retried, "stale")

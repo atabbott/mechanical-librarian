@@ -102,6 +102,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _RETRIED_STALE_SQL,
     _RETRY_ROUNDS_SQL,
     _STOPPED_FOR_OWNER_SQL,
+    _STOPPED_WRITE_BLOCKED_SQL,
     _STOPPED_WRITE_CURRENT_SQL,
     _active_generation_automatic_sql,
     _authored_description_sql,
@@ -5438,8 +5439,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # waits to be chosen again, while its decision and case are
             # current (#2245).
             rows = self._connection.execute(
-                "SELECT candidate.event_id," + _RETRY_ROUNDS_SQL + ",effect.destination"
-                " FROM (SELECT value AS event_id FROM json_each(?)) candidate "
+                "SELECT candidate.event_id,"
+                + _RETRY_ROUNDS_SQL
+                + ",effect.destination,"
+                + _STOPPED_WRITE_BLOCKED_SQL
+                + " FROM (SELECT value AS event_id FROM json_each(?)) candidate "
                 "JOIN field_effects effect ON effect.plan_id=COALESCE((SELECT "
                 "recorded.plan_id FROM field_effect_events recorded "
                 "WHERE recorded.event_id=candidate.event_id),candidate.event_id) "
@@ -5455,6 +5459,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 "WHERE recorded.event_id=candidate.event_id)",
                 (json.dumps(list(stopped)),),
             ).fetchall()
+            # A write that waits without a round, on a pause or a suspension,
+            # is not said to be tried again within a day.
             notes.update(
                 (
                     row[0],
@@ -5465,6 +5471,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     else "retry_waiting",
                 )
                 for row in rows
+                if row[2] == "cover"
+                or row[1] >= FIELD_EFFECT_RETRY_ROUNDS
+                or not row[3]
             )
         return notes
 
@@ -6787,6 +6796,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _FIELD_EFFECT_NOT_DEFERRED_SQL
                 + " AND (state!='stale' OR ("
                 + _STOPPED_WRITE_CURRENT_SQL
+                # A consent stop released its decision, which a later grant
+                # plans again: the stop is history (#2245).
+                + " AND json_extract(document,'$.failure')!='consent'"
                 + " AND NOT ("
                 + _STOPPED_FOR_OWNER_SQL
                 + "))) ORDER BY updated_at DESC,plan_id LIMIT 256"

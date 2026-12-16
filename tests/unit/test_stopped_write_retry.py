@@ -118,11 +118,17 @@ def test_a_stopped_write_is_tried_again_once_its_wait_has_passed(
     assert effects.service.status(plan_id).state == "stale"
     assert effects.repository.revive_due_field_effect_retries(first + 1) == 1
     revived = effects.service.status(plan_id)
-    assert (revived.state, revived.failure, revived.attempt) == ("retryable", None, 2)
+    # The last send was refused, so the revived write keeps that failure and
+    # its next send reads the target back before writing again.
+    assert (revived.state, revived.failure, revived.attempt) == (
+        "retryable",
+        "target_failure",
+        2,
+    )
     # The plan keeps its identity and history and gains one event.
     assert _kinds(effects, plan_id)[-2:] == [
         ("stale", "circuit_open"),
-        ("retryable", None),
+        ("retryable", "target_failure"),
     ]
 
     # One send per round: a refusal stops it again without a second send.
@@ -363,7 +369,7 @@ def test_try_again_gives_one_more_send_and_keeps_the_count(
 
     sent = _sent(effects)
     retried = effects.service.retry_stopped(plan_id)
-    assert (retried.state, retried.failure, retried.attempt) == ("retryable", None, 0)
+    assert (retried.state, retried.failure, retried.attempt) == ("retryable", None, 2)
     assert (_word(effects), _owner_count(effects)) == ("ok", 0)
     effects.target.fail_next = True
     assert effects.service.apply(plan_id).state == "retryable"
@@ -644,3 +650,132 @@ def test_a_stopped_cover_waits_to_be_chosen_again(
     with pytest.raises(FieldEffectError, match="not_retryable"):
         effects.repository.retry_stopped_field_effect(plan_id, effects.clock())
     assert effects.service.status(plan_id).state == "stale"
+
+
+def test_a_revived_write_whose_earlier_send_landed_is_read_back_not_closed(
+    effects: _EffectEnvironment,
+) -> None:
+    """Review finding 1: a send whose answer was lost, then a stop before its
+    retry, keeps its unknown outcome through revival, so the read-back finds
+    its own value and records it written (#1402, #2245)."""
+    operation = _plan(effects, suffix="e")
+    plan_id = operation.plan.plan_id
+    _current_case(effects, operation)
+    sent = _sent(effects)
+
+    def lost_answer(_plan: object) -> None:
+        raise RuntimeError("synthetic lost answer")
+
+    effects.target.after_apply = lost_answer
+    landed = effects.service.apply(plan_id)
+    assert (landed.state, landed.failure) == ("retryable", "target_failure")
+    effects.target.after_apply = None
+    effects.backup.ready_value = False
+    stopped = effects.service.apply(plan_id)
+    assert (stopped.state, stopped.failure) == ("stale", "backup")
+    effects.backup.ready_value = True
+    assert (
+        effects.repository.revive_due_field_effect_retries(stopped.updated_at + 3_601)
+        == 1
+    )
+    revived = effects.service.status(plan_id)
+    assert (revived.state, revived.failure) == ("retryable", "target_failure")
+    effects.clock.value = stopped.updated_at + 3_601
+    assert effects.service.apply(plan_id).state == "verified"
+    assert len(sent) == 1
+
+
+def test_a_write_stopped_before_its_first_send_gets_one_send_per_round(
+    effects: _EffectEnvironment,
+) -> None:
+    """Review finding 3: a write stopped before it was ever claimed still has
+    one send in its round, not three."""
+    operation = _plan(effects, suffix="f")
+    plan_id = operation.plan.plan_id
+    _current_case(effects, operation)
+    sent = _sent(effects)
+    effects.backup.ready_value = False
+    stopped = effects.service.apply(plan_id)
+    assert (stopped.state, stopped.failure, stopped.attempt) == ("stale", "backup", 0)
+    effects.backup.ready_value = True
+    assert (
+        effects.repository.revive_due_field_effect_retries(stopped.updated_at + 3_601)
+        == 1
+    )
+    assert effects.service.status(plan_id).attempt == 2
+    effects.clock.value = stopped.updated_at + 3_601
+    effects.target.fail_next = True
+    assert effects.service.apply(plan_id).state == "retryable"
+    again = effects.service.apply(plan_id)
+    assert (again.state, again.failure) == ("stale", "circuit_open")
+    assert len(sent) == 1
+
+
+def test_a_cover_stopped_on_the_owners_own_choice_is_not_counted(
+    effects: _EffectEnvironment,
+) -> None:
+    """Review finding 2: a cover's authority fails on the owner's own choices
+    (Suggest only, Automatic's pause or suspension), which never count."""
+    cover = _plan(effects, "cover", None, "cover_" + "7" * 64, "d")
+    _current_case(effects, cover)
+    effects.repository.transition_field_effect(
+        cover.plan.plan_id, "planned", "stale", effects.clock(), "authority"
+    )
+    assert ("owner_action_required", "write_stopped") not in _signals(effects)
+    assert (_word(effects), _owner_count(effects)) == ("ok", 0)
+    assert [
+        event["note"]
+        for event in _events(effects)
+        if event.get("transition_id") == cover.plan.plan_id
+    ] == [None]
+
+
+def test_a_consent_stop_is_history_in_status(effects: _EffectEnvironment) -> None:
+    """Review finding 5: a consent stop released its decision, which a later
+    grant plans again, so status no longer reads it."""
+    operation = _plan(effects, suffix="9")
+    _current_case(effects, operation)
+    effects.repository.transition_field_effect(
+        operation.plan.plan_id, "planned", "stale", effects.clock(), "consent"
+    )
+    assert [
+        value
+        for value in effects.repository.operational_snapshot()["signals"]
+        if value["field"] == "title"
+    ] == []
+
+
+@pytest.mark.parametrize("block", ("permission", "paused"))
+def test_a_blocked_stopped_write_is_not_said_to_be_retried(
+    effects: _EffectEnvironment, block: str
+) -> None:
+    """Review finding 7: while a suspension or the writes pause holds a stopped
+    write without a round, Activity does not say it is tried within a day."""
+    operation = _plan(effects, destination="publisher", suffix="8")
+    _current_case(effects, operation)
+    effects.repository.transition_field_effect(
+        operation.plan.plan_id, "planned", "stale", effects.clock(), "capability"
+    )
+    assert _stopped_notes(effects) == [("stale", "retry_waiting")]
+    if block == "permission":
+        effects.repository.suspend_field_effect_capability(
+            scope="destination",
+            connection="primary",
+            destination="publisher",
+            reason="insufficient_permission",
+            changed_at=effects.clock(),
+        )
+    else:
+        effects.repository.set_field_effect_paused(True, effects.clock())
+    assert _stopped_notes(effects) == [("stale", None)]
+    if block == "permission":
+        effects.repository.clear_field_effect_capability_suspension(
+            scope="destination",
+            connection="primary",
+            destination="publisher",
+            reason="insufficient_permission",
+            observed_at=effects.clock(),
+        )
+    else:
+        effects.repository.set_field_effect_paused(False, effects.clock())
+    assert _stopped_notes(effects) == [("stale", "retry_waiting")]
