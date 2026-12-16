@@ -176,6 +176,7 @@ export const AttentionRail = ({
   attentionHeading,
   selected,
   closeAttention,
+  clearSearch,
   selectFromQueue,
   restartSentence,
 }: {
@@ -189,6 +190,8 @@ export const AttentionRail = ({
   attentionHeading: RefObject<HTMLHeadingElement | null>
   selected: Pick<ReviewField, 'destination'> | undefined
   closeAttention: () => void
+  /** Clears Library's search; the rail stays open and keeps focus on its heading. */
+  clearSearch: () => void
   selectFromQueue: (
     reviewCaseId: string,
     field: string,
@@ -209,6 +212,29 @@ export const AttentionRail = ({
     attentionItems,
     attentionRail,
   )
+  // Clear search keeps focus on the rail's heading. The cleared search is a
+  // new route identity whose ready focus moves to Library's header a frame
+  // later, so the heading takes it back once that has run, unless the owner
+  // has moved on (#2224).
+  const headingAfterClear = useRef(false)
+  useEffect(() => {
+    if (!headingAfterClear.current) return
+    headingAfterClear.current = false
+    if (search.q) return
+    let focusFrame = 0
+    const routeFrame = requestAnimationFrame(() => {
+      focusFrame = requestAnimationFrame(() => {
+        const active = document.activeElement
+        const routeTarget = document.querySelector('#main-content [data-route-focus]')
+        if (active === document.body || active === routeTarget)
+          attentionHeading.current?.focus({ preventScroll: true })
+      })
+    })
+    return () => {
+      cancelAnimationFrame(routeFrame)
+      cancelAnimationFrame(focusFrame)
+    }
+  }, [search.q, attentionHeading])
   if (search.attention !== 'open') return null
   return (
     <aside
@@ -276,6 +302,29 @@ export const AttentionRail = ({
             'Loading attention…'
           )}
         </p>
+      ) : attentionGroups.length === 0 && !attention.hasNextPage && !attention.isPlaceholderData ? (
+        // An empty queue says why, so an empty rail never reads as broken. Under
+        // a search the queue may be full elsewhere, and the search is one press
+        // away from it (#2224).
+        <div className="attention-empty">
+          <p>
+            {search.q
+              ? `No works matching “${search.q}” need a decision.`
+              : 'No works need a decision.'}
+          </p>
+          {search.q ? (
+            <button
+              type="button"
+              onClick={() => {
+                headingAfterClear.current = true
+                clearSearch()
+                attentionHeading.current?.focus()
+              }}
+            >
+              Clear search
+            </button>
+          ) : null}
+        </div>
       ) : (
         <>
           {attentionGroups.map((group, index) =>
