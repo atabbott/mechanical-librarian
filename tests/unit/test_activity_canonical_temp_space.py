@@ -19,6 +19,7 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -214,7 +215,7 @@ def test_a_snapshot_that_sqlite_ended_inside_a_read_is_refused(
         activity = reader._field_effect_activity
         search_page = activity._activity_search_page
 
-        def full(*args: object, **kwargs: object) -> object:
+        def full(*args: Any, **kwargs: Any) -> Any:
             if kwargs.get("collect") is not None:
                 activity._connection.execute("ROLLBACK")
                 raise sqlite3.OperationalError("database or disk is full")
