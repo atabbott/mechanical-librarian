@@ -206,6 +206,9 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
             : 'Automatic left this field unchanged.'
     const previousFormatted = item.previousFormatted ?? null
     const selectedFormatted = item.selectedFormatted ?? null
+    // A cover's values are its picture's internal ids, which no owner can
+    // read, so a cover choice shows no From, To or Kept line (#2177).
+    const unreadable = item.destination === 'cover'
     return (
       <article className="diagnostic-entry">
         <h3>{destinationLabel(item.destination)}</h3>
@@ -217,7 +220,7 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
           // A carried answer keeps the choice it was carried from (#2039).
           <p className="diagnostic-note">{keptFromSentence(item.keptFrom, item.destination)}</p>
         ) : null}
-        {isRetention(item) ? (
+        {unreadable ? null : isRetention(item) ? (
           <HistoryValue
             label="Kept"
             text={displayRetainedHistoryValue(item)}

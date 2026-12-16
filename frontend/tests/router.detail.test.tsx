@@ -2036,6 +2036,53 @@ it("shows a description's formatting in History", async () => {
   }
 })
 
+// A cover's values are internal ids no owner can read: its History items say
+// what happened and show no From, To or Kept line (#2177).
+it('shows no internal cover ids in a cover choice History item (#2177)', async () => {
+  const http = createHttp()
+  const digest = 'a'.repeat(64)
+  const cover = (
+    outcome: 'accept' | 'keep_current' | 'reject',
+    previous: string,
+    selected: string | null,
+  ) => ({
+    category: 'owner' as const,
+    occurredAt: 1786000000,
+    applicationReason: null,
+    destination: 'cover' as const,
+    outcome,
+    previousValue: { kind: 'cover', value: previous },
+    selectedValue: selected === null ? null : { kind: 'cover', value: selected },
+  })
+  http.getHistory = vi.fn<ReviewHttp['getHistory']>(async () => ({
+    items: [
+      cover('accept', digest, `cover_${'b'.repeat(64)}`),
+      { ...cover('accept', digest, `cover_${'c'.repeat(64)}`), keptFrom: 1785000000 },
+      cover('keep_current', digest, digest),
+      cover('reject', digest, null),
+      {
+        category: 'automatic' as const,
+        occurredAt: 1786000000,
+        destination: 'cover' as const,
+        outcome: 'candidate' as const,
+        previousValue: { kind: 'cover', value: digest },
+        selectedValue: { kind: 'cover', value: `cover_${'d'.repeat(64)}` },
+      },
+    ],
+  }))
+  renderRoute('/review/case-1?subview=history', http)
+  expect(await screen.findAllByText('You chose a proposed value.')).toHaveLength(2)
+  expect(screen.getByText('Automatic chose a proposed value.')).toBeVisible()
+  const entries = [...document.querySelectorAll('.diagnostic-entry')]
+  expect(entries).toHaveLength(5)
+  for (const entry of entries) {
+    expect(entry.textContent).not.toMatch(/cover_|[0-9a-f]{64}/u)
+    expect(entry.querySelector('.diagnostic-value')).toBeNull()
+  }
+  // The carried choice still says which choice it kept.
+  expect(entries[1]?.querySelector('.diagnostic-note')).not.toBeNull()
+})
+
 it('retains unconfirmed incumbent evidence in actual mapped owner history', async () => {
   const http = createHttp()
   http.getHistory = vi.fn(async () =>
