@@ -448,6 +448,11 @@ def test_activity_notes_a_stopped_write_waiting_or_stopped_trying(
     assert _stopped_notes(effects) == [("stale", "retry_waiting")]
     _stop_rounds_more(effects, operation, FIELD_EFFECT_RETRY_ROUNDS - 2)
     assert _stopped_notes(effects) == [("stale", "retry_stopped")]
+    # The browser's Try again posts to the row's transition, which is the plan.
+    (row,) = (
+        event for event in _events(effects) if event.get("note") == "retry_stopped"
+    )
+    assert row["transition_id"] == operation.plan.plan_id
     effects.service.retry_stopped(operation.plan.plan_id)
     assert _stopped_notes(effects) == [("retryable", None)]
     effects.repository.transition_field_effect(
