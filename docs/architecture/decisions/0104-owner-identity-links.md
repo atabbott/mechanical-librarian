@@ -9,6 +9,8 @@
 - Relates to: ADR-0092, ADR-0096, ADR-0101, ADR-0102
 - Supersedes: none
 - Superseded by: none
+- Amended by: [a change decided under an old link
+  waits](#amendment-a-change-decided-under-an-old-link-waits-2246) (#2246, accepted)
 
 ## Context
 
@@ -267,3 +269,17 @@ about the work, and it should steer what preparation reads.
 - **Storing owner search answers.** Rejected: they are not evidence, and
   keeping them would retain the owner's queries.
 - **Anchoring work links only.** Rejected by the owner (decision 5).
+
+## Amendment: a change decided under an old link waits (#2246)
+
+Decision 2 refuses an owner decision while a case's report binds another link
+than the current one. What was already decided on that report is held back too:
+
+1. **Not yet claimed, it waits.** A change not yet sent, Automatic's or the
+   owner's, is not claimed, and its row in Activity says so. It goes on if the
+   link returns.
+2. **Already claimed.** One the owner chose finishes. One Automatic decided
+   closes unsent, and the next reading decides it again.
+3. **The wait ends with the case.** Once a new case replaces it, its changes
+   close by the ordinary guards, and the owner's answers meet the question
+   check ([ADR-0108](0108-ledger-and-derived-state.md#the-question-check)).

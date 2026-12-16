@@ -101,6 +101,7 @@ from mechanical_librarian.adapters.persistence.proposal_sets import (
 )
 from mechanical_librarian.adapters.persistence.question_check_runner import (
     check_case_answers,
+    final_outcomes,
     retry_cases,
 )
 from mechanical_librarian.adapters.persistence.recovery_outbox import (
@@ -2584,13 +2585,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         retried_at: int,
         *,
         provisional_only: bool = False,
+        settled: Callable[[str, bool], object] = lambda _case, _asked_again: None,
     ) -> int:
         """Run the question check again on each published current case that
         still owes an outcome, in one transaction per case under the current
         case checks an owner's request has: at startup, dormant start and
         scan start, and from the schedule (``provisional_only``) once a
         deferring plan or a Resume has ended (ADR-0108, contract T12).
-        Returns how many cases it checked."""
+        Names to ``settled``, once committed, each case where an answer gained
+        its final outcome, and whether one is asked again there. Returns how
+        many cases it checked."""
         if type(retried_at) is not int or retried_at < 0:
             raise MetadataReportError("question check retry is invalid")
         try:
@@ -2616,6 +2620,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 if raw is None:
                     transaction.rollback()
                     continue
+                final, asked = final_outcomes(self._connection, review_case_id)
                 check_case_answers(
                     self._connection,
                     ReviewCase.from_json(raw[0]),
@@ -2624,6 +2629,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     self._description_advice,
                     retry=True,
                 )
+                self._cover_considerations.check_published_cover_answer(
+                    review_case_id, retried_at
+                )
+                now_final, now_asked = final_outcomes(self._connection, review_case_id)
                 if self._binding is not None:
                     self._binding.require_current()
                 transaction.commit()
@@ -2633,6 +2642,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 if isinstance(error, MetadataReportError):
                     raise
                 raise MetadataReportError("question check retry failed") from error
+            if now_final > final:
+                settled(review_case_id, now_asked > asked)
         return checked
 
     @local_operation

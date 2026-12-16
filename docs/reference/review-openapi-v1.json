@@ -2721,7 +2721,8 @@
                   "asked_again_withdrawn",
                   "held",
                   "held_back",
-                  "waiting_for_check"
+                  "waiting_for_check",
+                  "waiting_for_link"
                 ],
                 "type": "string"
               },

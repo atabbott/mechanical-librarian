@@ -8,6 +8,8 @@
   replace) and ADR-0101 decision 5 (a third thing that asks live)
 - Supersedes: none
 - Superseded by: none
+- Amended by: [a search reads the current book
+  link](#amendment-a-search-reads-the-current-book-link-2246) (#2246, accepted)
 
 ## Context
 
@@ -158,7 +160,8 @@ nothing has changed. Letting a match go is #1353's subject.
   audiobook's weekly and slot searches, including a weekly mark that fires
   after the slot; a failed search over complete evidence, with or without a
   leftover lineage; a candidate limit counted as an answer; a recovery reset
-  and an unfired mark that take the ordinary path; the policy seam, unbound
+  and an unfired mark that take the ordinary path; a book link added,
+  confirmed or withdrawn while a search is queued; the policy seam, unbound
   and unreadable; the backlog after downtime; provider-retry successors.
 - `tests/integration/test_preparation_waiting_writes.py`: under a bound policy
   with destinations, a search with the same proposals keeps the owner's
@@ -166,3 +169,11 @@ nothing has changed. Letting a match go is #1353's subject.
   once; a changed search supersedes the case, closes the waiting write and
   carries the hold exactly as a requested refresh does, and meets a write in
   flight as a refresh does.
+
+## Amendment: a search reads the current book link (#2246)
+
+Decision 5 gains one condition. A search keeps everything only when its report
+and the current one read the same book link, or both read none. A search that
+read a link the owner changed while it was queued keeps nothing and takes the
+ordinary path, so the case is read under the new link
+([ADR-0104](0104-owner-identity-links.md#amendment-a-change-decided-under-an-old-link-waits-2246)).

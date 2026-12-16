@@ -1122,7 +1122,23 @@ class ContinuousGuardedApplication:
         # completion, only where the application runs beside preparation.
         retry = getattr(self._repository, "retry_question_checks", None)
         if retry is not None and self._scan_progress is not None:
-            retry(None, self._clock(), provisional_only=True)
+            retry(
+                None,
+                self._clock(),
+                provisional_only=True,
+                settled=self._answer_settled,
+            )
+
+    def _answer_settled(self, review_case_id: str, asked_again: bool) -> None:
+        """Take a carried answer's new decision, which nothing else names, and
+        tell the pages that show the case (#2246). Activity's row for the
+        choice changes only where it is asked again; a carried one changes
+        there once it is planned."""
+        self.case_changed(review_case_id)
+        self._announce("library", review_case_id)
+        self._announce("case", review_case_id)
+        if asked_again:
+            self._announce("activity", None)
 
     def _schedule(self, limit: int, affected_review_case_ids: set[str]) -> int:
         self._settle_owner_answers()
@@ -1507,6 +1523,8 @@ class ContinuousGuardedApplication:
         if not self._page and not walked:
             self._settle_owner_answers()
             with self._schedule_lock:
+                if self._noticed_cases:
+                    return True
                 generation = self._schedule_generation
                 epoch = self._notice_epoch
                 cursor = self._schedule_cursor
@@ -1551,6 +1569,10 @@ class ContinuousGuardedApplication:
                 self._complete_walk(generation)
             return True
         self._settle_owner_answers()
+        with self._schedule_lock:
+            # What settled is taken now, not at the next poll.
+            if (generation, epoch) != (self._schedule_generation, self._notice_epoch):
+                return True
         if (
             self._walk_ended_at is not None
             and now - self._walk_ended_at >= _UNSOLICITED_WALK_SECONDS
@@ -2099,6 +2121,7 @@ class ContinuousGuardedApplication:
                 "held",
                 "held_back",
                 "waiting_for_check",
+                "waiting_for_link",
             }
             for key, value in notes.items()
         ):
