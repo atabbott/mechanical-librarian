@@ -177,15 +177,24 @@ response, for a while. Suspensions survive restart.
   check clears it, and retried plans proceed.
 - **Destination suspension.** A permission failure, an incompatible field
   shape, or an unexpected write response. Other destinations stay eligible. A
-  fresh successful capability check clears it if it disproves the cause.
+  fresh successful capability check clears it if it disproves the cause, and
+  the writes that stopped on it are tried again on the next pass.
 - **`unexpected_effect_behavior`.** Any other non-success response, or an HTTP
   protocol error. A capability check never clears it. It lifts an hour after
   the last such response, and each later hold on the same field lasts twice as
   long, up to a day; a written change to the field starts it at an hour again.
   That field's waiting changes wait unsent until it lifts. A `413` (request
   too large) answer to the write itself holds nothing: only that change
-  stops, after its retries. A `413` to the read of the item or cover before
+  stops after its retries, and is then tried again like any stopped write. A `413` to the read of the item or cover before
   it is an unexpected response like any other and holds the field.
+
+A write that stops for any of these reasons, after its retries or after its
+third lost connection, is tried again an hour later, then twice as long after
+each further stop, up to once a day. After 12 tries it waits for you: Activity
+offers Try again and `/health/owner` answers `needs_owner`. Covers and
+descriptions whose formatting can't be written are not tried again; a failed
+one waits for you at once
+([ADR-0039](../architecture/decisions/0039-continuous-guarded-application.md#writes-that-stopped)).
 
 A denied readiness probe immediately removes that destination from Library and
 Attention. Before you grant or extend consent, Activity lists every included

@@ -491,7 +491,7 @@ export const createHttp = (): ReviewHttp => ({
   preparationAction: vi.fn(async (): Promise<PreparationView> => idlePreparation),
   dismissPreparation: vi.fn(async (): Promise<PreparationView> => idlePreparation),
   getUpgradeNotice: vi.fn(async () => ({
-    schema_version: 'upgrade-notice-v3' as const,
+    schema_version: 'upgrade-notice-v4' as const,
     notice: null,
   })),
   dismissUpgradeNotice: vi.fn(async () => undefined),
@@ -574,6 +574,7 @@ export const createHttp = (): ReviewHttp => ({
   getActivityConsent: vi.fn(async () => consentOf(activity())),
   getActivityTransitions: vi.fn(async () => ({ events: [], has_more: false })),
   activityCommand: vi.fn(async () => undefined),
+  retryFieldEffect: vi.fn(async () => undefined),
   logout: vi.fn(async () => undefined),
   changePassword: vi.fn(async () => undefined),
   logoutOthers: vi.fn(async () => undefined),

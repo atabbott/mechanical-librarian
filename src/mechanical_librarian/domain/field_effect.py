@@ -127,6 +127,40 @@ CONNECTION_REPLAN_LIMIT = 3
 FIELD_HOLD_FIRST_SECONDS = 3_600
 FIELD_HOLD_LONGEST_SECONDS = 86_400
 FIELD_HOLD_LAST_STEP = 6
+# A write stopped on one of these is tried again on the hold curve above, one
+# send per round, while its authority is current (#2245). Every guard runs
+# again before the send; `authority` counts only while the ledger still holds
+# the decision, so a newer decision or case is never retried over.
+FIELD_EFFECT_RETRIED_FAILURES = frozenset(
+    {
+        "authority",
+        "backup",
+        "capability",
+        "circuit_open",
+        "connection_exhausted",
+        "retry_exhausted",
+    }
+)
+# After this many stops on a retried failure the write waits for the owner,
+# who can try it once more from Activity (#2245).
+FIELD_EFFECT_RETRY_ROUNDS = 12
+# A plan's audit history is read whole, and at most this many events: Activity
+# and its transitions refuse a longer one.
+FIELD_EFFECT_HISTORY_LIMIT = 100
+# The most events one more round can add: its retry, a claim, a send whose
+# outcome is unknown, its read-back, a retry and its stop (6), and 3 for each
+# of the 3 re-plans a lost connection may still take. A stopped write is tried
+# again, automatically or at the owner's word, only while its history has room
+# for that; one that has none waits for the field to be chosen again (#2245).
+FIELD_EFFECT_ROUND_EVENTS = 15
+# A cover is never tried again (its recovery and cleanup rest on one send): a
+# cover stopped on one of these waits to be chosen again, and counts at once
+# as waiting on the owner (#2245). Not `authority`: a cover's authority fails
+# on the owner's own choices (Suggest only, Automatic's pause or suspension),
+# which ADR-0114 keeps out of the count.
+FIELD_EFFECT_COVER_STOPPED_FAILURES = (
+    FIELD_EFFECT_RETRIED_FAILURES - {"authority"}
+) | {"cover_recovery", "cover_retention"}
 
 
 def field_hold_seconds(step: int) -> int:

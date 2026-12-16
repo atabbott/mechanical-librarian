@@ -1662,6 +1662,8 @@ export interface ReviewHttp {
     body?: unknown,
     signal?: AbortSignal,
   ): Promise<ActivityView | undefined>
+  /** Try once more a write that stopped trying, from its Activity row (#2245). */
+  retryFieldEffect(planId: string, signal?: AbortSignal): Promise<void>
   logout(signal?: AbortSignal): Promise<void>
   changePassword(value: PasswordChange, signal?: AbortSignal): Promise<void>
   logoutOthers(signal?: AbortSignal): Promise<void>
@@ -2525,6 +2527,9 @@ export class ReviewApiClient implements ReviewHttp {
   ): Promise<ActivityView | undefined> {
     const url: `/api/v1/${ActivityCommandPath}` = `/api/v1/${path}`
     return this.mutate(url, body, signal, undefined, 'POST', false, false, mapActivity)
+  }
+  async retryFieldEffect(planId: string, signal?: AbortSignal) {
+    await this.mutate(`/api/v1/field-effects/${planId}/retry`, undefined, signal)
   }
   async logout(signal?: AbortSignal) {
     this.signingOut = true

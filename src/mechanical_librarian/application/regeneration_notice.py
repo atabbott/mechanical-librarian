@@ -1,7 +1,8 @@
 """The upgrade notice's state after `regenerate-derived` (ADR-0108; contract S14).
 
-Activity and Attention show one notice per regeneration until the owner
-dismisses it. This module names what the notice reads and the one write it
+Activity and Attention show the latest regeneration's notice until the owner
+dismisses it, listing what every regeneration since the last dismissed one
+set aside (#2195). This module names what the notice reads and the one write it
 makes; the store reads it from the ledger, and C3 (#2039) words it and
 places it. Nothing here is owner-visible text.
 """
@@ -15,7 +16,8 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 
 
 class RegenerationNoticeDismissalInvalid(MetadataReportError):
-    """The dismissal names no finished regeneration, or has bad arguments;
+    """The dismissal names no finished latest regeneration, or has bad
+    arguments;
     a storage failure stays a plain `MetadataReportError`."""
 
     def __init__(self) -> None:
@@ -72,9 +74,10 @@ class RegenerationNotice:
     not_yet_checked: int
     dismissed: bool
     added_destinations: tuple[str, ...] = ()
-    # What the regeneration set aside, in its order, every one;
+    # What the regenerations since the last dismissed one set aside, in run
+    # order and each run's order, a work two runs listed once (#2195);
     # `set_aside_total` counts them, and
-    # `policy_check_settled` says it settled a policy check (#2155).
+    # `policy_check_settled` says one of them settled a policy check (#2155).
     set_aside: tuple[SetAsideWork, ...] = ()
     set_aside_total: int = 0
     policy_check_settled: bool = False
@@ -96,11 +99,13 @@ class RegenerationNoticeStore(Protocol):
         ...
 
     def dismiss_regeneration_notice(
-        self, regeneration_id: int, dismissed_at: int
+        self, regeneration_id: int, finished_at: int, dismissed_at: int
     ) -> bool:
-        """Dismiss that regeneration's notice, once; True when this call did.
-        A regeneration that is unknown, or not finished at `dismissed_at`, is
-        refused with `RegenerationNoticeDismissalInvalid`."""
+        """Dismiss the latest regeneration's notice, once, which also ends
+        every earlier one's; True when this call did. A regeneration that is
+        not the latest, whose finish is not `finished_at` (a restored
+        database ran the same id again, #2232), or not finished at
+        `dismissed_at`, is refused with `RegenerationNoticeDismissalInvalid`."""
         ...
 
 

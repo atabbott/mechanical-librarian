@@ -215,8 +215,25 @@ def _own_cover_beside(path: Path, size: tuple[int, int] | None) -> MetadataRepor
         return (own if "B0SYNE7P2K" in request.url.path else orchard)(request)
 
     report = _beside_another_listing(path, cover_observer=_Covers(), audnexus=audnexus)
-    if size is None:
-        return report
+    return report if size is None else _with_current_cover(report, size)
+
+
+def unadmitted_own_asin(path: Path, size: tuple[int, int] | None) -> MetadataReport:
+    """Files that state no running time beside their own ASIN, whose Audible
+    product has a cover, and whose current cover, if any, has this size (#2239).
+
+    Nothing admits the recording, and the owner linked nothing."""
+    own = (ClaimKind.ASIN, ASIN, "embedded_tag", None)
+    report = _report(
+        path, None, own, link=None, current=_NAMED, cover_observer=_Covers()
+    )
+    return report if size is None else _with_current_cover(report, size)
+
+
+def _with_current_cover(
+    report: MetadataReport, size: tuple[int, int]
+) -> MetadataReport:
+    """The report, with the book's current cover at this size."""
     current = CoverSource(
         cover_source_id(CoverSourceKind.ABS, "current"),
         CoverSourceKind.ABS,
@@ -239,11 +256,14 @@ def _own_cover_beside(path: Path, size: tuple[int, int] | None) -> MetadataRepor
 
 
 @contextmanager
-def cover_library(root: Path, report: MetadataReport) -> Iterator[Any]:
+def cover_library(
+    root: Path, report: MetadataReport, link: OwnerLinkTarget | None = LINK
+) -> Iterator[Any]:
     """The work's real cover comparison, stored with cover order on Automatic."""
     root.mkdir(mode=0o700)
     path = prep._store(root)
-    prep._link(path, "audio", "audiobook", LINK)
+    if link is not None:
+        prep._link(path, "audio", "audiobook", link)
     payloads = {
         hashlib.sha256(value).hexdigest(): value
         for value in map(_preview, range(51, 55))

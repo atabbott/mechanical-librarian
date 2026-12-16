@@ -93,6 +93,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _REPORT_AUTHORS_VALUE_SQL,
     _REPORT_KEPT_VALUE_SQL,
     _REPORT_TITLE_VALUE_SQL,
+    _STOPPED_WRITE_BLOCKED_SQL,
 )
 from mechanical_librarian.application.cover_consideration import (
     cover_consideration_currentness_document,
@@ -367,10 +368,12 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
 )
 
 
-# The fold is `str.casefold`, whose mapping is the interpreter's Unicode
-# database, so the facts are bound to the version they were folded under. Open
-# refuses any other version: a clean rebuild re-derives them (#1199). The value
-# flags are bound the same way to the rule list they were derived by (#1334).
+# The fold collapses each run of whitespace to one space and trims the ends,
+# as a typed search is (#2238), then applies `str.casefold`; both read the
+# interpreter's Unicode database, so the facts are bound to the version they
+# were folded under. Open refuses any other version: a clean rebuild
+# re-derives them (#1199). The value flags are bound the same way to the rule
+# list they were derived by (#1334).
 _BROWSE_FACT_IDENTITY_SQL = (
     "CREATE TABLE browse_fact_identity (singleton INTEGER PRIMARY KEY NOT NULL "
     "CHECK(singleton=1), unicode_version TEXT NOT NULL "
@@ -382,7 +385,7 @@ _BROWSE_FACT_IDENTITY_SQL = (
 def _review_casefold(value: object) -> str:
     if type(value) is not str:
         raise ValueError("review search value is invalid")
-    return value.casefold()
+    return " ".join(value.split()).casefold()
 
 
 def _review_value_flags(target: object, providers: object) -> str:
@@ -1608,6 +1611,13 @@ _LINK_UNREAD_EFFECT_SQL = (
     )
     + ")"
 )
+# A stopped write also waits, without a round, while its work has not been
+# read with the current book link: its claim would wait the same way, and the
+# next reading replaces its case (#2245, #2246). Revival, a restored
+# permission and the retrying count read this, and Activity's note says so.
+_STOPPED_WRITE_WAITING_SQL = (
+    "(" + _STOPPED_WRITE_BLOCKED_SQL + " OR " + _LINK_UNREAD_EFFECT_SQL + ")"
+)
 # A ready effect also waits while its field, or its paired subtitle, is held
 # after an unexpected answer: the hold lifts once its step's time has passed,
 # so the effect is decided then rather than going stale now (#2188).
@@ -2327,7 +2337,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 7
-DERIVED_VERSION = 14
+DERIVED_VERSION = 16
 
 
 def _whole(column: str, minimum: int) -> str:

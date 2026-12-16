@@ -42,6 +42,7 @@ from mechanical_librarian.domain.activity_records import (
     ActivityProjectionError,
     ReadableActivityEvent,
     project_readable_activity_event,
+    say_last_try,
 )
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.cover_automatic_decision import (
@@ -238,17 +239,25 @@ class ContinuousFieldEffectRepository(Protocol):
         self, connection: str, destination: str
     ) -> str | None: ...
     def lift_field_effect_holds(self, now: int) -> int: ...
+    def revive_due_field_effect_retries(self, now: int, limit: int = 100) -> int: ...
     def field_effect_connection_replan(
         self, decision_id: str
     ) -> FieldEffectOperation | None: ...
     def field_effect_cleanup_pending(self, plan_id: str) -> bool: ...
     def next_field_effect_connection_replan(
-        self, connection: str, library: str, after: str | None
+        self,
+        connection: str,
+        library: str,
+        after: str | None,
+        now: int | None = None,
     ) -> tuple[str, str, str] | None: ...
     def field_effect_readback_pending(
         self, connection: str, library: str, work_id: str, destination: str
     ) -> bool: ...
     def field_effect_readbacks_waiting(self) -> frozenset[tuple[str, str]]: ...
+    def field_effect_exhausted_waiting(
+        self, now: int
+    ) -> frozenset[tuple[str, str]]: ...
     def next_field_effect_plan_id(
         self, last_library: str | None
     ) -> tuple[str, str] | None: ...
@@ -286,6 +295,7 @@ class ContinuousFieldEffectRepository(Protocol):
 def _waiting_reasons(
     *,
     counts: dict[str, int],
+    retry_waiting: int = 0,
     prepared_by_destination: dict[tuple[str, str], int],
     capabilities: list[dict[str, object]],
     suspensions: list[dict[str, object]],
@@ -320,8 +330,9 @@ def _waiting_reasons(
         "awaiting_permission": awaiting_permission,
         # Consented and planned: the queue owns these and needs nothing.
         "scheduled": int(counts.get("planned", 0)),
-        # Refused once for a reason a retry can change; time resolves it.
-        "retrying": int(counts.get("retryable", 0)),
+        # Refused once for a reason a retry can change, or stopped and tried
+        # again on its own once its wait has passed (#2245); time resolves it.
+        "retrying": int(counts.get("retryable", 0)) + retry_waiting,
         # Held behind a suspended capability or a dormant provider connection:
         # a repair resolves it, not a decision and not time.
         "held_for_recovery": len(suspensions)
@@ -717,10 +728,14 @@ class ContinuousGuardedApplication:
         planned for the first time and spends none.
         """
         # A read-back waiting for its connection is observed the same way,
-        # through its own work (#2200).
+        # through its own work (#2200), and so is a write that stopped after
+        # its third re-plan once its wait has passed: nothing else may be
+        # waiting on that connection to clear it (#2245).
+        now = self._clock()
         readbacks = self._repository.field_effect_readbacks_waiting()
+        exhausted = self._repository.field_effect_exhausted_waiting(now)
         with self._schedule_lock:
-            waiting = sorted(self._replans_waiting | readbacks)
+            waiting = sorted(self._replans_waiting | readbacks | exhausted)
         affected_review_case_ids: set[str] = set()
         try:
             for key in waiting:
@@ -730,7 +745,7 @@ class ContinuousGuardedApplication:
                 )
                 if suspension == "connection_unavailable":
                     replan = self._repository.next_field_effect_connection_replan(
-                        connection, library, self._replan_probe_after.get(key)
+                        connection, library, self._replan_probe_after.get(key), now
                     )
                     probe: _CapabilityProbe | None = None
                     with self._schedule_lock:
@@ -816,6 +831,29 @@ class ContinuousGuardedApplication:
             # out of, as well as to Activity's write holds.
             self._announce("activity", None)
             self._announce("library", None)
+
+    def _revive_due_retries(self) -> None:
+        """Try each stopped write again once its wait has passed (#2245).
+
+        A write stopped on a retried failure waits as a field hold does, an
+        hour after its first stop and twice as long after each further one,
+        at most a day, and is then tried once more; after its last round it
+        waits for the owner. Activity shows the write waiting again.
+        """
+        now = self._clock()
+        # No stopped write can be due within its first wait of the epoch.
+        if now > FIELD_HOLD_FIRST_SECONDS and (
+            self._repository.revive_due_field_effect_retries(now)
+        ):
+            self.wake()
+            self._announce("activity", None)
+
+    def retry_stopped(self, plan_id: str) -> FieldEffectOperation:
+        """Try a write that stopped trying once more, at the owner's word."""
+        operation = self._repository.get_field_effect(plan_id)
+        retried = self._application(operation).retry_stopped(plan_id)
+        self.wake()
+        return retried
 
     def _advance_schedule_cursor(
         self,
@@ -2118,8 +2156,12 @@ class ContinuousGuardedApplication:
                 "asked_again_retired",
                 "asked_again_value",
                 "asked_again_withdrawn",
+                "cover_stopped",
                 "held",
                 "held_back",
+                "retry_spent",
+                "retry_stopped",
+                "retry_waiting",
                 "waiting_for_check",
                 "waiting_for_link",
             }
@@ -2128,6 +2170,8 @@ class ContinuousGuardedApplication:
             raise GuardedApplicationError("activity")
         for event in events:
             event["note"] = notes.get(event.get("event_id"))
+            if event["note"] == "retry_waiting":
+                say_last_try(event)
         # Read with the same default as ``counts``: no field effects, none stopped.
         owner_action = data.setdefault("owner_action_required", 0)
         if type(owner_action) is not int or owner_action < 0:
@@ -2173,6 +2217,10 @@ class ContinuousGuardedApplication:
         Library notice and Activity cannot come to state different offers.
         """
         permission, prepared_by_destination = self._permission_projection(data)
+        # Stopped writes tried again on their own, which no state count holds.
+        retry_waiting = data.pop("retry_waiting", 0)
+        if type(retry_waiting) is not int or retry_waiting < 0:
+            raise GuardedApplicationError("activity")
         provider_recovery = list(self._provider_recovery_snapshot())
         if len(provider_recovery) > 100 or any(
             type(item) is not dict
@@ -2242,6 +2290,7 @@ class ContinuousGuardedApplication:
             raise GuardedApplicationError("activity")
         waiting = _waiting_reasons(
             counts=cast("dict[str, int]", data.get("counts", {})),
+            retry_waiting=retry_waiting,
             prepared_by_destination=prepared_by_destination,
             capabilities=cast("list[dict[str, object]]", permission["capabilities"]),
             suspensions=cast("list[dict[str, object]]", data.get("suspensions", [])),
@@ -2565,6 +2614,8 @@ class ContinuousGuardedApplication:
                         failures.append(error)
             if not self._stop.is_set():
                 self._lift_expired_holds()
+            if not self._stop.is_set():
+                self._revive_due_retries()
             if not self._stop.is_set():
                 self._observe_waiting_connections()
             while not self._stop.is_set() and self.run_cycle():

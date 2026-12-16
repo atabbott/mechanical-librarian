@@ -289,3 +289,54 @@ def _authorize(
     effects.consent.allow(
         connection="primary", library="books", destination=source.destination
     )
+
+
+def _current_case(effects: _EffectEnvironment, operation: FieldEffectOperation) -> None:
+    """Make the plan's case its work's current case, as admission would.
+
+    `_plan` binds a synthetic case no report admits, so its stopped write
+    would read as history: status and Activity read one only while its case
+    is current (#2245). The pointer names rows that do not exist, so foreign
+    keys are off for this one insert; a test that reopens the store cannot
+    use it.
+    """
+    plan = operation.plan
+    connection = effects.repository._connection
+    connection.execute("PRAGMA foreign_keys=OFF")
+    try:
+        connection.execute(
+            "INSERT OR REPLACE INTO current_review_case_lineages VALUES"
+            "(?,?,?,?,?,?,?,1,'admitted')",
+            (
+                plan.connection,
+                plan.library,
+                plan.work_id,
+                "proposal_set_" + "1" * 64,
+                "report_" + "2" * 64,
+                plan.authority.review_case_id,
+                "review_transition_" + "3" * 64,
+            ),
+        )
+    finally:
+        connection.execute("PRAGMA foreign_keys=ON")
+
+
+def _stop_rounds(
+    effects: _EffectEnvironment,
+    operation: FieldEffectOperation,
+    failure: str,
+    rounds: int,
+) -> None:
+    """Stop a planned write `rounds` times on `failure`, letting each wait
+    pass and the retry pass revive it between stops, as a write the target
+    keeps refusing does (#2245). Its case must be current."""
+    plan_id = operation.plan.plan_id
+    effects.repository.transition_field_effect(
+        plan_id, "planned", "stale", effects.clock(), failure
+    )
+    for _ in range(rounds - 1):
+        effects.clock.value += 2 * 86_400
+        assert effects.repository.revive_due_field_effect_retries(effects.clock()) == 1
+        effects.repository.transition_field_effect(
+            plan_id, "retryable", "stale", effects.clock(), failure
+        )
