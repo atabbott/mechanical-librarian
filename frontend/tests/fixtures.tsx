@@ -574,6 +574,7 @@ export const createHttp = (): ReviewHttp => ({
   getActivityConsent: vi.fn(async () => consentOf(activity())),
   getActivityTransitions: vi.fn(async () => ({ events: [], has_more: false })),
   activityCommand: vi.fn(async () => undefined),
+  retryFieldEffect: vi.fn(async () => undefined),
   logout: vi.fn(async () => undefined),
   changePassword: vi.fn(async () => undefined),
   logoutOthers: vi.fn(async () => undefined),

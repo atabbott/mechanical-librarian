@@ -1,7 +1,12 @@
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { FormattedDescription } from '../descriptionFormatting'
-import { Fragment, useRef, useState, type ReactNode } from 'react'
-import { BuildMismatchError } from '../api/http'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  BuildMismatchError,
+  SessionExpiredError,
+  refusalCopy,
+  uncertainWriteOutcome,
+} from '../api/http'
 import type { ActivityEventView, ActivityTransitionView } from '../api/http'
 import { categoryLabel, noteDetail, noteLabel, stateLabel } from '../activityLabels'
 import {
@@ -13,7 +18,11 @@ import { StaleBuildRead } from '../components/StaleBuildRead'
 import { formatWhen } from '../dates'
 import { focusAfterRetry, retryInPlace } from '../focusAfterRetry'
 import { languageName } from '../labels'
-import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
+import {
+  invalidateForegroundQueries,
+  queryWorkClass,
+  useRequiredQuery as useQuery,
+} from '../queryWork'
 import { useReviewContext } from '../router'
 // The Activity ledger's rows: one durable record's row, its recorded
 // transitions, the page jump, and the words they read in.
@@ -225,6 +234,74 @@ function ActivityTransitions({
     </ol>
   )
 }
+// Try again, in the Details of a write that stopped trying (#2245): one more
+// send now. A refusal means nothing changed and the write can't be tried
+// again; no answer may have started it, so Activity is read again either way.
+type RetryState =
+  | { kind: 'idle' }
+  | { kind: 'sending' }
+  | { kind: 'refused'; text: string }
+  | { kind: 'unconfirmed' }
+  | { kind: 'stale' }
+const cannotRetry = "Mechanical Librarian can't try this change again. Choose the field again."
+function StoppedWriteRetry({ planId }: { planId: string }) {
+  const { http } = useReviewContext()
+  const client = useQueryClient()
+  const [state, setState] = useState<RetryState>({ kind: 'idle' })
+  // Counts presses, so that a repeated failure is a new alert and is read out again.
+  const [presses, setPresses] = useState(0)
+  const sending = useRef(false)
+  const reload = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (state.kind === 'stale') reload.current?.focus()
+  }, [state.kind])
+  const press = async () => {
+    if (sending.current) return
+    sending.current = true
+    setPresses((value) => value + 1)
+    setState({ kind: 'sending' })
+    let next: RetryState = { kind: 'idle' }
+    try {
+      await http.retryFieldEffect(planId)
+    } catch (error) {
+      next =
+        error instanceof SessionExpiredError
+          ? { kind: 'idle' }
+          : error instanceof BuildMismatchError
+            ? { kind: 'stale' }
+            : uncertainWriteOutcome(error)
+              ? { kind: 'unconfirmed' }
+              : { kind: 'refused', text: refusalCopy(error, cannotRetry) }
+    } finally {
+      sending.current = false
+    }
+    setState(next)
+    if (next.kind !== 'stale') await invalidateForegroundQueries(client, { queryKey: ['activity'] })
+  }
+  return (
+    <div className="cm-activity-retry">
+      {state.kind === 'stale' ? (
+        <StaleBuildRead lead="This change was not tried again." ref={reload} />
+      ) : (
+        <>
+          {/* aria-disabled, not disabled, keeps focus on the button while it sends. */}
+          <button
+            type="button"
+            aria-disabled={state.kind === 'sending' || undefined}
+            onClick={() => void press()}
+          >
+            {state.kind === 'sending' ? 'Trying again…' : 'Try again'}
+          </button>
+          {state.kind === 'refused' || state.kind === 'unconfirmed' ? (
+            <p key={presses} role="alert">
+              {state.kind === 'refused' ? state.text : 'No answer came back. Try again.'}
+            </p>
+          ) : null}
+        </>
+      )}
+    </div>
+  )
+}
 // A language row's change and values come from the server as exact tags;
 // they read by name, as Library and Policy name them, `English (en)`, inside
 // the server's own words (#1490).
@@ -343,6 +420,9 @@ export function ActivityEventRow({
           id={`activity-evidence-${event.event_id}`}
         >
           {event.note ? <p className="cm-activity-note-detail">{noteDetail(event.note)}</p> : null}
+          {event.note === 'retry_stopped' && event.transition_id ? (
+            <StoppedWriteRetry planId={event.transition_id} />
+          ) : null}
           {event.policy_changes.length ? (
             <section
               className="cm-activity-policy-changes"

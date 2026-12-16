@@ -263,6 +263,97 @@ describe('Activity route', () => {
     ).toBeVisible()
   })
 
+  const stoppedWrite = (note: 'retry_waiting' | 'retry_stopped') =>
+    activity({
+      events: [
+        {
+          event_id: 'effect_event_' + 'b'.repeat(64),
+          transition_id: 'effect_plan_' + 'a'.repeat(64),
+          change_id: 'effect_plan_' + 'a'.repeat(64),
+          state: 'stale',
+          failure: 'retry_exhausted',
+          note,
+          work_label: 'Stopped Work',
+        },
+      ],
+    })
+  const stoppedRow = async (user: ReturnType<typeof userEvent.setup>, note: RegExp) => {
+    const row = (await screen.findByText('Stopped Work')).closest('article')
+    if (!row) throw new Error('Expected the Stopped Work row')
+    await user.click(within(row).getByRole('button', { name: note }))
+    return row
+  }
+
+  it('says a stopped write waits to be tried again, with nothing to press (#2245)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(stoppedWrite('retry_waiting'))
+    renderRoute('/activity', http)
+    const row = await stoppedRow(user, /waiting to retry/u)
+    expect(within(row).getByText('Waiting to retry')).toBeVisible()
+    expect(
+      within(row).getByText('Mechanical Librarian tries this change again within a day.'),
+    ).toBeVisible()
+    expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it('tries a write that stopped trying once more from its Details (#2245)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(stoppedWrite('retry_stopped'))
+    let answer: (() => void) | undefined
+    vi.mocked(http.retryFieldEffect).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          answer = resolve
+        }),
+    )
+    renderRoute('/activity', http)
+    const row = await stoppedRow(user, /stopped trying/u)
+    expect(within(row).getByText('Stopped trying')).toBeVisible()
+    expect(
+      within(row).getByText(
+        'Mechanical Librarian tried this change 12 times and stopped. Try it again, or choose the field again.',
+      ),
+    ).toBeVisible()
+    const reads = vi.mocked(http.getActivity).mock.calls.length
+    const press = within(row).getByRole('button', { name: 'Try again' })
+    await user.click(press)
+    expect(press).toHaveTextContent('Trying again…')
+    expect(press).toHaveAttribute('aria-disabled', 'true')
+    // A second press while the first is sending sends nothing.
+    await user.click(press)
+    expect(http.retryFieldEffect).toHaveBeenCalledOnce()
+    expect(http.retryFieldEffect).toHaveBeenCalledWith('effect_plan_' + 'a'.repeat(64))
+    await act(async () => answer?.())
+    await waitFor(() =>
+      expect(vi.mocked(http.getActivity).mock.calls.length).toBeGreaterThan(reads),
+    )
+    expect(within(row).queryByRole('alert')).toBeNull()
+  })
+
+  it.each([
+    [
+      'a refusal',
+      new ApiError(409, 'not_retryable'),
+      "Mechanical Librarian can't try this change again. Choose the field again.",
+    ],
+    ['no answer', new AmbiguousMutationError(), 'No answer came back. Try again.'],
+    ['a server failure', new ApiError(503, 'persistence'), 'No answer came back. Try again.'],
+  ])('says so when Try again meets %s (#2245)', async (_name, failure, line) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(stoppedWrite('retry_stopped'))
+    vi.mocked(http.retryFieldEffect).mockRejectedValue(failure)
+    renderRoute('/activity', http)
+    const row = await stoppedRow(user, /stopped trying/u)
+    await user.click(within(row).getByRole('button', { name: 'Try again' }))
+    expect(await within(row).findByRole('alert')).toHaveTextContent(line)
+    expect(within(row).getByRole('button', { name: 'Try again' })).not.toHaveAttribute(
+      'aria-disabled',
+    )
+  })
+
   it('retains authored preparation provenance without offering another choice interface', async () => {
     const user = userEvent.setup()
     const http = createHttp()

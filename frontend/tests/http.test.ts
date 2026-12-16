@@ -8452,3 +8452,52 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
     expect(covers.items[0]?.suggestion?.reason).toBe('below_floor')
   })
 })
+
+describe('retryFieldEffect', () => {
+  const build = 'c'.repeat(64)
+  const plan = 'effect_plan_' + 'a'.repeat(64)
+  const route = `/api/v1/field-effects/${plan}/retry`
+  const client = (fetchMock: typeof fetch) =>
+    new ReviewApiClient({
+      csrf: { current: () => token, renew: vi.fn(async () => renewedToken) },
+      fetch: fetchMock,
+      buildIdentity: build,
+      onSessionExpired: vi.fn(),
+      onBuildMismatch: vi.fn(),
+    })
+
+  it('posts to the plan route with build identity and CSRF and no body (#2245)', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }))
+
+    await expect(client(fetchMock).retryFieldEffect(plan)).resolves.toBeUndefined()
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const [path, init] = fetchMock.mock.calls[0] ?? []
+    expect(path).toBe(route)
+    expect(init?.method).toBe('POST')
+    expect(init?.body).toBeUndefined()
+    const headers = new Headers(init?.headers)
+    expect(headers.get('x-ml-build-identity')).toBe(build)
+    expect(headers.get('x-csrf-token')).toBe(token)
+  })
+
+  it('reads a refusal as nothing changed and a lost answer as uncertain', async () => {
+    const refusal = await client(
+      vi.fn<typeof fetch>(async () =>
+        Response.json({ error: { code: 'not_retryable' } }, { status: 409 }),
+      ),
+    )
+      .retryFieldEffect(plan)
+      .catch((error: unknown) => error)
+    expect(refusal).toBeInstanceOf(ApiError)
+    expect(uncertainWriteOutcome(refusal)).toBe(false)
+    const lost = await client(
+      vi.fn<typeof fetch>(async () => {
+        throw new TypeError('network')
+      }),
+    )
+      .retryFieldEffect(plan)
+      .catch((error: unknown) => error)
+    expect(lost).toBeInstanceOf(AmbiguousMutationError)
+  })
+})
