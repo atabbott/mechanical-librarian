@@ -3071,3 +3071,26 @@ def test_a_run_that_saved_nothing_and_whose_release_fails_prints_failed(
     assert len(_aliases(path)) == 1
     assert _command() == 0
     assert _aliases(path) == []
+
+
+def test_a_report_whose_release_fails_prints_failed_and_shows_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run stopped at its report saved nothing, so a failed release prints
+    the could-not-continue line alone, never the report with the new line;
+    the next run recovers the alias and shows the report again."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    path = _resume_after_a_regeneration(root)
+    _another_build(path)
+    before = _sha(path)
+    _contained(path, monkeypatch)
+    with monkeypatch.context() as patched:
+        _alias_kept(patched)
+        assert _command() == 1
+    assert capsys.readouterr().out == cli.FAILED + "\n"
+    assert _sha(path) == before
+    assert len(_aliases(path)) == 1
+    assert _command() == 1
+    assert capsys.readouterr().out.endswith(cli.GO_AHEAD + "\n")
+    assert _aliases(path) == []
