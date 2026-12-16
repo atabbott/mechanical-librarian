@@ -101,8 +101,8 @@ const upgradeNoticeCopy = {
   // `day` is Settings' day, on one line, until it passes (#2187).
   restorePointKept: (day: string | null) =>
     day === null
-      ? 'A copy of the database from before the upgrade is kept.'
-      : `A copy of the database from before the upgrade is kept until ${day}.`,
+      ? 'A copy of the database from before the latest upgrade is kept.'
+      : `A copy of the database from before the latest upgrade is kept until ${day}.`,
   // Fields an upgrade allowed where the owner had given write permission (#2184).
   alsoWrites: (fields: string) =>
     `Mechanical Librarian now also writes the ${fields} in each library with write permission.`,
