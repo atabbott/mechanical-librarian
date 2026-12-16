@@ -999,6 +999,65 @@ describe('when no new options come', () => {
       expect(document.activeElement).toBe(focused)
     })
 
+    /** The work's row, held while the page looks for it, as `answer` leaves it. */
+    const holdSearch = (http: ReviewHttp, answer: () => LibraryView['works']) => {
+      const read = vi.mocked(http.getLibrary).getMockImplementation()
+      if (!read) throw new Error('the library read is required')
+      let release: (() => void) | undefined
+      const held = new Promise<void>((resolve) => (release = resolve))
+      const asked = vi.fn()
+      vi.mocked(http.getLibrary).mockImplementation(async (search, ...rest) => {
+        if (search.q !== target.item) return read(search, ...rest)
+        asked()
+        await held
+        return { ...library, works: answer() }
+      })
+      return { asked, release: () => act(async () => release?.()) }
+    }
+
+    it('waits for a dialog opened while it looks for the work', async () => {
+      const user = userEvent.setup()
+      const { http, router, announce, ended } = await openWithdrawn()
+      http.getOwnerLinkView = vi.fn<ReviewHttp['getOwnerLinkView']>(async () => ({
+        schema_version: 'owner-link-view-v3',
+        offered: true,
+        link: null,
+        prefill: { title: 'A Book', authors: [], isbn: null, asin: null },
+        sources: [{ provider: 'open_library', lanes: ['title_authors'], marketplaces: null }],
+      }))
+      ended()
+      const { asked, release } = holdSearch(http, () => [caseless])
+      await announce(...published(null))
+      await waitFor(() => expect(asked).toHaveBeenCalled(), { timeout: 3_000 })
+      await user.click(screen.getByRole('button', { name: 'Find this book' }))
+      const dialog = await screen.findByRole('dialog')
+      const author = await within(dialog).findByRole('textbox', { name: /^Author/u })
+      await user.type(author, 'Jane Example')
+      await release()
+      await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+      expect(author).toBeVisible()
+      expect(author).toHaveValue('Jane Example')
+      expect(router.state.location.search).toMatchObject({ preview: 'case-1' })
+      await user.click(within(dialog).getByRole('button', { name: 'Close' }))
+      await screen.findByText(nothing, undefined, { timeout: 4_000 })
+      expect(router.state.location.search).toMatchObject({ work: 'library_work_1' })
+    }, 10_000)
+
+    it('brings a new case made while it looks for the work', async () => {
+      const { http, router, prepared, announce, ended } = await openWithdrawn([])
+      ended()
+      const { asked, release } = holdSearch(http, () => [{ ...caseless, reviewCaseId: 'case-2' }])
+      const seen = await shownDuring(async () => {
+        await announce(...published(null))
+        await waitFor(() => expect(asked).toHaveBeenCalled(), { timeout: 3_000 })
+        prepared()
+        await release()
+        await screen.findByText('The right blurb.', undefined, { timeout: 3_000 })
+      })
+      expect(router.state.location.search).toMatchObject({ preview: 'case-2' })
+      expect(seen).not.toMatch(/not in the current list/u)
+    })
+
     it('falls to the list’s own words when the work left Library too', async () => {
       const { http, announce, ended } = await openWithdrawn([])
       ended()

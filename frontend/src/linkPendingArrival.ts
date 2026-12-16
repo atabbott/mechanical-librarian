@@ -2,9 +2,10 @@
 // has read its current book link, this asks what became of the open case:
 // replaced, so the page shows the case that replaced it without reopening the
 // work; still waiting, so it says why; or ended with no case, so the page shows
-// the work as it opens without one (#2220). A work opened with no case is brought its first one
-// the same way. It asks on the stream's own frames, which an idle owner's
-// Library refresh does not wait on, and reads nothing once the options are there.
+// the work as it opens without one (#2220). A work opened with no case is
+// brought its first one the same way. It asks on the stream's own frames, which
+// an idle owner's Library refresh does not wait on, and reads nothing once the
+// options are there.
 import type { QueryClient, UseQueryResult } from '@tanstack/react-query'
 import type { UseNavigateResult } from '@tanstack/react-router'
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
@@ -334,9 +335,12 @@ export const useLinkPendingArrival = ({
               )
             }))
           if (ended()) return
-          if (found) await end(from, found)
-          else setReleased({ caseId: from, ended: true })
-          return
+          // Opened while the row was looked for, the dialog is waited for the same way.
+          if (linkDialog()) return request(true)
+          if (found) return await end(from, found)
+          // A case made meanwhile takes the row, so no row means asking once more.
+          successor = await http.getCaseSuccessor(from)
+          if (successor === null && !ended()) setReleased({ caseId: from, ended: true })
         }
       }
       if (successor === null || ended()) return
