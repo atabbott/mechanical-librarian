@@ -1884,6 +1884,72 @@ describe('Measured cover rules (#1363)', () => {
     expect(shown()).toHaveTextContent('Third Book')
   })
 
+  // A new search or page shows the last one's rows until it reads; a late
+  // answer in that time still leaves it alone (#2241).
+  it.each([
+    ['search', 'q'],
+    ['page', 'cursor'],
+  ] as const)(
+    'leaves a new %s still reading when a Switched Reload answers late (#2241)',
+    async (move, key) => {
+      const user = userEvent.setup()
+      const { http } = unnamedSwitched()
+      const first = page(
+        'switched',
+        [switchedFor('case-1', 'below_floor'), switchedFor('case-2', 'below_floor')],
+        'cursor-2',
+      )
+      const next = { ...page('switched', [switchedFor('case-3', 'below_floor')]), page: 2 }
+      let read: () => void = () => undefined
+      const reading = new Promise<void>((resolve) => {
+        read = resolve
+      })
+      http.getCovers.mockImplementation(async (view, at) => {
+        if (view !== 'switched') return page(view, [])
+        if (at?.q === 'third' || at?.cursor === 'cursor-2') {
+          await reading
+          return next
+        }
+        return first
+      })
+      let release: () => void = () => undefined
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      http.getCaseSuccessor.mockImplementationOnce(async () => {
+        await gate
+        return 'case-9'
+      })
+      const { router } = renderRoute('/library?lens=all&view=covers&tab=switched', http)
+      await reloadUnnamed(user, await shownSwitched())
+      await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-1'))
+      if (move === 'search')
+        await user.type(
+          screen.getByRole('searchbox', { name: 'Search title or author' }),
+          'third{Enter}',
+        )
+      else {
+        const side = document.querySelector<HTMLElement>('.covers-side')
+        if (!side) throw new Error('the Covers list is required')
+        await user.click(within(side).getByRole('button', { name: /Next/u }))
+      }
+      await waitFor(() => expect(router.state.location.search[key]).toBeDefined())
+      await act(async () => {
+        release()
+        await gate
+      })
+      expect(router.state.location.search.cover).toBeUndefined()
+      await act(async () => {
+        read()
+        await reading
+      })
+      await waitFor(() =>
+        expect(document.querySelector('li.covers-switched-row')).toHaveTextContent('Third Book'),
+      )
+      expect(router.state.location.search.cover).toBeUndefined()
+    },
+  )
+
   it('leaves the row Show moved to when a Switched Reload answers late (#2241)', async () => {
     wideScreen()
     const user = userEvent.setup()

@@ -951,11 +951,25 @@ function useCoverQueue(
   // search, book, filter or tab: the replacement opens only while the book
   // it was asked for is still the one open, as a decision's answer does
   // (#2241). The address names that book, except on Switched, which can
-  // show a row with none named; `shown` then says whether it still shows it.
+  // show a row with none named; `shown` then says whether it still shows it,
+  // and the page must be the same, since a new one shows the last one's rows
+  // until it reads.
   const replaced = (from: string, to: string, shown?: () => boolean) => {
-    const current = router.state.location.search as { tab?: CoversTab; cover?: string }
+    const current = router.state.location.search as {
+      tab?: CoversTab
+      cover?: string
+      q?: string
+      cursor?: string
+    }
     if ((current.tab ?? 'decide') !== tab) return
-    if (shown ? current.cover !== undefined || !shown() : current.cover !== from) return
+    if (!shown) {
+      if (current.cover !== from) return
+    } else if (
+      current.cover !== undefined ||
+      `${current.q ?? ''}\u0000${current.cursor ?? ''}` !== pageId ||
+      !shown()
+    )
+      return
     setNotice(null)
     select(to, true)
   }
