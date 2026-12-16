@@ -1017,6 +1017,10 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- In Covers, Reload on a book that was prepared again opens it as prepared
+  again only if that book is still open when the answer comes. If you moved
+  to another book, page, search, Show filter or tab meanwhile, you stay where
+  you are (#2241).
 - **Derived regeneration required.** Library search now finds a work whose
   title or author has extra spaces, or another kind of space, when you type it
   with single spaces. This holds in Works, Covers and Attention. Titles and
