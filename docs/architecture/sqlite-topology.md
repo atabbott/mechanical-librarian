@@ -29,14 +29,14 @@ tables stay separate is recorded in
 
 ## Rules every database follows
 
-- **Absent or exact.** A store accepts only a missing file, which it creates
-  with the exact schema, or its exact current schema. An earlier schema, an
-  extra object, altered SQL or a failed integrity check refuses before any
-  mutation; the provider-response store checks each row's integrity when it
-  reads it instead. Nothing is migrated, imported or repaired
+- **Absent or exact.** A store accepts only a missing file (or, for a
+  kept-answer store, an empty one), which it creates with the exact schema,
+  or its exact current schema. An earlier schema, an extra object, altered SQL
+  or a failed integrity check refuses before any mutation; kept-answer stores
+  check each row when read instead. Nothing is migrated, imported or repaired
   ([ADR-0013](decisions/0013-pre-release-clean-schema.md)), apart from the
-  application database's ledger migrations. What open-time admission checks
-  is stated once in [Schema admission](security.md#schema-admission).
+  application database's ledger migrations. Open-time admission is stated in
+  [Schema admission](security.md#schema-admission).
   The container entry point runs `regenerate-derived` before the server
   opens the application database: it updates plain indexes on derived
   tables in place, regenerates derived state from another build, and

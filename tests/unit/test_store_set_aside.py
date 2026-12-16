@@ -15,6 +15,8 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -480,6 +482,40 @@ def test_an_empty_cache_file_is_left_and_made_by_its_opener(
     assert _OPENERS[store](path) is None
     assert path.read_bytes() == b""
     assert _events(capsys) == [_UNAVAILABLE[store]]
+
+
+@pytest.mark.parametrize("store", CACHES)
+def test_a_cache_left_by_a_crash_before_its_first_commit_is_made_by_its_opener(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str
+) -> None:
+    """A process killed inside the creating transaction leaves a file of no
+    bytes with its rollback journal beside it: the start leaves both, and the
+    server's open rolls the journal back and makes the store in the file."""
+    data = _volume(tmp_path)
+    path = data / PATHS[store]
+    crash = (
+        "import os, sqlite3, sys\n"
+        "path = sys.argv[1]\n"
+        "os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600))\n"
+        "connection = sqlite3.connect(path, isolation_level=None)\n"
+        "connection.execute('BEGIN IMMEDIATE')\n"
+        "connection.execute('CREATE TABLE t(x)')\n"
+        "connection.execute('CREATE TABLE u(x)')\n"
+        "os._exit(9)\n"
+    )
+    subprocess.run([sys.executable, "-I", "-c", crash, str(path)], check=False)
+    journal = path.with_name(path.name + "-journal")
+    assert path.stat().st_size == 0
+    assert journal.exists()
+    before = _snapshot(data)
+
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+
+    _ROUND_TRIPS[store](path)
+    assert not journal.exists()
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert _events(capsys) == []
 
 
 @pytest.mark.parametrize("store", CACHES)

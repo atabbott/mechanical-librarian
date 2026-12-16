@@ -73,7 +73,8 @@ answer must bring back the time it was fetched for the report to be the same.
    later, is one constant and one comparison at read.
 6. **Store.** `/data/private/provider-responses.sqlite`, one `STRICT`,
    `WITHOUT ROWID` table keyed by adapter and digest. It follows the private
-   stores' rules (absent or exact, owner-only `0600`, no-follow open, delete
+   stores' rules (absent or exact, an empty file counting as absent since
+   #2244, owner-only `0600`, no-follow open, delete
    journal, `BEGIN IMMEDIATE`, no network inside a write) and is safe to
    share between processes, with a 1,000 ms busy timeout. Open runs no
    integrity check, which would read every payload; each row is inflated
