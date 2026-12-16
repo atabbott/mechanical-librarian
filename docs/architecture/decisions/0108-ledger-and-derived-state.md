@@ -1538,6 +1538,6 @@ empty or holding only kept stores. One `store_set_aside` log line names each
 store moved, as `provider_responses`, `reviewer_answers` or `cover_downloads`;
 a folder is deleted at the first start 30 days after it was made.
 
-A file of no bytes, which a crash before a store's first commit leaves, is no
-longer refused: the server's open creates the store in it as if it were
+A `0600` file of no bytes, which a crash before a store's first commit leaves,
+is no longer refused: the server's open creates the store in it as if it were
 absent.

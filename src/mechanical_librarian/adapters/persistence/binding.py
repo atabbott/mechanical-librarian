@@ -767,7 +767,12 @@ def _open_private_cache(
             or information.st_mode & 0o077
         ):
             raise MetadataReportError(refused)
-        empty = exists and information.st_size == 0
+        # Only the mode this call creates a file with marks a crash's leftover.
+        empty = (
+            exists
+            and information.st_size == 0
+            and stat.S_IMODE(information.st_mode) == 0o600
+        )
         if exists and not empty:
             _validate_delete_mode_header(descriptor)
         connection = _connect_bound(

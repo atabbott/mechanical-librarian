@@ -415,8 +415,9 @@ the container moves the old file into `/data/set-aside/` when it starts and
 creates a fresh one. A `store_set_aside` log line names the store. The next
 scan fills the catalogue, pending provider retries are lost, every browser
 signs in again, and kept answers and covers are asked for or downloaded again.
-Each folder is deleted at a later start once 30 days old. A cover-download
-copy takes up to 8 GiB until then; delete its folder to free the space sooner.
+Each folder is deleted at a later start once 30 days old. Until then a
+cover-download copy holds up to 8 GiB of covers, and the fresh store grows
+beside it; delete its folder to free the space sooner.
 A provider-response, reviewer-answer or cover-download database with a
 `-journal`, `-wal` or `-shm` file beside it is not moved: it reads as
 `unavailable` for that run, and a later start moves it once nothing is beside

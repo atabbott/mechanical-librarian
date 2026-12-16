@@ -494,11 +494,14 @@ def test_an_empty_cache_file_is_left_and_made_by_its_opener(
     assert path.stat().st_ino == identity
     assert path.stat().st_mode & 0o777 == 0o600
     assert _events(capsys) == []
-    path.write_bytes(b"")
-    path.chmod(0o644)
-    assert _OPENERS[store](path) is None
-    assert path.read_bytes() == b""
-    assert _events(capsys) == [_UNAVAILABLE[store]]
+    # Any other mode is refused unchanged, owner-only ones included.
+    for mode in (0o644, 0o700, 0o400):
+        path.write_bytes(b"")
+        path.chmod(mode)
+        assert _OPENERS[store](path) is None
+        assert path.read_bytes() == b""
+        assert path.stat().st_mode & 0o777 == mode
+        assert _events(capsys) == [_UNAVAILABLE[store]]
 
 
 @pytest.mark.parametrize("store", CACHES)
