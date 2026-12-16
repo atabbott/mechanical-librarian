@@ -1921,8 +1921,10 @@ def _installed_going_back(
     The subtitle was empty before the owner's write, so going back is a clear:
     no empty previous value is offered, and the field takes the empty value.
     The owner pins the clear; once it is written, a scan in which a source
-    still proposes a subtitle keeps the field held, pinned and out of
-    Attention (#1523, ADR-0105).
+    still proposes a subtitle keeps the field pinned, out of Attention and
+    empty in the service (#1523, ADR-0105). A pinned field offers Unpin in
+    place of Resume, so it never reads as a hold Resume releases (ADR-0085,
+    Amendment 2).
     """
     case_id, _ = current_case()
     if case_id is None:
@@ -1969,10 +1971,12 @@ def _installed_going_back(
     if (
         type(pin) is not dict
         or pin.get("state") != "in_force"
-        or field.get("manual_hold") is not True
+        or field.get("manual_hold") is not False
         or field.get("needs_attention") is not False
     ):
         raise QualificationError("installed_going_back_pin_not_quiet")
+    if read_back() is not None:
+        raise QualificationError("installed_going_back_clear_not_kept")
     return {
         "cleared": True,
         "empty_previous_offered": False,
