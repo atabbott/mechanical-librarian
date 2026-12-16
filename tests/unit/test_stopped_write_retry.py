@@ -603,7 +603,7 @@ def test_the_try_again_route_tries_only_a_write_that_stopped_trying(
         assert response.status_code == 409, response.text
 
 
-@pytest.mark.parametrize("failure", ("backup", "cover_recovery"))
+@pytest.mark.parametrize("failure", ("backup", "cover_recovery", "cover_retention"))
 @pytest.mark.parametrize("current", ("current", "revoked", "replaced_case"))
 def test_a_stopped_cover_waits_to_be_chosen_again(
     effects: _EffectEnvironment, failure: str, current: str

@@ -147,7 +147,10 @@ FIELD_EFFECT_RETRY_ROUNDS = 12
 # A cover is never tried again (its recovery and cleanup rest on one send): a
 # cover stopped on one of these waits to be chosen again, and counts at once
 # as waiting on the owner (#2245).
-FIELD_EFFECT_COVER_STOPPED_FAILURES = FIELD_EFFECT_RETRIED_FAILURES | {"cover_recovery"}
+FIELD_EFFECT_COVER_STOPPED_FAILURES = FIELD_EFFECT_RETRIED_FAILURES | {
+    "cover_recovery",
+    "cover_retention",
+}
 
 
 def field_hold_seconds(step: int) -> int:
