@@ -304,8 +304,8 @@ All application persistence goes through one re-entrant transaction scope
   read this way.
 - If rollback or release cannot be proven, the scope revokes the connection
   before releasing its lock, and keeps the lock if revocation also cannot be
-  proven. On a query-only connection, a savepoint SQLite already ended with
-  its transaction, as a full temp file does, counts as rolled back (#2249).
+  proven. On a query-only connection, a savepoint that a full temp file ended
+  counts as rolled back, and its snapshot read is refused (#2249).
 
 These units are atomic:
 

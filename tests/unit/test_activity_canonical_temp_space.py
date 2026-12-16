@@ -196,3 +196,35 @@ def test_the_next_read_answers_after_one_fails_on_temp_space(
     finally:
         reader.close()
         root.close()
+
+
+def test_a_snapshot_that_sqlite_ended_inside_a_read_is_refused(
+    history: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fact-store refresh that fills temp space ends the snapshot with it.
+
+    The refresh's failure is absorbed and the page is read canonically, but
+    outside the snapshot its notes were meant to share, so the whole read is
+    refused; the next read answers from the canonical queries.
+    """
+    root = open_repository(history, create=False)
+    reader = open_repository(history, create=False, authority=root.authority)
+    reader.configure_activity_page_reader(ActivityFactStore())
+    try:
+        activity = reader._field_effect_activity
+        search_page = activity._activity_search_page
+
+        def full(*args: object, **kwargs: object) -> object:
+            if kwargs.get("collect") is not None:
+                activity._connection.execute("ROLLBACK")
+                raise sqlite3.OperationalError("database or disk is full")
+            return search_page(*args, **kwargs)
+
+        monkeypatch.setattr(activity, "_activity_search_page", full)
+        with pytest.raises(FieldEffectError, match="persistence"):
+            _read(reader, None, 1)
+        assert not activity._connection.in_transaction
+        assert _read(reader, None, 1)["total"] == _PLANS + 1
+    finally:
+        reader.close()
+        root.close()

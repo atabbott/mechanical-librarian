@@ -5215,7 +5215,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
         self._retry_activity_busy(begin, busy_seconds, cancelled)
         try:
-            return call()
+            result = call()
+            # SQLite ends the whole read on some errors, such as a full temp
+            # file. A step that absorbed such a failure leaves what followed
+            # it read outside this snapshot, so the read is refused (#2249).
+            if not self._connection.in_transaction:
+                raise FieldEffectError("persistence")
+            return result
         finally:
             transaction.rollback()
 
