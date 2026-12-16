@@ -1348,14 +1348,19 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         self, now: int, connection: str | None = None, library: str | None = None
     ) -> list[tuple[str, str, str, str, str]]:
         """The current writes stopped after their third re-plan for a lost
-        connection whose wait has passed, in plan order: (plan, connection,
-        library, work, destination). Each is its connection's probe (#2245)."""
+        connection whose wait has passed, while that connection is still
+        lost, in plan order: (plan, connection, library, work, destination).
+        Each is its connection's probe (#2245); one held by anything else
+        while its connection is up waits for revival, not for a probe."""
         rows = self._connection.execute(
             "SELECT effect.plan_id,effect.connection_name,effect.library_name,"
             "effect.work_id,effect.destination,effect.updated_at,"
             + _RETRY_ROUNDS_SQL
             + " FROM field_effects effect WHERE (? IS NULL OR "
             "(effect.connection_name=? AND effect.library_name=?)) "
+            "AND EXISTS (SELECT 1 FROM field_effect_suspensions lost "
+            "WHERE lost.scope='connection' AND lost.connection_name="
+            "effect.connection_name AND lost.reason='connection_unavailable') "
             "AND json_extract(effect.document,'$.failure')='connection_exhausted' AND "
             + _RETRIED_STALE_SQL
             + " AND "

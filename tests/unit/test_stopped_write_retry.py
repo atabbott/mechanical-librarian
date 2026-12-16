@@ -1197,3 +1197,43 @@ def test_a_cleared_field_check_leaves_its_stopped_writes_on_their_wait(
         )
         == 1
     )
+
+
+def test_an_exhausted_write_held_while_its_connection_is_up_is_no_probe(
+    effects: _EffectEnvironment,
+) -> None:
+    """Delta review finding 2: an exhausted write is its connection's probe
+    only while that connection is lost. Held by something else, with the
+    connection up, it starts no walk over a connection that never left."""
+    _, _, operation, lane = _automatic_tags_lane(effects)
+    plan_id = operation.plan.plan_id
+    effects.capabilities.category = "connection_unavailable"
+    lane._run_until_idle()
+    effects.capabilities.connection_reached = True
+    for _ in range(8):
+        lane._run_until_idle()
+    stopped = effects.service.status(plan_id)
+    assert stopped.failure == "connection_exhausted"
+    effects.capabilities.category = "allowed"
+    effects.capabilities.connection_reached = False
+    effects.repository.clear_field_effect_capability_suspension(
+        scope="connection",
+        connection="primary",
+        destination="",
+        reason="connection_unavailable",
+        observed_at=effects.clock(),
+    )
+    effects.repository.set_field_effect_paused(True, effects.clock())
+    effects.clock.value = stopped.updated_at + field_hold_seconds(1) + 1
+    walks: list[str] = []
+    restart = lane._restart_schedule
+
+    def counted(cause):  # type: ignore[no-untyped-def]
+        walks.append(cause)
+        restart(cause)
+
+    lane._restart_schedule = counted  # type: ignore[method-assign]  # reason: the restart is the walk counted here.
+    for _ in range(5):
+        lane._run_until_idle()
+    assert "connection" not in walks
+    assert effects.service.status(plan_id).state == "stale"
