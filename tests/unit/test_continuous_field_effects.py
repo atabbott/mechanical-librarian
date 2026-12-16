@@ -84,6 +84,9 @@ class _Repository:
     def field_effect_readbacks_waiting(self):
         return frozenset()
 
+    def field_effect_exhausted_waiting(self, now):
+        return frozenset()
+
     def field_effect_connection_replan(self, decision_id):
         return None
 
@@ -282,6 +285,9 @@ class _PagedRepository:
         return False
 
     def field_effect_readbacks_waiting(self):
+        return frozenset()
+
+    def field_effect_exhausted_waiting(self, now):
         return frozenset()
 
     def pending_field_effect_plan_entries(self, per_group, limit, library_order):

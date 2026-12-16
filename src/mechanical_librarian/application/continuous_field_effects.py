@@ -245,12 +245,19 @@ class ContinuousFieldEffectRepository(Protocol):
     ) -> FieldEffectOperation | None: ...
     def field_effect_cleanup_pending(self, plan_id: str) -> bool: ...
     def next_field_effect_connection_replan(
-        self, connection: str, library: str, after: str | None
+        self,
+        connection: str,
+        library: str,
+        after: str | None,
+        now: int | None = None,
     ) -> tuple[str, str, str] | None: ...
     def field_effect_readback_pending(
         self, connection: str, library: str, work_id: str, destination: str
     ) -> bool: ...
     def field_effect_readbacks_waiting(self) -> frozenset[tuple[str, str]]: ...
+    def field_effect_exhausted_waiting(
+        self, now: int
+    ) -> frozenset[tuple[str, str]]: ...
     def next_field_effect_plan_id(
         self, last_library: str | None
     ) -> tuple[str, str] | None: ...
@@ -721,10 +728,14 @@ class ContinuousGuardedApplication:
         planned for the first time and spends none.
         """
         # A read-back waiting for its connection is observed the same way,
-        # through its own work (#2200).
+        # through its own work (#2200), and so is a write that stopped after
+        # its third re-plan once its wait has passed: nothing else may be
+        # waiting on that connection to clear it (#2245).
+        now = self._clock()
         readbacks = self._repository.field_effect_readbacks_waiting()
+        exhausted = self._repository.field_effect_exhausted_waiting(now)
         with self._schedule_lock:
-            waiting = sorted(self._replans_waiting | readbacks)
+            waiting = sorted(self._replans_waiting | readbacks | exhausted)
         affected_review_case_ids: set[str] = set()
         try:
             for key in waiting:
@@ -734,7 +745,7 @@ class ContinuousGuardedApplication:
                 )
                 if suspension == "connection_unavailable":
                     replan = self._repository.next_field_effect_connection_replan(
-                        connection, library, self._replan_probe_after.get(key)
+                        connection, library, self._replan_probe_after.get(key), now
                     )
                     probe: _CapabilityProbe | None = None
                     with self._schedule_lock:

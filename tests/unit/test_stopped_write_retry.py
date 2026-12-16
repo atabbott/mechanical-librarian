@@ -55,7 +55,12 @@ from tests.unit.review_app_fixture import (
     create_transport_test_app,
 )
 from tests.unit.test_activity_notes import _activity, _events
-from tests.unit.test_connection_replan import _automatic_tags_lane, _kinds, _sent
+from tests.unit.test_connection_replan import (
+    _automatic_tags_lane,
+    _kinds,
+    _probes,
+    _sent,
+)
 
 
 def _circuit_open(
@@ -980,3 +985,74 @@ def test_a_restored_permission_makes_its_stopped_writes_due_at_once(
         )
         == 1
     )
+
+
+def test_an_exhausted_write_is_tried_again_once_its_connection_answers(
+    effects: _EffectEnvironment,
+) -> None:
+    """CodeRabbit R1 4948168094: a write that stopped after its third re-plan
+    for a lost connection, with nothing else waiting on that connection, is
+    observed once its wait has passed; once the service answers, the lost
+    connection clears and the write is tried on its schedule."""
+    _, _, operation, lane = _automatic_tags_lane(effects)
+    plan_id = operation.plan.plan_id
+    observed = _probes(effects.capabilities)
+    effects.capabilities.category = "connection_unavailable"
+    lane._run_until_idle()
+    # The service answers each observation, and each preparation loses it.
+    effects.capabilities.connection_reached = True
+    for _ in range(8):
+        lane._run_until_idle()
+    stopped = effects.service.status(plan_id)
+    assert (stopped.state, stopped.failure) == ("stale", "connection_exhausted")
+    assert (
+        effects.repository.field_effect_capability_suspension("primary", "")
+        == "connection_unavailable"
+    )
+    # Within its wait it is not observed: a stopped write spends nothing.
+    traffic = len(observed)
+    for _ in range(3):
+        lane._run_until_idle()
+    assert len(observed) == traffic
+    # The service recovers; once the wait has passed the write is observed,
+    # the lost connection clears, and the write is tried.
+    effects.capabilities.category = "allowed"
+    effects.capabilities.connection_reached = False
+    effects.clock.value = stopped.updated_at + field_hold_seconds(1) + 1
+    for _ in range(3):
+        lane._run_until_idle()
+    assert len(observed) > traffic
+    assert effects.repository.field_effect_capability_suspension("primary", "") is None
+    assert effects.service.status(plan_id).state == "verified"
+
+
+def test_an_exhausted_write_keeps_its_wait_while_the_connection_is_lost(
+    effects: _EffectEnvironment,
+) -> None:
+    """An observation that does not reach the connection keeps the lost
+    connection, and the write spends no round."""
+    _, _, operation, lane = _automatic_tags_lane(effects)
+    plan_id = operation.plan.plan_id
+    effects.capabilities.category = "connection_unavailable"
+    lane._run_until_idle()
+    effects.capabilities.connection_reached = True
+    for _ in range(8):
+        lane._run_until_idle()
+    stopped = effects.service.status(plan_id)
+    assert stopped.failure == "connection_exhausted"
+    effects.capabilities.connection_reached = False
+    effects.clock.value = stopped.updated_at + field_hold_seconds(1) + 1
+    for _ in range(3):
+        lane._run_until_idle()
+    assert (
+        effects.repository.field_effect_capability_suspension("primary", "")
+        == "connection_unavailable"
+    )
+    assert effects.service.status(plan_id).state == "stale"
+    assert _stale_events(effects, plan_id) == sum(
+        kind == "stale" for kind, _ in _kinds(effects, plan_id)
+    )
+    rounds = sum(
+        failure == "connection_exhausted" for kind, failure in _kinds(effects, plan_id)
+    )
+    assert rounds == 1

@@ -1224,6 +1224,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_readbacks_waiting(self) -> frozenset[tuple[str, str]]:
         return self._field_effects.field_effect_readbacks_waiting()
 
+    def field_effect_exhausted_waiting(self, now: int) -> frozenset[tuple[str, str]]:
+        return self._field_effects.field_effect_exhausted_waiting(now)
+
     def field_effect_activity_summary(self) -> dict[str, object]:
         return self._field_effect_activity.field_effect_activity_summary()
 
@@ -1300,10 +1303,14 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._field_effects.field_effect_connection_replan(decision_id)
 
     def next_field_effect_connection_replan(
-        self, connection: str, library: str, after: str | None
+        self,
+        connection: str,
+        library: str,
+        after: str | None,
+        now: int | None = None,
     ) -> tuple[str, str, str] | None:
         return self._field_effects.next_field_effect_connection_replan(
-            connection, library, after
+            connection, library, after, now
         )
 
     def suspend_field_effect_capability(

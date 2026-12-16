@@ -1342,6 +1342,58 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
 
+    def _exhausted_writes_due(
+        self, now: int, connection: str | None = None, library: str | None = None
+    ) -> list[tuple[str, str, str, str, str]]:
+        """The current writes stopped after their third re-plan for a lost
+        connection whose wait has passed, in plan order: (plan, connection,
+        library, work, destination). Each is its connection's probe (#2245)."""
+        rows = self._connection.execute(
+            "SELECT effect.plan_id,effect.connection_name,effect.library_name,"
+            "effect.work_id,effect.destination,effect.updated_at,"
+            + _RETRY_ROUNDS_SQL
+            + " FROM field_effects effect WHERE (? IS NULL OR "
+            "(effect.connection_name=? AND effect.library_name=?)) "
+            "AND json_extract(effect.document,'$.failure')='connection_exhausted' AND "
+            + _RETRIED_STALE_SQL
+            + " AND "
+            + _STOPPED_WRITE_CURRENT_SQL
+            + " ORDER BY effect.plan_id",
+            (connection, connection, library),
+        ).fetchall()
+        return [
+            (plan_id, connection_name, library_name, work_id, destination)
+            for (
+                plan_id,
+                connection_name,
+                library_name,
+                work_id,
+                destination,
+                updated_at,
+                rounds,
+            ) in rows
+            if 1 <= rounds < FIELD_EFFECT_RETRY_ROUNDS
+            and now - updated_at > field_hold_seconds(min(rounds, FIELD_HOLD_LAST_STEP))
+        ]
+
+    @local_operation
+    def field_effect_exhausted_waiting(self, now: int) -> frozenset[tuple[str, str]]:
+        """The (connection, library) pairs with a write that stopped after its
+        third re-plan for a lost connection and is due again (#2245).
+
+        Nothing else may be waiting on that connection, so the write itself
+        is observed: a lost connection that answers again is cleared, and the
+        write is tried on its schedule.
+        """
+        if type(now) is not int or now < 0:
+            raise FieldEffectError("invalid_limit")
+        try:
+            return frozenset(
+                (row[1], row[2]) for row in self._exhausted_writes_due(now)
+            )
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+
     @local_operation
     def pending_field_effect_action_plan_ids(
         self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
@@ -1775,10 +1827,28 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
 
     @local_operation
     def next_field_effect_connection_replan(
-        self, connection: str, library: str, after: str | None
+        self,
+        connection: str,
+        library: str,
+        after: str | None,
+        now: int | None = None,
     ) -> tuple[str, str, str] | None:
-        """Choose the next plan waiting for this connection, wrapping around."""
+        """Choose the next plan waiting for this connection, wrapping around.
+
+        Given `now`, a stopped write due again after its third re-plan for a
+        lost connection waits for it too (#2245).
+        """
         try:
+            exhausted = (
+                []
+                if now is None
+                else [
+                    (plan_id, work_id, destination)
+                    for plan_id, _, _, work_id, destination in (
+                        self._exhausted_writes_due(now, connection, library)
+                    )
+                ]
+            )
             for bound in (after or "", ""):
                 # A read-back waiting for its connection is observed through
                 # its own work as a released plan is (#2200).
@@ -1791,8 +1861,22 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                     + ") AND plan.plan_id>? ORDER BY plan.plan_id LIMIT 1",
                     (connection, library, bound),
                 ).fetchone()
-                if row is not None:
-                    return row[0], row[1], row[2]
+                found = min(
+                    [
+                        value
+                        for value in (
+                            None if row is None else (row[0], row[1], row[2]),
+                            next(
+                                (value for value in exhausted if value[0] > bound),
+                                None,
+                            ),
+                        )
+                        if value is not None
+                    ],
+                    default=None,
+                )
+                if found is not None:
+                    return found
             return None
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error

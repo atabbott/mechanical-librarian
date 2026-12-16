@@ -90,8 +90,9 @@ to the state the stale interrupted with its attempt, claim token, and whole
 history, and every guard runs again in order. A withdrawn permission or field
 then stales through its own code. The third such re-plan of one decision is the
 last: the next connection stale is `connection_exhausted`, so a missing item
-stops waiting for its connection; it is then tried again as a stopped write
-(#2245). A decision that met the lost
+stops waiting for its connection; it is then tried again as a stopped write,
+and once its wait has passed it is its library's probe, so the lost connection
+clears when the service answers (#2245). A decision that met the lost
 connection before it had a plan waits the same way: its library's probe
 alternates between its waiting plans and that decision's own item, and once the
 connection is reached the decision is planned for the first time through every
