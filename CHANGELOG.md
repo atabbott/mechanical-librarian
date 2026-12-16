@@ -1017,9 +1017,10 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
-- In Covers, Reload on a book that was prepared again opens the new version
-  only if that book is still open when the answer comes. If you moved to
-  another book, page, search or tab meanwhile, you stay where you are (#2241).
+- In Covers, Reload on a book that was prepared again opens it as prepared
+  again only if that book is still open when the answer comes. If you moved
+  to another book, page, search, Show filter or tab meanwhile, you stay where
+  you are (#2241).
 - **Derived regeneration required.** A Hardcover date of January 1 now counts
   as the year only, because Hardcover gives it when the month and day are
   unknown. An offered date no longer shows a day no source knows, and a day

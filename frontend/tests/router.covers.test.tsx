@@ -1884,6 +1884,56 @@ describe('Measured cover rules (#1363)', () => {
     expect(shown()).toHaveTextContent('Third Book')
   })
 
+  it('leaves the row Show moved to when a Switched Reload answers late (#2241)', async () => {
+    wideScreen()
+    const user = userEvent.setup()
+    const switched = page('switched', [
+      switchedFor('case-1', 'sharper_copy'),
+      switchedFor('case-2', 'below_floor'),
+    ])
+    const http = coversHttp({ switched })
+    http.recordDecision.mockRejectedValueOnce(new ApiError(409, 'stale'))
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    http.getCaseSuccessor.mockImplementationOnce(async () => {
+      await gate
+      return 'case-9'
+    })
+    const { router } = renderRoute('/library?lens=all&view=covers&tab=switched', http)
+    const shown = () => document.querySelector<HTMLElement>('li.covers-switched-row')
+    const showOnly = async (name: string) => {
+      await user.click(screen.getByRole('combobox', { name: 'Show' }))
+      await user.click(screen.getByRole('option', { name }))
+    }
+    await waitFor(() => expect(shown()).toHaveTextContent('First Book'))
+    await showOnly('Under 300 px')
+    await waitFor(() => expect(shown()).toHaveTextContent('Second Book'))
+    const row = shown()
+    if (!row) throw new Error('the switched row is required')
+    await user.click(within(row).getByRole('button', { name: 'Keep' }))
+    // The page read after Reload holds the replacement.
+    const after = page('switched', [
+      switchedFor('case-1', 'sharper_copy'),
+      switchedFor('case-9', 'below_floor'),
+    ])
+    http.getCovers.mockImplementation(async (view) =>
+      view === 'switched' ? after : page(view, []),
+    )
+    await user.click(await within(row).findByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(http.getCaseSuccessor).toHaveBeenCalledWith('case-2'))
+    await showOnly('All')
+    await waitFor(() => expect(shown()).toHaveTextContent('First Book'))
+    expect(router.state.location.search.cover).toBeUndefined()
+    await act(async () => {
+      release()
+      await gate
+    })
+    expect(router.state.location.search.cover).toBeUndefined()
+    expect(shown()).toHaveTextContent('First Book')
+  })
+
   it('shows a suggestion To decide with its fault and no filter', async () => {
     const decidePage = page('decide', [
       work('case-1', 'proposal', { suggestion: { reason: 'unreadable', taste: null } }),

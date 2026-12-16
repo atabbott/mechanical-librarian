@@ -948,19 +948,14 @@ function useCoverQueue(
     select(next?.review_case_id ?? (tab === 'switched' ? work.review_case_id : undefined))
   }
   // A Reload answer can arrive after the owner has moved to another page,
-  // search, book or tab: the replacement opens only while the book it was
-  // asked for is still the one open, as a decision's answer does (#2241).
-  // `open` says the address names that book; Switched can show its first
-  // row with none named, and then the page must be the same one too.
-  const replaced = (from: string, to: string, open = true) => {
-    const current = router.state.location.search as {
-      tab?: CoversTab
-      cover?: string
-      q?: string
-      cursor?: string
-    }
-    if ((current.tab ?? 'decide') !== tab || current.cover !== (open ? from : undefined)) return
-    if (!open && `${current.q ?? ''}\u0000${current.cursor ?? ''}` !== pageId) return
+  // search, book, filter or tab: the replacement opens only while the book
+  // it was asked for is still the one open, as a decision's answer does
+  // (#2241). The address names that book, except on Switched, which can
+  // show a row with none named; `shown` then says whether it still shows it.
+  const replaced = (from: string, to: string, shown?: () => boolean) => {
+    const current = router.state.location.search as { tab?: CoversTab; cover?: string }
+    if ((current.tab ?? 'decide') !== tab) return
+    if (shown ? current.cover !== undefined || !shown() : current.cover !== from) return
     setNotice(null)
     select(to, true)
   }
@@ -1304,6 +1299,11 @@ export default function CoversView() {
         switched.rows.find((work) => marked[work.review_case_id] === undefined) ??
         switched.rows[0])
       : undefined
+  // The row Switched shows now, for a Reload answer that arrives later.
+  const switchedNow = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    switchedNow.current = switchedShown?.review_case_id
+  })
   // To decide, Kept and Switched show the list or the open book on a narrow
   // screen; All and Taste profile keep the list column above their own.
   const opened = inList && tab !== 'all' && selected !== undefined
@@ -1438,7 +1438,13 @@ export default function CoversView() {
                   queue.advance(switchedShown, o, switched.rows, Boolean(selected))
                 }
                 onReplaced={(successor) =>
-                  queue.replaced(switchedShown.review_case_id, successor, Boolean(selected))
+                  queue.replaced(
+                    switchedShown.review_case_id,
+                    successor,
+                    selected
+                      ? undefined
+                      : () => switchedNow.current === switchedShown.review_case_id,
+                  )
                 }
               />
             </ul>
