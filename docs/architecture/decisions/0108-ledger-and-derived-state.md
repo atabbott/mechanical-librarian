@@ -1572,3 +1572,33 @@ upgrade-on-start decision 7.
 4. **A retry that settles an answer** names its case to the writer, which
    plans a carried answer then rather than at its next walk, and to the open
    pages that show the case.
+
+## Amendment: the notice names its run and keeps every list (#2195, #2232)
+
+- Status: accepted (2026-12-16, the owner's own answer), with the sentence
+  "A copy of the database from before the latest upgrade is kept".
+
+It amends decision 5 of the upgrade-on-start amendment and the consequence
+that Activity and Attention show one notice per regeneration.
+
+1. **Every list.** The notice is the latest regeneration's, and it lists what
+   every regeneration since the last dismissed one set aside, in run order,
+   a work two runs listed once. Its counts stay the latest run's. A start
+   that runs again before the owner dismissed the notice no longer hides
+   what the earlier run set aside.
+2. **The run's own copy.** The notice says a restore point is kept only
+   while it holds `epoch-<n>.sqlite3` for the epoch before the latest run,
+   the copy that run took before it changed the database. Holding only a
+   copy an index update or a later failed run took, or none, leaves the
+   sentence out.
+3. **The run's identity.** The dismissal names the run as
+   `<regeneration_id>-<finished_at>`, and only the latest run is dismissed.
+   Restoring the database and running the same build again gives the new
+   run the restored run's id with a later finish, so a page left open
+   before the restore is refused as stale and reads the new notice.
+   Dismissing the latest run ends every earlier one's notice.
+
+No ledger or derived version changes, and no regeneration or clean rebuild
+is needed; the notice's response is `upgrade-notice-v4`. A clock set back
+to the exact second the restored run finished is the one case the identity
+cannot tell apart.

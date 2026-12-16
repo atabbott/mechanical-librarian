@@ -233,6 +233,25 @@ describe('Restore point', () => {
     expect(http.deleteRestorePoint).toHaveBeenCalledExactlyOnceWith(revision)
   })
 
+  // The notice's "this upgrade's copy is kept" is read again after any delete,
+  // since an interrupted one may remove that copy and keep a newer one (#2195).
+  it.each([
+    ['goes through', async () => undefined],
+    [
+      'is refused',
+      async () => {
+        throw new Error('interrupted')
+      },
+    ],
+  ])('reads the upgrade notice again after a delete that %s', async (_name, remove) => {
+    const http = httpWith([revision, null], remove)
+    const { user, client } = await asked(http)
+    client.setQueryData(['upgrade-notice'], { notice: null })
+    expect(client.getQueryState(['upgrade-notice'])?.isInvalidated).toBe(false)
+    await user.click(confirm())
+    await waitFor(() => expect(client.getQueryState(['upgrade-notice'])?.isInvalidated).toBe(true))
+  })
+
   it('sends one request with the revision it read, however often it is pressed', async () => {
     let finish: () => void = () => undefined
     const http = httpWith(

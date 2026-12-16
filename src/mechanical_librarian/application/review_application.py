@@ -78,6 +78,7 @@ from mechanical_librarian.application.regenerate_derived import (
     RestorePointChanged,
 )
 from mechanical_librarian.application.regeneration_notice import (
+    RegenerationNotice,
     RegenerationNoticeDismissalInvalid,
     RegenerationNoticeStore,
 )
@@ -158,9 +159,10 @@ REVIEW_PREPARATION_SCHEMA: Final[ReviewPreparationSchemaVersion] = (
 )
 
 _Result = TypeVar("_Result")
-# The ledger's regeneration id is a positive SQLite integer, named in the
-# dismissal's path in decimal; any other segment names no regeneration.
-_REGENERATION_ID = re.compile(r"[1-9][0-9]{0,17}")
+# The dismissal's path names the run by the ledger's regeneration id, a
+# positive SQLite integer, and its finish second, in decimal joined by `-`
+# (#2232); any other segment names no regeneration.
+_REGENERATION_ID = re.compile(r"([1-9][0-9]{0,17})-(0|[1-9][0-9]{0,17})")
 # A library's preparation is running in these states: the `active` the
 # preparation read reports to Library and background activity.
 _PREPARATION_RUNNING = frozenset({"queued", "discovering", "processing"})
@@ -228,6 +230,9 @@ class BrowserStateOwner(IdentifierImportStore, Protocol):
     def restore_point_revision(self) -> str | None: ...
 
     def restore_point_deletes_at(self) -> int | None: ...
+
+    # Whether it still holds the copy taken at that epoch (#2195).
+    def restore_point_holds(self, epoch: int) -> bool: ...
 
     def delete_restore_point(self, expected_revision: str) -> bool: ...
 
@@ -2417,14 +2422,25 @@ class ReviewApplication:
                 for connection, library, *_ in self._preparation.libraries
             )
         )
-        notice = self.serialized(lambda: store.read_regeneration_notice(configured))
-        if notice is None or notice.dismissed:
+
+        def read() -> tuple[RegenerationNotice | None, bool]:
+            notice = store.read_regeneration_notice(configured)
+            if notice is None or notice.dismissed:
+                return None, False
+            # The run's own copy is named by the epoch it was taken at, the
+            # one before the run's (#2195).
+            return notice, self._state_owner.restore_point_holds(
+                notice.derived_epoch - 1
+            )
+
+        notice, restore_point_kept = self.serialized(read)
+        if notice is None:
             return None
         # Counts can stay short of every answer for good (a book left the
         # library, a first case stays deferred), so the notice says it is
         # preparing only while preparation runs, as Library reads it.
         return UpgradeNotice(
-            str(notice.regeneration_id),
+            f"{notice.regeneration_id}-{notice.finished_at}",
             self._preparation_running(),
             notice.kept,
             notice.asked_again,
@@ -2446,6 +2462,7 @@ class ReviewApplication:
             notice.reviewer_requests,
             notice.writes_kept_for_readback,
             notice.added_destinations,
+            restore_point_kept,
         )
 
     def _preparation_running(self) -> bool:
@@ -2459,15 +2476,16 @@ class ReviewApplication:
         )
 
     def dismiss_upgrade_notice(self, regeneration_id: str) -> None:
-        # Dismissing it again changes nothing and is accepted; an unknown
-        # regeneration, or one not yet finished, is stale.
-        if not _REGENERATION_ID.fullmatch(regeneration_id):
+        # Dismissing it again changes nothing and is accepted; a run that is
+        # not the latest, or not yet finished, is stale.
+        named = _REGENERATION_ID.fullmatch(regeneration_id)
+        if named is None:
             raise ReviewApplicationError("stale")
         store = self._state_owner.regeneration_notice_store()
         try:
             self.serialized(
                 lambda: store.dismiss_regeneration_notice(
-                    int(regeneration_id), self._clock()
+                    int(named[1]), int(named[2]), self._clock()
                 )
             )
         except RegenerationNoticeDismissalInvalid as error:
