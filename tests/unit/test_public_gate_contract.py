@@ -236,9 +236,9 @@ def test_every_job_is_bounded_and_the_source_job_gates_before_it_tests() -> None
     for shard in (2, 3, 4):
         assert (
             f"  fast-source-{shard}:\n    runs-on: ubuntu-26.04\n"
-            "    timeout-minutes: 12\n"
+            "    timeout-minutes: 18\n"
         ) in workflow
-    assert workflow.count("timeout-minutes: 12") == 3
+    assert workflow.count("timeout-minutes: 18") == 3
     assert workflow.count("timeout-minutes: 10") == 2
     # The three commands CONTRIBUTING.md documents as reproducing this job.
     # `ruff format --check` is the backend's line-width contract, so a tree
