@@ -185,6 +185,11 @@ export const RestorePointSettings = ({
     if (next.kind === 'done')
       client.setQueryData<RestorePointView>(restorePointKey, { revision: null, deletes_at: null })
     setState(next)
+    // The upgrade notice says whether the folder still holds that upgrade's
+    // own copy. A delete, even one interrupted after removing some copies,
+    // may have changed that, so it is read again with the restore point
+    // (#2195).
+    void invalidateForegroundQueries(client, { queryKey: ['upgrade-notice'] })
     if (next.kind !== 'stale' && next.kind !== 'unconfirmed')
       await invalidateForegroundQueries(client, { queryKey: restorePointKey })
   }

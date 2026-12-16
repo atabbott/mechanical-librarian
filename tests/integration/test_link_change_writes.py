@@ -52,7 +52,11 @@ from mechanical_librarian.application.field_effects import (
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain import cover_qualification_policy
-from mechanical_librarian.domain.field_effect import FieldEffectError, FieldEffectPlan
+from mechanical_librarian.domain.field_effect import (
+    FIELD_EFFECT_RETRY_ROUNDS,
+    FieldEffectError,
+    FieldEffectPlan,
+)
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.owner_link import OwnerLinkScope, OwnerLinkTarget
 from mechanical_librarian.domain.review_case import ReviewCase
@@ -706,3 +710,116 @@ def test_the_owner_reads_why_a_chosen_title_waits(tmp_path: Path) -> None:
         assert store.service.apply(operation.plan.plan_id).state == "verified"
     finally:
         store.close()
+
+
+def _stopped(work: _Work) -> tuple[str, int, set[object]]:
+    """The one write's state, its rounds, and the notes on its stopped rows."""
+    connection = work.repository._connection
+    ((plan_id, state),) = connection.execute(
+        "SELECT plan_id,state FROM field_effects"
+    ).fetchall()
+    (rounds,) = connection.execute(
+        "SELECT count(*) FROM field_effect_events WHERE plan_id=? AND kind='stale'",
+        (plan_id,),
+    ).fetchone()
+    page = work.application.activity()
+    notes = {
+        event["note"]
+        for event in cast("list[dict[str, object]]", page["events"])
+        if event["state"] in {"stale", "retryable"}
+    }
+    return state, rounds, notes
+
+
+@pytest.mark.parametrize("failure", ("capability", "connection_exhausted"))
+@pytest.mark.parametrize("kind", ("automatic_authors", "owner_authors"))
+def test_a_stopped_write_waits_for_the_book_link_without_a_round(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, failure: str
+) -> None:
+    """A write that stopped and would be tried again waits, without a round
+    or a send, while its work has not been read with the current book link:
+    neither its wait passing nor its stop clearing revives it, and Activity
+    says it waits for the link rather than that it is tried within a day
+    (#2245, #2246). Once the link returns it is tried on its schedule."""
+    with _work(tmp_path, monkeypatch, kind, WORK_LINK) as work:
+        repository = work.repository
+        assert work.application.schedule() == 1
+        (plan_id,) = repository._connection.execute(
+            "SELECT plan_id FROM field_effects"
+        ).fetchone()
+        scope, destination, reason = (
+            ("destination", "authors", "insufficient_permission")
+            if failure == "capability"
+            else ("connection", "authors", "connection_unavailable")
+        )
+        connection = work.report.target.connection
+        repository.suspend_field_effect_capability(
+            scope=scope,
+            connection=connection,
+            destination=destination,
+            reason=reason,
+            changed_at=work.clock(),
+        )
+        repository.transition_field_effect(
+            plan_id, "planned", "stale", work.clock(), failure
+        )
+        work.link(OTHER_LINK)
+        assert _stopped(work) == ("stale", 1, {"waiting_for_link"})
+        # The stop clears, as a restored permission or an answering
+        # connection clears it, and the wait passes: nothing is tried.
+        repository.clear_field_effect_capability_suspension(
+            scope=scope,
+            connection=connection,
+            destination=destination if scope == "destination" else "",
+            reason=reason,
+            observed_at=work.clock(),
+        )
+        work.clock.value += 2 * 86_400
+        assert repository.revive_due_field_effect_retries(work.clock()) == 0
+        work.run()
+        assert _stopped(work) == ("stale", 1, {"waiting_for_link"})
+        assert work.library.writes == []
+        summary = repository.field_effect_activity_summary()
+        assert summary["retry_waiting"] == 0
+        work.link(WORK_LINK)
+        assert _stopped(work) == ("stale", 1, {"retry_waiting"})
+        assert repository.revive_due_field_effect_retries(work.clock()) == 1
+        work.run()
+        assert work.effects() == [("verified", None)]
+        assert len(work.library.writes) == 1
+
+
+@pytest.mark.parametrize("kind", ("automatic_authors", "owner_authors"))
+def test_try_again_waits_for_the_book_link_without_a_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A write that stopped trying says it waits for the book link, and the
+    owner's Try again leaves it waiting, unclaimed and unsent, its rounds
+    kept, until the link returns (#2245, #2246)."""
+    with _work(tmp_path, monkeypatch, kind, WORK_LINK) as work:
+        repository = work.repository
+        assert work.application.schedule() == 1
+        (plan_id,) = repository._connection.execute(
+            "SELECT plan_id FROM field_effects"
+        ).fetchone()
+        repository.transition_field_effect(
+            plan_id, "planned", "stale", work.clock(), "retry_exhausted"
+        )
+        for _ in range(FIELD_EFFECT_RETRY_ROUNDS - 1):
+            work.clock.value += 2 * 86_400
+            assert repository.revive_due_field_effect_retries(work.clock()) == 1
+            repository.transition_field_effect(
+                plan_id, "retryable", "stale", work.clock(), "retry_exhausted"
+            )
+        rounds = FIELD_EFFECT_RETRY_ROUNDS
+        assert _stopped(work) == ("stale", rounds, {"retry_stopped"})
+        work.link(OTHER_LINK)
+        assert _stopped(work) == ("stale", rounds, {"waiting_for_link"})
+        work.application.retry_stopped(plan_id)
+        work.run()
+        assert _stopped(work) == ("retryable", rounds, {"waiting_for_link"})
+        assert work.library.writes == []
+        work.link(WORK_LINK)
+        work.run()
+        assert work.effects() == [("verified", None)]
+        assert len(work.library.writes) == 1
