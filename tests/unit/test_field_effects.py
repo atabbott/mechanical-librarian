@@ -8721,7 +8721,8 @@ def test_paired_post_write_readback_projects_unconfirmed(audiobook_pair):
 
 @pytest.mark.parametrize("audio", (False, True))
 @pytest.mark.parametrize("option, expected", (("display_name", "English"),))
-@pytest.mark.parametrize("current", (None, "UND"))
+# `EN` is English in capitals: respelled automatically like a fill (#2251).
+@pytest.mark.parametrize("current", (None, "UND", "EN"))
 def test_observed_language_reaches_guarded_write_and_readback(
     effects, audio, option, expected, current
 ):
@@ -9384,7 +9385,7 @@ def test_activity_witness_encoding_distinguishes_exact_sqlite_scalar_types():
 
 
 @pytest.mark.parametrize("audio", (False, True))
-@pytest.mark.parametrize("current", ("eng", "en-GB", "english"))
+@pytest.mark.parametrize("current", ("eng", "en-GB", "english", "EN"))
 def test_owner_accepted_language_respelling_writes_the_display_name(
     effects, audio, current
 ):

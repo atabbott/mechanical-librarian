@@ -567,8 +567,9 @@ def target_echo(
         language = context.language
         # The target's value stands in for a withheld echo wherever a reader
         # can only refuse, so a case-only match counts only when both spellings
-        # are equally recognized: a target `EN` must not replace an `.opf`'s
-        # recognized `en`, which refuses where `EN` does not (#1481).
+        # are equally recognized (#1481). Tags are read in any case (#2251),
+        # so `EN` and `en` now refuse alike; unread spellings such as `XQ`
+        # and `xq` still match only each other.
         return language is not None and (
             language_outcomes_compatible(language, canonical)
             or (
