@@ -219,3 +219,13 @@ its rollback journal, and nothing else.
 Cover image bytes, left out above, are kept in a store of their own
 ([ADR-0113](0113-keep-downloaded-covers.md)) and fetched again when this
 decision asks a book's sources live. Decision 10 admits that file too.
+
+## Amendment: set aside after a schema change (#2244, ADR-0108)
+
+A file of another schema is no longer refused at every start: before the
+server opens it, the container moves it to `/data/set-aside/` and the store
+starts empty
+([ADR-0108](0108-ledger-and-derived-state.md#amendment-kept-answers-set-aside-on-start-2244)).
+Decision 8 still holds for a damaged or unsafe file, except that a move that
+cannot finish shows the waiting page. Decision 10 also admits a private
+`set-aside/` folder beside `private/`, and a `private/` that move left empty.

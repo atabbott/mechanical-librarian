@@ -220,19 +220,33 @@ before the upgrade instead.
 To go back to the build before the regeneration:
 
 1. Stop the container.
-2. Move `/data/private/provider-recovery.sqlite` out of the volume. Keep
-   `private/provider-responses.sqlite`, `private/reviewer-answers.sqlite`
-   and `private/cover-downloads.sqlite`. The previous build refuses a
-   catalogue or session database whose schema it does not know, when it
-   starts or when it first uses the file. If it does, stop it, move only the
-   refused file (`/data/catalogue.sqlite3` or
-   `/data/private/review-sessions.sqlite`) out with any `-journal`, `-wal`
-   or `-shm` file beside it, and start it again. It creates the file again;
-   the next scan fills the catalogue and every browser signs in again. A
-   `catalogue-<time>` or `review_sessions-<time>` folder in
-   `/data/set-aside/` from a start of the new build shows which file is
-   likely to be refused; you can move that file now to save the second
-   stop.
+2. Move `/data/private/provider-recovery.sqlite` out of the volume. The
+   previous build refuses a catalogue or session database whose schema it does
+   not know, when it starts or when it first uses the file. If it does, stop
+   it, move only the refused file (`/data/catalogue.sqlite3` or
+   `/data/private/review-sessions.sqlite`) out with any `-journal`, `-wal` or
+   `-shm` file beside it, and start it again. It creates the file again; the
+   next scan fills the catalogue and every browser signs in again. A
+   `catalogue-<time>` or `review_sessions-<time>` folder in `/data/set-aside/`
+   from a start of the new build shows which file is likely to be refused; you
+   can move that file now to save the second stop.
+
+   A provider-response, reviewer-answer or cover-download database the
+   previous build refuses does not stop it: its `provider_response_store`,
+   `reviewer_answer_store` or `cover_download_store` line says
+   `unavailable`, and what it held is asked for or downloaded again. A
+   `provider_responses-<time>`, `reviewer_answers-<time>` or
+   `cover_downloads-<time>` folder from a start of the new build holds the
+   file that build replaced. To use it again, stop the container, move the
+   refused file out with any `-journal` file beside it, and put that copy in
+   its place, owned by the container user:
+
+   ```text
+   sudo install -m 0600 -o 65532 -g 65532 set-aside/cover_downloads-<time>/cover-downloads.sqlite private/
+   ```
+
+   Without such a folder, move the refused file out with any `-journal` file
+   beside it; the previous build creates a fresh one.
 3. From the volume's directory on the host, put the copy in place of the
    database, owned by the container user:
 
@@ -382,25 +396,25 @@ before 0.37.0 has none of them, and one before 0.40.0 has only the first.
 
 In either mode, a `private/` with another owner or mode stops startup. In
 store mode, first-run setup also refuses to start if `private/` holds anything
-else or any of the files has another owner or mode. A file that is damaged or
-was written by an incompatible build never stops startup: every source is asked
-live and a `provider_response_store` line says `unavailable`
-([Rebuilding one store](#rebuilding-one-store)). A damaged or incompatible
-reviewer file never stops startup either: the reviewer is asked and a
-`reviewer_answer_store` line says `unavailable`. A damaged or incompatible
-cover file never stops startup either: covers are downloaded and a
-`cover_download_store` line says `unavailable`.
+else or any of the files has another owner or mode. A file written by a build
+with another schema is moved to `/data/set-aside/` when the container starts,
+and a fresh one is created. A damaged file never stops startup either:
+Mechanical Librarian asks for or downloads again what it would have held, and
+the file's `provider_response_store`, `reviewer_answer_store` or
+`cover_download_store` line says `unavailable`
+([Rebuilding one store](#rebuilding-one-store)).
 
 ## Rebuilding one store
 
 Some refusals affect one store only. Fix only that store.
 
-When a build changes the schema of the catalogue, the provider-recovery
-database or the session database, the container moves the old file into
-`/data/set-aside/` when it starts and creates a fresh one. A `store_set_aside`
-log line names the store. The next scan fills the catalogue, pending provider
-retries are lost, and every browser signs in again. Each folder is deleted at a
-later start once 30 days old.
+When a build changes the schema of any database but the application database,
+the container moves the old file into `/data/set-aside/` when it starts and
+creates a fresh one. A `store_set_aside` log line names the store. The next
+scan fills the catalogue, pending provider retries are lost, every browser
+signs in again, and kept answers and covers are asked for or downloaded again.
+Each folder is deleted at a later start once 30 days old. A cover-download
+copy takes up to 8 GiB until then; delete its folder to free the space sooner.
 
 | Refused | What to do |
 | --- | --- |
@@ -408,13 +422,14 @@ later start once 30 days old.
 | Incomplete first-run setup state | Start setup again on an empty `/data` volume. |
 | Configuration document | Replace it with the current version (`config-v14` or `review-bootstrap-v2`). No conversion is provided. |
 | Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Damaged, unreadable, or not the runtime user's own file: stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. |
-| Provider-response database (`/data/private/provider-responses.sqlite`) | It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and providers are asked again. |
-| Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and the reviewer is asked again. |
-| Cover-download database (`/data/private/cover-downloads.sqlite`) | It never stops startup: while refused, every cover is downloaded and a `cover_download_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and covers are downloaded again. |
+| Provider-response database (`/data/private/provider-responses.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and providers are asked again. |
+| Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and the reviewer is asked again. |
+| Cover-download database (`/data/private/cover-downloads.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every cover is downloaded and a `cover_download_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and covers are downloaded again. |
 
 On a volume not yet set up after a clean rebuild, also remove `private/` if
 moving a store aside leaves it empty: setup starts only on an empty volume or
-one whose `private/` holds kept stores.
+one whose `private/` holds kept stores. Beside a `set-aside/` folder a start
+made, keep `private/` even when it is empty.
 
 ## Changes that need owner action without a rebuild
 

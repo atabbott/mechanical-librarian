@@ -47,8 +47,7 @@ tables stay separate is recorded in
   A database with no ledger record, or a ledger format this build cannot
   convert, instead exits with status 1 and needs a
   [clean rebuild](../operations/upgrades.md#clean-rebuild). The entry point
-  also moves a catalogue, recovery or session database of another schema to
-  `/data/set-aside/`.
+  also moves every other database of another schema to `/data/set-aside/`.
 - **Owner-only files.** The application, session, provider-response and
   catalogue databases are created `0600` and must be owned by the runtime
   user. The application and catalogue databases refuse a parent directory

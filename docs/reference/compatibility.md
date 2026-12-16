@@ -31,8 +31,8 @@ Startup refuses a ledger this build cannot convert. It also refuses one a
 newer build upgraded, and its waiting page says to go back to that build or
 its restore point.
 The other stores and documents keep the rule above, except that the
-container moves a catalogue, provider-recovery or session database of another
-schema to `/data/set-aside/` when it starts and creates a fresh one.
+container moves any other database of another schema to `/data/set-aside/`
+when it starts and creates a fresh one.
 [Upgrades](../operations/upgrades.md) says how to do each.
 [ADR-0108](../architecture/decisions/0108-ledger-and-derived-state.md) records
 the two parts and the command, and

@@ -25,7 +25,8 @@
   (#2200, accepted 2026-12-14); [consent kept across upgrades](#amendment-consent-kept-across-upgrades-2184)
   (#2184, accepted 2026-12-14); [three stores set aside on
   start](#amendment-three-stores-set-aside-on-start-2202) (#2202,
-  accepted 2026-12-15)
+  accepted 2026-12-15); [kept answers set aside on
+  start](#amendment-kept-answers-set-aside-on-start-2244) (#2244, proposed)
 
 ## Owner answers this record rests on
 
@@ -1502,3 +1503,41 @@ makes again: the next scan fills the catalogue, pending provider retries with
 their backoff and history are lost, and every browser signs in again. Nothing
 in the library or the ledger changes, so this is not destructive work in
 PRODUCT.md's sense.
+
+## Amendment: kept answers set aside on start (#2244)
+
+- Status: proposed (2026-12-16).
+
+The #2202 amendment left out the provider-response, reviewer-answer and
+cover-download databases (ADR-0101, ADR-0112, ADR-0113). After a build changed
+one's schema, the server refused it at every start, so every provider request
+went live, every reviewer request was paid for again and every cover was
+downloaded again until the owner moved the file.
+
+The container entry point now checks these three with the other stores and
+moves one into `/data/set-aside/<store>-<time>/` under the same conditions:
+the runtime user's own `0600` file in a private `private/`, with a
+rollback-journal header, that opens, passes SQLite's integrity check and its
+own CHECK constraints, and whose objects differ from this build's, earlier or
+later. The server then creates a fresh store; its own open still refuses any
+other schema. A file whose objects are this build's is read no further than
+its schema, so a large store costs nothing at an ordinary start; the integrity
+check reads the whole file once, at the start that moves it.
+
+Unlike the other stores, one with a `-journal`, `-wal` or `-shm` file beside
+it is left for its opener, which rolls a journal back and refuses another
+schema as before, and the next start moves it once nothing is beside it.
+Checking a private copy, as for the other stores, would copy up to 8 GiB and
+could make a start wait on a full volume for a store whose loss costs only
+requests.
+
+A move of one of these stores that cannot finish shows the waiting page, as
+for the other stores. First-run setup also starts beside a private
+`set-aside/` folder, with a `private/` the move left empty or holding only
+kept stores. One `store_set_aside` log line names each store moved, as
+`provider_responses`, `reviewer_answers` or `cover_downloads`; a folder is
+deleted at the first start 30 days after it was made.
+
+A file of no bytes, which a crash before a store's first commit leaves, is no
+longer refused: the server's open creates the store in it as if it were
+absent.
