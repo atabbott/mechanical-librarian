@@ -207,9 +207,23 @@ _STALE_FAILURE_REASONS = {
 }
 
 
+# A stopped write that is tried again, noted `retry_waiting`, is not finished:
+# its cause says what happened on its last try, beside the note that says it
+# is tried again. One that stopped trying keeps the cause above (#2245).
+RETRY_WAITING = "retry_waiting"
+_RETRY_WAITING_REASONS = {
+    "authority": "The policy did not allow this change on its last try",
+    "connection_exhausted": "Audiobookshelf could not be reached for this book "
+    "on its last try",
+    "retry_exhausted": "Audiobookshelf did not take the change on its last try",
+}
+
+
 def failure_reason(failure: str, state: str | None = None) -> str:
     """State an owner-readable cause for a durable failure code."""
-    if state == "stale" and failure in _STALE_FAILURE_REASONS:
+    if state == RETRY_WAITING and failure in _RETRY_WAITING_REASONS:
+        return _RETRY_WAITING_REASONS[failure]
+    if state in {"stale", RETRY_WAITING} and failure in _STALE_FAILURE_REASONS:
         return _STALE_FAILURE_REASONS[failure]
     return _FAILURE_REASONS.get(failure, "The change stopped")
 

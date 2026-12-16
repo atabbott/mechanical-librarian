@@ -3835,6 +3835,20 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     + " GROUP BY state"
                 ).fetchall()
             }
+            # A stopped write tried again on its own once its wait has passed
+            # waits to retry, as its row's note says; one that nothing may
+            # try, or that stopped trying, does not (#2245).
+            retry_waiting = self._connection.execute(
+                "SELECT count(*) FROM field_effects effect WHERE "
+                + _RETRIED_STALE_SQL
+                + " AND "
+                + _STOPPED_WRITE_CURRENT_SQL
+                + " AND "
+                + _RETRY_ROUNDS_SQL
+                + "<? AND NOT "
+                + _STOPPED_WRITE_BLOCKED_SQL,
+                (FIELD_EFFECT_RETRY_ROUNDS,),
+            ).fetchone()[0]
             owner_action = self._connection.execute(_OWNER_ACTION_COUNT_SQL).fetchone()
             # A retained original's removal is a cleanup too, and one that ran
             # out of attempts holds a place in the bounded store (#1363).
@@ -3923,6 +3937,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     for connection, library, reason in sorted(lapsed)
                 ],
                 "counts": counts,
+                "retry_waiting": retry_waiting,
                 "owner_action_required": owner_action[0],
                 "cleanup": {"pending": cleanup[0], "exhausted": cleanup[1]},
                 "events": events,

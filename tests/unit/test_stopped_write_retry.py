@@ -54,7 +54,7 @@ from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
 )
-from tests.unit.test_activity_notes import _events
+from tests.unit.test_activity_notes import _activity, _events
 from tests.unit.test_connection_replan import _automatic_tags_lane, _kinds, _sent
 
 
@@ -779,3 +779,101 @@ def test_a_blocked_stopped_write_is_not_said_to_be_retried(
     else:
         effects.repository.set_field_effect_paused(False, effects.clock())
     assert _stopped_notes(effects) == [("stale", "retry_waiting")]
+
+
+def _stopped_row(effects: _EffectEnvironment) -> dict[str, object]:
+    (row,) = (
+        event
+        for event in _events(effects)
+        if str(event["event_id"]).startswith(("effect_event_", "effect_plan_"))
+        and event["state"] == "stale"
+    )
+    return row
+
+
+def _what_happened(row: dict[str, object]) -> str:
+    evidence = row["evidence"]
+    assert isinstance(evidence, list)
+    (value,) = (fact["value"] for fact in evidence if fact["label"] == "What happened")
+    return str(value)
+
+
+@pytest.mark.parametrize(
+    ("failure", "waiting"),
+    (
+        ("retry_exhausted", "Audiobookshelf did not take the change on its last try"),
+        (
+            "connection_exhausted",
+            "Audiobookshelf could not be reached for this book on its last try",
+        ),
+        ("authority", "The policy did not allow this change on its last try"),
+        ("backup", "No backup of the current value could be made"),
+    ),
+)
+def test_a_write_waiting_to_retry_says_what_happened_on_its_last_try(
+    effects: _EffectEnvironment, failure: str, waiting: str
+) -> None:
+    """Experience finding 1: beside "tries this change again within a day" a
+    waiting row never says the change is finished; one that stopped trying
+    keeps the reason it stopped on."""
+    operation = _plan(effects, destination="publisher", suffix="9")
+    _current_case(effects, operation)
+    _stop_rounds(effects, operation, failure, 1)
+    row = _stopped_row(effects)
+    assert row["note"] == "retry_waiting"
+    assert _what_happened(row) == waiting
+    assert "stopped" not in waiting
+    _stop_rounds_more_on(effects, operation, failure, FIELD_EFFECT_RETRY_ROUNDS - 1)
+    row = _stopped_row(effects)
+    assert row["note"] == "retry_stopped"
+    assert _what_happened(row) == failure_reason(failure, "stale")
+    # A stop that nothing tries again keeps its reason too.
+    effects.repository._connection.execute(
+        "UPDATE field_effect_authorities SET current=0"
+    )
+    row = _stopped_row(effects)
+    assert row["note"] is None
+    assert _what_happened(row) == failure_reason(failure, "stale")
+
+
+def _stop_rounds_more_on(
+    effects: _EffectEnvironment,
+    operation: FieldEffectOperation,
+    failure: str,
+    rounds: int,
+) -> None:
+    for _ in range(rounds):
+        effects.clock.value += 2 * 86_400
+        assert effects.repository.revive_due_field_effect_retries(effects.clock()) == 1
+        effects.repository.transition_field_effect(
+            operation.plan.plan_id, "retryable", "stale", effects.clock(), failure
+        )
+
+
+def _retrying(effects: _EffectEnvironment) -> object:
+    reasons = _activity(effects)["waiting"]
+    assert isinstance(reasons, dict)
+    return reasons["retrying"]
+
+
+def test_the_retrying_count_holds_writes_waiting_to_retry(
+    effects: _EffectEnvironment,
+) -> None:
+    """Experience recommendation 1: the Retrying tile counts the rows Activity
+    notes as waiting to retry, and not one that is blocked or stopped trying."""
+    operation = _plan(effects, destination="publisher", suffix="a")
+    _current_case(effects, operation)
+    assert _retrying(effects) == 0
+    _stop_rounds(effects, operation, "retry_exhausted", 1)
+    assert _stopped_row(effects)["note"] == "retry_waiting"
+    assert _retrying(effects) == 1
+    effects.repository.set_field_effect_paused(True, effects.clock())
+    assert _stopped_row(effects)["note"] is None
+    assert _retrying(effects) == 0
+    effects.repository.set_field_effect_paused(False, effects.clock())
+    assert _retrying(effects) == 1
+    _stop_rounds_more_on(
+        effects, operation, "retry_exhausted", FIELD_EFFECT_RETRY_ROUNDS - 1
+    )
+    assert _stopped_row(effects)["note"] == "retry_stopped"
+    assert _retrying(effects) == 0

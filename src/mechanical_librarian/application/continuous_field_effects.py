@@ -42,6 +42,7 @@ from mechanical_librarian.domain.activity_records import (
     ActivityProjectionError,
     ReadableActivityEvent,
     project_readable_activity_event,
+    say_last_try,
 )
 from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.cover_automatic_decision import (
@@ -287,6 +288,7 @@ class ContinuousFieldEffectRepository(Protocol):
 def _waiting_reasons(
     *,
     counts: dict[str, int],
+    retry_waiting: int = 0,
     prepared_by_destination: dict[tuple[str, str], int],
     capabilities: list[dict[str, object]],
     suspensions: list[dict[str, object]],
@@ -321,8 +323,9 @@ def _waiting_reasons(
         "awaiting_permission": awaiting_permission,
         # Consented and planned: the queue owns these and needs nothing.
         "scheduled": int(counts.get("planned", 0)),
-        # Refused once for a reason a retry can change; time resolves it.
-        "retrying": int(counts.get("retryable", 0)),
+        # Refused once for a reason a retry can change, or stopped and tried
+        # again on its own once its wait has passed (#2245); time resolves it.
+        "retrying": int(counts.get("retryable", 0)) + retry_waiting,
         # Held behind a suspended capability or a dormant provider connection:
         # a repair resolves it, not a decision and not time.
         "held_for_recovery": len(suspensions)
@@ -2132,6 +2135,8 @@ class ContinuousGuardedApplication:
             raise GuardedApplicationError("activity")
         for event in events:
             event["note"] = notes.get(event.get("event_id"))
+            if event["note"] == "retry_waiting":
+                say_last_try(event)
         # Read with the same default as ``counts``: no field effects, none stopped.
         owner_action = data.setdefault("owner_action_required", 0)
         if type(owner_action) is not int or owner_action < 0:
@@ -2177,6 +2182,10 @@ class ContinuousGuardedApplication:
         Library notice and Activity cannot come to state different offers.
         """
         permission, prepared_by_destination = self._permission_projection(data)
+        # Stopped writes tried again on their own, which no state count holds.
+        retry_waiting = data.pop("retry_waiting", 0)
+        if type(retry_waiting) is not int or retry_waiting < 0:
+            raise GuardedApplicationError("activity")
         provider_recovery = list(self._provider_recovery_snapshot())
         if len(provider_recovery) > 100 or any(
             type(item) is not dict
@@ -2246,6 +2255,7 @@ class ContinuousGuardedApplication:
             raise GuardedApplicationError("activity")
         waiting = _waiting_reasons(
             counts=cast("dict[str, int]", data.get("counts", {})),
+            retry_waiting=retry_waiting,
             prepared_by_destination=prepared_by_destination,
             capabilities=cast("list[dict[str, object]]", permission["capabilities"]),
             suspensions=cast("list[dict[str, object]]", data.get("suspensions", [])),
