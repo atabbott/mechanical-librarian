@@ -234,10 +234,11 @@ nothing lifted it.
    observation still never clears a hold.
 5. When a hold's time has passed, the scheduler lifts it and starts the
    schedule over, so the field's waiting plans meet every guard again and its
-   pending decisions are planned. Each change keeps its three tries per round
-   (#2245), counted at the claim as before this amendment, so a try whose last read before the
+   pending decisions are planned. Each change keeps its three tries, counted
+   at the claim as before this amendment, so a try whose last read before the
    write fails still counts; the hold only spaces them out, and only one
-   change is tried per lift while the answers continue.
+   change is tried per lift while the answers continue. Once a change has
+   stopped, each later round allows one send (#2245).
 6. A hold recorded before this amendment reads as the first step and lifts an
    hour after its last answer, on the first pass after the upgrade. A plan
    that a hold had already made stale before this amendment stays stale.
@@ -279,9 +280,10 @@ nothing said so.
 6. This replaces "terminal" for `connection_exhausted` above: the missing item
    still stops waiting for its connection, but is tried on this curve. A
    removed item retires its case, and the try then stops on its authority.
-   Each change still keeps its three tries per round.
-7. A write stopped before this amendment starts from its recorded stops on the
-   first pass after the upgrade.
+   A change still has its three tries before its first stop.
+7. A write stopped before this amendment is not tried again: the upgrade that
+   brings it regenerates derived state, which withdraws the old write's
+   authority, and the new build plans the field from its own decisions.
 8. A write that stopped because consent was withdrawn releases its decision,
    as a lost connection's does, so granting consent again plans it under the
    new consent, as [Consent across policy activation](#consent-across-policy-activation)
