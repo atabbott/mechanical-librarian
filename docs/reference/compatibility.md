@@ -43,8 +43,9 @@ rule for everything else.
   exact current schema. An absent store is created fresh; in store mode the
   application database is created only by first-run setup, on an empty
   `/data` volume or one that holds only kept answers. An earlier or later schema, an extra object, altered SQL,
-  an unknown vocabulary member or a failed integrity check stops startup
-  without touching the file. How open-time admission works is in
+  an unknown vocabulary member or a failed integrity check is refused
+  without touching the file; [Upgrades](../operations/upgrades.md#rebuilding-one-store)
+  says which refusals stop startup. How open-time admission works is in
   [Schema admission](../architecture/security.md#schema-admission); the stores
   themselves are in [SQLite topology](../architecture/sqlite-topology.md).
 - **Documents are checked too.** Guarded-write documents (operations, plans,
