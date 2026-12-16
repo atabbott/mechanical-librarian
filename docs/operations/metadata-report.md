@@ -547,8 +547,9 @@ work is offered as an owner choice when the current cover is empty or under
 300 pixels on its shorter edge; every other cover stays evidence. The cover
 packet, and so the gallery and the owner's decision, then holds only the
 current cover and those offered covers. While no recording is admitted no
-cover is selectable, whatever its identity, so none is automatic: automatic
-cover admission and its validation both refuse such an audiobook. An owner
+cover is ranked, recommended or selectable, whatever its identity, so none is
+automatic: automatic cover admission and its validation both refuse such an
+audiobook. An owner
 choice of an unverified cover still confirms the unverified match. The review
 API marks an offered cover from the matched book with `match_reason`
 `matched_book`, computed when the consideration is read and never stored; it
