@@ -808,7 +808,7 @@ def _rich_routing(
     )
     # Beside a recording only the owner's band keeps, a rich value is asked,
     # except one only the link reached: that keeps its route, and
-    # `_rich_field_outcome` withholds it naming the link (#2220).
+    # `_rich_field_decision` withholds it naming the link (#2220).
     owner_band = bool(owner_band_recordings(report))
     rich_routes: dict[str, tuple[str, str | None]] = {}
     for rich_category, rich_field in rich_fields:
