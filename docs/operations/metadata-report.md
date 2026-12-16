@@ -635,8 +635,8 @@ Every other finished book is searched again every 90 days, at a time fixed
 per book so about a ninetieth of the library comes due daily, never within
 seven days of being prepared
 ([ADR-0102](../architecture/decisions/0102-search-every-finished-book-again.md)).
-A search whose proposals equal the current ones leaves the case, its answers
-and its report as they were; one whose proposals differ is prepared again.
+A search whose proposals equal the current ones keeps the case, its answers
+and its report; one whose proposals differ is prepared again.
 A search in which a provider could not answer, as
 [provider recovery](provider-recovery.md) counts it, never replaces a report
 in which every provider answered, or its case, and is tried again within the
@@ -644,7 +644,7 @@ week. A search that now identifies nothing never takes a case away.
 Hardcover, Open Library and Inventaire read a matched record their search
 dropped on a `record` lane, kept only if it still matches exactly
 ([ADR-0111](../architecture/decisions/0111-look-a-matched-record-up-before-letting-it-go.md)).
-A changed file, a requested refresh, a library-settings reset or any other
+A changed file or book link, a requested refresh, a library-settings reset or any other
 fresh start prepares the book again and sets its next time anew. Each search's report is kept as
 history, about four per book a year.
 

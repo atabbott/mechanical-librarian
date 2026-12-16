@@ -118,7 +118,9 @@ from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_COMPANION_DECISION_SQL,
     _FIELD_EFFECT_NOT_DEFERRED_SQL,
     _FIELD_EFFECT_WAITING_STATES_SQL,
+    _LINK_UNREAD_EFFECT_SQL,
     _UNRECONCILED_OWNER_EFFECT_SQL,
+    _link_unread_case_sql,
     _validate_report_row,
     _validated_report_row,
 )
@@ -3044,6 +3046,16 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 (authority.decision_id,) * 3,
             ).fetchone()
             is None
+            # Nor does one whose case has not read the work's current book
+            # link; an owner's choice waits only until it is claimed (#2246).
+            and (
+                authority.origin != "automatic_policy"
+                or self._connection.execute(
+                    "SELECT 1 WHERE " + _link_unread_case_sql("?"),
+                    (authority.review_case_id,),
+                ).fetchone()
+                is None
+            )
         )
         description = self._connection.execute(
             _authored_description_sql(
@@ -5388,14 +5400,16 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         the field is asking again; an owner choice Book matching asked again
         no longer counts either; a planned automatic write is held while the
         posture is not Automatic; a planned owner write waits while its case
-        waits for its Book matching check (#1355); an automatic choice an
-        owner hold keeps unwritten waits for Resume (ADR-0085); a stopped
-        write is tried again, or stopped trying and waits for Try again, and
-        a stopped cover waits to be chosen again (#2245). None changes the row's result.
+        waits for its Book matching check (#1355); any unsent write waits
+        while its case has not read the work's current book link (#2246); an
+        automatic choice an owner hold keeps unwritten waits for Resume
+        (ADR-0085); a stopped write is tried again, or stopped trying and
+        waits for Try again, and a stopped cover waits to be chosen again
+        (#2245). None changes the row's result.
         """
         decisions: list[str] = []
         planned: list[str] = []
-        owner_planned: list[str] = []
+        unsent: list[str] = []
         automatic: list[str] = []
         stopped: list[str] = []
         for value in events:
@@ -5407,6 +5421,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             event_id = event.get("event_id")
             if type(event_id) is not str:
                 continue
+            if event.get("state") in {"planned", "retryable"} and event_id.startswith(
+                ("effect_event_", "effect_plan_")
+            ):
+                unsent.append(event_id)
             if event_id.startswith("human_decision_event_"):
                 decisions.append(event_id)
             elif (
@@ -5421,17 +5439,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 and event.get("state") == "planned"
             ):
                 planned.append(event_id)
-            elif event.get("state") == "planned" and event_id.startswith(
-                ("effect_event_", "effect_plan_")
-            ):
-                owner_planned.append(event_id)
             elif event.get("state") == "stale" and event_id.startswith(
                 ("effect_event_", "effect_plan_")
             ):
                 stopped.append(event_id)
         try:
             return self._activity_page_notes_once(
-                decisions, planned, owner_planned, automatic, stopped=stopped
+                decisions, planned, unsent, automatic, stopped=stopped
             )
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
@@ -5440,7 +5454,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self,
         decisions: list[str],
         planned: list[str],
-        owner_planned: tuple[str, ...] | list[str] = (),
+        unsent: tuple[str, ...] | list[str] = (),
         automatic: tuple[str, ...] | list[str] = (),
         *,
         stopped: tuple[str, ...] | list[str] = (),
@@ -5533,20 +5547,26 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             ).fetchone()
             if posture is not None and posture[0] != AUTOMATIC_POSTURE:
                 notes.update((event_id, "held_back") for event_id in planned)
-        if owner_planned:
+        if unsent:
             # A row names its plan or one of the plan's events; the note holds
-            # while the plan is ready and its case waits for the check.
+            # while the plan is ready and its case waits for the check, or for
+            # its work to be read with the current link. The link's note wins
+            # over the others: the next read replaces the case they are about.
             rows = self._connection.execute(
-                "SELECT candidate.event_id FROM (SELECT value AS event_id "
+                "SELECT candidate.event_id,CASE WHEN "
+                + _LINK_UNREAD_EFFECT_SQL
+                + " THEN 'waiting_for_link' WHEN "
+                + _UNRECONCILED_OWNER_EFFECT_SQL
+                + " THEN 'waiting_for_check' END FROM (SELECT value AS event_id "
                 "FROM json_each(?)) candidate JOIN field_effects effect "
                 "ON effect.plan_id=COALESCE((SELECT recorded.plan_id "
                 "FROM field_effect_events recorded "
                 "WHERE recorded.event_id=candidate.event_id),candidate.event_id) "
                 "WHERE effect.state IN ('planned','retryable') "
-                "AND json_valid(effect.document) AND " + _UNRECONCILED_OWNER_EFFECT_SQL,
-                (json.dumps(list(owner_planned)),),
+                "AND json_valid(effect.document)",
+                (json.dumps(list(unsent)),),
             ).fetchall()
-            notes.update((row[0], "waiting_for_check") for row in rows)
+            notes.update((row[0], row[1]) for row in rows if row[1] is not None)
         if automatic:
             rows = self._connection.execute(
                 _HELD_AUTOMATIC_NOTE_SQL, (json.dumps(list(automatic)),) * 2
@@ -6487,10 +6507,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 raise FieldEffectError("claim_conflict")
             # An owner write on a case still waiting for its Book matching
             # check waits, unclaimed, even when the check began after the
-            # pre-claim guards ran (#1355, S10).
+            # pre-claim guards ran (#1355, S10). So does any write once its
+            # work's book link changed (#2246).
             if self._connection.execute(
                 "SELECT 1 FROM field_effects effect WHERE plan_id=? "
-                "AND json_valid(effect.document) AND " + _UNRECONCILED_OWNER_EFFECT_SQL,
+                "AND json_valid(effect.document) AND ("
+                + _UNRECONCILED_OWNER_EFFECT_SQL
+                + " OR "
+                + _LINK_UNREAD_EFFECT_SQL
+                + ")",
                 (plan_id,),
             ).fetchone():
                 raise FieldEffectError("deferred")

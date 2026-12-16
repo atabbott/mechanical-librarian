@@ -1570,6 +1570,44 @@ _UNRECONCILED_OWNER_EFFECT_SQL = (
     )
     + ")"
 )
+
+
+def _link_unread_case_sql(case: str) -> str:
+    """Whether case `case` is its work's current case and its report has not
+    read the item's current book link (#2246): `owner_link_bound`'s rule, over
+    the item's latest link row, whose digest is NULL once withdrawn. An item
+    never linked has no row, so its report is not read. A case its work has
+    left never waits, so the ordinary guards end its effects."""
+    return (
+        "EXISTS (SELECT 1 FROM current_review_case_lineages unread "
+        "CROSS JOIN owner_links link ON link.connection_name=unread.connection_name "
+        "AND link.library_name=unread.library_name AND link.item_id=unread.item_id "
+        "AND link.sequence=(SELECT MAX(latest.sequence) FROM owner_links latest "
+        "WHERE latest.connection_name=unread.connection_name "
+        "AND latest.library_name=unread.library_name "
+        "AND latest.item_id=unread.item_id) "
+        "CROSS JOIN review_cases unread_case "
+        "ON unread_case.review_case_id=unread.review_case_id "
+        "CROSS JOIN metadata_reports report ON report.report_id=unread_case.report_id "
+        f"WHERE unread.review_case_id={case} AND ("
+        "json_extract(report.document,'$.owner_link.digest') IS NOT link.link_digest "
+        "OR COALESCE(json_extract(report.document,"
+        "'$.owner_link.runtime_confirmed'),0)<>"
+        "(link.scope IS 'recording' AND link.provider IS NOT NULL)))"
+    )
+
+
+# An effect waits while its case has not read the work's current book link
+# (#2246). An owner's choice waits too: without 'human' below, only what
+# Automatic decided would.
+_LINK_UNREAD_EFFECT_SQL = (
+    "(json_extract(effect.document,'$.plan.authority.origin') "
+    "IN ('automatic_policy','human') AND "
+    + _link_unread_case_sql(
+        "json_extract(effect.document,'$.plan.authority.review_case_id')"
+    )
+    + ")"
+)
 # A ready effect also waits while its field, or its paired subtitle, is held
 # after an unexpected answer: the hold lifts once its step's time has passed,
 # so the effect is decided then rather than going stale now (#2188).
@@ -1600,6 +1638,8 @@ _FIELD_EFFECT_DEFERRED_SQL = (
     )
     + ")) OR "
     + _UNRECONCILED_OWNER_EFFECT_SQL
+    + " OR "
+    + _LINK_UNREAD_EFFECT_SQL
     + " OR "
     + _FIELD_EFFECT_HELD_SQL
     + "),0) ELSE 0 END OR "

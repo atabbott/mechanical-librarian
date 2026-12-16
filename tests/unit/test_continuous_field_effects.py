@@ -3915,7 +3915,9 @@ class _QuestionCheckRepository(_HoldRepository):
         super().__init__()
         self.retries: list[tuple[object, int, bool]] = []
 
-    def retry_question_checks(self, library, retried_at, *, provisional_only=False):
+    def retry_question_checks(
+        self, library, retried_at, *, provisional_only=False, settled=None
+    ):
         self.retries.append((library, retried_at, provisional_only))
         return 0
 
@@ -3949,6 +3951,40 @@ def test_the_schedule_sweeps_waiting_question_checks_beside_resume(
     )
     service.schedule()
     assert repository.retries == ([(None, 7, True)] if beside_preparation else [])
+
+
+@pytest.mark.parametrize("walked", [False, True], ids=["last_page", "at_rest"])
+def test_an_answer_the_retry_settles_is_planned_in_the_same_run(walked: bool) -> None:
+    """The retry names the case it settled, and the run takes its decision,
+    which sorts behind the cursor, by one read of that case: as a walk reads
+    its empty last page, or once the walk is over (#2246)."""
+    decisions = _decisions(101)
+    carried = decisions[0]
+    service, repository, planners, _, now = _walk_service(
+        decisions[1:], consented=(carried.review_case_id,)
+    )
+    service._scan_progress = lambda *_: None
+    owed = [] if walked else [carried]
+
+    def retry(library, retried_at, *, provisional_only, settled):
+        # A page has been read, so the cursor is past the carried decision.
+        if owed and repository.whole_reads:
+            repository.decisions = decisions
+            settled(owed.pop().review_case_id, False)
+
+    repository.retry_question_checks = retry
+    repository.pending_owner_field_resumes = lambda *_: ()
+    service._run_until_idle()
+    if walked:
+        assert repository.case_reads == []
+        owed.append(carried)
+        now[0] += 5
+        service._run_until_idle()
+    assert planners[("primary", "beta")].planned == [carried.decision_id]
+    assert repository.case_reads == [carried.review_case_id]
+    assert repository.whole_reads == 2
+    service._run_until_idle()
+    assert (repository.whole_reads, len(repository.case_reads)) == (2, 1)
 
 
 def test_each_pass_lifts_a_field_hold_once_its_time_has_passed() -> None:

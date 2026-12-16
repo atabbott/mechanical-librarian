@@ -663,8 +663,7 @@ def asked_again_sql(answer: str, case: str, destination: str) -> str:
     carried at all (withdrawn, retired, superseded by Book matching, or a
     failed Resume closed over it). An answer the check has not yet reached,
     or left waiting, does not ask by itself (contract Q14). A cover asks only
-    by its outcome, which the cover check writes after a regeneration
-    (#2154), so a cover within a release asks as before."""
+    by its outcome, which its own check writes (#2154, #2240)."""
     return (
         f"({answer}.pin_fingerprint IS NULL AND NOT "
         + _read_as_own_sql(answer, case, destination)

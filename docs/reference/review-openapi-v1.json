@@ -2725,7 +2725,8 @@
                   "retry_spent",
                   "retry_stopped",
                   "retry_waiting",
-                  "waiting_for_check"
+                  "waiting_for_check",
+                  "waiting_for_link"
                 ],
                 "type": "string"
               },
