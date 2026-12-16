@@ -496,6 +496,9 @@ brackets are GitHub issues.
   Open in Works, Policy says what Automatic does on ebooks and audiobooks, and
   Activity hides a one-page pager. Phones get a 16 px margin, and the masthead
   scrolls away when taller than a sixth of the window (#1894).
+- Activity now opens and searches on a library whose history has outgrown its
+  in-memory copy. Before, the first such read filled the temporary space and every
+  Activity page then failed until a restart (#2249).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),

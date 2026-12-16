@@ -201,6 +201,22 @@ def _unwind_savepoint(
     return False, failure
 
 
+def _query_only_transaction_ended(connection: sqlite3.Connection) -> bool:
+    """Report that SQLite itself ended a query-only connection's transaction.
+
+    A full disk or an I/O fault makes SQLite roll back the whole transaction,
+    every savepoint with it. Elsewhere a missing savepoint may hide an
+    enclosing caller's lost writes; a query-only connection held none, so the
+    ended transaction is its proven clean state (#2249).
+    """
+    try:
+        return not connection.in_transaction and connection.execute(
+            "PRAGMA query_only"
+        ).fetchone() == (1,)
+    except BaseException:
+        return False
+
+
 class LocalOperationLease:
     """Retain one admission and physical-owner increment across raw transactions."""
 
@@ -417,7 +433,11 @@ class TransactionScope:
             if self._nested
             else _unwind_outer(self._connection)
         )
-        authority_releasable = cleanup_proven or _revoke_connection(self._connection)
+        authority_releasable = (
+            cleanup_proven
+            or (self._nested and _query_only_transaction_ended(self._connection))
+            or _revoke_connection(self._connection)
+        )
         release_error: BaseException | None = None
         if authority_releasable:
             if self._lock is not None:
