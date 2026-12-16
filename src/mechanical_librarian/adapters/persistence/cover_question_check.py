@@ -9,10 +9,11 @@ where the comparison offers the same picture, by its transport digest, and
 the carried decision, formed by the decision store's recorder, moves the
 pointer to its own owner selection; otherwise the cover is asked again on the
 case, with the pointer kept and settling nothing there. While a write of the
-answer is under way or a Resume over it is open, the row is provisional and
-the schedule's retry runs the check again (`retry_cases`). A case is skipped
-once it has a final outcome row for the answer, so a later comparison of the
-same case is not checked again, while a later new case of the work is.
+answer is under way or a Resume over it is open, or after a published case's
+check was refused for a reason that may pass, the row is provisional and the
+schedule's retry runs the check again (`retry_cases`). A case is skipped once
+it has a final outcome row for the answer, so a later comparison of the same
+case is not checked again, while a later new case of the work is.
 """
 
 from __future__ import annotations
@@ -123,6 +124,10 @@ _MAY_OWE_SQL = (
     "AND NOT (record.review_case_id=:case AND record.episode=:episode) "
     "AND NOT " + _SETTLED_SQL
 )
+# Whether the case is its work's published one, as `retry_cases` reads it.
+_PUBLISHED_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM current_review_packages WHERE review_case_id=?)"
+)
 # The work's current cover selection, the owner's or Automatic's, as the
 # carried choice's confirmation expects it.
 _CURRENT_SELECTION_SQL = " UNION ALL ".join(
@@ -145,8 +150,8 @@ def check_cover_answer(
     Only the case's current comparison made with no provider fetching is
     complete enough to read, and only on its work's current case. The check
     has its own savepoint: a store refusal, or a refusal of the carried row
-    a later comparison may not meet, writes no row, so that comparison
-    checks again; any other refusal is `invalid`.
+    a later check may not meet, undoes it and puts the check off
+    (`put_off_refused_check`); any other refusal is `invalid`.
     """
     case_id = consideration.get("review_case_id")
     if consideration.get("provider_fetching") is not False or type(case_id) is not str:
@@ -214,6 +219,41 @@ def check_cover_answer(
     except CHECK_REFUSALS:
         connection.execute("ROLLBACK TO cover_question_check")
         connection.execute("RELEASE cover_question_check")
+        put_off_refused_check(connection, case_id, at)
+
+
+def put_off_refused_check(
+    connection: sqlite3.Connection, case_id: str, at: int
+) -> None:
+    """Leave the cover answer a refused check still owes the case `deferred`,
+    so the schedule's retry checks it again (`retry_cases`): the case's next
+    comparison or publication may be months away (#2246).
+
+    Only on a published case. Before that the refusal is the missing package,
+    and publication checks again. A row the case already has stays as it is,
+    so a refusal that repeats writes nothing. Where the row cannot be written
+    the answer stays owed without one, and the caller's work goes on."""
+    try:
+        if not connection.execute(_PUBLISHED_SQL, (case_id,)).fetchone()[0]:
+            return
+        episode = case_episode(connection, case_id)
+        row = connection.execute(
+            _OWED_SQL, {"case": case_id, "episode": episode}
+        ).fetchone()
+        if row is None or row[9] is not None:
+            return
+        record_carry_outcome(
+            connection,
+            (str(row[1]), str(row[2]), str(row[3]), "cover"),
+            answer_id=str(row[0]),
+            review_case_id=case_id,
+            episode=episode,
+            outcome="deferred",
+            carried_decision_id=None,
+            checked_at=at,
+        )
+    except CHECK_REFUSALS:
+        return
 
 
 def _carry(
@@ -306,4 +346,5 @@ __all__ = [
     "CoverCarrier",
     "check_cover_answer",
     "cover_answer_owed",
+    "put_off_refused_check",
 ]

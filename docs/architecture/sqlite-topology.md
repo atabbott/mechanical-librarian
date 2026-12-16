@@ -676,8 +676,8 @@ cannot see update-only changes or rolled-back work.
   refuses a store whose record differs. `carry_outcomes` keeps one row per
   answer, case and episode for the question check, which carries the answer
   to a later case asking the same question or leaves the field to be asked
-  again; since ledger format 4 a cover's row too, checked when its first
-  comparison after a regeneration is recorded.
+  again; since ledger format 4 a cover's row too, checked at the later case's
+  first complete comparison.
 - `ledger_meta` records the ledger format version (`LEDGER_FORMAT_VERSION`),
   the derived version (`DERIVED_VERSION`) and schema digest, and the derived
   epoch, which proposal identity binds so no case id recurs across a

@@ -474,16 +474,19 @@ def retry_cases(
     )
 
 
-def final_outcomes(connection: sqlite3.Connection, review_case_id: str) -> int:
+def final_outcomes(
+    connection: sqlite3.Connection, review_case_id: str
+) -> tuple[int, int]:
     """How many answers have their final outcome on the case, a cover's
-    included. A final outcome is kept, so a retry that settles one adds one."""
+    included, and how many of them ask again. A final outcome is kept, so a
+    retry that settles an answer adds one."""
     provisional = ",".join(f"'{value}'" for value in sorted(PROVISIONAL_CARRY_OUTCOMES))
-    (count,) = connection.execute(
-        "SELECT count(*) FROM carry_outcomes WHERE review_case_id=? "
-        f"AND outcome NOT IN ({provisional})",
+    final, asked_again = connection.execute(
+        "SELECT count(*),count(nullif(outcome,'carried')) FROM carry_outcomes "
+        f"WHERE review_case_id=? AND outcome NOT IN ({provisional})",
         (review_case_id,),
     ).fetchone()
-    return int(count)
+    return int(final), int(asked_again)
 
 
 __all__ = [

@@ -8,6 +8,8 @@
   replace) and ADR-0101 decision 5 (a third thing that asks live)
 - Supersedes: none
 - Superseded by: none
+- Amended by: [a search reads the current book
+  link](#amendment-a-search-reads-the-current-book-link-2246) (#2246)
 
 ## Context
 
@@ -56,9 +58,6 @@ daily limit: as many as needed to search everything every 90 days.
    that names a proposal set or case must also agree with the item's case
    lineage; an evidence-only package names neither, so a lineage row left
    beside it does not matter.
-   Both reports must also have read the same book link, or none: a search that
-   read a link the owner changed while it was queued keeps nothing and takes
-   the ordinary path (#2246, [ADR-0104](0104-owner-identity-links.md)).
    Everything stays — the case, its decisions, both report pointers and the
    work's outcome — and the new report is history only, when any of these
    holds:
@@ -170,3 +169,11 @@ nothing has changed. Letting a match go is #1353's subject.
   once; a changed search supersedes the case, closes the waiting write and
   carries the hold exactly as a requested refresh does, and meets a write in
   flight as a refresh does.
+
+## Amendment: a search reads the current book link (#2246)
+
+Decision 5 gains one condition. A search keeps everything only when its report
+and the current one read the same book link, or both read none. A search that
+read a link the owner changed while it was queued keeps nothing and takes the
+ordinary path, so the case is read under the new link
+([ADR-0104](0104-owner-identity-links.md#amendment-a-change-decided-under-an-old-link-waits-2246)).

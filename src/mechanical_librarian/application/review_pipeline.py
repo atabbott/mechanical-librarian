@@ -1090,15 +1090,19 @@ class ReviewPreparationPipeline:
     def _retry_question_checks(
         self, repository: ReviewPipelineRepository, library: tuple[str, str] | None
     ) -> None:
-        """Retry the checks still owed and name each case one settled, so the
-        writer, which may have walked already, plans a carried answer (#2246)."""
+        """Retry the checks still owed and announce each case one settled: to
+        the writer, which may have walked already and reads each case a
+        "library" notice names, and to the pages that show it (#2246)."""
+
+        def settled(review_case_id: str, asked_again: bool) -> None:
+            self._announce("library", review_case_id)
+            self._announce("case", review_case_id)
+            if asked_again:
+                self._announce("activity", None)
+
         retry = getattr(repository, "retry_question_checks", None)
         if retry is not None:
-            retry(
-                library,
-                self._clock(),
-                settled=lambda case: self._announce("library", case),
-            )
+            retry(library, self._clock(), settled=settled)
 
     def paused(self) -> bool:
         repository = self._open_repository()

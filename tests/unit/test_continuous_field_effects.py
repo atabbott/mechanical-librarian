@@ -3956,7 +3956,7 @@ def test_an_answer_the_retry_settles_is_planned_in_the_same_run(walked: bool) ->
         # A page has been read, so the cursor is past the carried decision.
         if owed and repository.whole_reads:
             repository.decisions = decisions
-            settled(owed.pop().review_case_id)
+            settled(owed.pop().review_case_id, False)
 
     repository.retry_question_checks = retry
     repository.pending_owner_field_resumes = lambda *_: ()

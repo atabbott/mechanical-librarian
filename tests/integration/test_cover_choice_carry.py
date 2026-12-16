@@ -19,6 +19,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import patch
 
@@ -36,6 +37,7 @@ from mechanical_librarian.adapters.field_effect_fakes import (
     PrivateCoverRecoveryStore,
 )
 from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
+from mechanical_librarian.adapters.persistence import cover_question_check
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.cover_considerations import (
     SQLiteCoverConsiderationRepository,
@@ -740,32 +742,62 @@ def test_the_first_pipeline_comparison_after_the_run_carries_the_choice(
 
 
 @pytest.mark.parametrize(
-    "refusal",
-    [MetadataReportError("cover consideration is unavailable"), ValueError()],
-    ids=["evidence_unreadable", "check_refused"],
+    ("refusal", "row_refused"),
+    [
+        (MetadataReportError("cover consideration is unavailable"), False),
+        (ValueError(), False),
+        (ValueError(), True),
+    ],
+    ids=["evidence_unreadable", "check_refused", "row_refused"],
 )
 def test_a_publish_time_check_that_fails_still_publishes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: Exception
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: Exception,
+    row_refused: bool,
 ) -> None:
     """The publish-time check's comparison cannot be read (or the check
-    refuses): it writes nothing, the projection still publishes the case's
-    package and completes, and the answer stays owed, so its outcome is
-    still to come and the upgrade notice still counts it as not yet checked.
+    refuses): the projection still publishes the case's package and
+    completes, and the answer stays owed, so its outcome is still to come
+    and the upgrade notice still counts it as not yet checked. The check is
+    put off, so the schedule's retry carries the choice once it can be read,
+    with no scan or new comparison (#2246). Where even that row cannot be
+    written, the package is published without one.
 
-    Negative controls: at a233b26 the expansion ran outside any savepoint,
+    The first check, where the comparison is recorded, is refused for want of
+    the package; it puts nothing off.
+
+    Negative controls: at 45beb6329 no row was written, so nothing checked
+    the cover again; at a233b26 the expansion ran outside any savepoint,
     the error failed the projection, and no package was published; at
     e020e44 the completed scan dropped the owed cover from the notice's
     count."""
 
-    def unreadable(_self: object, _case: str) -> object:
+    before_publishing: list[object] = []
+
+    def unreadable(self: SQLiteCoverConsiderationRepository, _case: str) -> object:
+        before_publishing.append(
+            self._connection.execute("SELECT count(*) FROM carry_outcomes").fetchone()
+        )
         raise refusal
 
+    def refused(*_: object, **__: object) -> bool:
+        raise sqlite3.OperationalError
+
+    published = SQLiteCoverConsiderationRepository._published_consideration
     monkeypatch.setattr(
         SQLiteCoverConsiderationRepository, "_published_consideration", unreadable
     )
+    if row_refused:
+        monkeypatch.setattr(cover_question_check, "record_carry_outcome", refused)
     with _read_through_the_pipeline(tmp_path, monkeypatch) as piped:
         case = _published_case(piped)
-        assert _outcomes(piped.repository) == []
+        assert before_publishing == [(0,)]
+        assert _outcomes(piped.repository) == (
+            []
+            if row_refused
+            else [(piped.root.decision_id, case, "cover", "deferred", None)]
+        )
         assert cover_answer_owed(piped.repository._connection, case)
         notice = piped.repository.regeneration_notice_store().read_regeneration_notice(
             frozenset({("primary", "ebooks")})
@@ -778,6 +810,25 @@ def test_a_publish_time_check_that_fails_still_publishes(
         assert notice is not None
         assert (notice.kept, notice.asked_again, notice.not_yet_checked) == (0, 0, 1)
         assert_record_recomputes(piped.repository._connection)
+
+        monkeypatch.setattr(
+            SQLiteCoverConsiderationRepository, "_published_consideration", published
+        )
+        # The server's own store, whose retry this is, can read a cover.
+        _service(
+            cast(
+                "_Prepared",
+                SimpleNamespace(repository=piped.repository, root=tmp_path),
+            )
+        )
+        retried = piped.repository.retry_question_checks(
+            None, 2_000_000_000, provisional_only=True
+        )
+        assert retried == (0 if row_refused else 1)
+        if not row_refused:
+            ((_, _, _, outcome, carried),) = _outcomes(piped.repository)
+            assert outcome == "carried"
+            assert _pending(piped.repository) == [carried]
 
 
 def test_a_projection_owing_no_cover_reads_no_comparison(
@@ -813,13 +864,13 @@ def test_a_projection_owing_no_cover_reads_no_comparison(
         assert not cover_answer_owed(connection, prepared.review_case_id)
 
 
-def test_a_cover_check_that_cannot_read_its_evidence_writes_nothing_and_retries(
+def test_a_cover_check_that_cannot_read_its_evidence_is_put_off_and_retried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The carried row's evidence cannot be read at the first comparison
-    (the cover validation reports `unavailable`, as a failed artifact read
-    or provider-fetching probe does): the check writes no outcome and the
-    field is not asked. The next check, as the projection publishing the
+    """The carried row's evidence cannot be read at a published case's
+    comparison (the cover validation reports `unavailable`, as a failed
+    artifact read or provider-fetching probe does): the check is put off and
+    the field is not asked. The next check, as the projection publishing the
     case's package runs it, reads it and carries.
 
     Negative control (2e2fec9): `unavailable` was a final refusal, so the
@@ -845,8 +896,11 @@ def test_a_cover_check_that_cannot_read_its_evidence_writes_nothing_and_retries(
 
         store.require_owner_cover = unreadable
         _reprepare(service, later)
-        assert _outcomes(repository) == []
+        assert [row[3] for row in _outcomes(repository)] == ["deferred"]
         assert _selections(repository) == [upgraded.root_selection]
+        assert not any(
+            item["destination"] == "cover" for item in _attention(repository)
+        )
 
         # The check again, as the projection that publishes the case's
         # package runs it.

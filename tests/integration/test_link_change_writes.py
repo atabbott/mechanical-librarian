@@ -33,6 +33,7 @@ from mechanical_librarian.adapters.field_effect_fakes import (
     PrivateCoverRecoveryStore,
 )
 from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
+from mechanical_librarian.adapters.persistence import cover_question_check
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
@@ -53,11 +54,16 @@ from mechanical_librarian.domain.field_effect import FieldEffectError, FieldEffe
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.owner_link import OwnerLinkScope, OwnerLinkTarget
 from mechanical_librarian.domain.review_case import ReviewCase
-from tests.integration.test_cover_choice_carry import _choose, _read_again
+from tests.integration.test_cover_choice_carry import (
+    _attention,
+    _choose,
+    _read_again,
+    _without,
+)
 from tests.integration.test_cover_rules_activation import (
     _prepared as _cover_prepared,
 )
-from tests.integration.test_cover_rules_activation import _service
+from tests.integration.test_cover_rules_activation import _selections, _service
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
 from tests.support.author_evidence import author_report
 from tests.support.automatic_decisions import _automatic_decisions
@@ -479,6 +485,85 @@ def test_the_next_reading_decides_again(
         assert carried == (
             [(case_id, "carried", written)] if kind.startswith("owner") else []
         )
+
+
+@pytest.mark.parametrize("gone", [False, True], ids=["offered", "gone"])
+def test_a_cover_whose_check_was_refused_is_checked_again_by_the_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: bool
+) -> None:
+    """The new case's check of the chosen cover is refused for a reason that
+    passes. While it lasts the check stays put off: an idle writer reads and
+    announces nothing for it. Once it passes, the writer's next run settles
+    it with no scan and no new comparison, writes the cover where the picture
+    is offered and asks again where it is not, and tells the open pages.
+
+    Negative control (45beb6329): the refusal wrote no row, so the cover was
+    neither written nor asked again."""
+    with _work(tmp_path, monkeypatch, "owner_cover") as work:
+        repository, application = work.repository, work.application
+        announced: list[tuple[str, str | None]] = []
+        application.attach_updates(lambda topic, case: announced.append((topic, case)))
+        (chosen,) = _selections(repository)
+        report = work.report
+        if gone:
+            report = _without(report, chosen["candidate_artifact_id"])
+        report = read_under(report, WORK_LINK)
+
+        def outcomes() -> list[tuple[str, str]]:
+            return repository._connection.execute(
+                "SELECT review_case_id,outcome FROM carry_outcomes"
+            ).fetchall()
+
+        def comparisons() -> tuple[int]:
+            return repository._connection.execute(
+                "SELECT count(*) FROM cover_considerations"
+            ).fetchone()
+
+        def refused(*_: object) -> object:
+            raise ValueError
+
+        work.link(WORK_LINK)
+        with monkeypatch.context() as patch:
+            patch.setattr(cover_question_check, "check_cover_question", refused)
+            later, _ = _read_again(work.root, repository, report, work.report)
+            case = later.review_case_id
+            repository._cover_considerations.check_published_cover_answer(case, 20)
+            assert outcomes() == [(case, "deferred")]
+            application.case_changed(case)
+            application._run_until_idle()
+            announced.clear()
+            stood = (
+                application._schedule_generation,
+                application._notice_epoch,
+                repository.field_effect_revision(),
+            )
+            for _ in range(20):
+                application._run_until_idle()
+            assert (outcomes(), announced) == ([(case, "deferred")], [])
+            assert stood == (
+                application._schedule_generation,
+                application._notice_epoch,
+                repository.field_effect_revision(),
+            )
+        compared = comparisons()
+        assert work.library.writes == []
+
+        application._run_until_idle()
+        assert comparisons() == compared
+        assert announced[:2] == [("library", case), ("case", case)]
+        asked = "cover" in {item["destination"] for item in _attention(repository)}
+        if gone:
+            assert outcomes() == [(case, "question_changed")]
+            assert (asked, work.library.writes) == (True, [])
+            # Activity's row for the choice now says it is asked again.
+            assert announced[2:] == [("activity", None)]
+        else:
+            assert outcomes() == [(case, "carried")]
+            assert (asked, len(work.library.writes)) == (False, 1)
+            assert work.effects() == [("verified", None)]
+        announced.clear()
+        application._run_until_idle()
+        assert announced == []
 
 
 RECORDING = OwnerLinkTarget(

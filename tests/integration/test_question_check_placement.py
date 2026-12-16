@@ -12,7 +12,8 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -681,7 +682,31 @@ def test_recovery_and_scan_start_retry_the_question_check(
             assert calls == [(None, False, 1)]
 
         # The writer reads each case "library" names, so it plans the carry.
-        assert ("library", library.case_id()) in announced
+        # An open page of the case hears it too. Activity's row for a carried
+        # answer changes only once the writer plans it.
+        case = library.case_id()
+        settled = announced.index(("library", case))
+        assert announced[settled + 1] == ("case", case)
+        if not scan_start:
+            assert announced == [("library", case), ("case", case)]
+            # Asked again, the answer's own row in Activity says so.
+            announced.clear()
+            library.pipeline._retry_question_checks(
+                cast(
+                    "Any",
+                    SimpleNamespace(
+                        retry_question_checks=lambda _library, _at, *, settled: settled(
+                            case, True
+                        )
+                    ),
+                ),
+                None,
+            )
+            assert announced == [
+                ("library", case),
+                ("case", case),
+                ("activity", None),
+            ]
         assert root._connection.execute(
             "SELECT outcome FROM carry_outcomes WHERE review_case_id=?",
             (library.case_id(),),

@@ -26,7 +26,10 @@
   (#2184, accepted 2026-12-14); [three stores set aside on
   start](#amendment-three-stores-set-aside-on-start-2202) (#2202,
   accepted 2026-12-15); [kept answers set aside on
-  start](#amendment-kept-answers-set-aside-on-start-2244) (#2244, accepted)
+  start](#amendment-kept-answers-set-aside-on-start-2244) (#2244, accepted);
+  [a chosen cover is checked on every new
+  case](#amendment-a-chosen-cover-is-checked-on-every-new-case-2246-2240)
+  (#2246, #2240)
 
 ## Owner answers this record rests on
 
@@ -285,11 +288,10 @@ completion clears the record row and releases the work's owner pointer,
 whether it names the record's selection or one an earlier build's
 regeneration repointed it to, before admission of the current comparison runs
 again. Who is offered cover Resume is therefore unchanged: a cover chosen in
-To decide still never shows it and is never switched. A cover answer not yet
-written is checked on each new case, within a release as after a regeneration
-(#2240), at its first complete comparison, and skipped once that case has a
-final outcome row for it (#2154). While its write is under way or a Resume
-over it is open the row is provisional, as any field's is. When the
+To decide still never shows it and is never switched. A cover answer given
+before the latest regeneration and not written is checked on each new case,
+at its first complete comparison, and skipped once that case has an outcome
+row for it (#2154): when that
 comparison offers a candidate with the same transport digest, the server
 records a carried owner decision for it on the new case, with its own
 selection, and moves the pointer there; otherwise the cover is asked again,
@@ -375,11 +377,8 @@ case is staged there, not yet published, so a carried row is recorded under
 the staged-currentness guard the automatic mint uses, in place of the
 current-case checks of an owner's request; mint and carry commit together.
 A refused or never-run check is retried at startup, dormant start and scan
-start, or for a cover only when its case's comparison is recorded or its
-package published again. A provisional one is retried when the deferring plan
-reaches a terminal state or the Resume ends, covers included. A retry that
-settles an answer names its case to the writer, which plans a carried answer
-then rather than at its next walk (#2246). Each answer, case
+start, and when a deferring plan reaches a terminal state; a cover's only
+when its case's comparison is recorded or its package published again. Each answer, case
 and episode gets one `carry_outcomes` row; a requeued projection of the same
 case does not repeat it. `resume_pending` and `deferred` are provisional and
 replaced by the retry's outcome; every other outcome is final.
@@ -1205,8 +1204,8 @@ smallest upgrade also needs it run by hand.
    digest as the record's cover answer; otherwise the cover is asked again
    and shows the earlier choice (as built in #2154: its day and its
    picture). The record keeps Automatic off the cover
-   in both cases, as today. Each later new case is checked the same way
-   (#2240). This replaces "Covers are not carried by the question check."
+   in both cases, as today. This replaces "Covers are not carried by the
+   question check."
 8. **Reset steps.** A ledger change whose meaning cannot be kept for some
    ledger tables ships a code-defined step from the exact previous format
    that empties only the tables it names, after the revocation, and keeps
@@ -1545,3 +1544,31 @@ a folder is deleted at the first start 30 days after it was made.
 A `0600` file of no bytes, which a crash before a store's first commit leaves,
 is no longer refused: the server's open creates the store in it as if it were
 absent.
+
+## Amendment: a chosen cover is checked on every new case (#2246, #2240)
+
+A cover answer was checked only where it was given before the latest
+regeneration, and a check that could not finish waited for the case's next
+comparison or publication, which may be months away. This changes the cover
+rules in "Resume automatic handling", the retry in "The question check" and
+upgrade-on-start decision 7.
+
+1. **Every new case.** A cover answer not yet written is checked on each new
+   case, within a release as after a regeneration, at its first complete
+   comparison. The case is skipped once it has a final outcome row for the
+   answer.
+2. **Provisional rows.** While the answer's write is under way or a Resume
+   over it is open, the cover's row is `deferred` or `resume_pending`, as any
+   field's is, and is retried when the plan reaches a terminal state or the
+   Resume ends.
+3. **A refused check.** Where a published case's check is refused for a reason
+   that may pass, such as evidence that cannot be read, the answer is put off
+   with a `deferred` row, and the writer's next pass checks it again. A
+   refusal that repeats leaves the row as it is. If the row cannot be written,
+   the case is published without it. A check that runs before the case is
+   published, or finds no current comparison, or one made while sources were
+   still answering, writes no row. The retries at startup, dormant start and
+   scan start still do not look for covers.
+4. **A retry that settles an answer** names its case to the writer, which
+   plans a carried answer then rather than at its next walk, and to the open
+   pages that show the case.

@@ -3,12 +3,14 @@
 - Status: accepted (accepted by the owner on 2026-12-07)
 - Date: 2026-11-16
 - Owners: project maintainers
-- Issues: #1477, #1937, #1478, #2220, #2246
+- Issues: #1477, #1937, #1478, #2220
 - Amends: ADR-0088 (a standing link supersedes the carried ASIN), ADR-0013
   (one more clean rebuild)
 - Relates to: ADR-0092, ADR-0096, ADR-0101, ADR-0102
 - Supersedes: none
 - Superseded by: none
+- Amended by: [a change decided under an old link
+  waits](#amendment-a-change-decided-under-an-old-link-waits-2246) (#2246)
 
 ## Context
 
@@ -61,14 +63,7 @@ about the work, and it should steer what preparation reads.
    commit the scan is requested with trigger `book_linked`. While a case's
    report binds another link than the current one, every owner decision on
    the case is refused `link_changed` until preparation records a new report
-   ([security](../security.md#find-this-book)). Nor is anything decided on
-   that report sent: an unsent change, Automatic's or the owner's, waits
-   unclaimed, its row in Activity saying so, and goes on if the link returns.
-   A change the owner chose that is already claimed finishes; one Automatic
-   decided closes unsent, and the next reading decides it again. The wait
-   ends with the case: once a new one replaces it, its changes close by the
-   ordinary guards and the owner's answers meet the question check
-   ([ADR-0108](0108-ledger-and-derived-state.md#the-question-check)).
+   ([security](../security.md#find-this-book)).
 3. **Direct lookups.** Preparation reads the linked record by its key before
    any search, on a `link` lane, under the provider session's usual limits:
    - Hardcover: the constant `BookById` document.
@@ -263,8 +258,7 @@ about the work, and it should steer what preparation reads.
 - The owner sees each link in Library, History and Activity, and the review
   wire names the `link` lane and marks the anchored WORK lane.
 - Until preparation reads a changed link, the case it changed cannot be
-  decided, and nothing decided on it is written. While preparation is paused,
-  that lasts until it resumes.
+  decided. While preparation is paused, that lasts until it resumes.
 
 ## Alternatives considered
 
@@ -275,3 +269,17 @@ about the work, and it should steer what preparation reads.
 - **Storing owner search answers.** Rejected: they are not evidence, and
   keeping them would retain the owner's queries.
 - **Anchoring work links only.** Rejected by the owner (decision 5).
+
+## Amendment: a change decided under an old link waits (#2246)
+
+Decision 2 refuses an owner decision while a case's report binds another link
+than the current one. What was already decided on that report is held back too:
+
+1. **Not yet claimed, it waits.** A change not yet sent, Automatic's or the
+   owner's, is not claimed, and its row in Activity says so. It goes on if the
+   link returns.
+2. **Already claimed.** One the owner chose finishes. One Automatic decided
+   closes unsent, and the next reading decides it again.
+3. **The wait ends with the case.** Once a new case replaces it, its changes
+   close by the ordinary guards, and the owner's answers meet the question
+   check ([ADR-0108](0108-ledger-and-derived-state.md#the-question-check)).

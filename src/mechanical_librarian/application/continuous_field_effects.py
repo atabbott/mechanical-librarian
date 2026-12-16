@@ -1119,12 +1119,26 @@ class ContinuousGuardedApplication:
         self._complete_owner_field_resumes()
         # A question check left waiting for a plan or a Resume is checked
         # again once that has ended (ADR-0108, contract T12); like Resume's
-        # completion, only where the application runs beside preparation. An
-        # answer it settles may have been carried, and nothing else names the
-        # case whose new decision now waits to be planned (#2246).
+        # completion, only where the application runs beside preparation.
         retry = getattr(self._repository, "retry_question_checks", None)
         if retry is not None and self._scan_progress is not None:
-            retry(None, self._clock(), provisional_only=True, settled=self.case_changed)
+            retry(
+                None,
+                self._clock(),
+                provisional_only=True,
+                settled=self._answer_settled,
+            )
+
+    def _answer_settled(self, review_case_id: str, asked_again: bool) -> None:
+        """Take a carried answer's new decision, which nothing else names, and
+        tell the pages that show the case (#2246). Activity's row for the
+        choice changes only where it is asked again; a carried one changes
+        there once it is planned."""
+        self.case_changed(review_case_id)
+        self._announce("library", review_case_id)
+        self._announce("case", review_case_id)
+        if asked_again:
+            self._announce("activity", None)
 
     def _schedule(self, limit: int, affected_review_case_ids: set[str]) -> int:
         self._settle_owner_answers()
