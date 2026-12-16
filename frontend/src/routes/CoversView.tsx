@@ -959,8 +959,8 @@ function useCoverQueue(
   // show a row with none named; `shown` then says whether it still shows it
   // (the owner may since have picked that same row), and the page must be
   // the same, since a new one shows the last one's rows until it reads. A
-  // search still being typed has not reached the address yet, so it waits
-  // too; the notice stays and Reload follows the replacement after.
+  // search still being typed has not reached the address yet, but it will
+  // close the book when it does, so its answer is refused too.
   const replaced = (from: string, to: string, shown?: () => boolean) => {
     const current = router.state.location.search as {
       tab?: CoversTab
