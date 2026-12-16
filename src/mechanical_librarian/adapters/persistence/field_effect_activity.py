@@ -103,6 +103,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _RETRY_ROUNDS_SQL,
     _STOPPED_FOR_OWNER_SQL,
     _STOPPED_WRITE_BLOCKED_SQL,
+    _STOPPED_WRITE_COMPANION_CURRENT_SQL,
     _STOPPED_WRITE_CURRENT_SQL,
     _active_generation_automatic_sql,
     _authored_description_sql,
@@ -304,9 +305,11 @@ _OWNER_ACTION_COUNT_SQL = (
     "AND lineage.review_case_id=json_extract(effect.document,'$.plan.authority.review_case_id') "
     "WHERE effect.state='stale' AND (json_extract(effect.document,'$.failure') IN ("
     + ",".join(f"'{failure}'" for failure in _OWNER_ACTION_FAILURES)
-    + ") OR "
+    + ") OR ("
     + _STOPPED_FOR_OWNER_SQL
-    + ")"
+    + " AND "
+    + _STOPPED_WRITE_COMPANION_CURRENT_SQL
+    + "))"
 )
 # The writes that stopped for the owner, as status names them: read on their
 # own, so the newest effects that status lists cannot push one past its window

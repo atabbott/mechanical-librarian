@@ -1329,10 +1329,21 @@ def _terminal_library_sql(catalogue_attached: bool) -> str:
 # A stopped write is current while the ledger still holds its decision and its
 # case is still its work's current case; any other is history, which status,
 # Activity and the retry leave alone (#1430, #2245). Each reads `effect`.
+# A title and subtitle pair is current only while its subtitle's decision is
+# too, as the retry reads it: a replaced subtitle leaves the title's current.
+_STOPPED_WRITE_COMPANION_CURRENT_SQL = (
+    "(json_extract(effect.document,'$.plan.subtitle_companion') IS NULL "
+    "OR EXISTS (SELECT 1 FROM field_effect_authorities companion "
+    "WHERE companion.decision_id=CAST(json_extract(effect.document,"
+    "'$.plan.subtitle_companion.authority.decision_id') AS TEXT) "
+    "AND companion.current=1))"
+)
 _STOPPED_WRITE_CURRENT_SQL = (
     "EXISTS (SELECT 1 FROM field_effect_authorities authority "
     "WHERE authority.decision_id=effect.decision_id AND authority.current=1) "
-    "AND EXISTS (SELECT 1 FROM current_review_case_lineages lineage "
+    "AND "
+    + _STOPPED_WRITE_COMPANION_CURRENT_SQL
+    + " AND EXISTS (SELECT 1 FROM current_review_case_lineages lineage "
     "WHERE lineage.connection_name=effect.connection_name "
     "AND lineage.library_name=effect.library_name "
     "AND lineage.item_id=effect.work_id AND lineage.review_case_id="

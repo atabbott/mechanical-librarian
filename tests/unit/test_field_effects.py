@@ -9625,3 +9625,52 @@ def test_two_audiobookshelf_reads_bind_no_write(tmp_path) -> None:
     )
     with pytest.raises(FieldEffectError, match="^authority_binding$"):
         cover_pre_value(doubled)
+
+
+def test_a_stopped_pair_whose_subtitle_was_replaced_is_history(audiobook_pair):
+    """CodeRabbit R1 4948168150: a title and subtitle pair whose subtitle
+    decision is no longer current is not a current stopped write, as the
+    retry reads it: Activity does not count it, and nothing offers it."""
+    pair = audiobook_pair
+    operation = pair.plan()
+    plan_id = operation.plan.plan_id
+    clock = pair.env.clock
+    subtitle = operation.plan.subtitle_companion.authority.decision_id
+
+    def stop() -> None:
+        pair.repo.transition_field_effect(
+            plan_id,
+            "retryable"
+            if pair.service.status(plan_id).state == "retryable"
+            else "planned",
+            "stale",
+            clock(),
+            "retry_exhausted",
+        )
+
+    def current(value: int) -> None:
+        pair.repo._connection.execute(
+            "UPDATE field_effect_authorities SET current=? WHERE decision_id=?",
+            (value, subtitle),
+        )
+
+    def summary() -> tuple[object, object]:
+        data = pair.repo.field_effect_activity_summary()
+        return data["retry_waiting"], data["owner_action_required"]
+
+    stop()
+    assert summary() == (1, 0)
+    current(0)
+    assert summary() == (0, 0)
+    clock.value += 2 * 86_400
+    assert pair.repo.revive_due_field_effect_retries(clock()) == 0
+    current(1)
+    for _ in range(FIELD_EFFECT_RETRY_ROUNDS - 1):
+        clock.value += 2 * 86_400
+        assert pair.repo.revive_due_field_effect_retries(clock()) == 1
+        stop()
+    assert summary() == (0, 1)
+    current(0)
+    assert summary() == (0, 0)
+    with pytest.raises(FieldEffectError, match="not_retryable"):
+        pair.repo.retry_stopped_field_effect(plan_id, clock())
