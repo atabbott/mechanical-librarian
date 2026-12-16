@@ -1588,6 +1588,48 @@ def test_a_long_link_pill_takes_no_width_from_an_ordinary_title(
     assert measured["waiting"] == measured["linked"] == measured["not-linked"], measured
 
 
+# The pill's distance below the counts' numbers, and how many lines it takes.
+_PILL_UNDER_COUNTS = """() => {
+  const pill = document.querySelector('.selected-work-diagnostics > .work-action-pill')
+  const numbers = Array.from(document.querySelectorAll('.selected-work-status dd'))
+  const box = pill.getBoundingClientRect()
+  const style = getComputedStyle(pill)
+  const text = box.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+  return {
+    gap: box.top - Math.max(...numbers.map((number) => number.getBoundingClientRect().bottom)),
+    lines: Math.round(text / parseFloat(style.lineHeight)),
+  }
+}"""
+
+
+@pytest.mark.parametrize("width", [1440, 1280, 1024], ids=["1440", "1280", "1024"])
+def test_a_link_pill_keeps_a_gap_below_the_counts(browser: Browser, width: int) -> None:
+    """Beside the counts, a link pill never touches the Automatic number above
+    it, in its usual state or its longest; "Linked on Hardcover" takes one
+    line (#2233)."""
+    states = {
+        "linked": _HEADER_STATES["linked"],
+        "waiting": (
+            _view(_current(provider="google_books", state="waiting")),
+            "Linked, waiting for Google Books",
+        ),
+    }
+    for name, (view, control) in states.items():
+        page = _page(browser, _Served(view=view), width)
+        try:
+            _open_case(page)
+            expect(
+                _actions(page).get_by_role("button", name=control, exact=True)
+            ).to_be_visible()
+            page.evaluate("() => document.fonts.ready")
+            measured = page.evaluate(_PILL_UNDER_COUNTS)
+            assert measured["gap"] >= 2, (name, measured)
+            if name == "linked":
+                assert measured["lines"] == 1, (name, measured)
+        finally:
+            page.close()
+
+
 _ACTION_COLUMNS = """() => {
   const left = (element) => element.getBoundingClientRect().left
   const counts = Array.from(document.querySelectorAll('.selected-work-status > div'), left)
