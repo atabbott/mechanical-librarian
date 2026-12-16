@@ -495,6 +495,8 @@ brackets are GitHub issues.
   Open in Works, Policy says what Automatic does on ebooks and audiobooks, and
   Activity hides a one-page pager. Phones get a 16 px margin, and the masthead
   scrolls away when taller than a sixth of the window (#1894).
+- The container now gives memory the server has freed back to the system once
+  a minute, so it holds noticeably less memory at rest (#2255).
 
 ## 0.36.0 — Standing owner instructions (in progress)
 

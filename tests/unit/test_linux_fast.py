@@ -69,6 +69,8 @@ def test_recipe_identity_and_nonroot_home(python_patch_offset: int) -> None:
     assert "USER 501:20" in recipe
     assert "--create-home" in recipe
     assert "UV_LINK_MODE=copy" in recipe
+    # The pinned Node binary needs libatomic, which the Python image lacks.
+    assert "--no-install-recommends git openssl libatomic1 &&" in recipe
     assert (
         len(
             {

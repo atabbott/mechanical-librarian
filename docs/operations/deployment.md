@@ -367,6 +367,9 @@ to 128. These are ceilings, not reservations; the reasoning is recorded beside
 each setting in `compose.yaml`. Compose leaves Docker's default seccomp and
 AppArmor profiles in place.
 
+The server gives memory it no longer uses back to the system once a minute, so
+its memory use falls again after busy periods. There is nothing to set.
+
 ## Optional reviewers
 
 Reviewers are advisory. They never select or write anything themselves, and
