@@ -414,6 +414,11 @@ brackets are GitHub issues.
   or that preparation is paused or could not finish, and shows them in place
   when they are ready (#2219). A work left with no match then shows its current
   values, and its row and counts follow (#2220).
+- After you link a book, or change or withdraw its link, a change not yet sent
+  waits, shown in Activity as "Waiting for book link", until the work is read
+  again; if the link returns, it is written. One you chose that is already
+  being sent finishes (#2246). A cover you chose that was not written is then
+  kept if the same picture is offered, and otherwise asked again (#2240).
 
 ## 0.37.0 — Provider economy (in progress)
 
@@ -433,11 +438,6 @@ brackets are GitHub issues.
 
 ## 0.36.1 — Persistence health (in progress)
 
-- Activity keeps answering on a large history. Once a history outgrew
-  Activity's in-memory store, each read filled the container's 64 MiB temp
-  space and failed, and every later Activity read failed until a restart.
-  These reads now use little temp space and return the same pages, and a read
-  that does fail no longer breaks the next one (#2249).
 - Your decision on a field now keeps Automatic off that field on every later
   read of the work until you choose Resume automatic handling, including a
   correction made after Automatic's own change and answers given in Preview,
@@ -501,6 +501,9 @@ brackets are GitHub issues.
   Open in Works, Policy says what Automatic does on ebooks and audiobooks, and
   Activity hides a one-page pager. Phones get a 16 px margin, and the masthead
   scrolls away when taller than a sixth of the window (#1894).
+- Activity now opens and searches on a library whose history has outgrown its
+  in-memory copy. Before, the first such read filled the temporary space and every
+  Activity page then failed until a restart (#2249).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
@@ -1014,6 +1017,13 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- When a later upgrade runs before you dismiss the upgrade notice, the notice
+  keeps listing what the earlier one set aside. It now says a copy of the
+  database from before the latest upgrade is kept, and only while the restore
+  point still holds the copy that upgrade took (#2195).
+- Dismiss in a page left open while you put back the restore point and
+  started the build again no longer dismisses the new run's notice: the page
+  shows the new notice instead (#2232).
 - **Derived regeneration required.** A Hardcover date of January 1 now counts
   as the year only, because Hardcover gives it when the month and day are
   unknown. An offered date no longer shows a day no source knows, and a day
@@ -1030,6 +1040,11 @@ brackets are GitHub issues.
 - The policy preview no longer says Automatic will replace an audiobook's
   series when the new list only reorders the current one or adds to it.
   Automatic leaves that to you, and the preview now says so (#2230).
+- The policy preview now shows every other change Automatic leaves to you as
+  left to you, with the reason: some changes to an audiobook's tags, subtitle,
+  description, ISBN and ASIN, and any value only the book you linked supports.
+  Policy also loads its recent Preview results again when a work has such a
+  value (#2231).
 - The cover observation smoke accepts a Claude or GPT reviewer on your
   Anthropic or OpenAI key, not only an OpenRouter model (#2225).
 - Clicking a long description's text, or any empty part of a choice, now

@@ -12,7 +12,7 @@ import { activity, consentOf, createHttp, loadRouteModules, renderRoute } from '
 beforeAll(loadRouteModules)
 
 const view = (notice: Notice | null): UpgradeNoticeView => ({
-  schema_version: 'upgrade-notice-v3',
+  schema_version: 'upgrade-notice-v4',
   notice,
 })
 const notice = (
@@ -33,6 +33,7 @@ const notice = (
   reviewer_requests: 0,
   writes_kept_for_readback: 0,
   added_destinations: added,
+  restore_point_kept: true,
 })
 const httpWith = (current: Notice | null) => {
   const http = createHttp()
@@ -473,7 +474,7 @@ describe('what the upgrade set aside (#2155)', () => {
         'A policy change that was still checking works was stopped. It reads as finished with failures. ' +
         'Since the upgrade, the reviewer has been asked 2 questions it had not answered before. ' +
         'Mechanical Librarian now also writes the explicit content in each library with write permission. ' +
-        'A copy of the database from before the upgrade is kept. Delete it in Settings once you are satisfied.',
+        'A copy of the database from before the latest upgrade is kept. Delete it in Settings once you are satisfied.',
     ])
     expect([...section.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
       'Work 1, Authors',
@@ -621,7 +622,7 @@ describe('what the upgrade set aside (#2155)', () => {
     kept.getRestorePoint = vi.fn(async () => ({ revision: REVISION, deletes_at: null }))
     renderRoute('/activity', kept)
     expect(
-      await screen.findByText('A copy of the database from before the upgrade is kept.', {
+      await screen.findByText('A copy of the database from before the latest upgrade is kept.', {
         exact: false,
       }),
     ).toBeVisible()
@@ -637,6 +638,31 @@ describe('what the upgrade set aside (#2155)', () => {
     expect(none.getActivityConsent).not.toHaveBeenCalled()
   })
 
+  it.each([
+    [
+      notice(12, 3),
+      '3 of your answers are asked again after the upgrade. Each one says why. The other 12 were kept.',
+    ],
+    [notice(0, 0), null],
+  ])(
+    "says no restore point when it no longer holds this upgrade's copy (#2195)",
+    async (current, text) => {
+      const http = httpWith({ ...current, restore_point_kept: false })
+      http.getRestorePoint = vi.fn(async () => ({ revision: REVISION, deletes_at: null }))
+      const { container, queryClient } = renderNotice(http)
+      await waitFor(() =>
+        expect(queryClient.getQueryState(['upgrade-notice'])?.status).toBe('success'),
+      )
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+      const paragraphs = [
+        ...container.querySelectorAll('.cm-upgrade-notice > div:first-child > p'),
+      ].map((paragraph) => paragraph.textContent)
+      expect(paragraphs.length ? paragraphs.join(' ') : null).toBe(text)
+      expect(container.textContent).not.toContain('A copy of the database')
+      expect(http.getRestorePoint).not.toHaveBeenCalled()
+    },
+  )
+
   describe('the day the restore point is deleted (#2187)', () => {
     // 1 March 2026 at noon UTC; only Date is faked, so reads still settle.
     const now = new Date(Date.UTC(2026, 2, 1, 12))
@@ -651,7 +677,7 @@ describe('what the upgrade set aside (#2155)', () => {
     // Library's text match reads them as spaces, so only `noBreak` keeps them.
     const kept = (deletesAt: number, noBreak = true) => {
       const day = formatDate(deletesAt, new Date())
-      return `A copy of the database from before the upgrade is kept until ${noBreak ? day.replaceAll(' ', '\u00a0') : day}.`
+      return `A copy of the database from before the latest upgrade is kept until ${noBreak ? day.replaceAll(' ', '\u00a0') : day}.`
     }
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ['Date'], now })
@@ -695,11 +721,11 @@ describe('what the upgrade set aside (#2155)', () => {
     ])('says it is kept, with no day, when %s', async (_, deletesAt) => {
       renderRoute('/activity', keeping(deletesAt))
       const line = await screen.findByText(
-        'A copy of the database from before the upgrade is kept.',
+        'A copy of the database from before the latest upgrade is kept.',
         { exact: false },
       )
       expect(line.textContent).toBe(
-        'A copy of the database from before the upgrade is kept. Delete it in Settings once you are satisfied.',
+        'A copy of the database from before the latest upgrade is kept. Delete it in Settings once you are satisfied.',
       )
     })
 
@@ -710,7 +736,8 @@ describe('what the upgrade set aside (#2155)', () => {
       await waitFor(() => expect(first()).toMatch(/kept until/u))
       vi.setSystemTime(now.getTime() + 2000)
       await waitFor(
-        () => expect(first()).toBe('A copy of the database from before the upgrade is kept.'),
+        () =>
+          expect(first()).toBe('A copy of the database from before the latest upgrade is kept.'),
         { timeout: 5000 },
       )
       expect(http.getRestorePoint).toHaveBeenCalledTimes(1)

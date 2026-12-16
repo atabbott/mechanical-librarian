@@ -303,8 +303,8 @@ All application persistence goes through one re-entrant transaction scope
   read this way.
 - If rollback or release cannot be proven, the scope revokes the connection
   before releasing its lock, and keeps the lock if revocation also cannot be
-  proven. On a query-only connection, a savepoint that a full temp file ended
-  counts as rolled back, and its snapshot read is refused (#2249).
+  proven. A full disk or an I/O fault makes SQLite end the whole transaction
+  itself; a query-only connection had no writes to lose, so it stays open.
 
 These units are atomic:
 
@@ -345,11 +345,12 @@ its dependencies open for a later stop rather than closing them under a read.
 ### Shared connections
 
 A connection shared across threads runs every statement under that
-connection's serialization lock, because CPython
-holds SQLite's connection mutex while it retakes the GIL to call a registered
-SQL function, while binding a parameter takes that mutex with the GIL held.
+connection's serialization lock. CPython holds SQLite's connection mutex while
+it retakes the GIL to call a registered SQL function, while binding a parameter
+takes that mutex with the GIL held.
 Two threads using one connection at once can therefore deadlock the process.
-After changing how a shared connection is used, run:
+Any statement run on a shared connection without its lock reintroduces that
+hang. After changing how a shared connection is used, run:
 
 ```text
 .venv/bin/python -m pytest tests/integration/test_shared_connection_serialization.py
@@ -368,9 +369,9 @@ Activity reads a root-owned serialized fact store of at most 64 MiB
 ([ADR-0082](decisions/0082-runtime-activity-facts.md)). It never grants
 authority and never feeds a write path. Its rules:
 
-- A new reader generation witnesses every source row once. After that, the
-  store is reused only while the database revision, file identity and store
-  version are unchanged; a change refreshes only the affected candidates.
+- A new reader generation witnesses every source row once. The store is then
+  reused only while the database revision, file identity and store version are
+  unchanged; a change refreshes only the affected candidates.
 - Mutable source tables are re-witnessed in full. Insert-only tables (those
   whose triggers refuse update and delete) record `max(rowid)` and `count(*)`;
   a refresh streams only rows above that mark. A lower mark, a reused key or an
@@ -388,37 +389,35 @@ authority and never feeds a write path. Its rules:
   root's, and runs only when no request holds the reader. It waits for
   nothing, so a request, a stop or a writer waits at most for the step in
   progress. It takes no step until its generation is admitted, after Book
-  matching alignment commits, because its first step's full witness is not
-  bounded and could otherwise hold the database past alignment's busy
-  timeout (#2122).
-- Overflow or schema drift falls back to the canonical queries. They sort
-  narrow keys only and read full rows 16 groups at a time, so temp space stays
-  small (#2249).
+  matching alignment commits, because its first full witness is unbounded and
+  could hold the database past alignment's busy timeout (#2122).
+- Overflow or schema drift falls back to the canonical query path. It ranks,
+  counts and orders short keys, then reads full rows for one page, or 64 keys
+  at a time in a search, which spares the container's 64 MiB of temporary
+  space.
 
-The trigger classification it relies on is read from the live schema with
-`pragma_table_list`, which needs SQLite 3.37 or later.
+Trigger classification is read from the live schema with `pragma_table_list`,
+which needs SQLite 3.37 or later.
 
 Activity also keeps its last prepared counts and the permission check's plan
 examples (a read of at most 100 rows) on that connection and serves them only
 while the revision and file identity are unchanged. A refusal is never kept.
 
-The write plan file has a third query-only reader of its own, beside the
-history and permission readers, so a download never waits for, or holds up,
-either of them. The store keeps a rollback journal, so an open read
-transaction refuses every other connection's commit; a download can last
-minutes and its browser can stall. The export reader therefore reads in
-bounded deferred transactions and holds none while bytes are sent. One short
-transaction reads the total and the ordered list of changes, at most 20,000.
-Each chunk, at most 100 rows and about a quarter of a second of work, is read
-in its own transaction, which checks that each listed change is still prepared
-and ends before the chunk is sent; a commit waits at most for the list or one
-chunk. A busy begin is retried for up to 30 seconds without
-holding a lock, so a writer that keeps committing delays the next chunk instead
-of failing the file. The file is therefore not one snapshot: a change that stopped being
-prepared after the list was read is left out and counted, and one prepared
-later is absent. A fault, a browser that goes away or a closing application
-ends the file at the next chunk. A download nobody is reading is stopped
-after a minute, and the page then says the file was not downloaded; a second
+The write plan file has its own query-only reader, beside the history and
+permission readers, so a download never waits for, or holds up, either. The store
+keeps a rollback journal, so an open read transaction refuses every other
+connection's commit, and a download can last minutes. The export reader
+therefore reads in bounded deferred transactions and holds none while bytes are
+sent. One reads the total and the ordered list of changes, at most 20,000. Each
+chunk then has its own, of at most 100 rows and about a quarter of a second of
+work, which checks that each listed change is still prepared. A commit waits at
+most for the read in progress, the list or one chunk. A busy begin is retried for
+up to 30 seconds and holds no lock meanwhile, so a writer that keeps
+committing delays the next chunk and does not fail the file. The file is not
+one snapshot: a change no longer prepared after the list was read is left out
+and counted, and one prepared later is absent. A fault, a lost browser or a
+closing application ends the file at the next chunk. An unread download stops
+after a minute, and the page says the file was not downloaded; a second
 download waits for the first to end. Besides the process's shared document
 store, keyed by exact text (#1231, #2115), parsed documents are reused only
 inside one such transaction, in bounded caches cleared when it ends (#1336).
@@ -677,8 +676,8 @@ cannot see update-only changes or rolled-back work.
   refuses a store whose record differs. `carry_outcomes` keeps one row per
   answer, case and episode for the question check, which carries the answer
   to a later case asking the same question or leaves the field to be asked
-  again; since ledger format 4 a cover's row too, checked when its first
-  comparison after a regeneration is recorded.
+  again; since ledger format 4 a cover's row too, checked at the later case's
+  first complete comparison.
 - `ledger_meta` records the ledger format version (`LEDGER_FORMAT_VERSION`),
   the derived version (`DERIVED_VERSION`) and schema digest, and the derived
   epoch, which proposal identity binds so no case id recurs across a

@@ -1079,15 +1079,30 @@ class ReviewPreparationPipeline:
                 # A refused or never-run question check is retried at startup
                 # and dormant start, once recovery has reset the pipeline
                 # (ADR-0108).
-                retry = getattr(repository, "retry_question_checks", None)
-                if retry is not None:
-                    retry(None, self._clock())
+                self._retry_question_checks(repository, None)
             except ReviewPipelineError:
                 raise
             except Exception as error:
                 raise ReviewPipelineError("persistence") from error
         finally:
             repository.close()
+
+    def _retry_question_checks(
+        self, repository: ReviewPipelineRepository, library: tuple[str, str] | None
+    ) -> None:
+        """Retry the checks still owed and announce each case one settled: to
+        the writer, which may have walked already and reads each case a
+        "library" notice names, and to the pages that show it (#2246)."""
+
+        def settled(review_case_id: str, asked_again: bool) -> None:
+            self._announce("library", review_case_id)
+            self._announce("case", review_case_id)
+            if asked_again:
+                self._announce("activity", None)
+
+        retry = getattr(repository, "retry_question_checks", None)
+        if retry is not None:
+            retry(library, self._clock(), settled=settled)
 
     def paused(self) -> bool:
         repository = self._open_repository()
@@ -1477,9 +1492,9 @@ class ReviewPreparationPipeline:
             output_id: str | None = None
             if action.stage == "discovery":
                 # And at scan start, for the library the scan reads (ADR-0108).
-                retry = getattr(repository, "retry_question_checks", None)
-                if retry is not None:
-                    retry((action.connection, action.library), self._clock())
+                self._retry_question_checks(
+                    repository, (action.connection, action.library)
+                )
                 requires_qualification = getattr(
                     repository, "discovery_requires_qualification", None
                 )

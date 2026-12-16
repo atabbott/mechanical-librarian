@@ -6,8 +6,9 @@ brings it back to extraction at its slot in `REFRESH_INTERVAL_SECONDS`, and an
 audiobook that admitted no recording also weekly, after
 `RESEARCH_INTERVAL_SECONDS`. A search whose proposals equal the current ones,
 one that failed over a complete report, and a weekly search that still admits
-no recording leave everything as it was; any other search flows through like
-any refreshed preparation.
+no recording leave everything as it was, unless the search read a book link the
+owner changed while it was queued; any other search flows through like any
+refreshed preparation.
 
 The persistence mechanics are media-blind, so the case-bearing tests drive the
 synthetic ebook cohort through the real pipeline and say what the publication
@@ -29,6 +30,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
+from mechanical_librarian.adapters.persistence.owner_links import owner_link_bound
 from mechanical_librarian.adapters.persistence.review_preparation import (
     REFRESH_INTERVAL_SECONDS,
     RESEARCH_INTERVAL_SECONDS,
@@ -36,6 +38,7 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     next_research_slot,
     preparation_work_id,
 )
+from mechanical_librarian.adapters.persistence.schema import _link_unread_case_sql
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_pipeline import (
@@ -52,11 +55,12 @@ from mechanical_librarian.domain.metadata_report import (
     default_target_fields,
     provider_access_time,
 )
-from mechanical_librarian.domain.owner_link import OwnerLinkTarget
+from mechanical_librarian.domain.owner_link import OwnerLinkScope, OwnerLinkTarget
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from tests.support.close_recordings import CLOSE, LINK, STATED, _recreated
 from tests.support.close_recordings import _report as _linked_report
 from tests.support.metadata_report_doubles import single_track_audio_facts
+from tests.support.owner_links import OTHER_LINK, WORK_LINK, read_under, set_link
 from tests.support.review_cases import _report
 from tests.unit.test_review_pipeline import (
     _PRODUCER,
@@ -959,6 +963,123 @@ def test_a_search_that_now_identifies_nothing_never_takes_a_case_away(
     assert 2 == _drain(_pipeline(application_path, found, due + _WEEK, unmatched=False))
     assert _case_rows(application_path) == before
     assert _state(application_path)[0] == (*work[:5], due + _PERIOD)
+
+
+# The same recording, named by an identifiers file and by a search that showed
+# the owner its running time: one digest, another band (#2220).
+_FILE_RECORDING = OwnerLinkTarget(OwnerLinkScope.RECORDING, None, "B000000001", None)
+_SEARCHED_RECORDING = OwnerLinkTarget(
+    OwnerLinkScope.RECORDING, "audible_catalog", "B000000001", "A Title"
+)
+
+
+def _relink(path: Path, report: MetadataReport, link: OwnerLinkTarget | None) -> None:
+    repository = open_repository(path)
+    try:
+        set_link(repository._connection, report, link)
+    finally:
+        repository.close()
+
+
+def _searched_while_relinking(
+    path: Path,
+    reason: str,
+    read: OwnerLinkTarget | None,
+    *links: OwnerLinkTarget | None,
+) -> tuple[tuple[object, ...], MetadataReport, str]:
+    """Prepare a work under `read`, then change its link to each of `links`
+    while its due search waits in the queue, and let the search run under the
+    last. Return the rows before it, its report and the first case."""
+    report = _report("Prepared once", "a", "b")
+    if read is not None:
+        _relink(path, report, read)
+    _drain(_pipeline(path, read_under(report, read), 20, unmatched=False))
+    work = _state(path)[0]
+    due, case = work[5], work[4]
+    assert type(due) is int and type(case) is str
+    before = _case_rows(path)
+
+    new = {
+        "same": _restamped(report, 1),
+        "failed": _failed(report),
+        "nothing": _report("Identified as nothing", "a", "b"),
+    }[reason]
+    new = read_under(new, links[-1])
+    pipeline = _pipeline(
+        path,
+        new,
+        due,
+        unmatched=reason == "nothing",
+        disposition="evidence_only" if reason == "nothing" else None,
+    )
+    pipeline.request("primary", "ebooks")
+    assert pipeline.run_next(1)
+    for link in links:
+        _relink(path, report, link)
+    while pipeline.run_next(1):
+        pass
+    return before, new, case
+
+
+@pytest.mark.parametrize("reason", ["same", "failed", "nothing"])
+@pytest.mark.parametrize(
+    ("read", "link"),
+    [
+        pytest.param(None, WORK_LINK, id="added"),
+        pytest.param(WORK_LINK, None, id="withdrawn"),
+        pytest.param(_FILE_RECORDING, _SEARCHED_RECORDING, id="confirmed"),
+    ],
+)
+def test_a_search_that_read_a_changed_link_keeps_nothing(
+    application_path: Path,
+    read: OwnerLinkTarget | None,
+    link: OwnerLinkTarget | None,
+    reason: str,
+) -> None:
+    """The owner changed the link while the search was queued. Whatever would
+    have kept the old report, its case never read the current link, so the
+    work takes the new reading and nothing is left waiting for one (#2246)."""
+    _, new, old_case = _searched_while_relinking(application_path, reason, read, link)
+
+    work, current, _, package = _state(application_path)
+    case = work[4]
+    assert work[:4] == (
+        "complete",
+        "complete",
+        "evidence_only" if reason == "nothing" else "case",
+        new.report_id,
+    )
+    assert current == new.report_id
+    assert package == (new.report_id, case)
+    assert (case is None) is (reason == "nothing")
+    assert case != old_case
+    repository = open_repository(application_path)
+    try:
+        connection = repository._connection
+        assert connection.execute(
+            "SELECT count(*) FROM review_cases WHERE "
+            + _link_unread_case_sql("review_cases.review_case_id")
+        ).fetchone() == (0,)
+        assert case is None or owner_link_bound(connection, case)
+        assert connection.execute(
+            "SELECT refresh_requested FROM review_preparation_work"
+        ).fetchone() == (0,)
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize("reason", ["same", "failed", "nothing"])
+def test_a_search_that_read_the_same_link_keeps_the_case(
+    application_path: Path, reason: str
+) -> None:
+    """A link changed and put back while the search was queued is the one the
+    kept report read, so ADR-0102's reasons hold as for an unlinked work."""
+    before, _, case = _searched_while_relinking(
+        application_path, reason, WORK_LINK, OTHER_LINK, WORK_LINK
+    )
+    assert _case_rows(application_path) == before
+    assert _state(application_path)[0][:3] == ("complete", "complete", "case")
+    assert _state(application_path)[0][4] == case
 
 
 def test_a_search_that_identifies_nothing_over_no_case_names_no_case(

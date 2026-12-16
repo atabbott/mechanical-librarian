@@ -87,7 +87,10 @@ def _outcome(call: Callable[[], object]) -> object:
         return ("refused", type(error), str(error))
 
 
-def _pages(repository: SQLiteMetadataReportRepository) -> list[object]:
+def _pages(
+    repository: SQLiteMetadataReportRepository,
+    queries: tuple[tuple[str | None, str, int, int, int], ...] = QUERIES,
+) -> list[object]:
     application = ContinuousGuardedApplication(
         repository,
         {},
@@ -111,7 +114,7 @@ def _pages(repository: SQLiteMetadataReportRepository) -> list[object]:
             )
         )
 
-    return [read(query) for query in QUERIES]
+    return [read(query) for query in queries]
 
 
 def _full_witness(path: Path) -> activity_facts._Snapshot:

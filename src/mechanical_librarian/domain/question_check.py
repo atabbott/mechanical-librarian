@@ -7,10 +7,11 @@ or left for a retry. `check_question` is steps 0 to 5 over plain values the
 store reads from the ledger and the staged case; it writes nothing. Pinned and
 pin-only answers and covers are skipped with no outcome (contract T6).
 
-A cover chosen before the latest regeneration and not yet written is checked
-instead when the work's first complete comparison of a new case is recorded
-(`check_cover_question`, #2154): it stands only where that comparison offers
-the same picture, by its transport digest, and is asked again otherwise.
+A cover the owner chose and that is not yet written is checked instead when
+the first complete comparison of each new case is recorded
+(`check_cover_question`, #2154, #2240): it stands only where that comparison
+offers the same picture, by its transport digest, and is asked again
+otherwise.
 """
 
 from __future__ import annotations
@@ -195,19 +196,19 @@ def check_cover_question(
 ) -> QuestionStep:
     """The cover check for ``answer`` against the new case's first complete
     comparison, whose ``candidates`` it reads (ADR-0108 amendment, decision
-    7). Only the same picture stands; anything else asks again, and nothing
-    here is provisional."""
-    # 0 to 2, as `check_question`: after a regeneration no Resume is open
-    # and no plan unsent, so the two branches with no row are kept for
-    # safety only.
-    if answer.resume == "open" or answer.plan == "in_flight":
-        return QuestionStep(None)
+    7). Only the same picture stands; anything else asks again, once no
+    Resume is open and no write of it is under way."""
+    # 0 to 2, as `check_question`.
+    if answer.resume == "open":
+        return QuestionStep("resume_pending")
     if answer.resume == "failed":
         return QuestionStep("asked_again", close_resume=True)
-    if not answer.carry_eligible or answer.plan == "stopped":
+    if not answer.carry_eligible:
         return QuestionStep("asked_again")
+    if answer.plan == "in_flight":
+        return QuestionStep("deferred")
     # A Put back or a larger copy names no picture to offer again.
-    if answer.transport_sha256 is None:
+    if answer.plan == "stopped" or answer.transport_sha256 is None:
         return QuestionStep("asked_again")
     match = offered_cover(candidates, answer.transport_sha256)
     if match is None:

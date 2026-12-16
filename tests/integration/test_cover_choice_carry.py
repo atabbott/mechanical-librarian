@@ -19,6 +19,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import patch
 
@@ -36,6 +37,7 @@ from mechanical_librarian.adapters.field_effect_fakes import (
     PrivateCoverRecoveryStore,
 )
 from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
+from mechanical_librarian.adapters.persistence import cover_question_check
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.cover_considerations import (
     SQLiteCoverConsiderationRepository,
@@ -57,8 +59,13 @@ from mechanical_librarian.application.review_web import (
 )
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain import cover_qualification_policy
+from mechanical_librarian.domain.field_effect import (
+    FieldEffectError,
+    FieldEffectOperation,
+)
 from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecisionError
 from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.owner_link import OwnerLinkTarget
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.integration.test_cover_rules_activation import (
@@ -77,7 +84,8 @@ from tests.integration.test_regenerate_derived_owner_state import (
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.ledger_partition import rewrite
-from tests.support.owner_field_record import assert_record_recomputes
+from tests.support.owner_field_record import assert_record_recomputes, request_resume
+from tests.support.owner_links import OTHER_LINK, WORK_LINK, read_under, set_link
 from tests.support.prepared_library import current_proposal
 from tests.unit.test_review_attention_facts import _derived, _facts
 from tests.unit.test_shadow_outcome_persistence import (
@@ -163,11 +171,17 @@ def _without(report: MetadataReport, artifact_id: str) -> MetadataReport:
 
 
 def _read_again(
-    root: Path, repository: SQLiteMetadataReportRepository, report: MetadataReport
+    root: Path,
+    repository: SQLiteMetadataReportRepository,
+    report: MetadataReport,
+    replaces: MetadataReport | None = None,
 ) -> tuple[_Prepared, Any]:
-    """Read the work again as the first scan after the run does: publish its
-    report, propose, admit a new case and compare its cover."""
-    repository.publish(report, lambda: True, None)
+    """Read the work again as the first scan after the run does, or as a
+    later scan over the report it `replaces`: publish its report, propose,
+    admit a new case and compare its cover."""
+    repository.publish(
+        report, lambda: True, None if replaces is None else replaces.report_id
+    )
     proposal = current_proposal(repository, report)
     repository.publish_proposal(proposal)
     admitted = json.loads(repository.admit_review_case(proposal))
@@ -299,9 +313,11 @@ def _automatic_covers(repository: SQLiteMetadataReportRepository) -> list[Any]:
     ).fetchall()
 
 
-def _write(prepared: _Prepared, decision: HumanDecision) -> Any:
-    """Plan and write `decision` once consent is given, through the guarded
-    writer over the fake library; returns the verified plan."""
+def _planned_write(
+    prepared: _Prepared, decision: HumanDecision
+) -> tuple[GuardedFieldApplication, FakeTargetService, FieldEffectOperation]:
+    """Plan `decision` once consent is given, for the guarded writer over the
+    fake library."""
     repository = prepared.repository
     authority = PersistedFieldEffectAuthority(repository)
     snapshot = authority.resolve(decision)
@@ -347,6 +363,12 @@ def _write(prepared: _Prepared, decision: HumanDecision) -> Any:
     )
     assert operation is not None
     target.seed(operation.plan)
+    return application, target, operation
+
+
+def _write(prepared: _Prepared, decision: HumanDecision) -> Any:
+    """Plan and write `decision`; returns the verified plan."""
+    application, _, operation = _planned_write(prepared, decision)
     verified = application.apply(operation.plan.plan_id)
     assert verified.state == "verified"
     return verified
@@ -720,32 +742,62 @@ def test_the_first_pipeline_comparison_after_the_run_carries_the_choice(
 
 
 @pytest.mark.parametrize(
-    "refusal",
-    [MetadataReportError("cover consideration is unavailable"), ValueError()],
-    ids=["evidence_unreadable", "check_refused"],
+    ("refusal", "row_refused"),
+    [
+        (MetadataReportError("cover consideration is unavailable"), False),
+        (ValueError(), False),
+        (ValueError(), True),
+    ],
+    ids=["evidence_unreadable", "check_refused", "row_refused"],
 )
 def test_a_publish_time_check_that_fails_still_publishes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: Exception
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: Exception,
+    row_refused: bool,
 ) -> None:
     """The publish-time check's comparison cannot be read (or the check
-    refuses): it writes nothing, the projection still publishes the case's
-    package and completes, and the answer stays owed, so its outcome is
-    still to come and the upgrade notice still counts it as not yet checked.
+    refuses): the projection still publishes the case's package and
+    completes, and the answer stays owed, so its outcome is still to come
+    and the upgrade notice still counts it as not yet checked. The check is
+    put off, so the schedule's retry carries the choice once it can be read,
+    with no scan or new comparison (#2246). Where even that row cannot be
+    written, the package is published without one.
 
-    Negative controls: at a233b26 the expansion ran outside any savepoint,
+    The first check, where the comparison is recorded, is refused for want of
+    the package; it puts nothing off.
+
+    Negative controls: at 45beb6329 no row was written, so nothing checked
+    the cover again; at a233b26 the expansion ran outside any savepoint,
     the error failed the projection, and no package was published; at
     e020e44 the completed scan dropped the owed cover from the notice's
     count."""
 
-    def unreadable(_self: object, _case: str) -> object:
+    before_publishing: list[object] = []
+
+    def unreadable(self: SQLiteCoverConsiderationRepository, _case: str) -> object:
+        before_publishing.append(
+            self._connection.execute("SELECT count(*) FROM carry_outcomes").fetchone()
+        )
         raise refusal
 
+    def refused(*_: object, **__: object) -> bool:
+        raise sqlite3.OperationalError
+
+    published = SQLiteCoverConsiderationRepository._published_consideration
     monkeypatch.setattr(
         SQLiteCoverConsiderationRepository, "_published_consideration", unreadable
     )
+    if row_refused:
+        monkeypatch.setattr(cover_question_check, "record_carry_outcome", refused)
     with _read_through_the_pipeline(tmp_path, monkeypatch) as piped:
         case = _published_case(piped)
-        assert _outcomes(piped.repository) == []
+        assert before_publishing == [(0,)]
+        assert _outcomes(piped.repository) == (
+            []
+            if row_refused
+            else [(piped.root.decision_id, case, "cover", "deferred", None)]
+        )
         assert cover_answer_owed(piped.repository._connection, case)
         notice = piped.repository.regeneration_notice_store().read_regeneration_notice(
             frozenset({("primary", "ebooks")})
@@ -758,6 +810,25 @@ def test_a_publish_time_check_that_fails_still_publishes(
         assert notice is not None
         assert (notice.kept, notice.asked_again, notice.not_yet_checked) == (0, 0, 1)
         assert_record_recomputes(piped.repository._connection)
+
+        monkeypatch.setattr(
+            SQLiteCoverConsiderationRepository, "_published_consideration", published
+        )
+        # The server's own store, whose retry this is, can read a cover.
+        _service(
+            cast(
+                "_Prepared",
+                SimpleNamespace(repository=piped.repository, root=tmp_path),
+            )
+        )
+        retried = piped.repository.retry_question_checks(
+            None, 2_000_000_000, provisional_only=True
+        )
+        assert retried == (0 if row_refused else 1)
+        if not row_refused:
+            ((_, _, _, outcome, carried),) = _outcomes(piped.repository)
+            assert outcome == "carried"
+            assert _pending(piped.repository) == [carried]
 
 
 def test_a_projection_owing_no_cover_reads_no_comparison(
@@ -793,13 +864,13 @@ def test_a_projection_owing_no_cover_reads_no_comparison(
         assert not cover_answer_owed(connection, prepared.review_case_id)
 
 
-def test_a_cover_check_that_cannot_read_its_evidence_writes_nothing_and_retries(
+def test_a_cover_check_that_cannot_read_its_evidence_is_put_off_and_retried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The carried row's evidence cannot be read at the first comparison
-    (the cover validation reports `unavailable`, as a failed artifact read
-    or provider-fetching probe does): the check writes no outcome and the
-    field is not asked. The next check, as the projection publishing the
+    """The carried row's evidence cannot be read at a published case's
+    comparison (the cover validation reports `unavailable`, as a failed
+    artifact read or provider-fetching probe does): the check is put off and
+    the field is not asked. The next check, as the projection publishing the
     case's package runs it, reads it and carries.
 
     Negative control (2e2fec9): `unavailable` was a final refusal, so the
@@ -825,8 +896,11 @@ def test_a_cover_check_that_cannot_read_its_evidence_writes_nothing_and_retries(
 
         store.require_owner_cover = unreadable
         _reprepare(service, later)
-        assert _outcomes(repository) == []
+        assert [row[3] for row in _outcomes(repository)] == ["deferred"]
         assert _selections(repository) == [upgraded.root_selection]
+        assert not any(
+            item["destination"] == "cover" for item in _attention(repository)
+        )
 
         # The check again, as the projection that publishes the case's
         # package runs it.
@@ -902,3 +976,168 @@ def test_a_case_with_its_outcome_recorded_is_not_checked_again(
         assert any("owner_field_answers" in sql for sql in statements), statements
         assert not [sql for sql in statements if "human_decisions" in sql], statements
         assert len(_outcomes(repository)) == 1
+
+
+# --- #2240: the choice is checked at every new reading, not only an upgrade's --
+
+
+@contextmanager
+def _chosen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Prepared]:
+    """A work read under the owner's book link whose cover the owner chose,
+    over a switch Automatic would make, with nothing written."""
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _cover_prepared(
+        tmp_path, duplicate_size=(1200, 1800), link=WORK_LINK
+    ) as prepared:
+        _service(prepared)
+        yield prepared
+        assert_record_recomputes(prepared.repository._connection)
+
+
+def _relinked(
+    prepared: _Prepared, link: OwnerLinkTarget | None, without: str | None = None
+) -> tuple[_Prepared, Any]:
+    """Change the work's book link to `link`, or withdraw it, and read the
+    work again, its source offering no picture `without`."""
+    set_link(prepared.repository._connection, prepared.report, link)
+    report = prepared.report if without is None else _without(prepared.report, without)
+    return _read_again(
+        prepared.root,
+        prepared.repository,
+        read_under(report, link),
+        prepared.report,
+    )
+
+
+@pytest.mark.parametrize(
+    ("link", "gone"),
+    [(None, False), (OTHER_LINK, False), (None, True), (OTHER_LINK, True)],
+    ids=["withdrawn", "changed", "withdrawn_and_gone", "changed_and_gone"],
+)
+def test_a_changed_book_link_keeps_the_chosen_cover_or_asks_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    link: OwnerLinkTarget | None,
+    gone: bool,
+) -> None:
+    """The work's next reading after its book link changes carries the cover
+    the owner chose where the same picture is offered, so the page, Covers
+    and the write agree on it; where it is not, the cover is asked again with
+    the earlier choice kept.
+
+    Negative control (main at ffa529c): with no regeneration the choice was
+    never checked, so no outcome was recorded, nothing marked the chosen
+    cover and nothing was left to write."""
+    with _chosen(tmp_path, monkeypatch) as prepared:
+        repository = prepared.repository
+        decision, chosen = _choose(prepared)
+        switches = _automatic_covers(repository)
+        later, service = _relinked(
+            prepared, link, chosen["artifact_id"] if gone else None
+        )
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case) == (decision.decision_id, later.review_case_id)
+        asked = [item["destination"] for item in _attention(repository)]
+        detail = InspectCurrentReviewCase(repository, service).run(case)
+        cover = next(
+            row
+            for row in cast("list[dict[str, Any]]", detail["fields"])
+            if row["destination"] == "cover"
+        )
+        # Automatic decides no cover on the new case in either.
+        assert _automatic_covers(repository) == switches
+        if gone:
+            assert (outcome, carried) == ("question_changed", None)
+            assert "cover" in asked
+            assert cover["asked_again"] is not None
+            assert _cover_group(repository) in {"proposal", "choice"}
+            with pytest.raises(FieldEffectError, match="authority"):
+                PersistedFieldEffectAuthority(repository).resolve(decision)
+            return
+        assert outcome == "carried"
+        assert "cover" not in asked
+        assert cover["asked_again"] is None
+        assert _cover_group(repository) == "chosen"
+        (selection,) = _selections(repository)
+        assert selection["decision_id"] == carried
+        assert selection["candidate_artifact_id"] == chosen["artifact_id"]
+        assert _pending(repository) == [carried]
+
+
+def test_a_cover_whose_change_is_waiting_is_checked_once_it_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chosen cover already planned when the work is read again is not
+    asked about while that change stands: the check is put off, and the
+    schedule's retry runs it once the old case's change has closed, unsent.
+    It is then settled, so the retry lists it no more."""
+    with _chosen(tmp_path, monkeypatch) as prepared:
+        repository = prepared.repository
+        decision, _ = _choose(prepared)
+        application, target, operation = _planned_write(prepared, decision)
+        later, _ = _relinked(prepared, None)
+
+        def settle() -> int:
+            return repository.retry_question_checks(None, 60, provisional_only=True)
+
+        ((_, case, _, outcome, _),) = _outcomes(repository)
+        assert (case, outcome) == (later.review_case_id, "deferred")
+        assert "cover" not in {i["destination"] for i in _attention(repository)}
+        revision = repository.field_effect_revision()
+        settle()
+        assert [row[3] for row in _outcomes(repository)] == ["deferred"]
+        # A check that says the same again writes nothing the schedule reads
+        # as a change.
+        assert repository.field_effect_revision() == revision
+        closed = application.apply(operation.plan.plan_id)
+        assert (closed.state, closed.failure) == ("stale", "authority")
+        assert target.read(operation.plan).value == operation.plan.pre_value
+        assert settle() == 1
+        ((_, _, _, outcome, carried),) = _outcomes(repository)
+        assert outcome == "carried"
+        assert _pending(repository) == [carried]
+        assert settle() == 0
+
+
+def test_a_cover_written_while_its_work_was_read_again_is_settled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chosen cover that was already being sent when the work was read
+    again lands: its check was put off, and the retry leaves a written cover
+    alone rather than list it for ever."""
+    with _chosen(tmp_path, monkeypatch) as prepared:
+        repository = prepared.repository
+        decision, _ = _choose(prepared)
+        application, target, operation = _planned_write(prepared, decision)
+        target.before_apply = lambda _: _relinked(prepared, None)
+        assert application.apply(operation.plan.plan_id).state == "verified"
+        assert [row[3] for row in _outcomes(repository)] == ["deferred"]
+        assert repository.retry_question_checks(None, 60, provisional_only=True) == 0
+        assert "cover" not in {i["destination"] for i in _attention(repository)}
+
+
+def test_a_cover_resume_under_way_puts_the_check_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the owner's Resume over the chosen cover is open the new
+    reading neither carries nor asks; once it fails, the cover is asked
+    again, as any field is."""
+    with _chosen(tmp_path, monkeypatch) as prepared:
+        repository = prepared.repository
+        _choose(prepared)
+        request = request_resume(repository, prepared.review_case_id, "cover", 40)
+        assert request is not None
+        _relinked(prepared, None)
+        assert [row[3] for row in _outcomes(repository)] == ["resume_pending"]
+        assert "cover" not in {i["destination"] for i in _attention(repository)}
+        (scan_id,) = repository._connection.execute(
+            "SELECT scan_id FROM owner_field_events WHERE event_id=?", (request,)
+        ).fetchone()
+        assert repository._fail_open_resumes_for_scan(scan_id, 50) == 1
+        assert repository.retry_question_checks(None, 60, provisional_only=True) == 1
+        assert [row[3] for row in _outcomes(repository)] == ["asked_again"]
+        assert "cover" in {i["destination"] for i in _attention(repository)}

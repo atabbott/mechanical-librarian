@@ -136,6 +136,7 @@ export const policyCell = (
   // conflict left to the owner's review does.
   if (
     field.reason === 'automatic_unqualified' ||
+    field.reason === 'owner_link_unqualified' ||
     (field.outcome === 'suggested' && !hasMetadataValue(field.desired_value))
   )
     return hasMetadataValue(field.desired_value)

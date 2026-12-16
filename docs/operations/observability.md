@@ -79,6 +79,10 @@ cached, searched or filtered (#1711):
 - **Held by you**: an automatic choice on a field your earlier decision holds,
   or on the title or subtitle written with one; it is not written until you
   choose Resume automatic handling.
+- **Waiting for check**: a change you chose, not sent, while its work waits to
+  be checked under a new Book matching value.
+- **Waiting for book link**: a change not sent, yours or Automatic's, while
+  its work has not been read again since its book link changed.
 
 The Activity ledger is read-only. Activity offers no queue administration,
 blind retry or export. Its only actions are the existing server-checked

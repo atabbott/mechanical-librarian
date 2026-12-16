@@ -26,7 +26,10 @@
   (#2184, accepted 2026-12-14); [three stores set aside on
   start](#amendment-three-stores-set-aside-on-start-2202) (#2202,
   accepted 2026-12-15); [kept answers set aside on
-  start](#amendment-kept-answers-set-aside-on-start-2244) (#2244, accepted)
+  start](#amendment-kept-answers-set-aside-on-start-2244) (#2244, accepted);
+  [a chosen cover is checked on every new
+  case](#amendment-a-chosen-cover-is-checked-on-every-new-case-2246-2240)
+  (#2246, #2240, accepted)
 
 ## Owner answers this record rests on
 
@@ -1541,3 +1544,61 @@ a folder is deleted at the first start 30 days after it was made.
 A `0600` file of no bytes, which a crash before a store's first commit leaves,
 is no longer refused: the server's open creates the store in it as if it were
 absent.
+
+## Amendment: a chosen cover is checked on every new case (#2246, #2240)
+
+A cover answer was checked only where it was given before the latest
+regeneration, and a check that could not finish waited for the case's next
+comparison or publication, which may be months away. This changes the cover
+rules in "Resume automatic handling", the retry in "The question check" and
+upgrade-on-start decision 7.
+
+1. **Every new case.** A cover answer not yet written is checked on each new
+   case, within a release as after a regeneration, at its first complete
+   comparison. The case is skipped once it has a final outcome row for the
+   answer.
+2. **Provisional rows.** While the answer's write is under way or a Resume
+   over it is open, the cover's row is `deferred` or `resume_pending`, as any
+   field's is, and is retried when the plan reaches a terminal state or the
+   Resume ends.
+3. **A refused check.** Where a published case's check is refused for a reason
+   that may pass, such as evidence that cannot be read, the answer is put off
+   with a `deferred` row, and the writer's next pass checks it again. A
+   refusal that repeats leaves the row as it is. If the row cannot be written,
+   the case is published without it. A check that runs before the case is
+   published, or finds no current comparison, or one made while sources were
+   still answering, writes no row. The retries at startup, dormant start and
+   scan start still do not look for covers.
+4. **A retry that settles an answer** names its case to the writer, which
+   plans a carried answer then rather than at its next walk, and to the open
+   pages that show the case.
+
+## Amendment: the notice names its run and keeps every list (#2195, #2232)
+
+- Status: accepted (2026-12-16, the owner's own answer), with the sentence
+  "A copy of the database from before the latest upgrade is kept".
+
+It amends decision 5 of the upgrade-on-start amendment and the consequence
+that Activity and Attention show one notice per regeneration.
+
+1. **Every list.** The notice is the latest regeneration's, and it lists what
+   every regeneration since the last dismissed one set aside, in run order,
+   a work two runs listed once. Its counts stay the latest run's. A start
+   that runs again before the owner dismissed the notice no longer hides
+   what the earlier run set aside.
+2. **The run's own copy.** The notice says a restore point is kept only
+   while it holds `epoch-<n>.sqlite3` for the epoch before the latest run,
+   the copy that run took before it changed the database. Holding only a
+   copy an index update or a later failed run took, or none, leaves the
+   sentence out.
+3. **The run's identity.** The dismissal names the run as
+   `<regeneration_id>-<finished_at>`, and only the latest run is dismissed.
+   Restoring the database and running the same build again gives the new
+   run the restored run's id with a later finish, so a page left open
+   before the restore is refused as stale and reads the new notice.
+   Dismissing the latest run ends every earlier one's notice.
+
+No ledger or derived version changes, and no regeneration or clean rebuild
+is needed; the notice's response is `upgrade-notice-v4`. A clock set back
+to the exact second the restored run finished is the one case the identity
+cannot tell apart.

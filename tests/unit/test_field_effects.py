@@ -165,6 +165,7 @@ from tests.support.owner_field_record import (
     hold_context,
     hold_token,
 )
+from tests.support.owner_links import WORK_LINK, set_link
 from tests.support.proposal_evidence import (
     _target_work_candidate,
     _target_work_report,
@@ -866,11 +867,12 @@ def test_activity_page_cache_keeps_only_an_exact_current_reader_projection(
         )
         assert second == first
         # Notes read current state on every page and are never cached (#1711):
-        # the planned owner write is a candidate for Book matching's
-        # waiting-for-check note (#1355), so its one notes read follows.
+        # the planned owner write is a candidate for the waiting notes of
+        # Book matching (#1355) and a changed book link (#2246), so their one
+        # notes read follows.
         assert statements[0] == "PRAGMA data_version"
         assert len(statements) == 2
-        assert statements[1].startswith("SELECT candidate.event_id FROM (SELECT value")
+        assert statements[1].startswith("SELECT candidate.event_id,")
         assert identity.call_count == 1
 
         # A caller receives a copy: its owner-readable shaping cannot corrupt
@@ -6578,6 +6580,22 @@ def test_a_held_subtitle_defers_its_paired_title_until_the_hold_lifts(audiobook_
     assert pair.repo.next_field_effect_plan_id(None) is None
     assert pair.repo.field_effect_activity_data(50)["counts"] == {}
     assert pair.patches() == []
+
+
+def test_a_paired_title_waits_whole_for_a_changed_book_link(audiobook_pair):
+    """A paired title and subtitle wait as one while their work's book link is
+    unread, and are written in one request once it returns (#2246)."""
+    pair = audiobook_pair
+    operation = pair.plan()
+    assert operation.plan.subtitle_companion is not None
+    report = MetadataReport.from_json(pair.repo.get(pair.decisions["title"].report_id))
+    set_link(pair.repo._connection, report, WORK_LINK)
+    with pytest.raises(GuardedApplicationError, match="deferred"):
+        pair.service.apply(operation.plan.plan_id)
+    assert pair.patches() == []
+    set_link(pair.repo._connection, report, None)
+    assert pair.service.apply(operation.plan.plan_id).state == "verified"
+    assert len(pair.patches()) == 1
 
 
 def test_audiobook_pair_binds_the_subtitle_of_its_own_generation(audiobook_pair):

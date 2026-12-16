@@ -167,6 +167,13 @@ covers choosing, pinning, withdrawing and the description choice. It holds
 while preparation is paused. After a preparation that could not finish, a
 refusal in Library says so instead and gives the row's next step.
 
+A change already decided but not yet sent waits too, whether you chose it or
+Automatic did, and Activity shows "Waiting for book link". If you put the
+earlier link back, it is written. Once preparation has read the new link,
+Automatic decides again. Your own choice is kept where the same options are
+offered, and asked again where they are not; a cover you chose is kept when
+the same picture is offered.
+
 Evidence that only the link supports never decides a field automatically.
 Such a value is left to you, with "Only the book you linked supports this
 value, so it is left to you." A cover that only the link supports is offered

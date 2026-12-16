@@ -45,7 +45,7 @@ import stat
 import sys
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import KW_ONLY, dataclass, replace
@@ -110,7 +110,9 @@ from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_COMPANION_DECISION_SQL,
     _FIELD_EFFECT_NOT_DEFERRED_SQL,
     _FIELD_EFFECT_WAITING_STATES_SQL,
+    _LINK_UNREAD_EFFECT_SQL,
     _UNRECONCILED_OWNER_EFFECT_SQL,
+    _link_unread_case_sql,
     _validate_report_row,
     _validated_report_row,
 )
@@ -1199,23 +1201,19 @@ _RESTORED_ACTIVITY_PROJECTION = (
 
 
 # Rows of one ranking partition tie on time and identifier only as
-# out-of-band duplicates: candidates of one attempt, an ISBN outcome and its
-# BLOB twin, or one automatic decision id in both decision ledgers. The lowest
-# witnessed identifier ranks first, and a cover selection before an automatic
-# decision, so the choice never depends on scan, storage or arm order (#1218).
-_ACTIVITY_RANK = (
-    "row_number() OVER (PARTITION BY source_kind,"
-    + _ACTIVITY_GROUP_IDENTITY
-    + " ORDER BY CASE WHEN source_kind='field_effect' THEN source_sequence END DESC, "
-    "occurred_at DESC,event_id DESC,source_tiebreak) AS activity_rank"
+# out-of-band duplicates: candidates of one attempt, an ISBN outcome
+# and its BLOB twin, or one automatic decision id in both decision
+# ledgers. The lowest witnessed identifier ranks first, and a cover
+# selection before an automatic decision, so the choice never depends
+# on scan, storage or arm order (#1218).
+_ACTIVITY_RANK_ORDER = (
+    " ORDER BY CASE WHEN source_kind='field_effect' THEN source_sequence END DESC, "
+    "occurred_at DESC,event_id DESC,source_tiebreak"
 )
-# The key projection's own total order: ``identity`` is the group identity.
-_ACTIVITY_KEY_ORDER = " ORDER BY occurred_at DESC,event_id DESC,source_kind,identity"
-# Wide rows are read a bounded number of groups at a time (#2249).
-_ACTIVITY_KEY_BATCH = 16
 
 
-def _activity_raw_events(requested: str, events: str) -> str:
+def _activity_projection(requested: str, events: str) -> str:
+    """Rank the union arms into one row per (source kind, group identity)."""
     return (
         "WITH "
         + requested
@@ -1223,38 +1221,12 @@ def _activity_raw_events(requested: str, events: str) -> str:
         + _ACTIVITY_LEDGER_COLUMNS
         + ",source_tiebreak) AS ("
         + events
-        + ")"
-    )
-
-
-def _activity_key_projection(events: str) -> str:
-    """Rank the union arms keeping only each group's narrow key (#2249).
-
-    Only the columns that order, filter and name a group reach the ranking
-    window, so a sort or window over the whole history never carries a
-    document. The rows themselves are then read by their keys, a bounded
-    number of groups at a time, through the candidate-scoped projection,
-    whose ranking is exact because it keeps every row of each group (#1218).
-    """
-    return (
-        _activity_raw_events("", events)
-        + ", ranked_activity_keys AS (SELECT source_kind,"
+        + "), ranked_activity_events AS (SELECT raw_activity_events.*, "
+        "row_number() OVER (PARTITION BY source_kind,"
         + _ACTIVITY_GROUP_IDENTITY
-        + " AS identity,event_id,occurred_at,event_type,"
-        + _ACTIVITY_RANK
-        + " FROM raw_activity_events), activity_keys AS (SELECT source_kind,"
-        "identity,event_id,occurred_at,event_type FROM ranked_activity_keys "
-        "WHERE activity_rank=1) "
-    )
-
-
-def _activity_projection(requested: str, events: str) -> str:
-    """Rank the union arms into one row per (source kind, group identity)."""
-    return (
-        _activity_raw_events(requested, events)
-        + ", ranked_activity_events AS (SELECT raw_activity_events.*, "
-        + _ACTIVITY_RANK
-        + ", min(source_valid) OVER (PARTITION BY source_kind,"
+        + _ACTIVITY_RANK_ORDER
+        + ") AS activity_rank, "
+        "min(source_valid) OVER (PARTITION BY source_kind,"
         + _ACTIVITY_GROUP_IDENTITY
         + ") AS group_valid FROM raw_activity_events), "
         "activity_events("
@@ -1267,65 +1239,61 @@ def _activity_projection(requested: str, events: str) -> str:
     )
 
 
-# The ISBN arm searches its outcome sets by id, so each requested ISBN group
-# also names the outcome set its identity was made from.
-_ACTIVITY_REQUESTED = (
-    "requested(kind,identity,outcome_set_id) AS MATERIALIZED (SELECT kind,identity,"
-    "CASE WHEN kind='isbn_refusal' AND substr(identity,-5)=':isbn' "
-    "THEN substr(identity,1,length(identity)-5) END FROM (SELECT "
-    "json_extract(value,'$[0]') AS kind,json_extract(value,'$[1]') AS identity "
-    "FROM json_each(?))), "
+def _requested_activity(
+    candidates: Sequence[tuple[object, object]],
+) -> tuple[str, list[object]]:
+    """Name whole ranking partitions, and the parameters that bind them.
+
+    Bound values keep every byte of an identity, which SQLite's text functions
+    would cut at a NUL; so an ISBN refusal also names its outcome set here.
+    """
+    named = list(candidates)
+    named += [
+        ("isbn_outcome", identity.removesuffix(":isbn"))
+        for kind, identity in candidates
+        if kind == "isbn_refusal" and type(identity) is str
+    ]
+    return (
+        "requested(kind,identity) AS MATERIALIZED (VALUES "
+        + ",".join(["(?,?)"] * len(named))
+        + "), ",
+        [value for pair in named for value in pair],
+    )
+
+
+_REQUESTED_ACTIVITY_PREDICATE = (
+    "(source_kind,"
+    + _ACTIVITY_GROUP_IDENTITY
+    + ") IN (SELECT kind,identity FROM requested)"
 )
 
 
-def _activity_requested_keys(count: int) -> str:
-    """Name ``count`` groups by bound values, which keep a NUL (#2249)."""
-    return (
-        "requested(kind,identity,outcome_set_id) AS MATERIALIZED (VALUES "
-        + ",".join(("(?,?,?)",) * count)
-        + "), "
-    )
+def _activity_keys(predicate: str) -> str:
+    """Rank the whole union as ``_activity_projection`` does, keeping only keys.
 
-
-def _activity_key_parameters(keys: list[tuple[str, str]]) -> list[object]:
-    parameters: list[object] = []
-    for kind, identity in keys:
-        outcome_set_id = (
-            identity[:-5]
-            if kind == "isbn_refusal" and identity.endswith(":isbn")
-            else None
-        )
-        parameters.extend((kind, identity, outcome_set_id))
-    return parameters
-
-
-def _activity_events(*, scoped: bool, guarded: bool) -> str:
-    """Join every union arm, restricted to the requested groups when scoped.
-
-    A candidate set names whole (source_kind, group identity) window
-    partitions. Restricting each arm to its requested identities keeps every
-    row of those partitions, so ranking the smaller relation is exact; the
-    candidate predicate still selects them (#1218). Only a search reads the
-    guarded report scalars inline; a page restores them for its rows alone.
+    Every sort and window over the whole history carries these few short
+    columns. A wide row here would spill the documents of the whole history
+    into the container's small temp space (#2249); the wide rows are read
+    afterwards, for the keys a page or a search batch selects.
     """
-    scalar = (
-        _ACTIVITY_REPORT_SCALARS
-        if guarded
-        else dict.fromkeys(_ACTIVITY_REPORT_SCALARS, "NULL")
-    )
-
-    def scope(kind: str, identity: str, joiner: str) -> str:
-        if not scoped:
-            return ""
-        return f" {joiner} {identity} IN (SELECT identity FROM requested WHERE kind='{kind}')"
-
     return (
-        "\n            UNION ALL".join(arm(scope, scalar) for arm in _ACTIVITY_ARMS)
-        + "\n        "
-        + "\n            UNION ALL"
-        + _isbn_refusal_arm(scoped, _ACTIVITY_ISBN_TITLE if guarded else "NULL")
-        + "\n        "
+        "WITH raw_activity_events("
+        + _ACTIVITY_LEDGER_COLUMNS
+        + ",source_tiebreak) AS ("
+        + _activity_events()
+        + "), ranked_activity_events AS (SELECT source_kind,"
+        + _ACTIVITY_GROUP_IDENTITY
+        + " AS change_id,occurred_at,event_id,event_type,"
+        "row_number() OVER (PARTITION BY source_kind,"
+        + _ACTIVITY_GROUP_IDENTITY
+        + _ACTIVITY_RANK_ORDER
+        + ") AS activity_rank FROM raw_activity_events), "
+        "activity_keys AS (SELECT source_kind,change_id,occurred_at,event_id "
+        "FROM ranked_activity_events WHERE activity_rank=1 AND " + predicate + ") "
     )
+
+
+_ACTIVITY_KEY_ORDER = " ORDER BY occurred_at DESC,event_id DESC,source_kind,change_id"
 
 
 def _restored_activity_columns() -> str:
@@ -1604,8 +1572,8 @@ def _isbn_refusal_arm(scoped: bool, title: str) -> str:
     isbn_scope = (
         ""
         if not scoped
-        else " AND (outcome.outcome_set_id IN (SELECT outcome_set_id FROM "
-        "requested WHERE kind='isbn_refusal') OR outcome.outcome_set_id>=x'')"
+        else " AND (outcome.outcome_set_id IN (SELECT identity FROM requested "
+        "WHERE kind='isbn_outcome') OR outcome.outcome_set_id>=x'')"
     )
     return f"""
             SELECT outcome.outcome_set_id || ':isbn', report.connection_name, 'isbn',
@@ -1636,6 +1604,37 @@ _ACTIVITY_ARMS: tuple[Callable[[_ActivityArmScope, dict[str, str]], str], ...] =
     _owner_link_arm,
     _identifier_import_arm,
 )
+
+
+def _activity_events(*, scoped: bool = False, guarded: bool = False) -> str:
+    """Join every arm: one read-only union over the immutable ledgers.
+
+    A candidate set names whole (source_kind, group identity) window
+    partitions. ``scoped`` restricts each arm to the ``requested`` identities
+    and keeps every row of those partitions, so ranking the smaller relation
+    is exact; the candidate predicate still selects them (#1218). ``guarded``
+    reads each arm's report scalars in place.
+    """
+
+    def scope(kind: str, identity: str, joiner: str) -> str:
+        if not scoped:
+            return ""
+        return f" {joiner} {identity} IN (SELECT identity FROM requested WHERE kind='{kind}')"
+
+    scalar = (
+        _ACTIVITY_REPORT_SCALARS
+        if guarded
+        else dict.fromkeys(_ACTIVITY_REPORT_SCALARS, "NULL")
+    )
+    return (
+        "\n            UNION ALL".join(
+            [
+                *(arm(scope, scalar) for arm in _ACTIVITY_ARMS),
+                _isbn_refusal_arm(scoped, _ACTIVITY_ISBN_TITLE if guarded else "NULL"),
+            ]
+        )
+        + "\n        "
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -2986,6 +2985,16 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 (authority.decision_id,) * 3,
             ).fetchone()
             is None
+            # Nor does one whose case has not read the work's current book
+            # link; an owner's choice waits only until it is claimed (#2246).
+            and (
+                authority.origin != "automatic_policy"
+                or self._connection.execute(
+                    "SELECT 1 WHERE " + _link_unread_case_sql("?"),
+                    (authority.review_case_id,),
+                ).fetchone()
+                is None
+            )
         )
         description = self._connection.execute(
             _authored_description_sql(
@@ -5216,10 +5225,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self._retry_activity_busy(begin, busy_seconds, cancelled)
         try:
             result = call()
-            # SQLite ends the whole read on some errors, such as a full temp
-            # file. A step that absorbed such a failure leaves what followed
-            # it read outside this snapshot, so the read is refused (#2249).
             if not self._connection.in_transaction:
+                # SQLite ended the snapshot under a fault ``call`` recovered
+                # from, so its later reads may not belong to it (#2249).
                 raise FieldEffectError("persistence")
             return result
         finally:
@@ -5314,13 +5322,14 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         the field is asking again; an owner choice Book matching asked again
         no longer counts either; a planned automatic write is held while the
         posture is not Automatic; a planned owner write waits while its case
-        waits for its Book matching check (#1355); an automatic choice an
-        owner hold keeps unwritten waits for Resume (ADR-0085). None changes
-        the row's result.
+        waits for its Book matching check (#1355); any unsent write waits
+        while its case has not read the work's current book link (#2246); an
+        automatic choice an owner hold keeps unwritten waits for Resume
+        (ADR-0085). None changes the row's result.
         """
         decisions: list[str] = []
         planned: list[str] = []
-        owner_planned: list[str] = []
+        unsent: list[str] = []
         automatic: list[str] = []
         for value in events:
             event = (
@@ -5331,6 +5340,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             event_id = event.get("event_id")
             if type(event_id) is not str:
                 continue
+            if event.get("state") in {"planned", "retryable"} and event_id.startswith(
+                ("effect_event_", "effect_plan_")
+            ):
+                unsent.append(event_id)
             if event_id.startswith("human_decision_event_"):
                 decisions.append(event_id)
             elif (
@@ -5345,14 +5358,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 and event.get("state") == "planned"
             ):
                 planned.append(event_id)
-            elif event.get("state") == "planned" and event_id.startswith(
-                ("effect_event_", "effect_plan_")
-            ):
-                owner_planned.append(event_id)
         try:
-            return self._activity_page_notes_once(
-                decisions, planned, owner_planned, automatic
-            )
+            return self._activity_page_notes_once(decisions, planned, unsent, automatic)
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
 
@@ -5360,7 +5367,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self,
         decisions: list[str],
         planned: list[str],
-        owner_planned: tuple[str, ...] | list[str] = (),
+        unsent: tuple[str, ...] | list[str] = (),
         automatic: tuple[str, ...] | list[str] = (),
     ) -> dict[str, str]:
         notes: dict[str, str] = {}
@@ -5451,20 +5458,26 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             ).fetchone()
             if posture is not None and posture[0] != AUTOMATIC_POSTURE:
                 notes.update((event_id, "held_back") for event_id in planned)
-        if owner_planned:
+        if unsent:
             # A row names its plan or one of the plan's events; the note holds
-            # while the plan is ready and its case waits for the check.
+            # while the plan is ready and its case waits for the check, or for
+            # its work to be read with the current link. The link's note wins
+            # over the others: the next read replaces the case they are about.
             rows = self._connection.execute(
-                "SELECT candidate.event_id FROM (SELECT value AS event_id "
+                "SELECT candidate.event_id,CASE WHEN "
+                + _LINK_UNREAD_EFFECT_SQL
+                + " THEN 'waiting_for_link' WHEN "
+                + _UNRECONCILED_OWNER_EFFECT_SQL
+                + " THEN 'waiting_for_check' END FROM (SELECT value AS event_id "
                 "FROM json_each(?)) candidate JOIN field_effects effect "
                 "ON effect.plan_id=COALESCE((SELECT recorded.plan_id "
                 "FROM field_effect_events recorded "
                 "WHERE recorded.event_id=candidate.event_id),candidate.event_id) "
                 "WHERE effect.state IN ('planned','retryable') "
-                "AND json_valid(effect.document) AND " + _UNRECONCILED_OWNER_EFFECT_SQL,
-                (json.dumps(list(owner_planned)),),
+                "AND json_valid(effect.document)",
+                (json.dumps(list(unsent)),),
             ).fetchall()
-            notes.update((row[0], "waiting_for_check") for row in rows)
+            notes.update((row[0], row[1]) for row in rows if row[1] is not None)
         if automatic:
             rows = self._connection.execute(
                 _HELD_AUTOMATIC_NOTE_SQL, (json.dumps(list(automatic)),) * 2
@@ -5892,39 +5905,22 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         except Exception:
             transaction.rollback()
             raise
-        # This is deliberately a read-only union over the existing immutable
-        # ledgers.  It neither broadens write authority nor invents a second
-        # audit store just for presentation. Each arm is its own module-level
-        # builder.
-        guarded = search is not None and _collect is None
         where = ["occurred_at>=?"]
         parameters: list[object] = [occurred_after]
         if event_type != "all":
             where.append("event_type=?")
             parameters.append(event_type)
-        predicate = " WHERE " + " AND ".join(where)
-        # Only the fact store's collection reads the full-width projection
-        # whole; a page and a search rank narrow keys, then read their rows
-        # by key (#2249).
-        projection = _activity_projection(
-            "" if _candidates is None else _ACTIVITY_REQUESTED,
-            _activity_events(scoped=_candidates is not None, guarded=guarded),
-        )
-        keys = _activity_key_projection(_activity_events(scoped=False, guarded=False))
-        scoped = _activity_events(scoped=True, guarded=guarded)
+        predicate = " AND ".join(where)
 
         try:
-            if _candidates is not None:
-                # SQLite's text functions stop at NUL, so such an identity
-                # cannot name its partition exactly; the canonical path reads it.
-                if any("\x00" in identity for _, identity in _candidates):
-                    raise FieldEffectError("persistence")
-                parameters.insert(0, json.dumps(sorted(_candidates)))
+            # A witnessed identity holding a NUL is left to the canonical path.
+            if _candidates is not None and any(
+                "\x00" in identity for _, identity in _candidates
+            ):
+                raise FieldEffectError("persistence")
             if search is None:
                 rows, total, page_count, selected_page, oldest_included = (
-                    self._activity_ledger_page(
-                        keys, scoped, predicate, parameters, page, page_size
-                    )
+                    self._activity_ledger_page(predicate, parameters, page, page_size)
                 )
                 projected_events, report_documents, validated_reports = (
                     self._project_activity_rows(
@@ -5947,9 +5943,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     selected_page,
                     oldest_included,
                 ) = self._activity_search_page(
-                    projection,
-                    keys,
-                    scoped,
                     predicate,
                     parameters,
                     search=search,
@@ -5993,131 +5986,129 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
     def _activity_ledger_page(
         self,
-        keys: str,
-        scoped: str,
         predicate: str,
         parameters: list[object],
         page: int,
         page_size: int,
     ) -> tuple[list[tuple[Any, ...]], int, int, int, int | None]:
-        """Select one non-search page with its total and oldest included time."""
-        # The total is a window over the narrow keys the page is ordered by,
-        # so an ordinary refresh ranks the union once. An out-of-range page
-        # is deliberately a rare fallback: only then do we need its total
-        # before we know the clamped offset.
-        selected = self._connection.execute(
-            keys
-            + "SELECT source_kind,identity,count(*) OVER (),min(occurred_at) OVER () "
-            "FROM activity_keys"
-            + predicate
-            + _ACTIVITY_KEY_ORDER
-            + " LIMIT ? OFFSET ?",
-            (*parameters, page_size, (page - 1) * page_size),
-        ).fetchall()
-        if selected:
-            total = selected[0][2]
-            oldest_included = selected[0][3]
-            if type(total) is not int or type(oldest_included) is not int:
-                raise FieldEffectError("persistence")
-            page_count = max(1, (total + page_size - 1) // page_size)
-            rows = self._activity_rows_by_key(
-                scoped, [row[:2] for row in selected], restore=True
-            )
-            return rows, total, page_count, page, oldest_included
-        count_row = self._connection.execute(
-            keys + "SELECT count(*),min(occurred_at) FROM activity_keys" + predicate,
-            parameters,
-        ).fetchone()
-        if (
-            count_row is None
-            or type(count_row[0]) is not int
-            or count_row[0] < 0
-            or (count_row[1] is not None and type(count_row[1]) is not int)
-        ):
-            raise FieldEffectError("persistence")
-        total = count_row[0]
-        oldest_included = count_row[1]
-        page_count = max(1, (total + page_size - 1) // page_size)
-        selected_page = min(page, page_count)
-        rows = (
-            []
-            if total == 0
-            else self._activity_rows_by_key(
-                scoped,
-                self._connection.execute(
-                    keys
-                    + "SELECT source_kind,identity FROM activity_keys"
-                    + predicate
-                    + _ACTIVITY_KEY_ORDER
-                    + " LIMIT ? OFFSET ?",
-                    (*parameters, page_size, (selected_page - 1) * page_size),
-                ).fetchall(),
-                restore=True,
-            )
-        )
-        return rows, total, page_count, selected_page, oldest_included
+        """Select one non-search page with its total and oldest included time.
 
-    def _activity_rows_by_key(
-        self, scoped: str, keys: list[tuple[Any, ...]], *, restore: bool
-    ) -> list[tuple[Any, ...]]:
-        """Read the full rows of the given groups, in the given total order.
-
-        ``scoped`` is the candidate-scoped union. ``keys`` are (source kind,
-        group identity) pairs already in ``_ACTIVITY_ORDER``; each names a
-        whole ranking partition, so its first-ranked row is exactly the one
-        the narrow ranking chose (#1218). Each statement ranks the rows of at
-        most ``_ACTIVITY_KEY_BATCH`` groups, so only those rows' documents are
-        ever sorted together.
+        One pass over the numbered keys finds the count, the oldest time and
+        the page's identities. An out-of-range page is a rare second pass:
+        only the total says which page is the last.
         """
-        if any(
-            len(key) != 2 or type(key[0]) is not str or type(key[1]) is not str
-            for key in keys
-        ):
-            raise FieldEffectError("persistence")
-        requested = (
-            " WHERE (source_kind,"
-            + _ACTIVITY_GROUP_IDENTITY
-            + ") IN (SELECT kind,identity FROM requested)"
-        )
-        rows: list[tuple[Any, ...]] = []
-        for start in range(0, len(keys), _ACTIVITY_KEY_BATCH):
-            batch = [
-                (str(kind), str(identity))
-                for kind, identity in keys[start : start + _ACTIVITY_KEY_BATCH]
-            ]
-            projection = _activity_projection(
-                _activity_requested_keys(len(batch)), scoped
-            )
-            if restore:
-                query = (
-                    projection
-                    + _SELECTED_ACTIVITY_PROJECTION
-                    + _ACTIVITY_SELECT.replace(
-                        " FROM activity_events", ",report_target FROM activity_events"
-                    )
-                    + requested
-                    + ") SELECT "
-                    + _restored_activity_columns()
-                    + _RESTORED_ACTIVITY_PROJECTION
-                )
-            else:
-                query = projection + _ACTIVITY_SELECT + requested + _ACTIVITY_ORDER
-            read = self._connection.execute(
-                query, _activity_key_parameters(batch)
-            ).fetchall()
-            if [
-                (row[13], row[15] if row[13] == "field_effect" else row[0])
-                for row in read
-            ] != batch:
+
+        def select(page: int) -> tuple[list[tuple[Any, ...]], int, int | None]:
+            keys: dict[int, tuple[Any, ...]] = {}
+            total, oldest_included = 0, None
+            for (
+                position,
+                occurred_at,
+                source_kind,
+                change_id,
+            ) in self._connection.execute(
+                _activity_keys(predicate)
+                + ", positions AS (SELECT occurred_at,source_kind,change_id,"
+                "row_number() OVER ("
+                + _ACTIVITY_KEY_ORDER
+                + ")-1 AS position FROM activity_keys) SELECT position,"
+                "CASE WHEN typeof(occurred_at)='integer' THEN occurred_at END,"
+                "source_kind,CASE WHEN position/?=? THEN change_id END "
+                "FROM positions",
+                (*parameters, page_size, page - 1),
+            ):
+                if position >= total:
+                    total, oldest_included = position + 1, occurred_at
+                if position // page_size == page - 1:
+                    keys[position] = (source_kind, change_id)
+            if total and type(oldest_included) is not int:
                 raise FieldEffectError("persistence")
-            rows.extend(read)
+            return [keys[position] for position in sorted(keys)], total, oldest_included
+
+        keys, total, oldest_included = select(page)
+        page_count = max(1, (total + page_size - 1) // page_size)
+        if total and page > page_count:
+            keys, _, _ = select(page_count)
+        rows = self._activity_rows(keys, guarded=False) if keys else []
+        return rows, total, page_count, min(page, page_count), oldest_included
+
+    def _activity_rows(
+        self, keys: list[tuple[Any, ...]], *, guarded: bool
+    ) -> list[tuple[Any, ...]]:
+        """Read the full-width row of each selected key, in the keys' order."""
+        requested, parameters = _requested_activity(keys)
+        projection = _activity_projection(
+            requested, _activity_events(scoped=True, guarded=guarded)
+        )
+        predicate = " WHERE " + _REQUESTED_ACTIVITY_PREDICATE
+        rows = self._connection.execute(
+            projection + _ACTIVITY_SELECT + predicate + _ACTIVITY_ORDER
+            if guarded
+            else projection
+            + _SELECTED_ACTIVITY_PROJECTION
+            + _ACTIVITY_SELECT.replace(
+                " FROM activity_events", ",report_target FROM activity_events"
+            )
+            + predicate
+            + ") SELECT "
+            + _restored_activity_columns()
+            + _RESTORED_ACTIVITY_PROJECTION,
+            parameters,
+        ).fetchall()
+        # Both reads rank whole partitions of one snapshot, so anything but the
+        # selected rows in their order is a ledger this read cannot trust.
+        if [
+            (row[13], row[15] if row[13] == "field_effect" else row[0]) for row in rows
+        ] != keys:
+            raise FieldEffectError("persistence")
         return rows
+
+    def _searched_activity_batches(
+        self, predicate: str, parameters: list[object]
+    ) -> Iterator[list[tuple[Any, ...]]]:
+        """Stream the history newest first, ordering only its keys."""
+        keys = self._connection.execute(
+            _activity_keys(predicate)
+            + "SELECT source_kind,change_id FROM activity_keys"
+            + _ACTIVITY_KEY_ORDER,
+            parameters,
+        )
+        while selected := keys.fetchmany(64):
+            yield self._activity_rows(selected, guarded=True)
+
+    def _collected_activity_batches(
+        self,
+        predicate: str,
+        parameters: list[object],
+        candidates: set[Candidate] | None,
+    ) -> Iterator[list[tuple[Any, ...]]]:
+        """Stream the rows of ``candidates``, or of the whole history."""
+        requested, named = (
+            ("", []) if candidates is None else _requested_activity(sorted(candidates))
+        )
+        cursor = self._connection.execute(
+            _activity_projection(requested, _activity_events(scoped=bool(requested)))
+            + _SELECTED_ACTIVITY_PROJECTION
+            + _ACTIVITY_SELECT.replace(
+                " FROM activity_events", ",report_target FROM activity_events"
+            )
+            + " WHERE "
+            + predicate
+            + (" AND " + _REQUESTED_ACTIVITY_PREDICATE if requested else "")
+            + ") SELECT "
+            + _restored_activity_columns()
+            # Rows sharing a report reach the bounded parser reuse together;
+            # the fact store orders the facts.
+            + _RESTORED_ACTIVITY_PROJECTION.replace(
+                "ORDER BY ", "ORDER BY event.report_id,"
+            ),
+            (*named, *parameters),
+        )
+        while batch := cursor.fetchmany(64):
+            yield batch
 
     def _activity_search_page(
         self,
-        projection: str,
-        keys: str,
-        scoped: str,
         predicate: str,
         parameters: list[object],
         *,
@@ -6136,12 +6127,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         trailing: deque[tuple[dict[str, object], str | None]] = deque(maxlen=page_size)
         matched_count = 0
         collected_bytes = 0
-        if collect is None:
-            batches = self._activity_search_batches(keys, scoped, predicate, parameters)
-        else:
-            batches = self._activity_collect_batches(
-                projection, predicate, parameters, candidates
-            )
+        batches = (
+            self._searched_activity_batches(predicate, parameters)
+            if collect is None
+            else self._collected_activity_batches(predicate, parameters, candidates)
+        )
         for batch in batches:
             batch_events, batch_documents, reports = self._project_activity_rows(
                 batch,
@@ -6210,58 +6200,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             selected_page,
             oldest_included,
         )
-
-    def _activity_search_batches(
-        self, keys: str, scoped: str, predicate: str, parameters: list[object]
-    ) -> Iterator[list[tuple[Any, ...]]]:
-        """Yield every selected row in order, a bounded number of groups at a time.
-
-        The whole history is ordered as narrow keys only; each batch's rows
-        are then read by key, so no sort ever holds a document (#2249).
-        """
-        cursor = self._connection.execute(
-            keys
-            + "SELECT source_kind,identity FROM activity_keys"
-            + predicate
-            + _ACTIVITY_KEY_ORDER,
-            parameters,
-        )
-        while selected := cursor.fetchmany(_ACTIVITY_KEY_BATCH):
-            yield self._activity_rows_by_key(scoped, selected, restore=False)
-
-    def _activity_collect_batches(
-        self,
-        projection: str,
-        predicate: str,
-        parameters: list[object],
-        candidates: set[Candidate] | None,
-    ) -> Iterator[list[tuple[Any, ...]]]:
-        """Yield the fact store's whole selection in batches."""
-        if candidates is not None:
-            predicate += (
-                " AND (source_kind,"
-                + _ACTIVITY_GROUP_IDENTITY
-                + ") IN (SELECT kind,identity FROM requested)"
-            )
-        cursor = self._connection.execute(
-            projection
-            + _SELECTED_ACTIVITY_PROJECTION
-            + _ACTIVITY_SELECT.replace(
-                " FROM activity_events",
-                ",report_target FROM activity_events",
-            )
-            + predicate
-            + ") SELECT "
-            + _restored_activity_columns()
-            # Rows sharing a report reach the bounded parser
-            # reuse together; the fact store orders the facts.
-            + _RESTORED_ACTIVITY_PROJECTION.replace(
-                "ORDER BY ", "ORDER BY event.report_id,"
-            ),
-            parameters,
-        )
-        while batch := cursor.fetchmany(64):
-            yield batch
 
     def _activity_current_waiting(self) -> dict[str, object] | None:
         document_limit = 12_582_912
@@ -6432,10 +6370,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 raise FieldEffectError("claim_conflict")
             # An owner write on a case still waiting for its Book matching
             # check waits, unclaimed, even when the check began after the
-            # pre-claim guards ran (#1355, S10).
+            # pre-claim guards ran (#1355, S10). So does any write once its
+            # work's book link changed (#2246).
             if self._connection.execute(
                 "SELECT 1 FROM field_effects effect WHERE plan_id=? "
-                "AND json_valid(effect.document) AND " + _UNRECONCILED_OWNER_EFFECT_SQL,
+                "AND json_valid(effect.document) AND ("
+                + _UNRECONCILED_OWNER_EFFECT_SQL
+                + " OR "
+                + _LINK_UNREAD_EFFECT_SQL
+                + ")",
                 (plan_id,),
             ).fetchone():
                 raise FieldEffectError("deferred")

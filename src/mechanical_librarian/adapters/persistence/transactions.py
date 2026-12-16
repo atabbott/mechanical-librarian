@@ -149,25 +149,6 @@ def _missing_savepoint(error: BaseException, savepoint: str) -> bool:
     )
 
 
-def _query_only_outside_transaction(connection: sqlite3.Connection) -> bool:
-    """Prove a vanished savepoint left nothing to undo on a query-only connection.
-
-    SQLite ends a whole transaction on some errors, such as a full temp file,
-    taking every savepoint with it. On a connection that can write, an
-    enclosing scope may have lost writes it still means to commit, so the
-    connection is revoked. A query-only connection holds no writes to lose:
-    once it is outside any transaction its next read starts clean (#2249).
-    """
-    try:
-        return (
-            not connection.in_transaction
-            and connection.execute("PRAGMA query_only").fetchone() == (1,)
-            and not connection.in_transaction
-        )
-    except BaseException:
-        return False
-
-
 def _unwind_outer(
     connection: sqlite3.Connection,
 ) -> tuple[bool, BaseException | None]:
@@ -205,8 +186,6 @@ def _unwind_savepoint(
             break
         except BaseException as error:
             if _missing_savepoint(error, savepoint):
-                if _query_only_outside_transaction(connection):
-                    return True, failure
                 return missing_before_rollback_is_clean, failure or error
             failure = failure or error
     if not rollback_clean:
@@ -220,6 +199,22 @@ def _unwind_savepoint(
                 return True, failure
             failure = failure or error
     return False, failure
+
+
+def _query_only_transaction_ended(connection: sqlite3.Connection) -> bool:
+    """Report that SQLite itself ended a query-only connection's transaction.
+
+    A full disk or an I/O fault makes SQLite roll back the whole transaction,
+    every savepoint with it. Elsewhere a missing savepoint may hide an
+    enclosing caller's lost writes; a query-only connection held none, so the
+    ended transaction is its proven clean state (#2249).
+    """
+    try:
+        return not connection.in_transaction and connection.execute(
+            "PRAGMA query_only"
+        ).fetchone() == (1,)
+    except BaseException:
+        return False
 
 
 class LocalOperationLease:
@@ -438,7 +433,11 @@ class TransactionScope:
             if self._nested
             else _unwind_outer(self._connection)
         )
-        authority_releasable = cleanup_proven or _revoke_connection(self._connection)
+        authority_releasable = (
+            cleanup_proven
+            or (self._nested and _query_only_transaction_ended(self._connection))
+            or _revoke_connection(self._connection)
+        )
         release_error: BaseException | None = None
         if authority_releasable:
             if self._lock is not None:
