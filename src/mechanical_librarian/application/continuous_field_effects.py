@@ -1119,10 +1119,12 @@ class ContinuousGuardedApplication:
         self._complete_owner_field_resumes()
         # A question check left waiting for a plan or a Resume is checked
         # again once that has ended (ADR-0108, contract T12); like Resume's
-        # completion, only where the application runs beside preparation.
+        # completion, only where the application runs beside preparation. An
+        # answer it settles may have been carried, and nothing else names the
+        # case whose new decision now waits to be planned (#2246).
         retry = getattr(self._repository, "retry_question_checks", None)
         if retry is not None and self._scan_progress is not None:
-            retry(None, self._clock(), provisional_only=True)
+            retry(None, self._clock(), provisional_only=True, settled=self.case_changed)
 
     def _schedule(self, limit: int, affected_review_case_ids: set[str]) -> int:
         self._settle_owner_answers()
@@ -1507,6 +1509,8 @@ class ContinuousGuardedApplication:
         if not self._page and not walked:
             self._settle_owner_answers()
             with self._schedule_lock:
+                if self._noticed_cases:
+                    return True
                 generation = self._schedule_generation
                 epoch = self._notice_epoch
                 cursor = self._schedule_cursor
@@ -1551,6 +1555,10 @@ class ContinuousGuardedApplication:
                 self._complete_walk(generation)
             return True
         self._settle_owner_answers()
+        with self._schedule_lock:
+            # What settled is taken now, not at the next poll.
+            if (generation, epoch) != (self._schedule_generation, self._notice_epoch):
+                return True
         if (
             self._walk_ended_at is not None
             and now - self._walk_ended_at >= _UNSOLICITED_WALK_SECONDS

@@ -368,35 +368,100 @@ def test_a_write_waits_until_its_work_is_read_with_the_current_link(
         assert len(work.library.writes) == 1
 
 
+def _read_under_the_new_link(work: _Work, kind: str) -> str:
+    """Read the work again under `WORK_LINK` and return its new case."""
+    repository = work.repository
+    report = read_under(work.report, WORK_LINK)
+    if kind.endswith("cover"):
+        later, _ = _read_again(work.root, repository, report, work.report)
+        case_id = later.review_case_id
+    else:
+        repository.publish(report, lambda: True, work.report.report_id)
+        proposal = current_proposal(repository, report)
+        repository.publish_proposal(proposal)
+        case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
+        repository.persist_shadow_outcome(case_id, 20)
+    assert case_id != work.review_case_id
+    return case_id
+
+
+@pytest.mark.parametrize("kind", ("owner_authors", "owner_cover", "owner_description"))
+def test_a_choice_still_put_off_gives_an_idle_writer_no_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """While writes are paused the old change stays planned, so the check on
+    the new case stays put off. Each idle run checks it again and reads no
+    decision for it; the run after writes resume writes the choice once."""
+    with _work(tmp_path, monkeypatch, kind) as work:
+        repository, application = work.repository, work.application
+        assert application.schedule() == 1
+        work.link(WORK_LINK)
+        work.run()
+        work.service.set_paused(True)
+        application.case_changed(_read_under_the_new_link(work, kind))
+        application._run_until_idle()
+
+        def outcomes() -> list[tuple[str]]:
+            return repository._connection.execute(
+                "SELECT outcome FROM carry_outcomes"
+            ).fetchall()
+
+        assert outcomes() == [("deferred",)]
+        reads: list[object] = []
+
+        def read(*arguments: object) -> tuple[str, ...]:
+            reads.append(arguments)
+            return ()
+
+        def standing() -> tuple[object, ...]:
+            return (
+                application._schedule_generation,
+                application._notice_epoch,
+                repository.field_effect_revision(),
+            )
+
+        stood = standing()
+        with monkeypatch.context() as patch:
+            for name in (
+                "pending_field_effect_decision_documents",
+                "pending_field_effect_case_decision_documents",
+            ):
+                patch.setattr(repository, name, read)
+            for _ in range(20):
+                application._run_until_idle()
+        assert (reads, outcomes(), standing()) == ([], [("deferred",)], stood)
+
+        work.service.set_paused(False)
+        application._run_until_idle()
+        assert outcomes() == [("carried",)]
+        assert [state for state, _ in work.effects()][1:] == ["verified"]
+        assert len(work.library.writes) == 1
+
+
 @pytest.mark.parametrize("kind", (*KINDS, "owner_description"))
 def test_the_next_reading_decides_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """Once the work is read with its new link, the waiting change closes
     unsent and only what the new case decides is written, once: Automatic
-    decides it afresh, and the owner's own choice is carried to it."""
+    decides it afresh, and the owner's own choice is carried to it.
+
+    The writer has walked already and is told only that the case was
+    published, so the choice, carried after the old change closes, is written
+    in that same run: no scan, no second wake, and minutes before the
+    unsolicited walk that would otherwise find it."""
     with _work(tmp_path, monkeypatch, kind) as work:
         repository = work.repository
         assert work.application.schedule() == 1
         work.link(WORK_LINK)
         work.run()
         assert (work.effects(), work.library.writes) == ([("planned", None)], [])
-        report = read_under(work.report, WORK_LINK)
-        if kind.endswith("cover"):
-            later, _ = _read_again(tmp_path, repository, report, work.report)
-            case_id = later.review_case_id
-        else:
-            repository.publish(report, lambda: True, work.report.report_id)
-            proposal = current_proposal(repository, report)
-            repository.publish_proposal(proposal)
-            case_id = json.loads(repository.admit_review_case(proposal))[
-                "review_case_id"
-            ]
-            repository.persist_shadow_outcome(case_id, 20)
-        assert case_id != work.review_case_id
-        work.run()
-        # An answer carried once the old change closed plans on the next walk.
-        work.run()
+        case_id = _read_under_the_new_link(work, kind)
+        started, generation = work.clock.value, work.application._schedule_generation
+        work.application.case_changed(case_id)
+        work.application._run_until_idle()
+        assert work.clock.value - started < 300
+        assert work.application._schedule_generation == generation
         ((state, failure), *after) = work.effects()
         assert (state, failure) in {
             ("stale", "authority"),

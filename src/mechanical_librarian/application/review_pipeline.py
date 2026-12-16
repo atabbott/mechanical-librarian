@@ -1079,15 +1079,26 @@ class ReviewPreparationPipeline:
                 # A refused or never-run question check is retried at startup
                 # and dormant start, once recovery has reset the pipeline
                 # (ADR-0108).
-                retry = getattr(repository, "retry_question_checks", None)
-                if retry is not None:
-                    retry(None, self._clock())
+                self._retry_question_checks(repository, None)
             except ReviewPipelineError:
                 raise
             except Exception as error:
                 raise ReviewPipelineError("persistence") from error
         finally:
             repository.close()
+
+    def _retry_question_checks(
+        self, repository: ReviewPipelineRepository, library: tuple[str, str] | None
+    ) -> None:
+        """Retry the checks still owed and name each case one settled, so the
+        writer, which may have walked already, plans a carried answer (#2246)."""
+        retry = getattr(repository, "retry_question_checks", None)
+        if retry is not None:
+            retry(
+                library,
+                self._clock(),
+                settled=lambda case: self._announce("library", case),
+            )
 
     def paused(self) -> bool:
         repository = self._open_repository()
@@ -1477,9 +1488,9 @@ class ReviewPreparationPipeline:
             output_id: str | None = None
             if action.stage == "discovery":
                 # And at scan start, for the library the scan reads (ADR-0108).
-                retry = getattr(repository, "retry_question_checks", None)
-                if retry is not None:
-                    retry((action.connection, action.library), self._clock())
+                self._retry_question_checks(
+                    repository, (action.connection, action.library)
+                )
                 requires_qualification = getattr(
                     repository, "discovery_requires_qualification", None
                 )

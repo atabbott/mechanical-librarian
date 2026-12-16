@@ -548,7 +548,7 @@ it('says a change waits for its work to be read with a changed book link (#2246)
   await user.click(within(row).getByRole('button', { name: /waiting for book link/u }))
   expect(
     within(row).getByText(
-      'The book link changed, so this change waits until this work is read again.',
+      'The book link changed, so this change waits until this work is prepared again.',
     ),
   ).toBeVisible()
 })

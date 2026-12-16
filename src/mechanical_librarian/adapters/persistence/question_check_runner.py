@@ -474,4 +474,22 @@ def retry_cases(
     )
 
 
-__all__ = ["AuthoredCarry", "CarryRecorder", "check_case_answers", "retry_cases"]
+def final_outcomes(connection: sqlite3.Connection, review_case_id: str) -> int:
+    """How many answers have their final outcome on the case, a cover's
+    included. A final outcome is kept, so a retry that settles one adds one."""
+    provisional = ",".join(f"'{value}'" for value in sorted(PROVISIONAL_CARRY_OUTCOMES))
+    (count,) = connection.execute(
+        "SELECT count(*) FROM carry_outcomes WHERE review_case_id=? "
+        f"AND outcome NOT IN ({provisional})",
+        (review_case_id,),
+    ).fetchone()
+    return int(count)
+
+
+__all__ = [
+    "AuthoredCarry",
+    "CarryRecorder",
+    "check_case_answers",
+    "final_outcomes",
+    "retry_cases",
+]

@@ -377,7 +377,9 @@ current-case checks of an owner's request; mint and carry commit together.
 A refused or never-run check is retried at startup, dormant start and scan
 start, or for a cover only when its case's comparison is recorded or its
 package published again. A provisional one is retried when the deferring plan
-reaches a terminal state or the Resume ends, covers included. Each answer, case
+reaches a terminal state or the Resume ends, covers included. A retry that
+settles an answer names its case to the writer, which plans a carried answer
+then rather than at its next walk (#2246). Each answer, case
 and episode gets one `carry_outcomes` row; a requeued projection of the same
 case does not repeat it. `resume_pending` and `deferred` are provisional and
 replaced by the retry's outcome; every other outcome is final.

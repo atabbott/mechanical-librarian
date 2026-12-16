@@ -616,14 +616,16 @@ def test_an_answer_on_the_tidied_case_is_carried_at_the_next_case(
     store.close()
 
 
+@pytest.mark.parametrize("scan_start", [False, True], ids=["recovery", "scan_start"])
 def test_recovery_and_scan_start_retry_the_question_check(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scan_start: bool
 ) -> None:
     """A refused or never-run check is retried at startup and dormant start
     (the pipeline's recovery, after it has reset the pipeline) for every
     library, and at scan start for the library the scan reads (ADR-0108).
     The retry itself then finds the owed case: here a check whose carry was
-    refused on the later case."""
+    refused on the later case. It names the case it settled, since the writer
+    may have walked already (#2246)."""
     from mechanical_librarian.adapters.persistence import decisions, metadata_reports
 
     calls: list[object] = []
@@ -666,9 +668,20 @@ def test_recovery_and_scan_start_retry_the_question_check(
         ] == []
 
         calls.clear()
-        library.pipeline.recover()
+        announced: list[tuple[str, str | None]] = []
+        library.pipeline.attach_updates(
+            lambda topic, case: announced.append((topic, case))
+        )
+        if scan_start:
+            library.pipeline.request("primary", "ebooks")
+            assert library.pipeline.run_next(1)
+            assert calls[0] == (("primary", "ebooks"), False, 1)
+        else:
+            library.pipeline.recover()
+            assert calls == [(None, False, 1)]
 
-        assert calls == [(None, False, 1)]
+        # The writer reads each case "library" names, so it plans the carry.
+        assert ("library", library.case_id()) in announced
         assert root._connection.execute(
             "SELECT outcome FROM carry_outcomes WHERE review_case_id=?",
             (library.case_id(),),
