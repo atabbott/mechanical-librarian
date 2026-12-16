@@ -160,3 +160,13 @@ Downloaded covers are kept in a store of their own beside this one
 ([ADR-0113](0113-keep-downloaded-covers.md)). Decision 11 admits that file
 too: first-run setup starts on a `private/` holding any of the three kept
 files, each with its rollback journal if one is beside it, and nothing else.
+
+## Amendment: set aside after a schema change (#2244, ADR-0108)
+
+A file of another schema is no longer refused at every start: before the
+server opens it, the container moves it to `/data/set-aside/` and the store
+starts empty
+([ADR-0108](0108-ledger-and-derived-state.md#amendment-kept-answers-set-aside-on-start-2244)).
+Decision 10 still holds for a damaged or unsafe file, except that a move that
+cannot finish shows the waiting page. Decision 11 also admits a private
+`set-aside/` folder beside `private/`, and a `private/` that move left empty.

@@ -73,7 +73,8 @@ answer must bring back the time it was fetched for the report to be the same.
    later, is one constant and one comparison at read.
 6. **Store.** `/data/private/provider-responses.sqlite`, one `STRICT`,
    `WITHOUT ROWID` table keyed by adapter and digest. It follows the private
-   stores' rules (absent or exact, owner-only `0600`, no-follow open, delete
+   stores' rules (absent or exact, an empty `0600` file counting as absent
+   since #2244, owner-only `0600`, no-follow open, delete
    journal, `BEGIN IMMEDIATE`, no network inside a write) and is safe to
    share between processes, with a 1,000 ms busy timeout. Open runs no
    integrity check, which would read every payload; each row is inflated
@@ -219,3 +220,13 @@ its rollback journal, and nothing else.
 Cover image bytes, left out above, are kept in a store of their own
 ([ADR-0113](0113-keep-downloaded-covers.md)) and fetched again when this
 decision asks a book's sources live. Decision 10 admits that file too.
+
+## Amendment: set aside after a schema change (#2244, ADR-0108)
+
+A file of another schema is no longer refused at every start: before the
+server opens it, the container moves it to `/data/set-aside/` and the store
+starts empty
+([ADR-0108](0108-ledger-and-derived-state.md#amendment-kept-answers-set-aside-on-start-2244)).
+Decision 8 still holds for a damaged or unsafe file, except that a move that
+cannot finish shows the waiting page. Decision 10 also admits a private
+`set-aside/` folder beside `private/`, and a `private/` that move left empty.
