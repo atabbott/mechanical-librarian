@@ -1228,9 +1228,9 @@ def test_an_exhausted_write_held_while_its_connection_is_up_is_no_probe(
     walks: list[str] = []
     restart = lane._restart_schedule
 
-    def counted(cause):  # type: ignore[no-untyped-def]
+    def counted(cause: str) -> None:
         walks.append(cause)
-        restart(cause)
+        restart(cause)  # type: ignore[arg-type]  # reason: the cause is the walk cause passed through.
 
     lane._restart_schedule = counted  # type: ignore[method-assign]  # reason: the restart is the walk counted here.
     for _ in range(5):
