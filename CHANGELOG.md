@@ -1018,9 +1018,9 @@ brackets are GitHub issues.
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
 - A cover choice in a work's History no longer shows the cover's internal
-  ids under From, To or Kept. It says what you did with the cover, such as
-  "You chose a proposed cover.", and the day of an earlier choice it was kept
-  from (#2177).
+  ids under From, To or Kept. It says what you did with the cover, for
+  example that you chose a proposed cover, and the day of an earlier choice it
+  was kept from (#2177).
 - **Derived regeneration required.** A Hardcover date of January 1 now counts
   as the year only, because Hardcover gives it when the month and day are
   unknown. An offered date no longer shows a day no source knows, and a day
