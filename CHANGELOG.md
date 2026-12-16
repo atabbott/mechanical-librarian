@@ -1019,7 +1019,7 @@ brackets are GitHub issues.
 
 - On a wide window, a work's link pill no longer touches the Automatic
   count above it. "Linked on Hardcover" fits on one line wherever the title
-  leaves room; the title keeps its width and no field moves (#2233).
+  leaves room. The title keeps its width and no field moves (#2233).
 - **Derived regeneration required.** A Hardcover date of January 1 now counts
   as the year only, because Hardcover gives it when the month and day are
   unknown. An offered date no longer shows a day no source knows, and a day

@@ -2313,9 +2313,9 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
    the shell is under 50rem (a phone, or enlarged text) they keep their own
    line below, as before, so the title keeps its width and a longer link pill
    never wraps them. The counts and actions share a column of at least 15rem
-   that takes only the room the title does not need, up to 16.5rem, so no
-   link state, and no change here, narrows the title or moves a field. It is
-   never as wide as a link pill: a long pill's label wraps inside the pill,
+   that takes only the room the title does not need, and are at most 16.5rem
+   wide inside it, so no link state, and no change here, narrows the title or
+   moves a field. They are never as wide as a link pill: a long pill's label wraps inside the pill,
    within the 44px row. Evidence takes the same first column as Needs you,
    so it sits under Needs you and Find this book, or its pill, starts under
    Automatic; at 16.5rem "Linked on Hardcover" keeps one line, and at 15rem
