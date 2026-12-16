@@ -32,6 +32,7 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     restore_point_holds,
     restore_point_revision,
 )
+from mechanical_librarian.adapters.persistence.schema import _review_casefold
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.application.continuous_field_effects import (
     CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
@@ -875,35 +876,38 @@ class FakeReviewRepository:
     def _searched(self, search: str | None, library_labels: LibraryLabels = ()):
         if search is None:
             return self.browse_cases
-        query = search.casefold()
+        # The store's own fold, so a run of spaces matches one (#2238).
+        query = _review_casefold(search)
         return [
             (case, report)
             for case, report in self.browse_cases
             if query
-            in " ".join(
-                (
-                    report.target.current_title or "",
-                    " ".join(
-                        value
-                        for field in report.target.fields
-                        if field.destination is TargetDestination.AUTHORS
-                        and type(field.value) is tuple
-                        for value in field.value
-                    ),
-                    next(
-                        (
-                            label
-                            for connection, library, label in library_labels
-                            if (connection, library)
-                            == (report.target.connection, report.target.library)
+            in _review_casefold(
+                " ".join(
+                    (
+                        report.target.current_title or "",
+                        " ".join(
+                            value
+                            for field in report.target.fields
+                            if field.destination is TargetDestination.AUTHORS
+                            and type(field.value) is tuple
+                            for value in field.value
                         ),
-                        "",
-                    ),
-                    report.target.library,
-                    report.target.item,
-                    report.file.format,
+                        next(
+                            (
+                                label
+                                for connection, library, label in library_labels
+                                if (connection, library)
+                                == (report.target.connection, report.target.library)
+                            ),
+                            "",
+                        ),
+                        report.target.library,
+                        report.target.item,
+                        report.file.format,
+                    )
                 )
-            ).casefold()
+            )
         ]
 
     def _current_review_cases(

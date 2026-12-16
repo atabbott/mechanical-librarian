@@ -1017,6 +1017,10 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** Library search now finds a work whose
+  title or author has extra spaces, or another kind of space, when you type it
+  with single spaces. This holds in Works, Covers and Attention. Titles and
+  authors still show as written (#2238).
 - When a later upgrade runs before you dismiss the upgrade notice, the notice
   keeps listing what the earlier one set aside. It now says a copy of the
   database from before the latest upgrade is kept, and only while the restore
