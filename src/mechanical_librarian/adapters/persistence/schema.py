@@ -370,9 +370,9 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
 # The fold collapses each run of whitespace to one space and trims the ends,
 # as a typed search is (#2238), then applies `str.casefold`; both read the
 # interpreter's Unicode database, so the facts are bound to the version they
-# were folded under. Open
-# refuses any other version: a clean rebuild re-derives them (#1199). The value
-# flags are bound the same way to the rule list they were derived by (#1334).
+# were folded under. Open refuses any other version: a clean rebuild
+# re-derives them (#1199). The value flags are bound the same way to the rule
+# list they were derived by (#1334).
 _BROWSE_FACT_IDENTITY_SQL = (
     "CREATE TABLE browse_fact_identity (singleton INTEGER PRIMARY KEY NOT NULL "
     "CHECK(singleton=1), unicode_version TEXT NOT NULL "
