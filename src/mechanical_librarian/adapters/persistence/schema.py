@@ -367,8 +367,10 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
 )
 
 
-# The fold is `str.casefold`, whose mapping is the interpreter's Unicode
-# database, so the facts are bound to the version they were folded under. Open
+# The fold collapses each run of whitespace to one space and trims the ends,
+# as a typed search is (#2238), then applies `str.casefold`; both read the
+# interpreter's Unicode database, so the facts are bound to the version they
+# were folded under. Open
 # refuses any other version: a clean rebuild re-derives them (#1199). The value
 # flags are bound the same way to the rule list they were derived by (#1334).
 _BROWSE_FACT_IDENTITY_SQL = (
@@ -382,7 +384,7 @@ _BROWSE_FACT_IDENTITY_SQL = (
 def _review_casefold(value: object) -> str:
     if type(value) is not str:
         raise ValueError("review search value is invalid")
-    return value.casefold()
+    return " ".join(value.split()).casefold()
 
 
 def _review_value_flags(target: object, providers: object) -> str:
@@ -2327,7 +2329,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 7
-DERIVED_VERSION = 14
+DERIVED_VERSION = 15
 
 
 def _whole(column: str, minimum: int) -> str:

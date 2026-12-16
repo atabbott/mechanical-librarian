@@ -1017,6 +1017,10 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** Library search now finds a work whose
+  title or author has extra spaces, or another kind of space, when you type it
+  with single spaces. This holds in Works, Covers and Attention. Titles and
+  authors still show as written (#2238).
 - **Derived regeneration required.** A Hardcover date of January 1 now counts
   as the year only, because Hardcover gives it when the month and day are
   unknown. An offered date no longer shows a day no source knows, and a day

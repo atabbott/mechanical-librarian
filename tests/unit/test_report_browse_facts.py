@@ -44,7 +44,10 @@ from mechanical_librarian.application.metadata_report import (
     DerivedRegenerationRequired,
     MetadataReportError,
 )
-from mechanical_librarian.application.review_web import LibraryLensFilter
+from mechanical_librarian.application.review_web import (
+    LibraryLensFilter,
+    _review_search,
+)
 from mechanical_librarian.domain.metadata_report import (
     FileFacts,
     MetadataReport,
@@ -1314,3 +1317,64 @@ def test_startup_refuses_the_predecessor_store_without_value_flags(
     ):
         open_repository(database, create=False)
     assert database.read_bytes() == before
+
+
+# --- Spacing (#2238) -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["The  Book", "The Other　Tale", "  Ada\tLovelace  ", "a   b", "x"],
+)
+def test_the_stored_fold_is_the_typed_searchs_fold(value: str) -> None:
+    """A stored key and a typed search fold whitespace and case alike, so a
+    work is found by its own title or author however its spacing reads."""
+    typed = _review_search(value)
+    assert typed is not None
+    assert schema._review_casefold(value) == typed.casefold()
+
+
+def test_a_title_or_author_with_extra_spaces_is_found_as_typed(
+    tmp_path: Path,
+) -> None:
+    """#2238: runs of spaces and other spaces in a title or an author fold to
+    one space in the stored keys; the displayed values stay as written."""
+    repository = open_repository(tmp_path / "application.sqlite3")
+    try:
+        _publish(
+            repository,
+            _edge_report(0, "The  Book", authors=("Ada  Lovelace", "Ada Lovelace")),
+        )
+        _publish(
+            repository,
+            _edge_report(1, "The Other　Tale", authors=("Grace\u2003Hopper",)),
+        )
+        connection = repository._connection
+        assert connection.execute(
+            "SELECT title_key FROM metadata_report_browse_facts ORDER BY title_key"
+        ).fetchall() == [("the book",), ("the other tale",)]
+        assert connection.execute(
+            "SELECT author_key FROM metadata_report_browse_authors ORDER BY author_key"
+        ).fetchall() == [("ada lovelace",), ("grace hopper",)]
+
+        def found(typed: str) -> int:
+            return repository.read_current_library_page(
+                _review_search(typed), 10, 0, None
+            ).total
+
+        for typed in ("The  Book", "the book", "Ada  Lovelace", "ada lovelace"):
+            assert found(typed) == 1, typed
+        for typed in ("The Other Tale", "Grace Hopper"):
+            assert found(typed) == 1, typed
+        # Negative controls: spacing still separates words.
+        assert found("TheBook") == 0
+        assert found("Ada Lovelaces") == 0
+        # The report keeps the title as written.
+        assert (
+            "The  Book"
+            in connection.execute(
+                "SELECT document FROM metadata_reports WHERE item_id='work-0000'"
+            ).fetchone()[0]
+        )
+    finally:
+        repository.close()
