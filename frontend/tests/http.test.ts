@@ -35,6 +35,8 @@ import activationCapture from './wire/post-metadata-policy-activate.200.json'
 import closeLinkCoversCapture from './wire/get-covers-close-link.200.json'
 import closeLinkKeptCapture from './wire/get-review-cases-close-link-healthy-kept.200.json'
 import closeLinkSwitchCapture from './wire/get-review-cases-close-link-suggested-switch.200.json'
+import unadmittedMissingCapture from './wire/get-review-cases-unadmitted-recording-missing-cover.200.json'
+import unadmittedTinyCapture from './wire/get-review-cases-unadmitted-recording-tiny-cover.200.json'
 import libraryProgressCapture from './wire/get-library-progress.200.json'
 import upgradeNoticeCapture from './wire/get-upgrade-notice.200.json'
 import upgradeNoticeSetAsideCapture from './wire/get-upgrade-notice-set-aside.200.json'
@@ -8420,6 +8422,34 @@ describe('the upgrade notice wire (#2039)', () => {
       status: 409,
       code: 'stale',
     })
+  })
+})
+
+describe('covers while the recording is not admitted (#2239)', () => {
+  it.each([
+    ['a missing cover', unadmittedMissingCapture, 'empty'],
+    ['a tiny cover', unadmittedTinyCapture, 'keep'],
+  ] as const)('opens the book with %s and recommends no cover', async (_name, wire, outcome) => {
+    const detail = await new ReviewApiClient({
+      csrf: new PageCsrfTokenStore(undefined),
+      fetch: vi.fn(async () => Response.json(wire.body)),
+    }).getCaseDetail(wire.body.review_case_id)
+    const cover = detail.fields.find((field) => field.destination === 'cover')
+    const consideration = cover?.coverConsideration
+    expect(cover?.automaticDecision).toBeNull()
+    expect(cover?.decisionActions).toEqual(['keep_current', 'accept'])
+    expect(consideration?.policy?.status).toBe('abstained')
+    expect(consideration?.stage?.outcome).toBe(outcome)
+    expect(consideration?.candidates.every(({ state }) => state === 'excluded')).toBe(true)
+    expect(consideration?.candidates.some(({ selectable }) => selectable)).toBe(false)
+    expect(
+      consideration?.candidates.filter(
+        ({ incumbent, manualEligible }) => manualEligible && !incumbent,
+      ),
+    ).toHaveLength(1)
+    expect(
+      new Set(consideration?.choiceContexts.map(({ recommendation }) => recommendation)),
+    ).toEqual(new Set(['no_recommendation']))
   })
 })
 

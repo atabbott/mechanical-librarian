@@ -2188,13 +2188,28 @@ def test_a_verified_work_route_cover_never_gains_automatic_authority(
         assert offered["match_reason"] == "matched_book"
         assert repository.get_review_case_decisions(case_id) == ()
 
-        # Even a consideration claiming the cover selectable mints nothing.
+        # The policy elects nothing while the recording is not admitted (#2239).
         document = repository.current_cover_consideration_document(case_id)
         assert document is not None
         forged = json.loads(document)
         policy_report = json.loads(forged["policy_report_document"])
-        assert policy_report["owner_ready"] is True
-        assert policy_report["actual_target_state"] == "confirmed"
+        assert (
+            policy_report["status"],
+            policy_report["recommended_candidate_reference"],
+            policy_report["acceptable_candidate_references"],
+            policy_report["owner_ready"],
+            policy_report["actual_target_state"],
+        ) == ("abstained", None, [], False, "unknown")
+
+        # Even a consideration claiming the cover recommended and selectable
+        # mints nothing.
+        policy_report |= {
+            "status": "recommended",
+            "recommended_candidate_reference": offered["reference"],
+            "acceptable_candidate_references": [offered["reference"]],
+            "owner_ready": True,
+        }
+        forged["policy_report_document"] = json.dumps(policy_report)
         for row in forged["candidates"]:
             if row["incumbent"] is False:
                 row["selectable"] = True

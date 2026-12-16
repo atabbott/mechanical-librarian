@@ -1017,6 +1017,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** Some audiobooks with a missing or small
+  cover would not open in Library or Covers. This happened when the files carry
+  their own ASIN but no running time. Such a book now opens. Until its
+  recording is confirmed, no cover is recommended, and a small current cover is
+  kept. You can still choose any cover it offers (#2239).
 - A field write that stops is tried again an hour later, then twice as long
   after each further stop, up to once a day, one send each time. After 12
   tries it waits for you: Activity offers Try again and `/health/owner`
