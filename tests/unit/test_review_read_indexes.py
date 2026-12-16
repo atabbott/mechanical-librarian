@@ -1934,7 +1934,9 @@ def test_the_publish_time_cover_gate_reads_only_keyed_rows() -> None:
     may owe a cover answer (#2154). That gate reaches the case's lineage, the
     work's record cover row, the latest run and the outcome by key, and
     never scans a table (`human_decisions` and the other ledger tables
-    included), so an ordinary projection pays only keyed reads."""
+    included), so an ordinary projection pays only keyed reads. The keyed
+    steps are pinned: without the lineage index SQLite still reports a
+    `SEARCH`, by a range over the owner's answers (#2196)."""
     with tempfile.TemporaryDirectory() as directory:
         # The plans do not depend on the number of works, and 2,000 took minutes
         # to build on a hosted runner (#2196).
@@ -1950,9 +1952,11 @@ def test_the_publish_time_cover_gate_reads_only_keyed_rows() -> None:
                 connection, lambda: cover_answer_owed(connection, case_id)
             )
             assert len(statements) == 2, statements
+            steps: set[str] = set()
             for statement in statements:
                 plan = _plan(connection, statement, ())
                 assert plan, statement
+                steps.update(plan)
                 # A constant row is the episode read's COALESCE, not a table.
                 assert not [
                     step
@@ -1962,6 +1966,15 @@ def test_the_publish_time_cover_gate_reads_only_keyed_rows() -> None:
                     statement,
                     plan,
                 )
+            assert {
+                "SEARCH review_case_episodes USING PRIMARY KEY (review_case_id=?)",
+                "SEARCH lineage USING INDEX current_review_case_lineages_case "
+                "(review_case_id=?)",
+                "SEARCH record USING PRIMARY KEY (connection_name=? AND "
+                "library_name=? AND item_id=? AND destination=?)",
+                "SEARCH outcome USING PRIMARY KEY (answer_id=? AND "
+                "review_case_id=? AND episode=?)",
+            } <= steps, steps
             assert any("owner_field_answers" in sql for sql in statements)
             assert not any("human_decisions" in sql for sql in statements)
             assert cover_answer_owed(connection, case_id) is False

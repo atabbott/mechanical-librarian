@@ -55,6 +55,11 @@ PINNED: dict[int, tuple[str, int]] = {
     12: ("0176b569bd7315e561df4724ee7a7f7c28935b8a8fa21628146a6938306bd9dd", 2216),
     13: ("dedd79d99d1111e361daa16d2ff70369fb3484f57632aa35f8835f800c9b42a6", 2218),
     14: ("e3b98592c9086cf0d30300d5a000135d21dd3a56f430d4a79c8c0ec5a9fd03cc", 2220),
+    # A manual revision: the search fold collapses whitespace runs (#2238).
+    15: ("e3b98592c9086cf0d30300d5a000135d21dd3a56f430d4a79c8c0ec5a9fd03cc", 2238),
+    # A manual revision: no cover is ranked or recommended without an admitted
+    # recording (#2239).
+    16: ("e3b98592c9086cf0d30300d5a000135d21dd3a56f430d4a79c8c0ec5a9fd03cc", 2239),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

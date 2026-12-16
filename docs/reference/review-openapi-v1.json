@@ -2719,8 +2719,12 @@
                   "asked_again_retired",
                   "asked_again_value",
                   "asked_again_withdrawn",
+                  "cover_stopped",
                   "held",
                   "held_back",
+                  "retry_spent",
+                  "retry_stopped",
+                  "retry_waiting",
                   "waiting_for_check",
                   "waiting_for_link"
                 ],
@@ -16698,6 +16702,10 @@
             "title": "Regeneration Id",
             "type": "string"
           },
+          "restore_point_kept": {
+            "title": "Restore Point Kept",
+            "type": "boolean"
+          },
           "reviewer_requests": {
             "minimum": 0.0,
             "title": "Reviewer Requests",
@@ -16732,7 +16740,8 @@
           "policy_check_settled",
           "reviewer_requests",
           "writes_kept_for_readback",
-          "added_destinations"
+          "added_destinations",
+          "restore_point_kept"
         ],
         "title": "_UpgradeNotice",
         "type": "object"
@@ -16751,8 +16760,8 @@
             ]
           },
           "schema_version": {
-            "const": "upgrade-notice-v3",
-            "default": "upgrade-notice-v3",
+            "const": "upgrade-notice-v4",
+            "default": "upgrade-notice-v4",
             "title": "Schema Version",
             "type": "string"
           }
@@ -19018,6 +19027,113 @@
           }
         ],
         "summary": "Reconcile Field Effect"
+      }
+    },
+    "/api/v1/field-effects/{plan_id}/retry": {
+      "post": {
+        "description": "Try once more a write that stopped trying (#2245).",
+        "operationId": "retry_field_effect_api_v1_field_effects__plan_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "title": "Plan Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-csrf-token",
+            "required": true,
+            "schema": {
+              "title": "X-Csrf-Token",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact identity of the installed authenticated browser build.",
+            "in": "header",
+            "name": "x-ml-build-identity",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Retry Field Effect"
       }
     },
     "/api/v1/identifier-imports/{import_id}": {

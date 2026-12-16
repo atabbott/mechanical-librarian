@@ -37,6 +37,7 @@ from mechanical_librarian.domain.readable_activity import (
     AUTOMATIC_AUTHORITY_UNAVAILABLE,
     EVIDENCE_LIMIT,
     ISBN_REFUSAL_REASONS,
+    RETRY_WAITING,
     ReadableChange,
     chooser_label,
     destination_label,
@@ -58,6 +59,7 @@ __all__ = [
     "activity_search_text",
     "readable_activity_event",
     "project_readable_activity_event",
+    "say_last_try",
 ]
 
 ACTIVITY_CATEGORIES = ("owner", "automatic", "policy", "recovery")
@@ -184,6 +186,25 @@ class ReadableActivityEvent:
 
 class ActivityProjectionError(ValueError):
     """An event's declared report identity or target does not agree."""
+
+
+def say_last_try(event: dict[str, object]) -> None:
+    """Say what happened on its latest try on a stopped write tried again.
+
+    The recorded row says why its write stopped. While the `retry_waiting`
+    note says it is tried again, that cause must not read as the end of the
+    change (#2245); the note is current state, so this runs where it is read.
+    """
+    failure = event.get("failure")
+    evidence = event.get("evidence")
+    if type(failure) is not str or type(evidence) is not list:
+        return
+    event["evidence"] = [
+        {**fact, "value": failure_reason(failure, RETRY_WAITING)}
+        if type(fact) is dict and fact.get("label") == "What happened"
+        else fact
+        for fact in evidence
+    ]
 
 
 def project_readable_activity_event(
@@ -375,7 +396,7 @@ def _write_facts(
                 # A waiting change and an ended one both say what happened;
                 # the summary carries the result word (#1402, #1765).
                 "label": "What happened",
-                "value": failure_reason(failure),
+                "value": failure_reason(failure, state),
             },
             {"label": "Chosen by", "value": chosen},
         ]

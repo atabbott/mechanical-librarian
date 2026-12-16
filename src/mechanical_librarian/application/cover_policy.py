@@ -9,6 +9,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal, cast
 
+from mechanical_librarian.domain.audiobook_corroboration import (
+    admitted_audiobook_identity,
+)
 from mechanical_librarian.domain.cover_evidence import (
     DECODER_REJECTED_STATES,
     CoverArtifact,
@@ -217,6 +220,9 @@ def adjudicate_cover_policy(
     confirmation, readiness, or order that this policy reports. The configured
     work-identity level reaches only identity classification: a
     ``title_creator_work_match`` is admitted as a row and never elected (#1355).
+    While an audiobook's recording is not admitted, no cover is elected, so
+    none is ranked, recommended or ready for the owner's one-step accept; the
+    owner can still choose any cover (#1642, #2239).
     """
     if type(policy) is not CoverPolicy:
         raise ValueError("cover policy is invalid")
@@ -257,6 +263,9 @@ def adjudicate_cover_policy(
             profile_payload,
         )
         observation_taxonomy_reference = cast("str", observation["taxonomy_reference"])
+    report = MetadataReport.from_json(report_document)
+    # An audiobook's cover is ranked only beside an admitted recording (#2239).
+    electing = report.audio is None or admitted_audiobook_identity(report)
     election_candidates = tuple(
         CoverElectionCandidate(
             reference=reference,
@@ -277,10 +286,10 @@ def adjudicate_cover_policy(
             packet_ordinal=index,
         )
         for index, reference in enumerate(references)
-        if identity_by_reference[reference]["outcome"]
+        if electing
+        and identity_by_reference[reference]["outcome"]
         in {"verified_manifestation_match", "verified_work_match"}
     )
-    report = MetadataReport.from_json(report_document)
     target_cover = next(
         value
         for value in report.target.fields
