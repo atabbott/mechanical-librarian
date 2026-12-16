@@ -8354,13 +8354,14 @@ describe('the upgrade notice wire (#2039)', () => {
     reviewer_requests: 2,
     writes_kept_for_readback: 1,
     added_destinations: ['isbn', 'narrators'],
+    restore_point_kept: true,
   }
 
   it('reads the notice, and nothing once there is none', async () => {
     for (const body of [
       upgradeNoticeCapture.body,
       upgradeNoticeSetAsideCapture.body,
-      { schema_version: 'upgrade-notice-v3', notice },
+      { schema_version: 'upgrade-notice-v4', notice },
     ]) {
       const { client, fetchMock } = answering(body)
       await expect(client.getUpgradeNotice()).resolves.toEqual(body)
@@ -8371,7 +8372,7 @@ describe('the upgrade notice wire (#2039)', () => {
   it('refuses a notice with a negative count', async () => {
     await expect(
       answering({
-        schema_version: 'upgrade-notice-v3',
+        schema_version: 'upgrade-notice-v4',
         notice: { ...notice, kept: -1 },
       }).client.getUpgradeNotice(),
     ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
@@ -8382,18 +8383,21 @@ describe('the upgrade notice wire (#2039)', () => {
     async (added) => {
       await expect(
         answering({
-          schema_version: 'upgrade-notice-v3',
+          schema_version: 'upgrade-notice-v4',
           notice: { ...notice, added_destinations: added },
         }).client.getUpgradeNotice(),
       ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
     },
   )
 
-  it('refuses a settled policy check as a listed work, and a v2 notice', async () => {
+  it('refuses a settled policy check as a listed work, a v3 notice, and no restore point answer', async () => {
     const policy = { ...notice.set_aside[0], kind: 'policy_settled' }
+    const unsaid: Partial<typeof notice> = { ...notice }
+    delete unsaid.restore_point_kept
     for (const body of [
-      { schema_version: 'upgrade-notice-v3', notice: { ...notice, set_aside: [policy] } },
-      { schema_version: 'upgrade-notice-v2', notice },
+      { schema_version: 'upgrade-notice-v4', notice: { ...notice, set_aside: [policy] } },
+      { schema_version: 'upgrade-notice-v3', notice },
+      { schema_version: 'upgrade-notice-v4', notice: unsaid },
     ])
       await expect(answering(body).client.getUpgradeNotice()).rejects.toMatchObject({
         name: 'ResponseDecodeError',

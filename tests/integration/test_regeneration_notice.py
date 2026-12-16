@@ -161,7 +161,9 @@ def test_no_regeneration_yet_reads_no_notice_and_dismisses_nothing(
         store.decide("keep_current")
         assert _notices(store).read_regeneration_notice(_CONFIGURED) is None
         with pytest.raises(RegenerationNoticeDismissalInvalid):
-            _notices(store).dismiss_regeneration_notice(1, _FIRST_FINISHED)
+            _notices(store).dismiss_regeneration_notice(
+                1, _FIRST_FINISHED, _FIRST_FINISHED
+            )
         assert store.repository._connection.execute(
             "SELECT count(*) FROM regeneration_notice_dismissals"
         ).fetchone() == (0,)
@@ -213,13 +215,23 @@ def test_the_notice_counts_its_first_new_cases_and_a_second_regeneration_superse
         assert _outcomes(store) == [("carried", 1), ("target_changed", 1)]
         assert _notices(store).read_regeneration_notice(_CONFIGURED) == first
 
-        # One dismissal, never before the regeneration finished.
+        # One dismissal of the run its id and finish name, never before it
+        # finished (#2232).
+        notices = _notices(store)
         with pytest.raises(RegenerationNoticeDismissalInvalid):
-            _notices(store).dismiss_regeneration_notice(1, _FIRST_FINISHED - 1)
+            notices.dismiss_regeneration_notice(1, _FIRST_FINISHED, _FIRST_FINISHED - 1)
         with pytest.raises(RegenerationNoticeDismissalInvalid):
-            _notices(store).dismiss_regeneration_notice(2, _FIRST_FINISHED)
-        assert _notices(store).dismiss_regeneration_notice(1, _FIRST_FINISHED + 5)
-        assert not _notices(store).dismiss_regeneration_notice(1, _FIRST_FINISHED + 9)
+            notices.dismiss_regeneration_notice(2, _FIRST_FINISHED, _FIRST_FINISHED)
+        with pytest.raises(RegenerationNoticeDismissalInvalid):
+            notices.dismiss_regeneration_notice(
+                1, _FIRST_FINISHED + 1, _FIRST_FINISHED + 5
+            )
+        assert notices.dismiss_regeneration_notice(
+            1, _FIRST_FINISHED, _FIRST_FINISHED + 5
+        )
+        assert not notices.dismiss_regeneration_notice(
+            1, _FIRST_FINISHED, _FIRST_FINISHED + 9
+        )
         assert store.repository._connection.execute(
             "SELECT regeneration_id,dismissed_at FROM regeneration_notice_dismissals"
         ).fetchall() == [(1, _FIRST_FINISHED + 5)]
@@ -234,6 +246,11 @@ def test_the_notice_counts_its_first_new_cases_and_a_second_regeneration_superse
     try:
         second = _notices(store).read_regeneration_notice(_CONFIGURED)
         assert second == RegenerationNotice(2, 2, _SECOND_FINISHED, 0, 0, 1, False)
+        # The earlier run's notice is no longer the one shown.
+        with pytest.raises(RegenerationNoticeDismissalInvalid):
+            _notices(store).dismiss_regeneration_notice(
+                1, _FIRST_FINISHED, _SECOND_FINISHED
+            )
         first_case = _read_at_this_epoch(
             store, rewritten(report, title="Another Title")
         )
@@ -742,7 +759,7 @@ def test_the_notice_names_the_fields_added_since_the_last_dismissal(
     repository = open_repository(path, create=False)
     try:
         assert repository.regeneration_notice_store().dismiss_regeneration_notice(
-            second, _SECOND_FINISHED
+            second, _SECOND_FINISHED, _SECOND_FINISHED
         )
     finally:
         repository.close()
@@ -802,8 +819,8 @@ def test_the_notice_lists_what_the_start_set_aside_as_the_ledger_says(
     """AC4: the Resume requests a start closed and the policy check it
     settled, as the notice reads them, equal what the ledger's own events and
     transitions say the run did; the list's total counts every listed work.
-    A later start with nothing open lists nothing. Negative control: a
-    hostile edit deleting one listed row makes the comparison fail."""
+    Negative control: a hostile edit deleting one listed row makes the
+    comparison fail."""
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
     path = set_aside_of_each_kind(root, monkeypatch)
@@ -826,16 +843,138 @@ def test_the_notice_lists_what_the_start_set_aside_as_the_ledger_says(
     )
     assert _listed(path) != expected
 
+
+def _latest_run(path: Path) -> tuple[int, int]:
+    connection = sqlite3.connect(path)
+    try:
+        (latest,) = connection.execute(
+            "SELECT regeneration_id,finished_at FROM derived_regenerations "
+            "ORDER BY regeneration_id DESC LIMIT 1"
+        ).fetchall()
+    finally:
+        connection.close()
+    return latest
+
+
+def _dismiss(path: Path, regeneration_id: int, finished_at: int) -> bool:
+    repository = open_repository(path, create=False)
+    try:
+        return repository.regeneration_notice_store().dismiss_regeneration_notice(
+            regeneration_id, finished_at, finished_at
+        )
+    finally:
+        repository.close()
+
+
+def test_a_later_start_keeps_listing_what_an_undismissed_run_set_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2195: a later start, with nothing open, before the owner dismissed
+    the notice, keeps listing what the earlier run set aside; dismissing the
+    latest run's notice ends both, and the start after lists nothing."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    path = set_aside_of_each_kind(root, monkeypatch)
+    expected = _from_the_ledger(path)
+    assert expected[0] and expected[1]
+    first = _latest_run(path)
+
     _start_again(path)
-    assert _listed(path) == ([], False)
+    second = _latest_run(path)
+    assert second[0] == first[0] + 1
     connection = sqlite3.connect(path)
     try:
         assert connection.execute(
-            "SELECT COUNT(*) FROM regeneration_set_aside WHERE regeneration_id="
-            "(SELECT MAX(regeneration_id) FROM derived_regenerations)"
+            "SELECT COUNT(*) FROM regeneration_set_aside WHERE regeneration_id=?",
+            (second[0],),
         ).fetchone() == (0,)
     finally:
         connection.close()
+    assert _listed(path) == expected
+
+    assert _dismiss(path, *second)
+    _start_again(path)
+    assert _listed(path) == ([], False)
+
+
+def test_a_work_two_runs_set_aside_is_listed_once_in_run_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rows a later run lists are read after the earlier run's, and a work
+    both list is read once, where the earlier run listed it (#2195)."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    path = set_aside_of_each_kind(root, monkeypatch)
+    _start_again(path)
+    later, _finished = _latest_run(path)
+    connection = sqlite3.connect(path)
+    try:
+        with connection:
+            earlier = connection.execute(
+                "SELECT kind,connection_name,library_name,item_id,destination "
+                "FROM regeneration_set_aside WHERE regeneration_id=? "
+                "AND kind<>'policy_settled' ORDER BY position",
+                (later - 1,),
+            ).fetchall()
+            assert earlier
+            connection.executemany(
+                "INSERT INTO regeneration_set_aside VALUES(?,?,?,?,?,?,?)",
+                [
+                    (later, 1, "cover_asked", "primary", "ebooks", "later", "cover"),
+                    (later, 2, *earlier[0]),
+                ],
+            )
+    finally:
+        connection.close()
+    repository = open_repository(path, create=False)
+    try:
+        notice = repository.regeneration_notice_store().read_regeneration_notice(
+            _CONFIGURED
+        )
+    finally:
+        repository.close()
+    assert notice is not None
+    assert [
+        (work.kind, work.connection, work.library, work.item_id, work.destination)
+        for work in notice.set_aside
+    ] == [*earlier, ("cover_asked", "primary", "ebooks", "later", "cover")]
+    assert notice.set_aside_total == len(earlier) + 1
+
+
+def test_a_stale_dismissal_cannot_dismiss_a_run_given_its_id_again(
+    tmp_path: Path,
+) -> None:
+    """#2232: the owner puts back the restore point and runs the same build
+    again, so the new run gets the restored run's id. A tab left open names
+    the first run's finish, which no longer matches, so its Dismiss is
+    refused and the new notice stays; the new run's own identity
+    dismisses it."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    path = root / "owner.sqlite"
+    store, report, _ = _store(root, posture="preview")
+    store.publish(report)
+    store.decide("keep_current")
+    store.close()
+    _regenerate(path, _FIRST_FINISHED)
+    assert _latest_run(path) == (1, _FIRST_FINISHED)
+    for suffix in ("-wal", "-shm"):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
+    shutil.copyfile(root / "regeneration-backup" / "epoch-0.sqlite3", path)
+    _regenerate(path, _SECOND_FINISHED)
+    assert _latest_run(path) == (1, _SECOND_FINISHED)
+
+    with pytest.raises(RegenerationNoticeDismissalInvalid):
+        _dismiss(path, 1, _FIRST_FINISHED)
+    repository = open_repository(path, create=False)
+    try:
+        notice = repository.regeneration_notice_store().read_regeneration_notice(
+            _CONFIGURED
+        )
+    finally:
+        repository.close()
+    assert notice is not None and not notice.dismissed
+    assert _dismiss(path, 1, _SECOND_FINISHED)
 
 
 def test_the_notice_lists_every_work_set_aside_with_no_cap(

@@ -1023,6 +1023,17 @@ brackets are GitHub issues.
   "English" without asking you, and so is an audiobook's. A code with no display name is written in its
   usual case, such as `en-Shui`. An unknown language, script or region still
   asks, and an audiobook's regional tag such as `EN-GB` still asks (#2251).
+- **Derived regeneration required.** Library search now finds a work whose
+  title or author has extra spaces, or another kind of space, when you type it
+  with single spaces. This holds in Works, Covers and Attention. Titles and
+  authors still show as written (#2238).
+- When a later upgrade runs before you dismiss the upgrade notice, the notice
+  keeps listing what the earlier one set aside. It now says a copy of the
+  database from before the latest upgrade is kept, and only while the restore
+  point still holds the copy that upgrade took (#2195).
+- Dismiss in a page left open while you put back the restore point and
+  started the build again no longer dismisses the new run's notice: the page
+  shows the new notice instead (#2232).
 - **Derived regeneration required.** A Hardcover date of January 1 now counts
   as the year only, because Hardcover gives it when the month and day are
   unknown. An offered date no longer shows a day no source knows, and a day

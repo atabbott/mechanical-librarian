@@ -29,8 +29,10 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     delete_restore_point,
     lapse_restore_point,
     restore_point_deletes_at,
+    restore_point_holds,
     restore_point_revision,
 )
+from mechanical_librarian.adapters.persistence.schema import _review_casefold
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
 from mechanical_librarian.application.continuous_field_effects import (
     CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
@@ -378,18 +380,24 @@ class FakeReviewRepository:
             raise self.upgrade_notice_error
         return self.regeneration_notice
 
+    def restore_point_holds(self, epoch: int) -> bool:
+        return self._restore_point(
+            lambda parent: restore_point_holds(parent, epoch), False
+        )
+
     def dismiss_regeneration_notice(
-        self, regeneration_id: int, dismissed_at: int
+        self, regeneration_id: int, finished_at: int, dismissed_at: int
     ) -> bool:
         # As the ledger's store answers: one dismissal per regeneration, a
-        # second one changes nothing, and an unknown regeneration or one not
-        # finished at `dismissed_at` is refused.
+        # second one changes nothing, and a run that is not the latest, with
+        # another finish, or not finished at `dismissed_at` is refused.
         if self.upgrade_notice_error is not None:
             raise self.upgrade_notice_error
         notice = self.regeneration_notice
         if (
             notice is None
             or notice.regeneration_id != regeneration_id
+            or notice.finished_at != finished_at
             or dismissed_at < notice.finished_at
         ):
             raise RegenerationNoticeDismissalInvalid
@@ -868,35 +876,38 @@ class FakeReviewRepository:
     def _searched(self, search: str | None, library_labels: LibraryLabels = ()):
         if search is None:
             return self.browse_cases
-        query = search.casefold()
+        # The store's own fold, so a run of spaces matches one (#2238).
+        query = _review_casefold(search)
         return [
             (case, report)
             for case, report in self.browse_cases
             if query
-            in " ".join(
-                (
-                    report.target.current_title or "",
-                    " ".join(
-                        value
-                        for field in report.target.fields
-                        if field.destination is TargetDestination.AUTHORS
-                        and type(field.value) is tuple
-                        for value in field.value
-                    ),
-                    next(
-                        (
-                            label
-                            for connection, library, label in library_labels
-                            if (connection, library)
-                            == (report.target.connection, report.target.library)
+            in _review_casefold(
+                " ".join(
+                    (
+                        report.target.current_title or "",
+                        " ".join(
+                            value
+                            for field in report.target.fields
+                            if field.destination is TargetDestination.AUTHORS
+                            and type(field.value) is tuple
+                            for value in field.value
                         ),
-                        "",
-                    ),
-                    report.target.library,
-                    report.target.item,
-                    report.file.format,
+                        next(
+                            (
+                                label
+                                for connection, library, label in library_labels
+                                if (connection, library)
+                                == (report.target.connection, report.target.library)
+                            ),
+                            "",
+                        ),
+                        report.target.library,
+                        report.target.item,
+                        report.file.format,
+                    )
                 )
-            ).casefold()
+            )
         ]
 
     def _current_review_cases(
