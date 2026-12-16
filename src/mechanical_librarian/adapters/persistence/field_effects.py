@@ -2058,7 +2058,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 "AND reason=? AND updated_at<?",
                 (scope, connection, destination, reason, observed_at),
             ).rowcount
-            if cleared and reason in {"insufficient_permission", "field_unavailable"}:
+            if cleared and reason == "insufficient_permission":
                 self._retry_restored_writes(connection, destination, observed_at)
             transaction.commit()
         except (
@@ -2075,14 +2075,16 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
     def _retry_restored_writes(
         self, connection: str, destination: str, now: int
     ) -> None:
-        """Make the writes a restored permission or field stopped due now.
+        """Make the writes a restored permission stopped due now.
 
-        A write that stopped on a refused permission or field waits, without
-        spending a round, until a capability check finds it allowed again;
-        then it is tried on the next pass, not after the rest of its wait
-        (#2245). Its rounds are kept, a write that stopped trying still waits
-        for the owner, and every guard runs again at the claim. Runs in the
-        caller's transaction.
+        A write that stopped on a refused permission waits, without spending
+        a round, until a capability check finds it allowed again; the
+        permission is the account's, so one check proves it for every book,
+        and the write is tried on the next pass, not after the rest of its
+        wait (#2245). A field's shape is checked per book, so a field found
+        usable on another book leaves its stops on their wait. Rounds are
+        kept, a write that stopped trying still waits for the owner, and every
+        guard runs again at the claim. Runs in the caller's transaction.
         """
         for plan_id, rounds in self._connection.execute(
             "SELECT effect.plan_id,"

@@ -1153,3 +1153,47 @@ def test_revival_leaves_a_write_whose_history_has_no_room(
         )
         == 1
     )
+
+
+def test_a_cleared_field_check_leaves_its_stopped_writes_on_their_wait(
+    effects: _EffectEnvironment,
+) -> None:
+    """Delta review finding 1: a field's shape is checked per item, so another
+    book's clear proves nothing for a write still refused; it stays on its
+    hold curve. Only a restored permission, which is account-wide, makes it
+    due at once."""
+    operation = _plan(effects, destination="description", suffix="d")
+    plan_id = operation.plan.plan_id
+    _current_case(effects, operation)
+    effects.repository.suspend_field_effect_capability(
+        scope="destination",
+        connection="primary",
+        destination="description",
+        reason="field_unavailable",
+        changed_at=effects.clock(),
+    )
+    effects.repository.transition_field_effect(
+        plan_id, "planned", "stale", effects.clock(), "capability"
+    )
+    stopped = effects.service.status(plan_id)
+    effects.clock.value += 60
+    effects.repository.clear_field_effect_capability_suspension(
+        scope="destination",
+        connection="primary",
+        destination="description",
+        reason="field_unavailable",
+        observed_at=effects.clock(),
+    )
+    assert effects.service.status(plan_id).state == "stale"
+    assert (
+        effects.repository.revive_due_field_effect_retries(
+            stopped.updated_at + field_hold_seconds(1)
+        )
+        == 0
+    )
+    assert (
+        effects.repository.revive_due_field_effect_retries(
+            stopped.updated_at + field_hold_seconds(1) + 1
+        )
+        == 1
+    )
