@@ -243,14 +243,14 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
 
         A case that owes no cover answer reads no comparison
         (`cover_answer_owed`). The rest runs under one savepoint: a refusal,
-        the comparison's evidence included, writes nothing and publication
-        commits, so the answer stays owed for the case's next comparison or
-        publication. Anything else is a defect and propagates, as at the
-        comparison's recording."""
+        the comparison's evidence included, only puts the check off, for the
+        schedule's retry, and publication commits (#2246). Anything else is a
+        defect and propagates, as at the comparison's recording."""
         from mechanical_librarian.adapters.persistence.cover_question_check import (
             CHECK_REFUSALS,
             check_cover_answer,
             cover_answer_owed,
+            put_off_refused_check,
         )
 
         if not cover_answer_owed(self._connection, review_case_id):
@@ -264,6 +264,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
                 )
         except CHECK_REFUSALS:
             self._connection.execute("ROLLBACK TO cover_published_check")
+            put_off_refused_check(self._connection, review_case_id, occurred_at)
         finally:
             self._connection.execute("RELEASE cover_published_check")
 
@@ -1182,9 +1183,9 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             self._retire_unwritten_automatic_cover(
                 review_case_id, value.get("policy_reference"), occurred_at
             )
-            # The record's unwritten cover from before the latest
-            # regeneration is checked against this comparison first, so
-            # Automatic's admission reads the pointer it leaves (#2154).
+            # The record's unwritten cover from an earlier case is checked
+            # against this comparison first, so Automatic's admission reads
+            # the pointer it leaves (#2154, #2240).
             self._check_cover_answer(value, occurred_at)
             self._admit_automatic_cover(document, occurred_at)
             transaction.commit()

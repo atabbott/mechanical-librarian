@@ -1,16 +1,19 @@
 """The cover check run over the store (ADR-0108 amendment, decision 7; #2154).
 
-A cover the owner chose before the latest regeneration and has not had
-written is kept across it: the run keeps its pointer, and each new case of
-the work checks it at its first complete comparison. `check_cover_answer` runs
-inside the comparison's own transaction, before Automatic's admission, and
-writes the answer's `carry_outcomes` row: `carried` where the comparison
-offers the same picture, by its transport digest, and the carried decision,
-formed by the decision store's recorder, moves the pointer to its own owner
-selection; otherwise the cover is asked again on the case, with the pointer
-kept and settling nothing there. A case is skipped once it has an outcome
-row for the answer, so a later comparison of the same case is not checked
-again, while a later new case of the work is.
+A cover the owner chose and has not had written is kept across a new reading
+of its work, as across a regeneration, whose run keeps its pointer: each new
+case of the work checks it at its first complete comparison (#2240).
+`check_cover_answer` runs inside the comparison's own transaction, before
+Automatic's admission, and writes the answer's `carry_outcomes` row: `carried`
+where the comparison offers the same picture, by its transport digest, and
+the carried decision, formed by the decision store's recorder, moves the
+pointer to its own owner selection; otherwise the cover is asked again on the
+case, with the pointer kept and settling nothing there. While a write of the
+answer is under way or a Resume over it is open, or after a published case's
+check was refused for a reason that may pass, the row is provisional and the
+schedule's retry runs the check again (`retry_cases`). A case is skipped once
+it has a final outcome row for the answer, so a later comparison of the same
+case is not checked again, while a later new case of the work is.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.human_decision import HumanDecisionError
 from mechanical_librarian.domain.owner_field_answer import ItemKey
 from mechanical_librarian.domain.question_check import (
+    PROVISIONAL_CARRY_OUTCOMES,
     CarryOutcome,
     CheckedCover,
     carry_refusal_outcome,
@@ -73,18 +77,28 @@ CoverCarrier = Callable[
     str,
 ]
 
+# The answer `record` has a final outcome on the case and episode.
+_SETTLED_SQL = (
+    "EXISTS (SELECT 1 FROM carry_outcomes outcome "
+    "WHERE outcome.answer_id=record.answer_id AND outcome.review_case_id=:case "
+    "AND outcome.episode=:episode AND outcome.outcome NOT IN ("
+    + ",".join(f"'{value}'" for value in sorted(PROVISIONAL_CARRY_OUTCOMES))
+    + "))"
+)
 # The work's record cover answer that the check still owes the case: an
-# accept not yet written, given on another case or episode before the latest
-# regeneration, with no outcome on the case and episode; with the case's
-# document, its chosen picture's digest, whether it took the cover over, and
-# whether its owner confirmed an unverified match. Bound by the comparison's
-# case and that case's episode.
+# accept not yet written, given on another case or episode, with no final
+# outcome on the case and episode; with the case's document, its chosen
+# picture's digest, whether it took the cover over, whether its owner
+# confirmed an unverified match, and its provisional outcome there. Bound by
+# the comparison's case and that case's episode.
 _OWED_SQL = (
     "SELECT record.answer_id,record.connection_name,record.library_name,"
     "record.item_id,record.carry_eligible,review.document,"
     "selection.transport_sha256,selection.cover_took_over,"
     "json_extract(selection.document,'$.confirmation.confirm_unverified_match') "
-    "IS 1 FROM current_review_case_lineages lineage "
+    "IS 1,(SELECT waiting.outcome FROM carry_outcomes waiting "
+    "WHERE waiting.answer_id=record.answer_id AND waiting.review_case_id=:case "
+    "AND waiting.episode=:episode) FROM current_review_case_lineages lineage "
     "JOIN review_cases review ON review.review_case_id=lineage.review_case_id "
     "JOIN owner_field_answers record ON record.connection_name=lineage.connection_name "
     "AND record.library_name=lineage.library_name "
@@ -93,18 +107,12 @@ _OWED_SQL = (
     "ON selection.selection_id=record.cover_selection_id "
     "WHERE lineage.review_case_id=:case AND record.outcome='accept' "
     "AND NOT (record.review_case_id=:case AND record.episode=:episode) "
-    "AND record.ordinal<=(SELECT regeneration.decision_ordinal_hwm "
-    "FROM derived_regenerations regeneration "
-    "ORDER BY regeneration.regeneration_id DESC LIMIT 1) "
-    "AND NOT " + answer_written_sql("record.answer_id") + " "
-    "AND NOT EXISTS (SELECT 1 FROM carry_outcomes outcome "
-    "WHERE outcome.answer_id=record.answer_id AND outcome.review_case_id=:case "
-    "AND outcome.episode=:episode)"
+    "AND NOT " + answer_written_sql("record.answer_id") + " AND NOT " + _SETTLED_SQL
 )
 # Whether the case may owe the check a cover answer: `_OWED_SQL`'s terms
 # that are keyed reads (the case's lineage, the work's record cover row by
-# its key, the latest run's high-water mark and the outcome by its key),
-# without the written test, whose carry chains read every human decision.
+# its key and the outcome by its key), without the written test, whose carry
+# chains read every human decision.
 # Every row `_OWED_SQL` returns satisfies it, so a case it finds nothing for
 # owes nothing (#2154).
 _MAY_OWE_SQL = (
@@ -114,12 +122,11 @@ _MAY_OWE_SQL = (
     "AND record.item_id=lineage.item_id AND record.destination='cover' "
     "WHERE lineage.review_case_id=:case AND record.outcome='accept' "
     "AND NOT (record.review_case_id=:case AND record.episode=:episode) "
-    "AND record.ordinal<=(SELECT latest.decision_ordinal_hwm "
-    "FROM derived_regenerations latest WHERE latest.regeneration_id="
-    "(SELECT max(regeneration_id) FROM derived_regenerations)) "
-    "AND NOT EXISTS (SELECT 1 FROM carry_outcomes outcome "
-    "WHERE outcome.answer_id=record.answer_id AND outcome.review_case_id=:case "
-    "AND outcome.episode=:episode)"
+    "AND NOT " + _SETTLED_SQL
+)
+# Whether the case is its work's published one, as `retry_cases` reads it.
+_PUBLISHED_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM current_review_packages WHERE review_case_id=?)"
 )
 # The work's current cover selection, the owner's or Automatic's, as the
 # carried choice's confirmation expects it.
@@ -143,8 +150,8 @@ def check_cover_answer(
     Only the case's current comparison made with no provider fetching is
     complete enough to read, and only on its work's current case. The check
     has its own savepoint: a store refusal, or a refusal of the carried row
-    a later comparison may not meet, writes no row, so that comparison
-    checks again; any other refusal is `invalid`.
+    a later check may not meet, undoes it and puts the check off
+    (`put_off_refused_check`); any other refusal is `invalid`.
     """
     case_id = consideration.get("review_case_id")
     if consideration.get("provider_fetching") is not False or type(case_id) is not str:
@@ -156,7 +163,7 @@ def check_cover_answer(
     ).fetchone() is None or not owner_link_bound(connection, case_id):
         return
     episode = case_episode(connection, case_id)
-    # Keyed reads first: a case that owes nothing, its outcome already
+    # Keyed reads first: a case that owes nothing, its final outcome already
     # recorded included, never reaches the written test's decision history.
     if not _may_owe(connection, case_id, episode):
         return
@@ -182,7 +189,7 @@ def check_cover_answer(
         )
         step = check_cover_question(answer, candidates)
         outcome: CarryOutcome | None = step.outcome
-        if outcome is None:
+        if outcome is None or outcome == row[9]:
             connection.execute("RELEASE cover_question_check")
             return
         if step.close_resume:
@@ -212,6 +219,43 @@ def check_cover_answer(
     except CHECK_REFUSALS:
         connection.execute("ROLLBACK TO cover_question_check")
         connection.execute("RELEASE cover_question_check")
+        put_off_refused_check(connection, case_id, at)
+
+
+def put_off_refused_check(
+    connection: sqlite3.Connection, case_id: str, at: int
+) -> None:
+    """Leave the cover answer a refused check still owes the case `deferred`,
+    so the schedule's retry checks it again (`retry_cases`): the case's next
+    comparison or publication may be months away (#2246).
+
+    Only on a published case. Before that the refusal is the missing package,
+    and publication checks again. A row the case already has stays as it is,
+    so a refusal that repeats writes nothing. Where the row cannot be written
+    the answer stays owed without one, and the caller's work goes on, unless
+    the fault ended the transaction that work is in."""
+    try:
+        if not connection.execute(_PUBLISHED_SQL, (case_id,)).fetchone()[0]:
+            return
+        episode = case_episode(connection, case_id)
+        row = connection.execute(
+            _OWED_SQL, {"case": case_id, "episode": episode}
+        ).fetchone()
+        if row is None or row[9] is not None:
+            return
+        record_carry_outcome(
+            connection,
+            (str(row[1]), str(row[2]), str(row[3]), "cover"),
+            answer_id=str(row[0]),
+            review_case_id=case_id,
+            episode=episode,
+            outcome="deferred",
+            carried_decision_id=None,
+            checked_at=at,
+        )
+    except CHECK_REFUSALS:
+        if not connection.in_transaction:
+            raise
 
 
 def _carry(
@@ -304,4 +348,5 @@ __all__ = [
     "CoverCarrier",
     "check_cover_answer",
     "cover_answer_owed",
+    "put_off_refused_check",
 ]

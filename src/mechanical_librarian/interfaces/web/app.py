@@ -2673,10 +2673,12 @@ class _ActivityEvent(_ClosedModel):
     # What current state adds to a row without changing its result: an owner
     # choice that no longer counts, so the field asks again (after the work
     # came back, or after Book matching changed its offer), a planned
-    # automatic write held while Automatic is off (#1711), or a planned owner
-    # write waiting for its work's Book matching check (#1355). A choice Book
-    # matching asked again that was already written and verified reads
-    # `asked_again_matching_written`, since Audiobookshelf keeps its value.
+    # automatic write held while Automatic is off (#1711), a planned owner
+    # write waiting for its work's Book matching check (#1355), or any unsent
+    # write waiting for its work's changed book link to be read (#2246). A
+    # choice Book matching asked again that was already written and verified
+    # reads `asked_again_matching_written`, since Audiobookshelf keeps its
+    # value.
     # An automatic choice an owner hold keeps unwritten until Resume reads
     # `held` (ADR-0085). The record's answer the work's current case asks
     # again says why (#2039): the choices or the value changed, a later
@@ -2695,6 +2697,7 @@ class _ActivityEvent(_ClosedModel):
             "held",
             "held_back",
             "waiting_for_check",
+            "waiting_for_link",
         ]
         | None
     ) = None

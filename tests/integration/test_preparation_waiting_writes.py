@@ -10,8 +10,8 @@ good. Preparation therefore closes it in the transaction that admits or retires
 the work, with a cover's cleanup. A write on the work's current case, including
 one that returned as itself, keeps waiting and is still written once. A
 scheduled search that changes nothing moves the work past nothing, and one
-that changes the proposals moves on exactly as a requested refresh does
-(ADR-0102).
+that changes the proposals, or read a book link the owner changed while it was
+queued, moves on exactly as a requested refresh does (ADR-0102).
 
 The field cases drive the real preparation harness of
 `tests/support/prepared_library.py`; the cover cases build the same pipeline
@@ -67,6 +67,7 @@ from tests.integration.test_policy_activation_waiting_writes import (
 )
 from tests.support.author_evidence import author_report
 from tests.support.owner_field_record import hold_root
+from tests.support.owner_links import WORK_LINK, read_under, set_link
 from tests.support.owner_values import rewritten
 from tests.support.prepared_library import PRODUCER as _PRODUCER
 from tests.support.prepared_library import Library as _Library
@@ -644,6 +645,7 @@ def _search_again(
     monkeypatch: pytest.MonkeyPatch,
     *,
     scheduled: bool,
+    while_queued: Callable[[], None] = lambda: None,
 ) -> int:
     """Prepare the unchanged work again: at its slot, or on a refresh request."""
     work_id = str(_work(library)[0])
@@ -665,6 +667,7 @@ def _search_again(
         2,
     )
     library.now[0] = at
+    while_queued()
     library.drain()
     return at
 
@@ -717,6 +720,67 @@ def test_a_scheduled_search_that_changes_nothing_keeps_the_waiting_write(
     assert library.root.get(again.report_id)
     lane.reconnect()
     assert lane.sent == [waiting_id]
+    _reopen_fields(library, tmp_path)
+
+
+@pytest.mark.parametrize("owner", [False, True], ids=["automatic", "owner"])
+def test_a_search_queued_before_the_link_changed_ends_the_waiting_change(
+    library: _Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner: bool
+) -> None:
+    """The owner links the book while its search is queued. The planned change
+    waits for that reading, then closes unsent though the search proposes the
+    same, and what the new case decides is written once (#2246, ADR-0104)."""
+    if owner:
+        _owner_decision_id(library)
+    else:
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), ("authors",), 12
+        )
+    lane = _FieldLane(library, tmp_path)
+    # Beside preparation, as installed, so an owner's answer is carried once
+    # the closed change no longer defers it (ADR-0108).
+    lane.scheduler._scan_progress = lambda *_: None
+    library.now[0] = 13
+    lane.scheduler.schedule()
+    case_before = library.case_id()
+
+    def operations() -> list[FieldEffectOperation]:
+        return [
+            FieldEffectOperation.from_json(document)
+            for (document,) in library.root._connection.execute(
+                "SELECT document FROM field_effects ORDER BY rowid"
+            )
+        ]
+
+    (planned,) = operations()
+    origin = "human" if owner else "automatic_policy"
+    assert (planned.state, planned.plan.authority.origin) == ("planned", origin)
+    lane.target.seed(planned.plan)
+
+    def link_the_book() -> None:
+        set_link(library.root._connection, library.report, WORK_LINK)
+        lane.reconnect()
+        assert (operations(), lane.sent) == ([planned], [])
+
+    _search_again(
+        library,
+        read_under(_restamped(library.report, 1), WORK_LINK),
+        monkeypatch,
+        scheduled=True,
+        while_queued=link_the_book,
+    )
+    assert library.case_id() != case_before
+    lane.reconnect()
+
+    closed, written = operations()
+    assert closed.plan == planned.plan
+    assert (closed.state, closed.failure) in {
+        ("stale", "authority"),
+        ("superseded", "authority_superseded"),
+    }
+    assert written.plan.authority.review_case_id == library.case_id()
+    assert written.plan.authority.origin == origin
+    assert (written.state, lane.sent) == ("verified", [written.plan.plan_id])
     _reopen_fields(library, tmp_path)
 
 

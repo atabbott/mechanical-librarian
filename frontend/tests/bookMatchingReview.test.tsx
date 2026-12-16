@@ -526,6 +526,33 @@ it('labels Book matching’s Activity notes and gives only their sentences in De
   expect(screen.queryByText(/^Asked again:/u)).toBeNull()
 })
 
+it('says a change waits for its work to be read with a changed book link (#2246)', async () => {
+  const user = userEvent.setup()
+  const http = createHttp()
+  vi.mocked(http.getActivity).mockResolvedValue(
+    activity({
+      events: [
+        {
+          event_id: 'link-waiting',
+          state: 'planned',
+          note: 'waiting_for_link',
+          work_label: 'Linked Work',
+        },
+      ],
+    }),
+  )
+  renderRoute('/activity', http)
+  const row = (await screen.findByText('Linked Work')).closest('article')
+  if (!row) throw new Error('Expected the waiting row')
+  expect(within(row).getByText('Waiting for book link')).toBeVisible()
+  await user.click(within(row).getByRole('button', { name: /waiting for book link/u }))
+  expect(
+    within(row).getByText(
+      'The book link changed, so this change waits until this work is prepared again.',
+    ),
+  ).toBeVisible()
+})
+
 it('shows no would-admit, work identity or shadow wording on the review screens (test 22)', async () => {
   const http: ReviewHttp = {
     ...createHttp(),

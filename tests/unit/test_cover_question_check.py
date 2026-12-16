@@ -1,8 +1,8 @@
 """The cover check's steps for the record's unwritten cover answer (#2154).
 
 Only the same picture, by its transport digest, stands; every other answer is
-asked again, and nothing the check returns is provisional (ADR-0108,
-upgrade-on-start amendment, decision 7).
+asked again, or left for later while a Resume is open or its own write is
+under way (ADR-0108, upgrade-on-start amendment, decision 7; #2240).
 """
 
 from __future__ import annotations
@@ -111,8 +111,8 @@ def test_an_unconfirmed_match_the_owner_confirmed_is_carried() -> None:
 @pytest.mark.parametrize(
     ("changes", "step"),
     [
-        ({"resume": "open"}, QuestionStep(None)),
-        ({"plan": "in_flight"}, QuestionStep(None)),
+        ({"resume": "open"}, QuestionStep("resume_pending")),
+        ({"plan": "in_flight"}, QuestionStep("deferred")),
         ({"resume": "failed"}, QuestionStep("asked_again", close_resume=True)),
     ],
     ids=["open_resume", "plan_in_flight", "failed_resume"],
