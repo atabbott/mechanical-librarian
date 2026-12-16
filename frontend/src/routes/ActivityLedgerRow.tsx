@@ -136,14 +136,17 @@ function ActivityTransitions({
     setExtraPages([])
     setHasMore(false)
   }
+  const readFor = useRef(latest)
+  // A page read for a history the row has since moved past is dropped.
   const more = useMutation({
-    mutationFn: (afterSequence: number) => http.getActivityTransitions(eventId, afterSequence),
-    onSuccess: (page) => {
+    mutationFn: ({ after }: { after: number; from: string }) =>
+      http.getActivityTransitions(eventId, after),
+    onSuccess: (page, { from }) => {
+      if (from !== readFor.current) return
       setExtraPages((current) => [...current, [...page.events]])
       setHasMore(page.has_more)
     },
   })
-  const readFor = useRef(latest)
   const resetMore = more.reset
   useEffect(() => {
     if (readFor.current === latest) return
@@ -197,21 +200,25 @@ function ActivityTransitions({
     if (more.isPending) return
     const from = events.length
     if (retry) loadMoreButton.current?.focus({ preventScroll: true })
-    more.mutate(events[events.length - 1]?.sequence ?? 1, {
-      onSettled: (page, error) => {
-        if (error) {
-          if (retry)
+    more.mutate(
+      { after: events[events.length - 1]?.sequence ?? 1, from: latest },
+      {
+        onSettled: (page, error, { from: read }) => {
+          if (read !== readFor.current) return
+          if (error) {
+            if (retry)
+              focusAfterRetry(
+                () => moreRetry.current,
+                () => loadMoreButton.current,
+              )
+          } else if (!page?.has_more)
             focusAfterRetry(
-              () => moreRetry.current,
-              () => loadMoreButton.current,
+              () => list.current?.querySelectorAll<HTMLElement>(':scope > li')[from],
+              () => list.current,
             )
-        } else if (!page?.has_more)
-          focusAfterRetry(
-            () => list.current?.querySelectorAll<HTMLElement>(':scope > li')[from],
-            () => list.current,
-          )
+        },
       },
-    })
+    )
   }
   if (!events.length) return null
   return (

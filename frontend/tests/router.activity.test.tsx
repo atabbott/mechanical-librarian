@@ -2187,6 +2187,89 @@ describe('Activity route', () => {
     )
   })
 
+  it('drops a Load more read for the history its row moved past (#2245)', async () => {
+    const user = userEvent.setup()
+    const plan = 'effect_plan_' + 'a'.repeat(64)
+    const step = (index: number) => ({
+      event_id: `transition-${String(index)}`,
+      occurred_at: index,
+      sequence: index,
+      state: 'planned',
+      failure: null,
+    })
+    const range = (start: number, count: number) =>
+      Array.from({ length: count }, (_, index) => step(start + index))
+    const row = (event_id: string) =>
+      activity({ events: [{ event_id, transition_id: plan, change_id: plan }] })
+    let answerMore: (() => void) | undefined
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn(async () => row('effect_event_' + '1'.repeat(64))),
+      getActivityTransitions: vi.fn((_eventId: string, afterSequence?: number) =>
+        afterSequence === undefined
+          ? Promise.resolve({ events: range(1, 20), has_more: true })
+          : new Promise<{ events: ReturnType<typeof range>; has_more: boolean }>((resolve) => {
+              answerMore = () => resolve({ events: range(21, 5), has_more: false })
+            }),
+      ),
+    }
+    const stream = createLiveStream()
+    renderRoute('/activity', http, stream)
+    await user.click(await screen.findByRole('button', { name: /^Details for /u }))
+    await screen.findByRole('list', { name: 'Recorded transitions' })
+    await user.click(screen.getByRole('button', { name: 'Load more transitions' }))
+    await waitFor(() => expect(answerMore).toBeDefined())
+    vi.mocked(http.getActivity).mockResolvedValue(row('effect_event_' + '2'.repeat(64)))
+    await act(async () => stream.announce({ sequence: 1, subject: null, topic: 'activity' }))
+    await waitFor(() =>
+      expect(
+        vi
+          .mocked(http.getActivityTransitions)
+          .mock.calls.filter(([, after]) => after === undefined),
+      ).toHaveLength(2),
+    )
+    await act(async () => answerMore?.())
+    const list = screen.getByRole('list', { name: 'Recorded transitions' })
+    // The page read after the old history's last event is not added.
+    expect(list.querySelectorAll('li')).toHaveLength(21)
+    expect(screen.getByRole('button', { name: 'Load more transitions' })).toBeVisible()
+  })
+
+  it("moves focus to the row's disclosure when a reread removes the focused transition (#2245)", async () => {
+    const user = userEvent.setup()
+    const plan = 'effect_plan_' + 'a'.repeat(64)
+    const transitions = Array.from({ length: 25 }, (_, index) => ({
+      event_id: `transition-${String(index + 1)}`,
+      occurred_at: index + 1,
+      sequence: index + 1,
+      state: 'planned',
+      failure: null,
+    }))
+    const row = (event_id: string) =>
+      activity({ events: [{ event_id, transition_id: plan, change_id: plan }] })
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn(async () => row('effect_event_' + '1'.repeat(64))),
+      getActivityTransitions: vi.fn(async (_eventId: string, afterSequence?: number) => {
+        const start = afterSequence ?? 0
+        const events = transitions.slice(start, start + 20)
+        return { events, has_more: start + events.length < transitions.length }
+      }),
+    }
+    const stream = createLiveStream()
+    renderRoute('/activity', http, stream)
+    await user.click(await screen.findByRole('button', { name: /^Details for /u }))
+    const lifecycle = await screen.findByRole('list', { name: 'Recorded transitions' })
+    await user.click(screen.getByRole('button', { name: 'Load more transitions' }))
+    // The last page moves focus to the first transition it added.
+    await waitFor(() => expect(lifecycle.querySelectorAll('li')[20]).toHaveFocus())
+    vi.mocked(http.getActivity).mockResolvedValue(row('effect_event_' + '2'.repeat(64)))
+    await act(async () => stream.announce({ sequence: 1, subject: null, topic: 'activity' }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /^Hide details for /u })).toHaveFocus(),
+    )
+  })
+
   it('reads an open history again from its first page when its row moves (#2245)', async () => {
     const user = userEvent.setup()
     let length = 25
