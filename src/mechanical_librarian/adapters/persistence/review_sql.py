@@ -12,6 +12,13 @@ executed SQL, and a rewrap would change statements this unit must leave alone.
 from __future__ import annotations
 
 from mechanical_librarian.domain.automatic_decision import SAFETY_CATEGORY_LANES
+from mechanical_librarian.domain.field_effect import (
+    FIELD_EFFECT_COVER_STOPPED_FAILURES,
+    FIELD_EFFECT_HISTORY_LIMIT,
+    FIELD_EFFECT_RETRIED_FAILURES,
+    FIELD_EFFECT_RETRY_ROUNDS,
+    FIELD_EFFECT_ROUND_EVENTS,
+)
 
 # The owner's authored descriptions are ledger and Automatic's derived
 # (ADR-0108). A statement that reads a description decision of either origin
@@ -1318,3 +1325,98 @@ def _terminal_library_sql(catalogue_attached: bool) -> str:
         "SELECT 1 FROM current_review_packages p WHERE p.connection_name=w.connection_name "
         "AND p.library_name=w.library_name AND p.item_id=w.item_id))"
     )
+
+
+# A stopped write is current while the ledger still holds its decision and its
+# case is still its work's current case; any other is history, which status,
+# Activity and the retry leave alone (#1430, #2245). Each reads `effect`.
+# A title and subtitle pair is current only while its subtitle's decision is
+# too, as the retry reads it: a replaced subtitle leaves the title's current.
+_STOPPED_WRITE_COMPANION_CURRENT_SQL = (
+    "(json_extract(effect.document,'$.plan.subtitle_companion') IS NULL "
+    "OR EXISTS (SELECT 1 FROM field_effect_authorities companion "
+    "WHERE companion.decision_id=CAST(json_extract(effect.document,"
+    "'$.plan.subtitle_companion.authority.decision_id') AS TEXT) "
+    "AND companion.current=1))"
+)
+_STOPPED_WRITE_CURRENT_SQL = (
+    "EXISTS (SELECT 1 FROM field_effect_authorities authority "
+    "WHERE authority.decision_id=effect.decision_id AND authority.current=1) "
+    "AND "
+    + _STOPPED_WRITE_COMPANION_CURRENT_SQL
+    + " AND EXISTS (SELECT 1 FROM current_review_case_lineages lineage "
+    "WHERE lineage.connection_name=effect.connection_name "
+    "AND lineage.library_name=effect.library_name "
+    "AND lineage.item_id=effect.work_id AND lineage.review_case_id="
+    "json_extract(effect.document,'$.plan.authority.review_case_id'))"
+)
+# A stopped write that waits without spending a round (#2245): writes are
+# paused, a suspension other than a hold refuses its connection or one of its
+# fields, or Automatic is paused or suspended for one of its automatic
+# decisions' lanes. Revival skips it, and Activity says nothing of a retry.
+# An authored description Automatic chose is held in its own table and is
+# always in the description lane; an owner's is in neither (#2245).
+_STOPPED_WRITE_BLOCKED_SQL = (
+    "(EXISTS (SELECT 1 FROM field_effect_control control "
+    "WHERE control.singleton=1 AND control.paused=1) "
+    "OR EXISTS (SELECT 1 FROM field_effect_suspensions suspension "
+    "WHERE suspension.connection_name=effect.connection_name "
+    "AND suspension.reason!='unexpected_effect_behavior' "
+    "AND (suspension.scope='connection' OR suspension.destination=effect.destination "
+    "OR (suspension.destination='subtitle' "
+    "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL))) "
+    "OR EXISTS (SELECT 1 FROM automatic_safety_state safety,(SELECT decision_id,"
+    "json_extract(document,'$.policy_category') AS policy_category "
+    "FROM automatic_decisions UNION ALL SELECT decision_id,'description' "
+    "FROM automatic_description_decisions) outcome WHERE safety.singleton=1 "
+    "AND outcome.decision_id IN (effect.decision_id,json_extract(effect.document,"
+    "'$.plan.subtitle_companion.authority.decision_id')) AND ("
+    + _AUTOMATIC_SAFETY_BLOCKED_SQL
+    + ")))"
+)
+# A write stopped on a failure that is tried again; a cover never is (#2245).
+_RETRIED_STALE_SQL = (
+    "effect.state='stale' AND effect.destination!='cover' "
+    "AND json_extract(effect.document,'$.failure') IN ("
+    + ",".join(f"'{failure}'" for failure in sorted(FIELD_EFFECT_RETRIED_FAILURES))
+    + ")"
+)
+# Its rounds: each of its own stops on a retried failure, from its ledger.
+_RETRY_ROUNDS_SQL = (
+    "(SELECT count(*) FROM field_effect_events round "
+    "WHERE round.plan_id=effect.plan_id AND round.kind='stale' "
+    "AND json_extract(round.document,'$.failure') IN ("
+    + ",".join(f"'{failure}'" for failure in sorted(FIELD_EFFECT_RETRIED_FAILURES))
+    + "))"
+)
+# Whether its history has room for one more round (#2245): a write tried
+# again past it would leave a history Activity cannot read.
+_RETRY_ROOM_SQL = (
+    "((SELECT count(*) FROM field_effect_events room "
+    "WHERE room.plan_id=effect.plan_id)<="
+    + str(FIELD_EFFECT_HISTORY_LIMIT - FIELD_EFFECT_ROUND_EVENTS)
+    + ")"
+)
+# A cover that stopped: it is never tried again, so it waits to be chosen
+# again (#2245).
+_COVER_STOPPED_SQL = (
+    "effect.state='stale' AND effect.destination='cover' "
+    "AND json_extract(effect.document,'$.failure') IN ("
+    + ",".join(
+        f"'{failure}'" for failure in sorted(FIELD_EFFECT_COVER_STOPPED_FAILURES)
+    )
+    + ")"
+)
+# A stopped write that waits for the owner: one tried every round or whose
+# history has no room for another, a description whose formatting Mechanical
+# Librarian can't write, or a stopped cover (#2245).
+_STOPPED_FOR_OWNER_SQL = (
+    "effect.state='stale' AND (json_extract(effect.document,'$.failure')='not_sent' OR ("
+    + _RETRIED_STALE_SQL
+    + f" AND ({_RETRY_ROUNDS_SQL}>={FIELD_EFFECT_RETRY_ROUNDS} "
+    + "OR NOT "
+    + _RETRY_ROOM_SQL
+    + ")) OR ("
+    + _COVER_STOPPED_SQL
+    + "))"
+)

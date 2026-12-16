@@ -165,6 +165,9 @@ class FieldEffectRepository(Protocol):
         failure: str | None = None,
     ) -> FieldEffectOperation: ...
     def set_field_effect_paused(self, paused: bool, changed_at: int) -> None: ...
+    def retry_stopped_field_effect(
+        self, plan_id: str, changed_at: int
+    ) -> FieldEffectOperation: ...
     def field_effect_paused(self) -> bool: ...
     def revoke_field_effect_authority(
         self, decision_id: str, changed_at: int
@@ -658,6 +661,16 @@ class GuardedFieldApplication:
         if plan.pre_value == plan.desired_value:
             return None
         return plan
+
+    def retry_stopped(self, plan_id: str) -> FieldEffectOperation:
+        """Make a write that stopped trying retryable for one more send.
+
+        The owner asks for it from Activity once the write has stopped
+        `FIELD_EFFECT_RETRY_ROUNDS` times; the scheduler sends it through
+        every guard, and a failure stops it again at once (#2245). Any other
+        write is refused as `not_retryable`.
+        """
+        return self._repository.retry_stopped_field_effect(plan_id, self._clock())
 
     def apply(
         self, plan_id: str, affected_review_case_ids: set[str] | None = None
