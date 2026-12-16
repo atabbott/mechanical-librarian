@@ -7,6 +7,7 @@
 - Amends: none
 - Supersedes: none
 - Superseded by: none
+- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer)
 
 ## Context
 
@@ -53,10 +54,14 @@ the product sends nothing.
    - Automatic suspended itself because it could not record a decision,
      and waits for Recover in Policy;
    - preparation stopped and needs a restart;
+   - a write tried 12 times without success, a description whose formatting
+     can't be written, or a cover whose write stopped, waits for Try again in
+     Activity or for the field to be chosen again (#2245);
    - the upgrade waiting page, whatever its reason.
 
    Not counted: anything that retries by itself (outages, throttling,
-   server errors, books and sources on a backoff); the owner's own choices
+   server errors, books and sources on a backoff, writes still being tried
+   again); the owner's own choices
    (preparation, writes or Automatic paused, Automatic suspended by the
    owner, consent not given, fields held by the owner); and review work (books and fields waiting for
    the owner's decision, including a field asked again because its value
@@ -83,13 +88,16 @@ the product sends nothing.
    the owner stays healthy, so a tool that restarts unhealthy containers
    does not restart it.
 
-5. **Signed-in status.** `operational-status-v3`: incidents use the same
+5. **Signed-in status.** `operational-status-v4`: incidents use the same
    rule; a failed book that will be tried again is `automatic_recovery`; a
    refused connection, a refused or ended source and a lost write
    permission are listed; the owner's suspension is `owner_suspension` and
    Automatic's own pause is `automatic_pause`; and
    `summary.needs_owner` is computed before the 64-incident limit, so a long
-   list cannot hide an owner stop.
+   list cannot hide an owner stop. Since #2245 a write being tried again is
+   `automatic_recovery`/`write_retry`, a stopped one is
+   `owner_action_required`/`write_stopped`, and the `service_incompatibility`
+   kind is gone, since its cases are now tried again.
 
 ## Consequences
 
@@ -113,8 +121,6 @@ the product sends nothing.
 
 ### Neutral or deferred
 
-- A write that stopped for good for another reason (for example after its
-  retries ran out) is not counted until what clears it is decided.
 - Notifications the product sends itself stay after the first release.
 - Setup mode, before the owner has claimed the volume.
 
