@@ -2108,6 +2108,125 @@ describe('Activity route', () => {
     )
   })
 
+  it('reads an open history again after Try again works (#2245)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const plan = 'effect_plan_' + 'a'.repeat(64)
+    const step = (index: number, state: string) => ({
+      event_id: `transition-${String(index)}`,
+      occurred_at: index,
+      sequence: index,
+      state,
+      failure: state === 'stale' ? 'retry_exhausted' : null,
+    })
+    let retried = false
+    vi.mocked(http.getActivity).mockImplementation(() =>
+      Promise.resolve(
+        activity({
+          events: [
+            retried
+              ? {
+                  event_id: 'effect_event_' + 'e'.repeat(64),
+                  transition_id: plan,
+                  change_id: plan,
+                  state: 'verified',
+                  work_label: 'Stopped Work',
+                }
+              : {
+                  event_id: 'effect_event_' + 'b'.repeat(64),
+                  transition_id: plan,
+                  change_id: plan,
+                  state: 'stale',
+                  failure: 'retry_exhausted',
+                  note: 'retry_stopped',
+                  work_label: 'Stopped Work',
+                },
+          ],
+        }),
+      ),
+    )
+    vi.mocked(http.getActivityTransitions).mockImplementation(() =>
+      Promise.resolve({
+        events: retried
+          ? [step(1, 'planned'), step(2, 'stale'), step(3, 'retryable'), step(4, 'verified')]
+          : [step(1, 'planned'), step(2, 'stale')],
+        has_more: false,
+      }),
+    )
+    vi.mocked(http.retryFieldEffect).mockImplementation(() => {
+      retried = true
+      return Promise.resolve()
+    })
+    renderRoute('/activity', http)
+    const row = (await screen.findByText('Stopped Work')).closest('article')
+    if (!row) throw new Error('Expected the Stopped Work row')
+    await user.click(within(row).getByRole('button', { name: /stopped trying/u }))
+    const history = await within(row).findByRole('list', { name: 'Recorded transitions' })
+    expect(history.querySelectorAll('li')).toHaveLength(2)
+    await user.click(within(row).getByRole('button', { name: 'Try again' }))
+    await waitFor(() =>
+      expect(
+        screen.getByRole('list', { name: 'Recorded transitions' }).querySelectorAll('li'),
+      ).toHaveLength(4),
+    )
+  })
+
+  it('reads an open history again from its first page when its row moves (#2245)', async () => {
+    const user = userEvent.setup()
+    let length = 25
+    const transitions = () =>
+      Array.from({ length }, (_, index) => ({
+        event_id: `transition-${String(index + 1)}`,
+        occurred_at: index + 1,
+        sequence: index + 1,
+        state: 'planned',
+        failure: null,
+      }))
+    const row = (event_id: string) =>
+      activity({
+        events: [
+          {
+            event_id,
+            transition_id: 'effect_plan_' + 'a'.repeat(64),
+            change_id: 'effect_plan_' + 'a'.repeat(64),
+          },
+        ],
+      })
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn(async () => row('effect_event_' + '1'.repeat(64))),
+      getActivityTransitions: vi.fn(async (_eventId: string, afterSequence?: number) => {
+        const start = afterSequence ?? 0
+        const events = transitions().slice(start, start + 20)
+        return { events, has_more: start + events.length < length }
+      }),
+    }
+    const stream = createLiveStream()
+    renderRoute('/activity', http, stream)
+    await user.click(await screen.findByRole('button', { name: /^Details for /u }))
+    const lifecycle = await screen.findByRole('list', { name: 'Recorded transitions' })
+    await user.click(screen.getByRole('button', { name: 'Load more transitions' }))
+    await waitFor(() => expect(lifecycle.querySelectorAll('li')).toHaveLength(25))
+    // A frame that leaves the row as it was keeps the pages it loaded.
+    const reads = vi.mocked(http.getActivity).mock.calls.length
+    await act(async () => stream.announce({ sequence: 1, subject: null, topic: 'activity' }))
+    await waitFor(() =>
+      expect(vi.mocked(http.getActivity).mock.calls.length).toBeGreaterThan(reads),
+    )
+    expect(http.getActivityTransitions).toHaveBeenCalledTimes(2)
+    expect(lifecycle.querySelectorAll('li')).toHaveLength(25)
+    // The worker adds an event past the loaded page: the row moves, and the
+    // history is read again from its first page.
+    length = 26
+    vi.mocked(http.getActivity).mockResolvedValue(row('effect_event_' + '2'.repeat(64)))
+    await act(async () => stream.announce({ sequence: 2, subject: null, topic: 'activity' }))
+    await waitFor(() => expect(http.getActivityTransitions).toHaveBeenCalledTimes(3))
+    const reread = screen.getByRole('list', { name: 'Recorded transitions' })
+    await waitFor(() => expect(reread.querySelectorAll('li')).toHaveLength(21))
+    await user.click(screen.getByRole('button', { name: 'Load more transitions' }))
+    await waitFor(() => expect(reread.querySelectorAll('li')).toHaveLength(26))
+  })
+
   it('reaches every bounded lifecycle transition and recovers a disclosure read', async () => {
     const user = userEvent.setup()
     const transitions = Array.from({ length: 25 }, (_, index) => ({
@@ -2291,11 +2410,15 @@ describe('Activity route', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /^Hide details for /u })).toHaveFocus(),
     )
-    expect(lifecycle.querySelectorAll('li')).toHaveLength(23)
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'More recorded transitions could not be loaded.',
-    )
-    expect(screen.getByRole('button', { name: 'Try again' })).toBeVisible()
+    // The record gained an event, so its history is read again from its first
+    // page; the pages and the failure that followed the old one go (#2245).
+    await waitFor(() => expect(lifecycle.querySelectorAll('li')).toHaveLength(21))
+    expect(
+      vi.mocked(http.getActivityTransitions).mock.calls.filter(([, after]) => after === undefined),
+    ).toHaveLength(2)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Load more transitions' })).toBeVisible()
+    expect(screen.getByRole('button', { name: /^Hide details for /u })).toHaveFocus()
     expect(continuationFailures).toBe(1)
   })
 

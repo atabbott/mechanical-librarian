@@ -101,10 +101,13 @@ export function PageJump({
 }
 function ActivityTransitions({
   eventId,
+  latest,
   advice,
   details,
 }: {
   eventId: string
+  /** The row's own event, which moves when its record gains one. */
+  latest: string
   advice: 'description' | 'cover' | undefined
   /** The row's Details button, where focus goes when a retry finds no transitions. */
   details: () => HTMLElement | null
@@ -123,6 +126,16 @@ function ActivityTransitions({
       ),
     retry: false,
   })
+  // The row names its record's latest event. When the worker or a Try again
+  // adds one, the open history is read again from its first page, and what
+  // Load more added goes with the history it followed (#2245).
+  const client = useQueryClient()
+  const [pagesFor, setPagesFor] = useState(latest)
+  if (pagesFor !== latest) {
+    setPagesFor(latest)
+    setExtraPages([])
+    setHasMore(false)
+  }
   const more = useMutation({
     mutationFn: (afterSequence: number) => http.getActivityTransitions(eventId, afterSequence),
     onSuccess: (page) => {
@@ -130,6 +143,14 @@ function ActivityTransitions({
       setHasMore(page.has_more)
     },
   })
+  const readFor = useRef(latest)
+  const resetMore = more.reset
+  useEffect(() => {
+    if (readFor.current === latest) return
+    readFor.current = latest
+    resetMore()
+    void invalidateForegroundQueries(client, { queryKey: ['activity-transitions', eventId] })
+  }, [client, eventId, latest, resetMore])
   // Each retry's Try again, or Reload once the tab is on an earlier build.
   const transitionsRetry = useRef<HTMLButtonElement>(null)
   const moreRetry = useRef<HTMLButtonElement>(null)
@@ -491,6 +512,7 @@ export function ActivityEventRow({
             <ActivityTransitions
               key={changeId}
               eventId={event.transition_id}
+              latest={event.event_id}
               advice={advice}
               details={() =>
                 document.querySelector<HTMLElement>(`[data-activity-focus="details-${changeId}"]`)
