@@ -1,15 +1,18 @@
 """Move a store of another build's schema aside before the server starts
-(#2202, ADR-0108).
+(#2202, #2244, ADR-0108).
 
 The container entry point runs this after the upgrade and before the server.
-It holds the volume's lock and checks the catalogue, the provider-recovery
-database and the session database without changing them. A store is moved
-into `/data/set-aside/<store>-<time>/`, with any journal or log beside it,
-only when it is the runtime user's own regular file within its opener's mode
-rule, opens, passes SQLite's integrity check and its own CHECK constraints,
-and its objects differ from this build's. Anything else is left for the server's own open, which refuses as
+It holds the volume's lock and checks the catalogue, the provider-recovery,
+session, provider-response, reviewer-answer and cover-download databases
+without changing them. A store is moved into `/data/set-aside/<store>-<time>/`,
+with any journal or log beside it, only when it is the runtime user's own
+regular file within its opener's mode rule, opens, passes SQLite's integrity
+check and its own CHECK constraints, and its objects differ from this
+build's. Anything else is left for the server's own open, which refuses as
 before. A file with a rollback journal is checked on a private copy with the
-journal applied, never on the live file.
+journal applied, never on the live file; a cache with any file beside it is
+left for its opener, which rolls a journal back, so the next start checks it
+without copying up to its whole size.
 
 A move goes through `.<store>-<time>.partial/`, so a start interrupted during
 one finishes it before any store is checked or opened. Each start first syncs
@@ -36,8 +39,11 @@ from urllib.parse import quote
 
 from mechanical_librarian.adapters.persistence import (
     catalogue,
+    cover_downloads,
     provider_recovery,
+    provider_responses,
     review_sessions,
+    reviewer_answers,
 )
 from mechanical_librarian.adapters.persistence.binding import (
     _journal_applied_copy,
@@ -67,26 +73,83 @@ _ORIGIN = ".origin"
 _UNLOGGED = ".unlogged"
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
-# (log and folder name, path under the volume, mode bits its opener refuses,
-# its schema check, whether a write-ahead log may sit beside it). The session
-# database alone must also carry a rollback-journal header.
+
+def _writable_by_others(mode: int) -> bool:
+    return bool(mode & 0o022)
+
+
+def _readable_by_others(mode: int) -> bool:
+    return bool(mode & 0o077)
+
+
+def _not_owner_only(mode: int) -> bool:
+    # A kept-answer store is moved only at the exact mode first-run setup
+    # admits beside a set-aside folder, so a move never turns a volume setup
+    # refuses into one it starts on.
+    return stat.S_IMODE(mode) != 0o600
+
+
+# (log and folder name, path under the volume, the modes it is left at, its
+# schema check, the files that may sit beside it, whether it must carry a
+# rollback-journal header).
 _STORES: tuple[
-    tuple[str, str, int, Callable[[sqlite3.Connection], bool], bool], ...
+    tuple[
+        str,
+        str,
+        Callable[[int], bool],
+        Callable[[sqlite3.Connection], bool],
+        tuple[str, ...],
+        bool,
+    ],
+    ...,
 ] = (
-    ("catalogue", "catalogue.sqlite3", 0o022, catalogue.other_schema, True),
+    (
+        "catalogue",
+        "catalogue.sqlite3",
+        _writable_by_others,
+        catalogue.other_schema,
+        _SIDECARS,
+        False,
+    ),
     (
         "provider_recovery",
         "private/provider-recovery.sqlite",
-        0o022,
+        _writable_by_others,
         provider_recovery.other_schema,
+        ("-journal",),
         False,
     ),
     (
         "review_sessions",
         "private/review-sessions.sqlite",
-        0o077,
+        _readable_by_others,
         review_sessions.other_schema,
-        False,
+        ("-journal",),
+        True,
+    ),
+    (
+        "provider_responses",
+        "private/provider-responses.sqlite",
+        _not_owner_only,
+        provider_responses.other_schema,
+        (),
+        True,
+    ),
+    (
+        "reviewer_answers",
+        "private/reviewer-answers.sqlite",
+        _not_owner_only,
+        reviewer_answers.other_schema,
+        (),
+        True,
+    ),
+    (
+        "cover_downloads",
+        "private/cover-downloads.sqlite",
+        _not_owner_only,
+        cover_downloads.other_schema,
+        (),
+        True,
     ),
 )
 _NAMES = "|".join(name for name, *_ in _STORES)
@@ -203,8 +266,8 @@ def _set_aside(data: Path, now: float) -> None:
     created = information is None
     stamp = time.strftime(_STAMP, time.gmtime(now))
     moved = False
-    for name, path, mask, other_schema, wal in _STORES:
-        if _differs(data / path, folder, mask, other_schema, wal, name):
+    for name, path, left_at, other_schema, sidecars, header in _STORES:
+        if _differs(data / path, folder, left_at, other_schema, sidecars, header):
             moved = _move(data / path, folder, name, stamp) or moved
     if created and not moved:
         # Made only for a journal's private copy: leave the volume as found.
@@ -287,13 +350,14 @@ def _taken(stamp: str) -> float:
 def _differs(
     main: Path,
     folder: Path,
-    mask: int,
+    left_at: Callable[[int], bool],
     other_schema: Callable[[sqlite3.Connection], bool],
-    wal: bool,
-    name: str,
+    sidecars: tuple[str, ...],
+    header: bool,
 ) -> bool:
     """Whether `main` is the runtime user's own healthy store of another
-    schema. Any doubt leaves it for its opener."""
+    schema. Any doubt, or a file beside it not in `sidecars`, leaves it for
+    its opener."""
     try:
         parent = main.parent.lstat()
         information = main.lstat()
@@ -305,7 +369,7 @@ def _differs(
         or parent.st_mode & 0o077
         or not stat.S_ISREG(information.st_mode)
         or information.st_uid != os.geteuid()
-        or information.st_mode & mask
+        or left_at(information.st_mode)
     ):
         return False
     present: list[str] = []
@@ -317,7 +381,7 @@ def _differs(
         except OSError:
             return False
         if (
-            (suffix != "-journal" and not wal)
+            suffix not in sidecars
             or not stat.S_ISREG(sidecar.st_mode)
             or sidecar.st_uid != os.geteuid()
         ):
@@ -328,14 +392,14 @@ def _differs(
             # Without a log to read, an immutable open makes no -wal or -shm
             # file beside a store in write-ahead mode; the lock keeps writers
             # out.
-            return _healthy_other(main, other_schema, name, "ro&immutable=1")
+            return _healthy_other(main, other_schema, header, "ro&immutable=1")
         # A read-only open cannot apply a hot journal, and one that reads a
         # write-ahead log writes its index beside the live file, so the check
         # reads a private copy of the file and its journal or log.
         folder.mkdir(mode=0o700, exist_ok=True)
         with _journal_applied_copy(main, folder / _PROBE) as copy:
             try:
-                return _healthy_other(copy, other_schema, name, "rw")
+                return _healthy_other(copy, other_schema, header, "rw")
             except sqlite3.Error as error:
                 if getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_FULL:
                     # Applying the journal to the copy filled the volume.
@@ -353,7 +417,7 @@ def _differs(
 def _healthy_other(
     path: Path,
     other_schema: Callable[[sqlite3.Connection], bool],
-    name: str,
+    header: bool,
     mode: str,
 ) -> bool:
     connection = sqlite3.connect(
@@ -365,7 +429,7 @@ def _healthy_other(
     try:
         # The first read applies a copy's journal before its header is read.
         connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
-        if name == "review_sessions":
+        if header:
             descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
             try:
                 _validate_delete_mode_header(descriptor)

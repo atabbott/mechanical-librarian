@@ -135,6 +135,7 @@ IMAGES = {
     "2.36.0": "ghcr.io/advplyr/audiobookshelf:2.36.0@sha256:180acad33d69c99ed208676465d8edcb268fa46967735579a7810859885b1a8e",
     "2.37.1": "ghcr.io/advplyr/audiobookshelf:2.37.1@sha256:581d68b2a6fc7ebf58d81c878a9f387cbbc0d88ac9d37b298b9cee10168af85b",
     "2.37.2": "ghcr.io/advplyr/audiobookshelf:2.37.2@sha256:b897c33f05972fb1bf484f7487bc878fa91ec8691335c1db6e2929c3a7658efa",
+    "2.39.0": "ghcr.io/advplyr/audiobookshelf:2.39.0@sha256:2a75a62a6f03133ec03a9464f925269fb97c9ccc2d044a469641d79297cf10ed",
 }
 OWNERSHIP_LABEL = "org.mechanical-librarian.qualification-run"
 
@@ -1920,8 +1921,10 @@ def _installed_going_back(
     The subtitle was empty before the owner's write, so going back is a clear:
     no empty previous value is offered, and the field takes the empty value.
     The owner pins the clear; once it is written, a scan in which a source
-    still proposes a subtitle keeps the field held, pinned and out of
-    Attention (#1523, ADR-0105).
+    still proposes a subtitle keeps the field pinned, out of Attention and
+    empty in the service (#1523, ADR-0105). A pinned field offers Unpin in
+    place of Resume, so it never reads as a hold Resume releases (ADR-0085,
+    Amendment 2).
     """
     case_id, _ = current_case()
     if case_id is None:
@@ -1968,10 +1971,12 @@ def _installed_going_back(
     if (
         type(pin) is not dict
         or pin.get("state") != "in_force"
-        or field.get("manual_hold") is not True
+        or field.get("manual_hold") is not False
         or field.get("needs_attention") is not False
     ):
         raise QualificationError("installed_going_back_pin_not_quiet")
+    if read_back() is not None:
+        raise QualificationError("installed_going_back_clear_not_kept")
     return {
         "cleared": True,
         "empty_previous_offered": False,
@@ -4746,6 +4751,11 @@ def _owner_link_phase(
     catalogue_path = phase / "catalogue.sqlite3"
     repository = _open_root_repository(database)
     open_catalogue(catalogue_path, create=True).close()
+    # Bound as the product binds it: an identifiers file is matched against
+    # the library's catalogue (#1478).
+    repository.bind_library_catalogue(
+        catalogue_path, composition.batch_catalogue_fingerprint(configuration)
+    )
     catalogue = _LinkCatalogue()
     clients = _owner_link_catalogue(catalogue)
     try:

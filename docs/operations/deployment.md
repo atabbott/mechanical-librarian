@@ -252,8 +252,8 @@ schema mismatch, missing or incomplete settings, a volume owned by another
 user, an invalid configuration or bootstrap file, or a permission failure. It
 never falls back, imports or repairs. The exceptions are an upgrade that
 needs an index update, a regeneration or a ledger migration, which the
-container runs before the server starts, and a catalogue, provider-recovery
-or session database of another schema, which it moves to `/data/set-aside/`
+container runs before the server starts, and a database other than the
+application database in another schema, which it moves to `/data/set-aside/`
 and replaces with a fresh one. When an
 upgrade cannot go ahead, it stays up and shows the
 [waiting page](upgrades.md#the-waiting-page) instead of exiting; a database

@@ -103,8 +103,8 @@ and metadata sources to the reviewer, background work, access and appearance.
   and the owner can run it offline, to rebuild what preparation makes,
   convert their answers, settings and write history from an earlier format
   while keeping them, and update plain indexes on derived tables in place,
-  each after taking the restore point, and moves a healthy catalogue,
-  provider-recovery or session database of another schema aside to start it
+  each after taking the restore point, and moves a healthy database of
+  another schema, other than the application database, aside to start it
   fresh. Any other state is refused.
 - There is no published production image or supported release yet. Planned
   adapters, formats, reviewer backends, and embedded-file writes are direction,

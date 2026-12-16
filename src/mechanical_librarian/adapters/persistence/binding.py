@@ -710,6 +710,22 @@ def _journal_applied_copy(path: Path, scratch: Path) -> Iterator[Path]:
     shutil.rmtree(scratch)
 
 
+def _other_cache_schema(
+    connection: sqlite3.Connection,
+    expected: tuple[tuple[str, str, str | None], ...],
+) -> bool:
+    """Whether a private cache's objects, sorted by type and name, are not
+    `expected`; a file with none is another schema too.
+
+    Shared by each cache's open and the container's check before the server
+    starts (#2244). A failed read raises `sqlite3.Error`.
+    """
+    objects = connection.execute(
+        "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
+    ).fetchall()
+    return tuple(tuple(value) for value in objects) != expected
+
+
 def _open_private_cache(
     path: Path,
     statements: tuple[str, ...],
@@ -723,9 +739,10 @@ def _open_private_cache(
     owner-only from `statements`, an existing one must be the owner's regular
     `0600` delete-journal file whose UTF-8 `sqlite_master` is exactly
     `expected` (sorted by type and name), and anything else raises
-    `MetadataReportError(refused)` unchanged. A file this call created is
-    removed again when it fails. No integrity check runs: each row proves its
-    own when it is read.
+    `MetadataReportError(refused)` unchanged. An existing owner's `0600` file
+    of no bytes, left by a crash before the first commit, is made as if
+    absent (#2244). A file this call created is removed again when it fails.
+    No integrity check runs: each row proves its own when it is read.
     """
     connection: sqlite3.Connection | None = None
     descriptor = -1
@@ -750,7 +767,13 @@ def _open_private_cache(
             or information.st_mode & 0o077
         ):
             raise MetadataReportError(refused)
-        if exists:
+        # Only the mode this call creates a file with marks a crash's leftover.
+        empty = (
+            exists
+            and information.st_size == 0
+            and stat.S_IMODE(information.st_mode) == 0o600
+        )
+        if exists and not empty:
             _validate_delete_mode_header(descriptor)
         connection = _connect_bound(
             path,
@@ -765,20 +788,22 @@ def _open_private_cache(
             raise MetadataReportError(refused)
         connection.execute("PRAGMA synchronous=FULL")
         connection.execute("PRAGMA busy_timeout=1000")
-        if created is not None:
+        if created is not None or empty:
             connection.execute("BEGIN IMMEDIATE")
             try:
-                for statement in statements:
-                    connection.execute(statement)
+                # An empty file another open has made since is left to the
+                # schema check below.
+                if connection.execute(
+                    "SELECT count(*) FROM sqlite_master"
+                ).fetchone() == (0,):
+                    for statement in statements:
+                        connection.execute(statement)
                 connection.execute("COMMIT")
             except sqlite3.Error:
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
                 raise
-        objects = connection.execute(
-            "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
-        ).fetchall()
-        if tuple(tuple(value) for value in objects) != expected:
+        if _other_cache_schema(connection, expected):
             raise MetadataReportError(refused)
         return connection
     except (MetadataReportError, OSError, sqlite3.Error) as error:

@@ -15,6 +15,9 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
+import subprocess
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -25,19 +28,35 @@ import pytest
 from mechanical_librarian.adapters.persistence import binding, store_set_aside
 from mechanical_librarian.adapters.persistence import catalogue as catalogue_module
 from mechanical_librarian.adapters.persistence.catalogue import open_catalogue
+from mechanical_librarian.adapters.persistence.cover_downloads import (
+    SQLiteCoverDownloadStore,
+    open_cover_download_store,
+)
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     ProviderRecoveryStoreError,
     SQLiteProviderRecoveryStore,
 )
+from mechanical_librarian.adapters.persistence.provider_responses import (
+    SQLiteProviderResponseStore,
+    open_provider_response_store,
+)
 from mechanical_librarian.adapters.persistence.review_sessions import (
     SQLiteReviewSessionRepository,
 )
+from mechanical_librarian.adapters.persistence.reviewer_answers import (
+    SQLiteReviewerAnswerStore,
+    open_reviewer_answer_store,
+)
 from mechanical_librarian.adapters.persistence.store_set_aside import set_aside_stores
 from mechanical_librarian.application.catalogue import CatalogueError
-from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.metadata_report import (
+    CoverRedirects,
+    MetadataReportError,
+)
 from mechanical_librarian.application.regenerate_derived import Waiting
 from tests.support.store_set_aside import (
     BUILDERS,
+    COPIED,
     PATHS,
     _catalogue_earlier,
     _damaged,
@@ -50,16 +69,25 @@ DAY = 86400
 # What each opener raises when it refuses a store; the catalogue's no-follow
 # open of a link raises the system's own error.
 REFUSED = (CatalogueError, ProviderRecoveryStoreError, MetadataReportError, OSError)
+# The provider-response, reviewer-answer and cover-download stores (#2244).
+CACHES = [store for store in PATHS if store not in COPIED]
 
 
 def _open(store: str, path: Path) -> None:
-    """The store's real opener, as the server calls it."""
+    """The store's real opener, as the server calls it; a cache's raises
+    where the server's degrades to live requests."""
     if store == "catalogue":
         open_catalogue(path, create=True).close()
     elif store == "provider_recovery":
         SQLiteProviderRecoveryStore.open(path).close()
-    else:
+    elif store == "review_sessions":
         SQLiteReviewSessionRepository.open(path).close()
+    elif store == "provider_responses":
+        SQLiteProviderResponseStore.open(path).close()
+    elif store == "reviewer_answers":
+        SQLiteReviewerAnswerStore.open(path).close()
+    else:
+        SQLiteCoverDownloadStore.open(path).close()
 
 
 def _volume(tmp_path: Path) -> Path:
@@ -243,7 +271,7 @@ def test_a_store_that_fails_its_own_check_constraints_is_left(
         _open(store, path)
 
 
-@pytest.mark.parametrize("store", ["provider_recovery", "review_sessions"])
+@pytest.mark.parametrize("store", ["provider_recovery", "review_sessions", *CACHES])
 @pytest.mark.parametrize(
     "spoil", [_wal_sidecar, _wide_private], ids=["wal", "wide_private"]
 )
@@ -258,11 +286,30 @@ def test_a_private_store_with_a_log_or_an_open_directory_is_left(
     assert _snapshot(data) == before
 
 
-def test_a_session_database_not_in_rollback_journal_mode_is_left(
-    tmp_path: Path,
+@pytest.mark.parametrize("store", CACHES)
+@pytest.mark.parametrize("mode", [0o700, 0o400, 0o640], ids=["0700", "0400", "0640"])
+def test_a_cache_not_at_exactly_0600_is_left(
+    tmp_path: Path, store: str, mode: int
 ) -> None:
+    """A kept-answer store is moved only at the mode first-run setup admits,
+    so a move never makes a volume setup refused into one it starts on."""
     data = _volume(tmp_path)
-    path = _build(data, "review_sessions", "earlier")
+    path = _build(data, store, "earlier")
+    path.chmod(mode)
+    before = _snapshot(data)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+
+
+@pytest.mark.parametrize("store", ["review_sessions", *CACHES])
+def test_a_private_store_not_in_rollback_journal_mode_is_left(
+    tmp_path: Path, store: str
+) -> None:
+    """The session database and each cache must carry a rollback-journal
+    header, as their openers require."""
+    data = _volume(tmp_path)
+    path = _build(data, store, "earlier")
     connection = sqlite3.connect(path, isolation_level=None)
     assert connection.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
     connection.close()
@@ -271,7 +318,7 @@ def test_a_session_database_not_in_rollback_journal_mode_is_left(
     assert _snapshot(data) == before
 
 
-@pytest.mark.parametrize("store", list(PATHS))
+@pytest.mark.parametrize("store", COPIED)
 def test_a_hot_journaled_earlier_store_is_set_aside_on_the_first_start(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str
 ) -> None:
@@ -309,6 +356,207 @@ def test_a_hot_journaled_exact_store_is_left_with_its_journal(
     assert set_aside_stores(data, clock=lambda: NOW) is None
     # The private copy is gone, and with it the folder made for it.
     assert _snapshot(data) == before
+
+
+@pytest.mark.parametrize("store", CACHES)
+def test_a_hot_journaled_cache_of_another_schema_is_left_then_moved(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str
+) -> None:
+    """A cache with a journal beside it is never copied to be checked: it is
+    left, its opener refuses it and rolls the journal back, and the next
+    start moves it and a fresh store opens."""
+    data = _volume(tmp_path)
+    path = _build(data, store, "earlier")
+    _hot(path)
+    before = _snapshot(data)
+
+    with patch.object(
+        binding.shutil, "copyfileobj", side_effect=AssertionError("copied")
+    ):
+        assert set_aside_stores(data, clock=lambda: NOW) is None
+
+    assert _snapshot(data) == before
+    assert _events(capsys) == []
+    assert _OPENERS[store](path) is None
+    assert not Path(f"{path}-journal").exists()
+    assert _events(capsys) == [_UNAVAILABLE[store]]
+    restored = path.read_bytes()
+
+    assert set_aside_stores(data, clock=lambda: NOW + 60) is None
+
+    folder = data / "set-aside" / f"{store}-{_stamp(NOW + 60)}"
+    assert os.listdir(data / "set-aside") == [folder.name]
+    assert os.listdir(folder) == [path.name]
+    assert (folder / path.name).read_bytes() == restored
+    assert _events(capsys) == [{"event": "store_set_aside", "store": store}]
+    _open(store, path)
+
+
+@pytest.mark.parametrize("store", CACHES)
+def test_a_cache_with_a_header_and_no_objects_is_set_aside(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str
+) -> None:
+    """A cache's opener makes no objects in a file that has a header, so one
+    with none is another schema: it moves, and a fresh store opens."""
+    data = _volume(tmp_path)
+    path = data / PATHS[store]
+    connection = sqlite3.connect(path, isolation_level=None)
+    connection.execute("PRAGMA user_version=1")
+    connection.close()
+    path.chmod(0o600)
+    with path.open("rb") as file:
+        assert file.read(20)[18:] == b"\x01\x01"
+    before = path.read_bytes()
+    with pytest.raises(MetadataReportError):
+        _open(store, path)
+
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+
+    folder = data / "set-aside" / f"{store}-{STAMP}"
+    assert (folder / path.name).read_bytes() == before
+    assert _events(capsys) == [{"event": "store_set_aside", "store": store}]
+    _open(store, path)
+
+
+def _provider_round_trip(path: Path) -> None:
+    store = open_provider_response_store(path)
+    assert store is not None
+    try:
+        store.commit("audiosilo", (("a" * 64, 7, b'{"x":1}'),))
+        assert store.get("audiosilo", "a" * 64) == (b'{"x":1}', 7)
+    finally:
+        store.close()
+
+
+def _reviewer_round_trip(path: Path) -> None:
+    store = open_reviewer_answer_store(path)
+    assert store is not None
+    try:
+        store.put("cover_taste_judge", "a" * 64, '{"answer":1}')
+        assert store.get("cover_taste_judge", "a" * 64) == '{"answer":1}'
+    finally:
+        store.close()
+
+
+def _cover_round_trip(path: Path) -> None:
+    store = open_cover_download_store(path)
+    assert store is not None
+    try:
+        content = b"RIFF" + b"0" * 100
+        address = "https://covers.example/x.webp"
+        assert store.keep(address, CoverRedirects.NONE, content, "image/webp", None, 5)
+        kept = store.get(address, CoverRedirects.NONE)
+        assert kept is not None and kept.content == content
+    finally:
+        store.close()
+
+
+# Each cache's opener as the server calls it, which degrades instead of
+# raising, the one event it logs then, and a write and read through it of a
+# value its earlier schema refuses.
+_OPENERS: dict[str, Callable[[Path], object]] = {
+    "provider_responses": open_provider_response_store,
+    "reviewer_answers": open_reviewer_answer_store,
+    "cover_downloads": open_cover_download_store,
+}
+_UNAVAILABLE = {
+    store: {"event": event, "level": "warning", "store_fault": "unavailable"}
+    for store, event in (
+        ("provider_responses", "provider_response_store"),
+        ("reviewer_answers", "reviewer_answer_store"),
+        ("cover_downloads", "cover_download_store"),
+    )
+}
+_ROUND_TRIPS = {
+    "provider_responses": _provider_round_trip,
+    "reviewer_answers": _reviewer_round_trip,
+    "cover_downloads": _cover_round_trip,
+}
+
+
+@pytest.mark.parametrize("store", CACHES)
+def test_an_empty_cache_file_is_left_and_made_by_its_opener(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str
+) -> None:
+    """A crash between creating a cache's file and its first commit leaves
+    the runtime user's own file of no bytes: the start leaves it, and the
+    server's open makes the store in it as if it were absent."""
+    data = _volume(tmp_path)
+    path = data / PATHS[store]
+    path.write_bytes(b"")
+    path.chmod(0o600)
+    identity = path.stat().st_ino
+
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == {"private": "dir", PATHS[store]: b""}
+
+    _ROUND_TRIPS[store](path)
+    assert path.stat().st_ino == identity
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert _events(capsys) == []
+    # Any other mode is refused unchanged, owner-only ones included.
+    for mode in (0o644, 0o700, 0o400):
+        path.write_bytes(b"")
+        path.chmod(mode)
+        assert _OPENERS[store](path) is None
+        assert path.read_bytes() == b""
+        assert path.stat().st_mode & 0o777 == mode
+        assert _events(capsys) == [_UNAVAILABLE[store]]
+
+
+@pytest.mark.parametrize("store", CACHES)
+def test_a_cache_left_by_a_crash_before_its_first_commit_is_made_by_its_opener(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str
+) -> None:
+    """A process killed inside the creating transaction leaves a file of no
+    bytes with its rollback journal beside it: the start leaves both, and the
+    server's open rolls the journal back and makes the store in the file."""
+    data = _volume(tmp_path)
+    path = data / PATHS[store]
+    crash = (
+        "import os, sqlite3, sys\n"
+        "path = sys.argv[1]\n"
+        "os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600))\n"
+        "connection = sqlite3.connect(path, isolation_level=None)\n"
+        "connection.execute('BEGIN IMMEDIATE')\n"
+        "connection.execute('CREATE TABLE t(x)')\n"
+        "connection.execute('CREATE TABLE u(x)')\n"
+        "os._exit(9)\n"
+    )
+    subprocess.run([sys.executable, "-I", "-c", crash, str(path)], check=False)
+    journal = path.with_name(path.name + "-journal")
+    assert path.stat().st_size == 0
+    assert journal.exists()
+    before = _snapshot(data)
+
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+
+    _ROUND_TRIPS[store](path)
+    assert not journal.exists()
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert _events(capsys) == []
+
+
+@pytest.mark.parametrize("store", CACHES)
+@pytest.mark.parametrize("case", ["earlier", "later"])
+def test_a_cache_set_aside_is_replaced_by_a_fresh_store_in_use(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str, case: str
+) -> None:
+    """After the move the server's own open makes an owner-only store that
+    keeps and returns a value, and the copy set aside is unchanged."""
+    data = _volume(tmp_path)
+    path = _build(data, store, case)
+    before = path.read_bytes()
+
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+
+    _ROUND_TRIPS[store](path)
+    assert path.stat().st_mode & 0o777 == 0o600
+    folder = data / "set-aside" / f"{store}-{STAMP}"
+    assert os.listdir(folder) == [path.name]
+    assert (folder / path.name).read_bytes() == before
+    assert _events(capsys) == [{"event": "store_set_aside", "store": store}]
 
 
 _GENERATION = (
@@ -409,7 +657,7 @@ def test_an_earlier_catalogue_moves_with_its_log_and_index(
     open_catalogue(path, create=True).close()
 
 
-def test_all_three_stores_move_in_one_start(
+def test_every_store_moves_in_one_start(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     data = _volume(tmp_path)
@@ -796,7 +1044,7 @@ def test_a_partial_folder_without_the_moved_database_is_left_and_waits(
     ]
 
 
-@pytest.mark.parametrize("store", list(PATHS))
+@pytest.mark.parametrize("store", COPIED)
 @pytest.mark.parametrize("code", [errno.ENOSPC, errno.EIO], ids=["enospc", "eio"])
 def test_a_journal_copy_that_fills_the_volume_shows_no_space(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str, code: int
@@ -865,7 +1113,7 @@ def _sqlite_error(statement: str) -> sqlite3.Error:
     raise AssertionError(statement)
 
 
-@pytest.mark.parametrize("store", list(PATHS))
+@pytest.mark.parametrize("store", COPIED)
 @pytest.mark.parametrize("full", [True, False], ids=["full", "other"])
 def test_a_journal_replay_that_fills_the_volume_shows_no_space(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str, full: bool
@@ -1037,6 +1285,31 @@ def test_a_start_killed_during_a_move_finishes_it_at_the_next(
     assert _events(capsys) == [{"event": "store_set_aside", "store": "catalogue"}]
 
 
+@pytest.mark.parametrize("renames", range(2))
+def test_a_start_killed_during_a_cover_move_finishes_it_at_the_next(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], renames: int
+) -> None:
+    """Killed before and after the cover database's rename: the next start
+    finishes the move, or checks the store again, before any store opens."""
+    data = _volume(tmp_path)
+    path = _build(data, "cover_downloads", "earlier")
+    before = path.read_bytes()
+    _killed_after(data, renames)
+    assert os.listdir(data / "set-aside") == [f".cover_downloads-{STAMP}.partial"]
+    assert _events(capsys) == []
+
+    assert set_aside_stores(data, clock=lambda: NOW + 60) is None
+
+    stamp = STAMP if renames else _stamp(NOW + 60)
+    folder = data / "set-aside" / f"cover_downloads-{stamp}"
+    assert os.listdir(data / "set-aside") == [folder.name]
+    assert os.listdir(folder) == [path.name]
+    assert (folder / path.name).read_bytes() == before
+    assert os.listdir(data / "private") == []
+    assert _events(capsys) == [{"event": "store_set_aside", "store": "cover_downloads"}]
+    _open("cover_downloads", path)
+
+
 @pytest.mark.parametrize("unsafe", ["wide", "link"])
 def test_a_partial_folder_that_is_not_private_is_left_and_waits(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], unsafe: str
@@ -1175,9 +1448,13 @@ def test_copies_set_aside_30_days_ago_are_deleted_and_others_kept(
     def stamp(seconds: float) -> str:
         return time.strftime("%Y-%m-%dT%H%M%SZ", time.gmtime(seconds))
 
-    due = folder / f"review_sessions-{stamp(NOW - 30 * DAY)}"
+    due = [
+        folder / f"{store}-{stamp(NOW - 30 * DAY)}"
+        for store in ("review_sessions", *CACHES)
+    ]
     kept = folder / f"catalogue-{stamp(NOW - 30 * DAY + 1)}"
-    for copy in (due, kept):
+    kept_cover = folder / f"cover_downloads-{stamp(NOW - 30 * DAY + 1)}"
+    for copy in (*due, kept, kept_cover):
         copy.mkdir(mode=0o700)
         (copy / "file").write_bytes(b"x")
     elsewhere = tmp_path / "elsewhere"
@@ -1194,6 +1471,7 @@ def test_copies_set_aside_30_days_ago_are_deleted_and_others_kept(
     assert sorted(os.listdir(folder)) == sorted(
         [
             kept.name,
+            kept_cover.name,
             f"provider_recovery-{stamp(NOW - 90 * DAY)}",
             "catalogue-2026-13-01T000000Z",
             "notes",
@@ -1201,6 +1479,8 @@ def test_copies_set_aside_30_days_ago_are_deleted_and_others_kept(
         ]
     )
     assert (elsewhere / "file").read_bytes() == b"x"
+    # In the order of the folders' names.
     assert _events(capsys) == [
-        {"event": "set_aside_deleted", "store": "review_sessions"}
+        {"event": "set_aside_deleted", "store": store}
+        for store in sorted(("review_sessions", *CACHES))
     ]
