@@ -2099,6 +2099,7 @@ class ContinuousGuardedApplication:
                 "held",
                 "held_back",
                 "waiting_for_check",
+                "waiting_for_link",
             }
             for key, value in notes.items()
         ):

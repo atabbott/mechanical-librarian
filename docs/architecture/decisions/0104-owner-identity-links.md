@@ -3,7 +3,7 @@
 - Status: accepted (accepted by the owner on 2026-12-07)
 - Date: 2026-11-16
 - Owners: project maintainers
-- Issues: #1477, #1937, #1478, #2220
+- Issues: #1477, #1937, #1478, #2220, #2246
 - Amends: ADR-0088 (a standing link supersedes the carried ASIN), ADR-0013
   (one more clean rebuild)
 - Relates to: ADR-0092, ADR-0096, ADR-0101, ADR-0102
@@ -61,7 +61,14 @@ about the work, and it should steer what preparation reads.
    commit the scan is requested with trigger `book_linked`. While a case's
    report binds another link than the current one, every owner decision on
    the case is refused `link_changed` until preparation records a new report
-   ([security](../security.md#find-this-book)).
+   ([security](../security.md#find-this-book)). Nor is anything decided on
+   that report sent: an unsent change, Automatic's or the owner's, waits
+   unclaimed, its row in Activity saying so, and goes on if the link returns.
+   A change the owner chose that is already claimed finishes; one Automatic
+   decided closes unsent, and the next reading decides it again. The wait
+   ends with the case: once a new one replaces it, its changes close by the
+   ordinary guards and the owner's answers meet the question check
+   ([ADR-0108](0108-ledger-and-derived-state.md#the-question-check)).
 3. **Direct lookups.** Preparation reads the linked record by its key before
    any search, on a `link` lane, under the provider session's usual limits:
    - Hardcover: the constant `BookById` document.
@@ -256,7 +263,8 @@ about the work, and it should steer what preparation reads.
 - The owner sees each link in Library, History and Activity, and the review
   wire names the `link` lane and marks the anchored WORK lane.
 - Until preparation reads a changed link, the case it changed cannot be
-  decided. While preparation is paused, that lasts until it resumes.
+  decided, and nothing decided on it is written. While preparation is paused,
+  that lasts until it resumes.
 
 ## Alternatives considered
 

@@ -414,6 +414,11 @@ brackets are GitHub issues.
   or that preparation is paused or could not finish, and shows them in place
   when they are ready (#2219). A work left with no match then shows its current
   values, and its row and counts follow (#2220).
+- Nothing decided under an old book link is written any more. After you link,
+  change or withdraw one, a change not yet sent waits, shown in Activity as
+  "Waiting for book link", until the work is read again; if the link returns,
+  it is written (#2246). A cover you chose that was not written is then kept
+  if the same picture is offered, and otherwise asked again (#2240).
 
 ## 0.37.0 — Provider economy (in progress)
 

@@ -1182,9 +1182,9 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             self._retire_unwritten_automatic_cover(
                 review_case_id, value.get("policy_reference"), occurred_at
             )
-            # The record's unwritten cover from before the latest
-            # regeneration is checked against this comparison first, so
-            # Automatic's admission reads the pointer it leaves (#2154).
+            # The record's unwritten cover from an earlier case is checked
+            # against this comparison first, so Automatic's admission reads
+            # the pointer it leaves (#2154, #2240).
             self._check_cover_answer(value, occurred_at)
             self._admit_automatic_cover(document, occurred_at)
             transaction.commit()

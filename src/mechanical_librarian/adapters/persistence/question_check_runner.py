@@ -421,7 +421,7 @@ _RETRY_CASES_SQL = (
     "AND package.report_id=lineage.report_id "
     "AND package.review_case_id=lineage.review_case_id "
     "AND package.checkpoint=lineage.checkpoint "
-    "WHERE lineage.review_case_id IS NOT NULL AND record.destination<>'cover' "
+    "WHERE lineage.review_case_id IS NOT NULL "
     "AND record.pin_fingerprint IS NULL AND record.outcome<>'pin' "
     "AND NOT (record.review_case_id=lineage.review_case_id AND record.episode="
     "COALESCE((SELECT episode.decision_floor FROM review_case_episodes episode "
@@ -445,7 +445,9 @@ def retry_cases(
 ) -> tuple[str, ...]:
     """The published current cases the question check still owes an outcome
     on: a refused or never-run check, or, with ``provisional_only``, only a
-    provisional outcome waiting for its Resume or plan (ADR-0108)."""
+    provisional outcome waiting for its Resume or plan (ADR-0108). A cover
+    is listed only for a provisional outcome, and not once it is written:
+    its comparison runs its check otherwise (#2240)."""
     provisional = ",".join(f"'{value}'" for value in sorted(PROVISIONAL_CARRY_OUTCOMES))
     scope = ""
     parameters: tuple[str, ...] = ()
@@ -457,8 +459,13 @@ def retry_cases(
             "AND EXISTS (SELECT 1 FROM carry_outcomes waiting "
             "WHERE waiting.answer_id=record.answer_id "
             "AND waiting.review_case_id=lineage.review_case_id "
-            f"AND waiting.outcome IN ({provisional}))"
+            f"AND waiting.outcome IN ({provisional})) "
+            "AND (record.destination<>'cover' OR NOT "
+            + answer_written_sql("record.answer_id")
+            + ")"
         )
+    else:
+        scope += "AND record.destination<>'cover'"
     return tuple(
         str(row[0])
         for row in connection.execute(

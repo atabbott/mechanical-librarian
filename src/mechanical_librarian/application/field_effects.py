@@ -922,6 +922,8 @@ class GuardedFieldApplication:
                 )
                 self._recover_cleanup(result)
                 return result
+            # A change whose work's book link changed meanwhile is kept, not
+            # ended: it waits, and meets every guard again (#2246).
             if (
                 all(
                     self._authority.current(member.authority)
@@ -933,8 +935,8 @@ class GuardedFieldApplication:
                     for member in (operation.plan, operation.plan.subtitle_plan())
                     if member is not None
                 )
-                and operation.attempt < 3
-            ):
+                or self._repository.field_effect_deferred(plan_id)
+            ) and operation.attempt < 3:
                 return self._repository.complete_field_effect_reconciliation(
                     plan_id, "retryable", "not_applied", self._clock()
                 )
@@ -1147,9 +1149,10 @@ class GuardedFieldApplication:
     ) -> FieldEffectOperation | None:
         """Evaluate current guards in their fixed order without claiming."""
         plan = operation.plan
-        # Authority withdrawn only for now, by a posture outside Automatic or
-        # a case retired until it returns as itself, is not consumed as a
-        # stale: the plan waits, unclaimed, for the ordinary guards (#1568).
+        # Authority withdrawn only for now, by a posture outside Automatic, a
+        # case retired until it returns as itself or a book link not read yet,
+        # is not consumed as a stale: the plan waits, unclaimed, for the
+        # ordinary guards (#1568, #2246).
         if self._repository.field_effect_deferred(plan.plan_id):
             raise GuardedApplicationError("deferred")
         if self._repository.field_effect_restore_refused(plan):
@@ -1215,6 +1218,10 @@ class GuardedFieldApplication:
             if capability.digest != member.capability_digest:
                 return self._stale(operation, "capability")
             if not self._authority.current(member.authority):
+                # It may have been withdrawn only for now since the first
+                # guard, while the capability was observed.
+                if self._repository.field_effect_deferred(plan.plan_id):
+                    raise GuardedApplicationError("deferred")
                 # Reclassifying under another Book matching level retires the
                 # old consideration's authority too; name the cause (#1355).
                 return self._stale_unless_landed(

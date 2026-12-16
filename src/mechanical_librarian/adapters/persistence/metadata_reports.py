@@ -2624,6 +2624,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     self._description_advice,
                     retry=True,
                 )
+                self._cover_considerations.check_published_cover_answer(
+                    review_case_id, retried_at
+                )
                 if self._binding is not None:
                     self._binding.require_current()
                 transaction.commit()

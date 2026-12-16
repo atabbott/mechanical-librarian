@@ -545,11 +545,11 @@ An owner link names the provider record that is a work's book
 audit record, append-only (update and delete abort), keyed by connection,
 library and item, and sequenced so one link is current. Writing it marks the
 work fresh in the same transaction. Only the owner's choose and withdraw
-routes write one, under the checks in [Find this book](#find-this-book). While
-a case's report binds another link than the current one, or a link where none
-stands now, every owner decision on it, pin, unpin, withdrawal and description
-choice is refused `link_changed`, checked inside the decision's own write
-transaction, until preparation records a new report. A link grants
+routes write one, under the checks in [Find this book](#find-this-book). Until
+a case's report has read the current link, or its withdrawal, no write decided
+on the case is claimed, and every owner decision on it, pin, unpin, withdrawal
+and description choice is refused `link_changed`, checked inside the
+decision's own write transaction. A link grants
 no write authority: it never fills an identifier field or withdraws an
 owner decision. Preparation re-reads it each time and re-checks an edition or
 recording link against the book's own facts; one that fails admits nothing.

@@ -285,10 +285,11 @@ completion clears the record row and releases the work's owner pointer,
 whether it names the record's selection or one an earlier build's
 regeneration repointed it to, before admission of the current comparison runs
 again. Who is offered cover Resume is therefore unchanged: a cover chosen in
-To decide still never shows it and is never switched. A cover answer given
-before the latest regeneration and not written is checked on each new case,
-at its first complete comparison, and skipped once that case has an outcome
-row for it (#2154): when that
+To decide still never shows it and is never switched. A cover answer not yet
+written is checked on each new case, within a release as after a regeneration
+(#2240), at its first complete comparison, and skipped once that case has a
+final outcome row for it (#2154). While its write is under way or a Resume
+over it is open the row is provisional, as any field's is. When the
 comparison offers a candidate with the same transport digest, the server
 records a carried owner decision for it on the new case, with its own
 selection, and moves the pointer there; otherwise the cover is asked again,
@@ -374,8 +375,9 @@ case is staged there, not yet published, so a carried row is recorded under
 the staged-currentness guard the automatic mint uses, in place of the
 current-case checks of an owner's request; mint and carry commit together.
 A refused or never-run check is retried at startup, dormant start and scan
-start, and when a deferring plan reaches a terminal state; a cover's only
-when its case's comparison is recorded or its package published again. Each answer, case
+start, or for a cover only when its case's comparison is recorded or its
+package published again. A provisional one is retried when the deferring plan
+reaches a terminal state or the Resume ends, covers included. Each answer, case
 and episode gets one `carry_outcomes` row; a requeued projection of the same
 case does not repeat it. `resume_pending` and `deferred` are provisional and
 replaced by the retry's outcome; every other outcome is final.
@@ -1201,8 +1203,8 @@ smallest upgrade also needs it run by hand.
    digest as the record's cover answer; otherwise the cover is asked again
    and shows the earlier choice (as built in #2154: its day and its
    picture). The record keeps Automatic off the cover
-   in both cases, as today. This replaces "Covers are not carried by the
-   question check."
+   in both cases, as today. Each later new case is checked the same way
+   (#2240). This replaces "Covers are not carried by the question check."
 8. **Reset steps.** A ledger change whose meaning cannot be kept for some
    ledger tables ships a code-defined step from the exact previous format
    that empties only the tables it names, after the revocation, and keeps
