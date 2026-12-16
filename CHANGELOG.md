@@ -1022,6 +1022,9 @@ brackets are GitHub issues.
   their own ASIN but no running time. Such a book now opens. Until its
   recording is confirmed, no cover is recommended, and a small current cover is
   kept. You can still choose any cover (#2239).
+- Review complete now counts and lists a description you chose from the
+  description adviser. It left the description out, and said "0 fields
+  recorded." when that was the work's only choice (#2227).
 - In Covers, Reload on a book that was prepared again opens it as prepared
   again only if that book is still open when the answer comes. If you moved
   to another book, page, search, Show filter or tab meanwhile, you stay where
