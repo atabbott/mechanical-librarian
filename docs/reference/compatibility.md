@@ -39,15 +39,16 @@ the two parts and the command, and
 [ADR-0013](../architecture/decisions/0013-pre-release-clean-schema.md) the
 rule for everything else.
 
-- **Absent or exact.** Each store opens only when it is absent or at its
-  exact current schema. A kept-answer store also opens a file of no bytes,
-  which a crash before its first commit leaves, as absent. An absent store is created fresh; in store mode the
-  application database is created only by first-run setup, on an empty
-  `/data` volume or one that holds only kept answers. An earlier or later schema, an extra object, altered SQL,
-  an unknown vocabulary member or a failed integrity check is refused
-  without touching the file; [Upgrades](../operations/upgrades.md#rebuilding-one-store)
-  says which refusals stop startup. How open-time admission works is in
-  [Schema admission](../architecture/security.md#schema-admission); the stores
+- **Absent or exact.** Each store opens only when it is absent or at its exact
+  current schema. A kept-answer store also treats an empty file, which a crash
+  before its first commit leaves, as absent. An absent store is created fresh;
+  in store mode the application database is created only by first-run setup,
+  on an empty `/data` volume or one that holds only kept answers. An earlier
+  or later schema, an extra object, altered SQL, an unknown vocabulary member
+  or a failed integrity check is refused without touching the file;
+  [Upgrades](../operations/upgrades.md#rebuilding-one-store) says which
+  refusals stop startup. How open-time admission works is in [Schema
+  admission](../architecture/security.md#schema-admission); the stores
   themselves are in [SQLite topology](../architecture/sqlite-topology.md).
 - **Documents are checked too.** Guarded-write documents (operations, plans,
   consents, actions, cleanup and events) and their matching columns are

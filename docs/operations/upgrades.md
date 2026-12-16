@@ -397,10 +397,10 @@ before 0.37.0 has none of them, and one before 0.40.0 has only the first.
 
 In either mode, a `private/` with another owner or mode stops startup. In
 store mode, first-run setup also refuses to start if `private/` holds anything
-else or any of the files has another owner or mode. A file written by a build
-with another schema is moved to `/data/set-aside/` when the container starts
-with no `-journal`, `-wal` or `-shm` file beside it, and a fresh one is
-created. A damaged file never stops startup:
+else or any of the files has another owner or mode. When the container
+starts, a file written by a build with another schema is moved to
+`/data/set-aside/`, unless a `-journal`, `-wal` or `-shm` file is beside it,
+and a fresh one is created. A damaged file never stops startup:
 Mechanical Librarian asks for or downloads again what it would have held, and
 the file's `provider_response_store`, `reviewer_answer_store` or
 `cover_download_store` line says `unavailable`
@@ -428,11 +428,11 @@ copy takes up to 8 GiB until then; delete its folder to free the space sooner.
 | Reviewer-answer database (`/data/private/reviewer-answers.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every reviewer request is sent and a `reviewer_answer_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and the reviewer is asked again. |
 | Cover-download database (`/data/private/cover-downloads.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every cover is downloaded and a `cover_download_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and covers are downloaded again. |
 
-On a volume not yet set up after a clean rebuild, also remove `private/` if
-moving a store aside by hand leaves it empty: setup starts only on an empty
-volume or one whose `private/` holds kept stores. When a start moved it and
-made a `set-aside/` folder, keep `private/`: setup also starts beside that
-folder with an empty `private/`.
+On a volume not yet set up after a clean rebuild, setup starts only on an
+empty volume, on one whose `private/` holds kept stores, or on one whose
+`private/` is empty beside a `set-aside/` folder a start made. If moving a
+store aside by hand leaves `private/` empty, remove it, unless that folder is
+there.
 
 ## Changes that need owner action without a rebuild
 
