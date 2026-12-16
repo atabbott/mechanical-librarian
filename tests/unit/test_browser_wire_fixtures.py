@@ -69,7 +69,11 @@ from mechanical_librarian.domain.metadata_report import (
     default_target_fields,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
-from tests.support.close_recordings import _own_cover_beside, cover_library
+from tests.support.close_recordings import (
+    _own_cover_beside,
+    cover_library,
+    unadmitted_own_asin,
+)
 from tests.support.cover_taste import record_owner_cover_decisions
 from tests.support.description_advice import _prepared, _preserved_description_report
 from tests.support.duplicate_library import MOUNTS, Copy, DuplicateLibrary
@@ -995,3 +999,26 @@ def test_covers_beside_a_close_link(
             _expect_wire(
                 "get-covers-close-link", live.call("GET", "/api/v1/covers"), {}
             )
+
+
+@pytest.mark.parametrize(
+    ("slug", "size"), [("missing-cover", None), ("tiny-cover", (100, 100))]
+)
+def test_covers_while_the_recording_is_not_admitted(
+    tmp_path: Path, slug: str, size: tuple[int, int] | None
+) -> None:
+    """#2239: files with their own ASIN and no running time, whose Audible
+    product has a cover: nothing is ranked or recommended, and the book opens."""
+    report = unadmitted_own_asin(tmp_path / "report", size)
+    with (
+        cover_library(tmp_path / slug, report, link=None) as library,
+        _signed_in(
+            tmp_path / slug, library.repository, cover_considerations=library.service
+        ) as live,
+    ):
+        case = library.case.review_case_id
+        _expect_wire(
+            f"get-review-cases-unadmitted-recording-{slug}",
+            live.call("GET", f"/api/v1/review-cases/{case}"),
+            {},
+        )

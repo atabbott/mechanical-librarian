@@ -94,10 +94,18 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _AUTOMATIC_SAFETY_ROW_SQL,
+    _COVER_STOPPED_SQL,
     _LANDED_IN_EPISODE_SQL,
     _LANDED_LAST_SQL,
     _LANDED_SQL,
     _PLAN_REPORT_JOIN_SQL,
+    _RETRIED_STALE_SQL,
+    _RETRY_ROOM_SQL,
+    _RETRY_ROUNDS_SQL,
+    _STOPPED_FOR_OWNER_SQL,
+    _STOPPED_WRITE_BLOCKED_SQL,
+    _STOPPED_WRITE_COMPANION_CURRENT_SQL,
+    _STOPPED_WRITE_CURRENT_SQL,
     _active_generation_automatic_sql,
     _authored_description_sql,
     _episode_decision_sql,
@@ -111,6 +119,7 @@ from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_NOT_DEFERRED_SQL,
     _FIELD_EFFECT_WAITING_STATES_SQL,
     _LINK_UNREAD_EFFECT_SQL,
+    _STOPPED_WRITE_WAITING_SQL,
     _UNRECONCILED_OWNER_EFFECT_SQL,
     _link_unread_case_sql,
     _validate_report_row,
@@ -159,6 +168,8 @@ from mechanical_librarian.domain.field_effect import (
     EMPTY_DECISION_KIND,
     FIELD_EFFECT_EVENT_SCHEMA,
     FIELD_EFFECT_FAILURES,
+    FIELD_EFFECT_RETRIED_FAILURES,
+    FIELD_EFFECT_RETRY_ROUNDS,
     SUPPORTED_DESTINATIONS,
     EffectAuthority,
     EffectConsent,
@@ -266,16 +277,20 @@ _RECORDED_ONLY_EXCLUDED_SQL = (
 
 # An effect holds its decision unless it was superseded, abandoned, or staled
 # only by a lost connection, which the scheduler plans again within its bound
-# once the connection is observed healthy (#1402).
+# once the connection is observed healthy (#1402), or by a write permission
+# withdrawn before its claim, which a later grant plans again under its own
+# consent (#2245).
 _FIELD_EFFECT_HOLDS_DECISION_SQL = (
     "state NOT IN ('superseded','abandoned') AND NOT (state='stale' "
-    "AND json_extract(document,'$.failure')='connection')"
+    "AND json_extract(document,'$.failure') IN ('connection','consent'))"
 )
 
 # A change stopped on one of these waits for the owner: it keeps its decision,
 # so nothing plans it again.  Activity counts the ones whose authority is still
 # current and whose case is still the work's current case: a later decision
-# revokes the authority, and a later report admits a new case (#1430).
+# revokes the authority, and a later report admits a new case (#1430). It
+# counts a write that stopped trying, or whose description formatting can't be
+# written, the same way (#2245).
 _OWNER_ACTION_FAILURES = (
     "target_changed",
     "third_value",
@@ -292,9 +307,27 @@ _OWNER_ACTION_COUNT_SQL = (
     "ON lineage.connection_name=effect.connection_name "
     "AND lineage.library_name=effect.library_name AND lineage.item_id=effect.work_id "
     "AND lineage.review_case_id=json_extract(effect.document,'$.plan.authority.review_case_id') "
-    "WHERE effect.state='stale' AND json_extract(effect.document,'$.failure') IN ("
+    "WHERE effect.state='stale' AND (json_extract(effect.document,'$.failure') IN ("
     + ",".join(f"'{failure}'" for failure in _OWNER_ACTION_FAILURES)
-    + ")"
+    + ") OR ("
+    + _STOPPED_FOR_OWNER_SQL
+    + " AND "
+    + _STOPPED_WRITE_COMPANION_CURRENT_SQL
+    + "))"
+)
+# The writes that stopped for the owner, as status names them: read on their
+# own, so the newest effects that status lists cannot push one past its window
+# (#2245). The configured filter is as `_FAILED_WORK_SQL`'s.
+_STOPPED_WRITES_SQL: Final = (
+    "SELECT effect.connection_name,effect.library_name,effect.work_id,"
+    "effect.destination FROM field_effects effect WHERE "
+    + _STOPPED_FOR_OWNER_SQL
+    + " AND "
+    + _STOPPED_WRITE_CURRENT_SQL
+    + " AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+    "WHERE json_extract(configured.value,'$[0]')=effect.connection_name "
+    "AND json_extract(configured.value,'$[1]')=effect.library_name)) "
+    "ORDER BY effect.updated_at DESC,effect.plan_id LIMIT 64"
 )
 
 # The fields a case's own write can set: a cover is chosen through its
@@ -446,6 +479,35 @@ def _suspension_cause(reason: object) -> str:
         if reason in _RECORDING_SUSPENSIONS
         else "owner_suspension"
     )
+
+
+def _effect_signal(
+    state: str, failure: str | None, destination: str
+) -> tuple[str, str]:
+    """A listed write's status kind and cause.
+
+    A write in flight is tested first, so a read-back still being checked is
+    never taken for a stopped write. A write stopped on a retried failure is
+    tried again by itself (#2245); one that stopped for the owner, a stopped
+    cover among them, is read on its own and never reaches here.
+    """
+    if state in {"claimed", "applying", "reconciling", "retryable"}:
+        return "automatic_recovery", (
+            "reconciliation" if state == "reconciling" else "in_progress"
+        )
+    if state != "stale":
+        return "healthy_activity", "planned"
+    if failure == "connection":
+        return "automatic_recovery", "in_progress"
+    if failure in _OWNER_ACTION_FAILURES:
+        return "owner_action_required", "currentness_conflict"
+    if failure == "backup":
+        return "backup_failure", "backup"
+    if failure in FIELD_EFFECT_RETRIED_FAILURES and destination != "cover":
+        return "automatic_recovery", "write_retry"
+    if failure in {"authority", "consent"}:
+        return "field_suspended", "authority_unavailable"
+    return "healthy_activity", "planned"
 
 
 def _configured_libraries(libraries: Iterable[tuple[str, str]] | None) -> str | None:
@@ -3883,6 +3945,22 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     + " GROUP BY state"
                 ).fetchall()
             }
+            # A stopped write tried again on its own once its wait has passed
+            # waits to retry, as its row's note says; one that nothing may
+            # try, or that stopped trying, does not (#2245).
+            retry_waiting = self._connection.execute(
+                "SELECT count(*) FROM field_effects effect WHERE "
+                + _RETRIED_STALE_SQL
+                + " AND "
+                + _STOPPED_WRITE_CURRENT_SQL
+                + " AND "
+                + _RETRY_ROUNDS_SQL
+                + "<? AND "
+                + _RETRY_ROOM_SQL
+                + " AND NOT "
+                + _STOPPED_WRITE_WAITING_SQL,
+                (FIELD_EFFECT_RETRY_ROUNDS,),
+            ).fetchone()[0]
             owner_action = self._connection.execute(_OWNER_ACTION_COUNT_SQL).fetchone()
             # A retained original's removal is a cleanup too, and one that ran
             # out of attempts holds a place in the bounded store (#1363).
@@ -3971,6 +4049,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     for connection, library, reason in sorted(lapsed)
                 ],
                 "counts": counts,
+                "retry_waiting": retry_waiting,
                 "owner_action_required": owner_action[0],
                 "cleanup": {"pending": cleanup[0], "exhausted": cleanup[1]},
                 "events": events,
@@ -5325,12 +5404,16 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         waits for its Book matching check (#1355); any unsent write waits
         while its case has not read the work's current book link (#2246); an
         automatic choice an owner hold keeps unwritten waits for Resume
-        (ADR-0085). None changes the row's result.
+        (ADR-0085); a stopped write is tried again, or stopped trying and
+        waits for Try again, and a stopped cover waits to be chosen again,
+        unless it too waits for the book link (#2245). None changes the row's
+        result.
         """
         decisions: list[str] = []
         planned: list[str] = []
         unsent: list[str] = []
         automatic: list[str] = []
+        stopped: list[str] = []
         for value in events:
             event = (
                 value.to_data()
@@ -5358,8 +5441,14 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 and event.get("state") == "planned"
             ):
                 planned.append(event_id)
+            elif event.get("state") == "stale" and event_id.startswith(
+                ("effect_event_", "effect_plan_")
+            ):
+                stopped.append(event_id)
         try:
-            return self._activity_page_notes_once(decisions, planned, unsent, automatic)
+            return self._activity_page_notes_once(
+                decisions, planned, unsent, automatic, stopped=stopped
+            )
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
 
@@ -5369,6 +5458,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         planned: list[str],
         unsent: tuple[str, ...] | list[str] = (),
         automatic: tuple[str, ...] | list[str] = (),
+        *,
+        stopped: tuple[str, ...] | list[str] = (),
     ) -> dict[str, str]:
         notes: dict[str, str] = {}
         if decisions:
@@ -5483,6 +5574,60 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 _HELD_AUTOMATIC_NOTE_SQL, (json.dumps(list(automatic)),) * 2
             ).fetchall()
             notes.update((row[0], "held") for row in rows)
+        if stopped:
+            # A stopped write's latest row says whether it is tried again or
+            # waits for the owner's Try again, and a stopped cover that it
+            # waits to be chosen again, while its decision and case are
+            # current (#2245). The book link's note wins, as it does on an
+            # unsent write: the next read replaces the case (#2246).
+            rows = self._connection.execute(
+                "SELECT candidate.event_id,"
+                + _RETRY_ROUNDS_SQL
+                + ",effect.destination,"
+                + _STOPPED_WRITE_BLOCKED_SQL
+                + ","
+                + _RETRY_ROOM_SQL
+                + ","
+                + _LINK_UNREAD_EFFECT_SQL
+                + " FROM (SELECT value AS event_id FROM json_each(?)) candidate "
+                "JOIN field_effects effect ON effect.plan_id=COALESCE((SELECT "
+                "recorded.plan_id FROM field_effect_events recorded "
+                "WHERE recorded.event_id=candidate.event_id),candidate.event_id) "
+                "WHERE (("
+                + _RETRIED_STALE_SQL
+                + ") OR ("
+                + _COVER_STOPPED_SQL
+                + ")) AND "
+                + _STOPPED_WRITE_CURRENT_SQL
+                + " AND NOT EXISTS (SELECT 1 FROM field_effect_events recorded "
+                "JOIN field_effect_events later ON later.plan_id=recorded.plan_id "
+                "AND later.sequence>recorded.sequence "
+                "WHERE recorded.event_id=candidate.event_id)",
+                (json.dumps(list(stopped)),),
+            ).fetchall()
+            # A write that waits without a round, on a pause or a suspension,
+            # is not said to be tried again within a day. One whose history
+            # has no room for another round is not tried again at all.
+            notes.update(
+                (
+                    row[0],
+                    "waiting_for_link"
+                    if row[5]
+                    else "cover_stopped"
+                    if row[2] == "cover"
+                    else "retry_spent"
+                    if not row[4]
+                    else "retry_stopped"
+                    if row[1] >= FIELD_EFFECT_RETRY_ROUNDS
+                    else "retry_waiting",
+                )
+                for row in rows
+                if row[5]
+                or row[2] == "cover"
+                or not row[4]
+                or row[1] >= FIELD_EFFECT_RETRY_ROUNDS
+                or not row[3]
+            )
         return notes
 
     def initialize_activity_facts(self) -> None:
@@ -6675,6 +6820,23 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         attempt=attempt,
                     )
                 )
+        # A write that stopped trying, a description whose formatting can't be
+        # written, or a stopped cover waits for the owner's Try again or a new
+        # choice (#2245).
+        for connection, library, work_id, destination in self._connection.execute(
+            _STOPPED_WRITES_SQL, (configured, configured)
+        ).fetchall():
+            signals.append(
+                _operational_signal(
+                    "owner_action_required",
+                    "write_stopped",
+                    "field",
+                    connection=connection,
+                    library=library,
+                    work_id=work_id,
+                    field=destination,
+                )
+            )
         # A write suspension. A refused permission waits on the owner only
         # for a field they consented to write, and is read on its own so the
         # suspensions that clear by themselves never push it past the limit.
@@ -6761,70 +6923,35 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     )
                 )
             signals.extend(self._owner_stop_signals(configured))
+            # A stopped write is read only while its decision and case are
+            # current; one that stopped for the owner is read above (#2245).
             rows = self._connection.execute(
-                "SELECT connection_name,library_name,work_id,destination,state,document "
-                "FROM field_effects effect WHERE state NOT IN "
+                "SELECT connection_name,library_name,work_id,destination,state,"
+                "document FROM field_effects effect WHERE state NOT IN "
                 "('verified','superseded','abandoned') AND "
                 + _FIELD_EFFECT_NOT_DEFERRED_SQL
-                + " ORDER BY updated_at DESC,plan_id LIMIT 256"
+                + " AND (state!='stale' OR ("
+                + _STOPPED_WRITE_CURRENT_SQL
+                # A consent stop released its decision, which a later grant
+                # plans again: the stop is history (#2245).
+                + " AND json_extract(document,'$.failure')!='consent'"
+                + " AND NOT ("
+                + _STOPPED_FOR_OWNER_SQL
+                + "))) ORDER BY updated_at DESC,plan_id LIMIT 256"
             ).fetchall()
             for connection, library, work_id, destination, state, document in rows:
-                operation = FieldEffectOperation.from_json(document)
-                failure = operation.failure
-                if failure in _OWNER_ACTION_FAILURES:
-                    kind, cause = "owner_action_required", "currentness_conflict"
-                    scope = "field"
-                    signal_library, signal_work, signal_field = (
-                        library,
-                        work_id,
-                        destination,
-                    )
-                elif failure == "backup":
-                    kind, cause = "backup_failure", "backup"
-                    scope = "library"
-                    signal_library, signal_work, signal_field = library, None, None
-                elif failure in {"capability", "target", "connection_exhausted"}:
-                    kind, cause = "service_incompatibility", "service_incompatibility"
-                    scope = "connection"
-                    signal_library, signal_work, signal_field = None, None, None
-                elif failure in {"authority", "consent", "consent_revoked"}:
-                    kind, cause = "field_suspended", "authority_unavailable"
-                    scope = "field"
-                    signal_library, signal_work, signal_field = (
-                        library,
-                        work_id,
-                        destination,
-                    )
-                elif state in {"claimed", "applying", "reconciling", "retryable"} or (
-                    failure == "connection"
-                ):
-                    kind, cause = (
-                        "automatic_recovery",
-                        ("reconciliation" if state == "reconciling" else "in_progress"),
-                    )
-                    scope = "field"
-                    signal_library, signal_work, signal_field = (
-                        library,
-                        work_id,
-                        destination,
-                    )
-                else:
-                    kind, cause = "healthy_activity", "planned"
-                    scope = "field"
-                    signal_library, signal_work, signal_field = (
-                        library,
-                        work_id,
-                        destination,
-                    )
+                failure = FieldEffectOperation.from_json(document).failure
+                kind, cause = _effect_signal(state, failure, destination)
+                library_scoped = (kind, cause) == ("backup_failure", "backup")
                 signals.append(
                     _operational_signal(
                         kind,
                         cause,
-                        scope,
+                        "library" if library_scoped else "field",
                         connection=connection,
-                        library=signal_library,
-                        work_id=signal_work,
-                        field=signal_field,
+                        library=library,
+                        work_id=None if library_scoped else work_id,
+                        field=None if library_scoped else destination,
                     )
                 )
             return {"signals": signals}

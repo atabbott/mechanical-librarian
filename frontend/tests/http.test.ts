@@ -35,6 +35,8 @@ import activationCapture from './wire/post-metadata-policy-activate.200.json'
 import closeLinkCoversCapture from './wire/get-covers-close-link.200.json'
 import closeLinkKeptCapture from './wire/get-review-cases-close-link-healthy-kept.200.json'
 import closeLinkSwitchCapture from './wire/get-review-cases-close-link-suggested-switch.200.json'
+import unadmittedMissingCapture from './wire/get-review-cases-unadmitted-recording-missing-cover.200.json'
+import unadmittedTinyCapture from './wire/get-review-cases-unadmitted-recording-tiny-cover.200.json'
 import libraryProgressCapture from './wire/get-library-progress.200.json'
 import upgradeNoticeCapture from './wire/get-upgrade-notice.200.json'
 import upgradeNoticeSetAsideCapture from './wire/get-upgrade-notice-set-aside.200.json'
@@ -8423,6 +8425,34 @@ describe('the upgrade notice wire (#2039)', () => {
   })
 })
 
+describe('covers while the recording is not admitted (#2239)', () => {
+  it.each([
+    ['a missing cover', unadmittedMissingCapture, 'empty'],
+    ['a tiny cover', unadmittedTinyCapture, 'keep'],
+  ] as const)('opens the book with %s and recommends no cover', async (_name, wire, outcome) => {
+    const detail = await new ReviewApiClient({
+      csrf: new PageCsrfTokenStore(undefined),
+      fetch: vi.fn(async () => Response.json(wire.body)),
+    }).getCaseDetail(wire.body.review_case_id)
+    const cover = detail.fields.find((field) => field.destination === 'cover')
+    const consideration = cover?.coverConsideration
+    expect(cover?.automaticDecision).toBeNull()
+    expect(cover?.decisionActions).toEqual(['keep_current', 'accept'])
+    expect(consideration?.policy?.status).toBe('abstained')
+    expect(consideration?.stage?.outcome).toBe(outcome)
+    expect(consideration?.candidates.every(({ state }) => state === 'excluded')).toBe(true)
+    expect(consideration?.candidates.some(({ selectable }) => selectable)).toBe(false)
+    expect(
+      consideration?.candidates.filter(
+        ({ incumbent, manualEligible }) => manualEligible && !incumbent,
+      ),
+    ).toHaveLength(1)
+    expect(
+      new Set(consideration?.choiceContexts.map(({ recommendation }) => recommendation)),
+    ).toEqual(new Set(['no_recommendation']))
+  })
+})
+
 describe('covers beside a recording only the link keeps (#2220)', () => {
   it.each([
     [
@@ -8454,5 +8484,54 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
     }).getCovers('decide')
     expect(covers.items).toHaveLength(1)
     expect(covers.items[0]?.suggestion?.reason).toBe('below_floor')
+  })
+})
+
+describe('retryFieldEffect', () => {
+  const build = 'c'.repeat(64)
+  const plan = 'effect_plan_' + 'a'.repeat(64)
+  const route = `/api/v1/field-effects/${plan}/retry`
+  const client = (fetchMock: typeof fetch) =>
+    new ReviewApiClient({
+      csrf: { current: () => token, renew: vi.fn(async () => renewedToken) },
+      fetch: fetchMock,
+      buildIdentity: build,
+      onSessionExpired: vi.fn(),
+      onBuildMismatch: vi.fn(),
+    })
+
+  it('posts to the plan route with build identity and CSRF and no body (#2245)', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }))
+
+    await expect(client(fetchMock).retryFieldEffect(plan)).resolves.toBeUndefined()
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const [path, init] = fetchMock.mock.calls[0] ?? []
+    expect(path).toBe(route)
+    expect(init?.method).toBe('POST')
+    expect(init?.body).toBeUndefined()
+    const headers = new Headers(init?.headers)
+    expect(headers.get('x-ml-build-identity')).toBe(build)
+    expect(headers.get('x-csrf-token')).toBe(token)
+  })
+
+  it('reads a refusal as nothing changed and a lost answer as uncertain', async () => {
+    const refusal = await client(
+      vi.fn<typeof fetch>(async () =>
+        Response.json({ error: { code: 'not_retryable' } }, { status: 409 }),
+      ),
+    )
+      .retryFieldEffect(plan)
+      .catch((error: unknown) => error)
+    expect(refusal).toBeInstanceOf(ApiError)
+    expect(uncertainWriteOutcome(refusal)).toBe(false)
+    const lost = await client(
+      vi.fn<typeof fetch>(async () => {
+        throw new TypeError('network')
+      }),
+    )
+      .retryFieldEffect(plan)
+      .catch((error: unknown) => error)
+    expect(lost).toBeInstanceOf(AmbiguousMutationError)
   })
 })

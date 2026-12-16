@@ -1,0 +1,124 @@
+"""A write Audiobookshelf keeps refusing is tried again, then waits (#2245).
+
+Over the real preparation harness of `tests/support/prepared_library.py` and
+the continuous worker's own passes: an owner's accepted field whose sends are
+refused stops after its three attempts, is tried again once its wait has
+passed, and is written when Audiobookshelf accepts, while the owner word stays
+`ok`. A write refused through every round waits for the owner, and Try again
+sends it once more.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from mechanical_librarian.application.field_effects import TargetEffectResult
+from mechanical_librarian.application.operations import (
+    aggregate_incidents,
+    needs_owner,
+)
+from mechanical_librarian.domain.field_effect import (
+    FIELD_EFFECT_RETRY_ROUNDS,
+    FieldEffectOperation,
+    FieldEffectPlan,
+    field_hold_seconds,
+)
+from tests.integration.test_policy_activation_waiting_writes import (
+    _FieldLane,
+    _owner_decision_id,
+)
+from tests.support.prepared_library import Library as _Library
+from tests.support.prepared_library import library as library
+from tests.unit.test_waiting_plan_identity import _decision_plans
+
+
+def _word(library: _Library) -> str:
+    incidents = aggregate_incidents(library.root.owner_stop_snapshot()["signals"])
+    return "needs_owner" if needs_owner(incidents) else "ok"
+
+
+def _refusing(lane: _FieldLane, refusals: list[int]) -> None:
+    """Refuse each send while `refusals[0]` is positive, counting it."""
+    counted = lane.target.apply
+
+    def refuse(plan: FieldEffectPlan) -> TargetEffectResult:
+        if refusals[0]:
+            refusals[0] -= 1
+            lane.target.fail_next = True
+        return counted(plan)
+
+    lane.target.apply = refuse  # type: ignore[method-assign]  # reason: Audiobookshelf's refusal is the seam under test.
+
+
+def _planned(library: _Library, lane: _FieldLane, decision_id: str) -> str:
+    lane.scheduler.schedule()
+    ((plan_id, state, _),) = _decision_plans(library.root, decision_id)
+    assert state == "planned"
+    (document,) = library.root._connection.execute(
+        "SELECT document FROM field_effects WHERE plan_id=?", (plan_id,)
+    ).fetchone()
+    lane.target.seed(FieldEffectOperation.from_json(document).plan)
+    return plan_id
+
+
+def _stopped_at(library: _Library, plan_id: str) -> int:
+    operation = library.root.get_field_effect(plan_id)
+    assert (operation.state, operation.failure) == ("stale", "circuit_open")
+    return operation.updated_at
+
+
+def test_a_refused_write_is_written_after_its_first_wait(
+    library: _Library, tmp_path: Path
+) -> None:
+    decision_id = _owner_decision_id(library)
+    lane = _FieldLane(library, tmp_path)
+    library.now[0] = 13
+    plan_id = _planned(library, lane, decision_id)
+    _refusing(lane, [3])
+    lane.scheduler._run_until_idle()
+    stopped_at = _stopped_at(library, plan_id)
+    assert len(lane.sent) == 3
+    assert _word(library) == "ok"
+
+    library.now[0] = stopped_at + field_hold_seconds(1)
+    lane.scheduler._run_until_idle()
+    assert library.root.get_field_effect(plan_id).state == "stale"
+    library.now[0] += 1
+    lane.scheduler._run_until_idle()
+    assert library.root.get_field_effect(plan_id).state == "verified"
+    assert len(lane.sent) == 4
+    assert _word(library) == "ok"
+
+
+def test_a_write_refused_every_round_waits_for_the_owners_try_again(
+    library: _Library, tmp_path: Path
+) -> None:
+    decision_id = _owner_decision_id(library)
+    lane = _FieldLane(library, tmp_path)
+    library.now[0] = 13
+    plan_id = _planned(library, lane, decision_id)
+    refusals = [3 + FIELD_EFFECT_RETRY_ROUNDS - 1]
+    _refusing(lane, refusals)
+    lane.scheduler._run_until_idle()
+    for _ in range(FIELD_EFFECT_RETRY_ROUNDS - 1):
+        assert _word(library) == "ok"
+        library.now[0] = _stopped_at(library, plan_id) + 86_401
+        lane.scheduler._run_until_idle()
+    _stopped_at(library, plan_id)
+    # Three sends in the first round, then one in each of the other eleven.
+    assert len(lane.sent) == 3 + FIELD_EFFECT_RETRY_ROUNDS - 1
+    assert refusals == [0]
+    assert _word(library) == "needs_owner"
+    assert library.root.field_effect_activity_summary()["owner_action_required"] == 1
+
+    # It is never tried again on its own.
+    library.now[0] += 7 * 86_400
+    lane.scheduler._run_until_idle()
+    assert len(lane.sent) == 3 + FIELD_EFFECT_RETRY_ROUNDS - 1
+
+    lane.scheduler.retry_stopped(plan_id)
+    lane.scheduler._run_until_idle()
+    assert library.root.get_field_effect(plan_id).state == "verified"
+    assert len(lane.sent) == 3 + FIELD_EFFECT_RETRY_ROUNDS
+    assert _word(library) == "ok"
+    assert library.root.field_effect_activity_summary()["owner_action_required"] == 0

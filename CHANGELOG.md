@@ -1020,6 +1020,22 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** Some audiobooks with a missing or small
+  cover would not open in Library or Covers. This happened when the files carry
+  their own ASIN but no running time. Such a book now opens. Until its
+  recording is confirmed, no cover is recommended, and a small current cover is
+  kept. You can still choose any cover it offers (#2239).
+- A field write that stops is tried again an hour later, then twice as long
+  after each further stop, up to once a day, one send each time. After 12
+  tries it waits for you: Activity offers Try again and `/health/owner`
+  answers `needs_owner`. A description whose formatting can't be written and a
+  cover whose write failed wait for you at once. Writes that stopped on a
+  permission are tried again once you restore it, and writes that stopped when
+  you withdrew consent are planned again when you grant it. Signed-in status
+  is now `operational-status-v4` (#2245).
+- Review complete now counts and lists a description you chose from the
+  description adviser. It left the description out, and said "0 fields
+  recorded." when that was the work's only choice (#2227).
 - In Covers, Reload on a book that was prepared again opens it as prepared
   again only if that book is still open when the answer comes. If you moved
   to another book, page, search, Show filter or tab meanwhile, you stay where

@@ -41,14 +41,15 @@ KINDS = (
     "category_suspended",
     "authentication_failure",
     "backup_failure",
-    "service_incompatibility",
 )
 SCOPES = ("runtime", "connection", "library", "category", "work", "field")
 # v2: an incident's code admits the item codes of #2013. v3 (#2208): the
 # summary says whether work waits on the owner, counted before the cut; a
 # failed book that is tried again by itself is automatic recovery; refused
-# connections, write suspensions and provider recovery reach status.
-OPERATIONAL_STATUS_SCHEMA: Final = "operational-status-v3"
+# connections, write suspensions and provider recovery reach status. v4
+# (#2245): a stopped write is tried again (`write_retry`) and then waits on the
+# owner (`write_stopped`); `service_incompatibility` has no producer left.
+OPERATIONAL_STATUS_SCHEMA: Final = "operational-status-v4"
 # #2208, ADR-0114: the (kind, cause) pairs of work that nothing tries again
 # until the owner acts. The kind alone cannot say it: owner_action_required
 # also carries currentness conflicts, which are ordinary review. The owner's
@@ -71,6 +72,9 @@ NEEDS_OWNER: Final = frozenset(
         # automatic decision could not be recorded: only Recover clears it.
         ("field_suspended", "automatic_suspension"),
         ("category_suspended", "automatic_suspension"),
+        # A write tried every round, or a description whose formatting can't
+        # be written, waits for Try again or a new choice (#2245).
+        ("owner_action_required", "write_stopped"),
     }
 )
 # The anonymous owner word is refreshed this often, and a word older than
