@@ -1964,16 +1964,58 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         transaction = self._transaction("clear_field_effect_capability_suspension")
         try:
             transaction.begin()
-            self._connection.execute(
+            cleared = self._connection.execute(
                 "DELETE FROM field_effect_suspensions "
                 "WHERE scope=? AND connection_name=? AND destination=? "
                 "AND reason=? AND updated_at<?",
                 (scope, connection, destination, reason, observed_at),
-            )
+            ).rowcount
+            if cleared and reason in {"insufficient_permission", "field_unavailable"}:
+                self._retry_restored_writes(connection, destination, observed_at)
             transaction.commit()
-        except sqlite3.Error as error:
+        except (
+            sqlite3.Error,
+            FieldEffectError,
+            AutomaticDecisionError,
+            json.JSONDecodeError,
+        ) as error:
             transaction.rollback()
+            if isinstance(error, FieldEffectError):
+                raise
             raise FieldEffectError("persistence") from error
+
+    def _retry_restored_writes(
+        self, connection: str, destination: str, now: int
+    ) -> None:
+        """Make the writes a restored permission or field stopped due now.
+
+        A write that stopped on a refused permission or field waits, without
+        spending a round, until a capability check finds it allowed again;
+        then it is tried on the next pass, not after the rest of its wait
+        (#2245). Its rounds are kept, a write that stopped trying still waits
+        for the owner, and every guard runs again at the claim. Runs in the
+        caller's transaction.
+        """
+        for plan_id, rounds in self._connection.execute(
+            "SELECT effect.plan_id,"
+            + _RETRY_ROUNDS_SQL
+            + " FROM field_effects effect WHERE effect.connection_name=? "
+            "AND (effect.destination=? OR (?='subtitle' AND json_extract("
+            "effect.document,'$.plan.subtitle_companion') IS NOT NULL)) "
+            "AND json_extract(effect.document,'$.failure')='capability' AND "
+            + _RETRIED_STALE_SQL
+            + " AND "
+            + _STOPPED_WRITE_CURRENT_SQL
+            + " AND NOT "
+            + _STOPPED_WRITE_BLOCKED_SQL
+            + " ORDER BY effect.updated_at,effect.plan_id",
+            (connection, destination, destination),
+        ).fetchall():
+            if not 1 <= rounds < FIELD_EFFECT_RETRY_ROUNDS:
+                continue
+            operation = self._stopped_write(plan_id)
+            if operation is not None:
+                self._retry_stopped_write(operation, now)
 
     @local_operation
     def lift_field_effect_holds(self, now: int) -> int:

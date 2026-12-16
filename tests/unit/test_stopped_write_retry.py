@@ -236,7 +236,8 @@ def test_a_refused_permission_spends_no_rounds_and_resumes_when_cleared(
         reason="insufficient_permission",
         observed_at=effects.clock(),
     )
-    assert effects.repository.revive_due_field_effect_retries(effects.clock()) == 1
+    # Restored, it is tried on the next pass (CodeRabbit R1 4948168105).
+    assert effects.service.status(plan_id).state == "retryable"
     assert effects.service.apply(plan_id).state == "verified"
 
 
@@ -778,7 +779,11 @@ def test_a_blocked_stopped_write_is_not_said_to_be_retried(
         )
     else:
         effects.repository.set_field_effect_paused(False, effects.clock())
-    assert _stopped_notes(effects) == [("stale", "retry_waiting")]
+    # A restored permission makes the write due on the next pass; a lifted
+    # pause leaves it to its wait (CodeRabbit R1 4948168105).
+    assert _stopped_notes(effects) == (
+        [("retryable", None)] if block == "permission" else [("stale", "retry_waiting")]
+    )
 
 
 def _stopped_row(effects: _EffectEnvironment) -> dict[str, object]:
@@ -921,4 +926,57 @@ def test_an_automatic_authored_description_spends_no_rounds_while_suspended(
     effects.clock.value += 2 * 86_400
     assert effects.repository.revive_due_field_effect_retries(effects.clock()) == (
         0 if authored else 1
+    )
+
+
+def test_a_restored_permission_makes_its_stopped_writes_due_at_once(
+    effects: _EffectEnvironment,
+) -> None:
+    """CodeRabbit R1 4948168105: a permission restored before the write's wait
+    has passed makes the write due on the next pass, keeping its rounds; one
+    that stopped trying still waits for the owner."""
+    waiting = _plan(effects, destination="description", suffix="b")
+    spent = _plan(effects, destination="publisher", suffix="c")
+    for operation in (waiting, spent):
+        _current_case(effects, operation)
+    _stop_rounds(effects, spent, "capability", FIELD_EFFECT_RETRY_ROUNDS)
+    for destination in ("description", "publisher"):
+        effects.repository.suspend_field_effect_capability(
+            scope="destination",
+            connection="primary",
+            destination=destination,
+            reason="insufficient_permission",
+            changed_at=effects.clock(),
+        )
+    effects.repository.transition_field_effect(
+        waiting.plan.plan_id, "planned", "stale", effects.clock(), "capability"
+    )
+    effects.clock.value += 60
+    for destination in ("description", "publisher"):
+        effects.repository.clear_field_effect_capability_suspension(
+            scope="destination",
+            connection="primary",
+            destination=destination,
+            reason="insufficient_permission",
+            observed_at=effects.clock(),
+        )
+    assert effects.service.status(waiting.plan.plan_id).state == "retryable"
+    assert effects.service.status(spent.plan.plan_id).state == "stale"
+    # Its round is kept: stopped again, it waits two hours, not one.
+    effects.repository.transition_field_effect(
+        waiting.plan.plan_id, "retryable", "stale", effects.clock(), "capability"
+    )
+    assert _stale_events(effects, waiting.plan.plan_id) == 2
+    stopped_at = effects.service.status(waiting.plan.plan_id).updated_at
+    assert (
+        effects.repository.revive_due_field_effect_retries(
+            stopped_at + field_hold_seconds(2)
+        )
+        == 0
+    )
+    assert (
+        effects.repository.revive_due_field_effect_retries(
+            stopped_at + field_hold_seconds(2) + 1
+        )
+        == 1
     )
