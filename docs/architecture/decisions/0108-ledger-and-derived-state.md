@@ -26,7 +26,7 @@
   (#2184, accepted 2026-12-14); [three stores set aside on
   start](#amendment-three-stores-set-aside-on-start-2202) (#2202,
   accepted 2026-12-15); [kept answers set aside on
-  start](#amendment-kept-answers-set-aside-on-start-2244) (#2244, proposed)
+  start](#amendment-kept-answers-set-aside-on-start-2244) (#2244, accepted)
 
 ## Owner answers this record rests on
 
@@ -1506,7 +1506,7 @@ PRODUCT.md's sense.
 
 ## Amendment: kept answers set aside on start (#2244)
 
-- Status: proposed (2026-12-16).
+- Status: accepted (2026-12-16, the owner's own answer), as drafted.
 
 The #2202 amendment left out the provider-response, reviewer-answer and
 cover-download databases (ADR-0101, ADR-0112, ADR-0113). After a build changed

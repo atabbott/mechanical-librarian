@@ -27,7 +27,7 @@
   and session databases aside on start when their schema is another build's,
   while the server's own open still refuses them; its
   [kept-answers amendment](0108-ledger-and-derived-state.md#amendment-kept-answers-set-aside-on-start-2244)
-  (#2244, proposed) adds the provider-response, reviewer-answer and
+  (#2244, accepted) adds the provider-response, reviewer-answer and
   cover-download databases
 
 ## Context
