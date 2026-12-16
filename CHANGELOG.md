@@ -1019,8 +1019,9 @@ brackets are GitHub issues.
 
 - `regenerate-derived` no longer stops with a traceback when it cannot finish
   closing the database after its run. After a saved update or regeneration it
-  says so and exits 0, and starting the server finishes closing it. Otherwise
-  it prints its could-not-continue line and exits 1 (#2180).
+  says it could not finish closing the database and exits 0, and starting the
+  server finishes closing it. Otherwise it says it could not continue and
+  nothing was changed, and exits 1 (#2180).
 - **Derived regeneration required.** A Hardcover date of January 1 now counts
   as the year only, because Hardcover gives it when the month and day are
   unknown. An offered date no longer shows a day no source knows, and a day
