@@ -1017,6 +1017,13 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- When a later upgrade runs before you dismiss the upgrade notice, the notice
+  keeps listing what the earlier one set aside. It now says a copy of the
+  database from before the latest upgrade is kept, and only while the restore
+  point still holds the copy that upgrade took (#2195).
+- Dismiss in a page left open while you put back the restore point and
+  started the build again no longer dismisses the new run's notice: the page
+  shows the new notice instead (#2232).
 - **Derived regeneration required.** A Hardcover date of January 1 now counts
   as the year only, because Hardcover gives it when the month and day are
   unknown. An offered date no longer shows a day no source knows, and a day

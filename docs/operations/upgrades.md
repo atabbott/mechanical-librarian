@@ -303,16 +303,18 @@ asked again. Activity keeps your rows, every write and every "no change
 required" row, but loses Automatic's other rows from before the
 regeneration. Provider recovery jobs from before it fail closed.
 
-Activity shows a notice until you dismiss it. It counts the answers kept and
-asked again, and lists what the run set aside: each Resume request it closed,
+Activity shows a notice until you dismiss it. It counts the answers the latest
+run kept and asked again, and lists what every run since you last dismissed it
+set aside: each Resume request it closed,
 with its work and field; a policy change it stopped, which reads as finished
 with failures; and each description chosen before 0.40.0 and each Put back or
 larger cover copy it asks again. It also says how many writes Audiobookshelf
 may have received just before the upgrade, each checked there as
 [Writes still under way](#writes-still-under-way) describes, how many
 questions the reviewer was asked that it had not answered before, which fields
-the new build writes for the first time, and the day the restore point is
-deleted, with a link to delete it in Settings. A listed work that has been
+the new build writes for the first time, and, while the restore point still
+holds the copy the latest run took, the day it is deleted, with a link to
+delete it in Settings. A listed work that has been
 read again links to the field it asks again in Library, as Attention does.
 The Attention rail shows one sentence, never the writes checked in
 Audiobookshelf: the new fields', when there are any, or else its first.

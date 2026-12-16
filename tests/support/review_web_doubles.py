@@ -29,6 +29,7 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     delete_restore_point,
     lapse_restore_point,
     restore_point_deletes_at,
+    restore_point_holds,
     restore_point_revision,
 )
 from mechanical_librarian.application.configuration import ReviewWebConfiguration
@@ -378,18 +379,24 @@ class FakeReviewRepository:
             raise self.upgrade_notice_error
         return self.regeneration_notice
 
+    def restore_point_holds(self, epoch: int) -> bool:
+        return self._restore_point(
+            lambda parent: restore_point_holds(parent, epoch), False
+        )
+
     def dismiss_regeneration_notice(
-        self, regeneration_id: int, dismissed_at: int
+        self, regeneration_id: int, finished_at: int, dismissed_at: int
     ) -> bool:
         # As the ledger's store answers: one dismissal per regeneration, a
-        # second one changes nothing, and an unknown regeneration or one not
-        # finished at `dismissed_at` is refused.
+        # second one changes nothing, and a run that is not the latest, with
+        # another finish, or not finished at `dismissed_at` is refused.
         if self.upgrade_notice_error is not None:
             raise self.upgrade_notice_error
         notice = self.regeneration_notice
         if (
             notice is None
             or notice.regeneration_id != regeneration_id
+            or notice.finished_at != finished_at
             or dismissed_at < notice.finished_at
         ):
             raise RegenerationNoticeDismissalInvalid

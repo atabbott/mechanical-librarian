@@ -42,6 +42,7 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     kept_files,
     lapse_restore_point,
     restore_point_deletes_at,
+    restore_point_holds,
     restore_point_revision,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
@@ -610,6 +611,36 @@ def test_an_unsafe_folder_keeps_every_file(root: Path, case: str) -> None:
         _copy(folder, 0)
     _list(folder, 0)
     assert _kept(root) == (frozenset({"all"}),) * 2
+
+
+def test_the_restore_point_holds_the_copy_taken_at_an_epoch(root: Path) -> None:
+    """#2195: the upgrade notice binds its restore-point line to the copy
+    its own run took, `epoch-<n>.sqlite3`, not to any copy kept."""
+    with _parent(root) as parent:
+        assert not restore_point_holds(parent, 0)
+    folder = _seed(root, "two_copies")
+    _list(folder, 1)
+    with _parent(root) as parent:
+        assert restore_point_holds(parent, 0)
+        assert restore_point_holds(parent, 1)
+        assert not restore_point_holds(parent, 2)
+    (folder / "epoch-0.sqlite3").unlink()
+    with _parent(root) as parent:
+        assert not restore_point_holds(parent, 0)
+        assert restore_point_holds(parent, 1)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["regular_file", "symlink", "symlink_to_folder", "wide_folder", "foreign_entry"],
+)
+def test_an_unsafe_folder_holds_no_copy_for_the_notice(root: Path, case: str) -> None:
+    folder = _seed(root, case)
+    if case == "foreign_entry":
+        _copy(folder, 0)
+    with _parent(root) as parent:
+        assert backup_held(parent)
+        assert not restore_point_holds(parent, 0)
 
 
 def _document(**changes: object) -> bytes:

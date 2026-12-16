@@ -2282,7 +2282,7 @@ def test_upgrade_notice_reads_nothing_before_the_first_regeneration(
         store = repository.regeneration_notice_store()
         assert store.read_regeneration_notice(frozenset()) is None
         with pytest.raises(RegenerationNoticeDismissalInvalid):
-            store.dismiss_regeneration_notice(1, 10)
+            store.dismiss_regeneration_notice(1, 10, 10)
     finally:
         repository.close()
 
@@ -2303,25 +2303,27 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
         (
             _regeneration(kept=12, asked_again=3),
             {
-                "regeneration_id": "7",
+                "regeneration_id": "7-900",
                 "preparing": False,
                 "kept": 12,
                 "asked_again": 3,
                 "not_yet_checked": 0,
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
+                "restore_point_kept": False,
             },
         ),
         (
             _regeneration(kept=0, asked_again=0),
             {
-                "regeneration_id": "7",
+                "regeneration_id": "7-900",
                 "preparing": False,
                 "kept": 0,
                 "asked_again": 0,
                 "not_yet_checked": 0,
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
+                "restore_point_kept": False,
             },
         ),
         # Answers not yet checked can stay so for good, so they never make it
@@ -2330,13 +2332,14 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
         (
             _regeneration(kept=1, asked_again=1, not_yet_checked=4),
             {
-                "regeneration_id": "7",
+                "regeneration_id": "7-900",
                 "preparing": False,
                 "kept": 1,
                 "asked_again": 1,
                 "not_yet_checked": 4,
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
+                "restore_point_kept": False,
             },
         ),
         # What the run set aside, in its order, with the record's title and
@@ -2370,7 +2373,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 writes_kept_for_readback=4,
             ),
             {
-                "regeneration_id": "7",
+                "regeneration_id": "7-900",
                 "preparing": False,
                 "kept": 2,
                 "asked_again": 1,
@@ -2400,6 +2403,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "reviewer_requests": 5,
                 "writes_kept_for_readback": 4,
                 "added_destinations": [],
+                "restore_point_kept": False,
             },
         ),
         # The fields the upgrade's build writes for the first time (#2184).
@@ -2408,13 +2412,14 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 kept=0, asked_again=0, added_destinations=("explicit", "narrators")
             ),
             {
-                "regeneration_id": "7",
+                "regeneration_id": "7-900",
                 "preparing": False,
                 "kept": 0,
                 "asked_again": 0,
                 "not_yet_checked": 0,
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": ["explicit", "narrators"],
+                "restore_point_kept": False,
             },
         ),
         (replace(_regeneration(kept=2, asked_again=1), dismissed=True), None),
@@ -2491,10 +2496,36 @@ def test_upgrade_notice_is_preparing_only_while_preparation_runs(
         next(contexts, None)
 
 
+@pytest.mark.parametrize(("held", "kept"), [((1,), True), ((2,), False), ((), False)])
+def test_upgrade_notice_says_a_restore_point_is_kept_only_for_its_own_copy(
+    web: ReviewWebContext[FakeReviewRepository],
+    tmp_path: Path,
+    held: tuple[int, ...],
+    kept: bool,
+) -> None:
+    """#2195: the run at epoch 2 took `epoch-1.sqlite3` before it changed
+    the database; a restore point holding only a later copy (an index
+    update's, or a later run's) is not the one the notice describes."""
+    parent = tmp_path / "data"
+    parent.mkdir(mode=0o700)
+    if held:
+        folder = parent / "regeneration-backup"
+        folder.mkdir(mode=0o700)
+        for epoch in held:
+            copy = folder / f"epoch-{epoch}.sqlite3"
+            copy.write_bytes(b"copy")
+            copy.chmod(0o600)
+    web.repository.restore_point_parent = parent
+    web.repository.regeneration_notice = _regeneration(kept=1, asked_again=0)
+    web.login()
+    notice = web.client.get("/api/v1/upgrade-notice").json()["notice"]
+    assert notice["restore_point_kept"] is kept
+
+
 def test_upgrade_notice_dismissal_is_authenticated_guarded_and_stale_safe(
     web: ReviewWebContext[FakeReviewRepository],
 ) -> None:
-    path = "/api/v1/upgrade-notice/7/dismiss"
+    path = "/api/v1/upgrade-notice/7-900/dismiss"
     anonymous = web.client.post(path, headers=web.origin)
     assert anonymous.status_code == 401
     assert anonymous.headers["cache-control"] == "no-store, private"
@@ -2521,9 +2552,26 @@ def test_upgrade_notice_dismissal_is_authenticated_guarded_and_stale_safe(
     assert nothing.json()["error"]["code"] == "stale"
 
     web.repository.regeneration_notice = _regeneration(kept=12, asked_again=3)
-    # An id the store does not know, or a segment that names no ledger id
-    # (zero, a leading zero, beyond a SQLite integer, not decimal).
-    for unknown in ("6", "0", "07", "9" * 19, "regeneration_1", "7.0", "-7"):
+    # A run the store does not know, the run's id with another finish (a
+    # restored database ran the same id again, #2232), an id alone as a tab
+    # from before #2232 names it, or a segment that names no ledger run (zero,
+    # a leading zero, beyond a SQLite integer, not decimal).
+    for unknown in (
+        "6-900",
+        "7-899",
+        "7-901",
+        "7",
+        "0-900",
+        "07-900",
+        "7-0900",
+        "9" * 19 + "-900",
+        "7-" + "9" * 19,
+        "regeneration_1",
+        "7.0",
+        "-7",
+        "7-900-1",
+        "7--900",
+    ):
         stale = web.client.post(
             f"/api/v1/upgrade-notice/{unknown}/dismiss", headers=headers
         )
