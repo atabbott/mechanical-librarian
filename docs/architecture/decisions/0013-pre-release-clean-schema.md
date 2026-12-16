@@ -25,7 +25,10 @@
   [three-stores amendment](0108-ledger-and-derived-state.md#amendment-three-stores-set-aside-on-start-2202)
   (#2202, accepted 2026-12-15) has the container move the catalogue, provider-recovery
   and session databases aside on start when their schema is another build's,
-  while the server's own open still refuses them
+  while the server's own open still refuses them; its
+  [kept-answers amendment](0108-ledger-and-derived-state.md#amendment-kept-answers-set-aside-on-start-2244)
+  (#2244, accepted) adds the provider-response, reviewer-answer and
+  cover-download databases
 
 ## Context
 

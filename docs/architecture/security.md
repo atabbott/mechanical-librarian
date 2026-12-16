@@ -665,8 +665,8 @@ does not admit. Each accepted gap below needs volume write access:
   upgrades it as [`regenerate-derived`](#operator-and-maintainer-tools)
   does; a newer build's ledger waits, and no record or other format needs a
   clean rebuild.
-- A start moves a healthy catalogue, recovery or session database
-  of another schema to `/data/set-aside/`; the server refuses one.
+- A start moves any other healthy database of another schema to
+  `/data/set-aside/`; the server refuses one.
 - `regenerate-derived` checks an earlier ledger's rows only on a migrated
   scratch copy, so a value only the newer format admits is accepted.
 - A read-only open re-evaluates every CHECK constraint, because

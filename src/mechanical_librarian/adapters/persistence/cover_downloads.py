@@ -23,7 +23,10 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from mechanical_librarian.adapters.persistence.binding import _open_private_cache
+from mechanical_librarian.adapters.persistence.binding import (
+    _open_private_cache,
+    _other_cache_schema,
+)
 from mechanical_librarian.adapters.providers.remote_cover import (
     _IMAGE_MEDIA_TYPES,
     MAX_BYTES,
@@ -379,6 +382,15 @@ def _checked(
     if type(host) is not str or host not in {item.value for item in CoverFinalHost}:
         return None
     return KeptCover(content, media_type, CoverFinalHost(host))
+
+
+def other_schema(connection: sqlite3.Connection) -> bool:
+    """Whether the cover-download database's objects are not this build's.
+
+    Shared with the container's check before the server starts (#2244). A
+    failed read raises `sqlite3.Error`.
+    """
+    return _other_cache_schema(connection, _EXPECTED_OBJECTS)
 
 
 def open_cover_download_store(path: Path) -> SQLiteCoverDownloadStore | None:
