@@ -84,6 +84,8 @@ do, 1 when it
 refused or stopped at its report, and 2 when given anything but
 `regenerate-derived` with or without `--retire-pending`. Whenever it exits 1
 or 2, nothing was changed. A run that is interrupted rolls back; run it again.
+If it saved its change but could not finish closing the database, it says so
+and still exits 0; starting the server finishes closing it.
 
 ### Index updates
 
