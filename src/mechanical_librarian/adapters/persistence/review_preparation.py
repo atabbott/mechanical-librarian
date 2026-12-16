@@ -2451,7 +2451,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         set proposes, when it failed at a provider over a complete report, when
         a weekly search of an audiobook again admits no recording and a case is
         open (ADR-0089), or when a search that now identifies nothing would
-        take a case away. Anything else proceeds as a fresh preparation.
+        take a case away. A search that read another book link than the kept
+        report did keeps nothing: the owner changed the link while the search
+        was queued, and a case that never read the current link would keep its
+        changes waiting and its answers refused for good (#2246). Anything else
+        proceeds as a fresh preparation.
         """
         marked = self._connection.execute(
             "SELECT research_not_before FROM review_preparation_work "
@@ -2489,9 +2493,16 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         ):
             return False
         new_report = self._stored_report(report_id)
-        failed = _report_failed(new_report) and not _report_failed(
-            self._stored_report(kept_report_id)
+        kept_report = self._stored_report(kept_report_id)
+        # The link each report read, compared as `owner_link_bound` does: the
+        # digest's values and `runtime_confirmed`.
+        read, kept = (
+            None if report.owner_link is None else report.owner_link.lookup
+            for report in (new_report, kept_report)
         )
+        if read != kept:
+            return False
+        failed = _report_failed(new_report) and not _report_failed(kept_report)
         slot_search = _slot_passed(action.action_id, marked[0], completed_at)
         # A weekly search of an audiobook that still admits no recording keeps
         # its case (ADR-0089), and a search of any kind that now identifies

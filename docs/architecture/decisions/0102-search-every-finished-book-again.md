@@ -56,6 +56,9 @@ daily limit: as many as needed to search everything every 90 days.
    that names a proposal set or case must also agree with the item's case
    lineage; an evidence-only package names neither, so a lineage row left
    beside it does not matter.
+   Both reports must also have read the same book link, or none: a search that
+   read a link the owner changed while it was queued keeps nothing and takes
+   the ordinary path (#2246, [ADR-0104](0104-owner-identity-links.md)).
    Everything stays — the case, its decisions, both report pointers and the
    work's outcome — and the new report is history only, when any of these
    holds:
@@ -158,7 +161,8 @@ nothing has changed. Letting a match go is #1353's subject.
   audiobook's weekly and slot searches, including a weekly mark that fires
   after the slot; a failed search over complete evidence, with or without a
   leftover lineage; a candidate limit counted as an answer; a recovery reset
-  and an unfired mark that take the ordinary path; the policy seam, unbound
+  and an unfired mark that take the ordinary path; a book link added,
+  confirmed or withdrawn while a search is queued; the policy seam, unbound
   and unreadable; the backlog after downtime; provider-retry successors.
 - `tests/integration/test_preparation_waiting_writes.py`: under a bound policy
   with destinations, a search with the same proposals keeps the owner's
