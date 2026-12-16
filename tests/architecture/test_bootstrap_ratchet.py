@@ -68,8 +68,10 @@ ENTRY_POINTS = {
     # dispatch (straight-line wiring). 113 since #2155 passes the command's
     # configuration callable to the run on start (one straight-line line).
     # 114 since #2202 sets stores of another schema aside after the upgrade:
-    # one import and one call (straight-line wiring).
-    "container.py": 114,
+    # one import and one call (straight-line wiring). 116 since #2255 serves
+    # inside the freed-memory trim: one import and one `with` (straight-line
+    # wiring).
+    "container.py": 116,
     "container_health.py": 110,
 }
 CEILING = {

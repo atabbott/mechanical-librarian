@@ -26,6 +26,7 @@ from mechanical_librarian.bootstrap.composition import (
 )
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
 from mechanical_librarian.infrastructure.first_boot import select_first_boot_mode
+from mechanical_librarian.infrastructure.memory_trim import returning_freed_memory
 from mechanical_librarian.interfaces.cli.regenerate import (
     parse_container_arguments,
     render,
@@ -124,15 +125,16 @@ def _serve() -> None:
         resumable_setup=resumable_setup,
         uninitialized_setup=uninitialized_setup,
     )
-    run_review_server(
-        CONFIG,
-        DATABASE,
-        CATALOGUE,
-        ARTIFACTS,
-        HOST,
-        PORT,
-        first_boot_mode=mode,
-    )
+    with returning_freed_memory():
+        run_review_server(
+            CONFIG,
+            DATABASE,
+            CATALOGUE,
+            ARTIFACTS,
+            HOST,
+            PORT,
+            first_boot_mode=mode,
+        )
 
 
 if __name__ == "__main__":
