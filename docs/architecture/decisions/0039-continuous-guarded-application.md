@@ -275,7 +275,9 @@ nothing said so.
    stopped writes are tried on the next pass.
 4. After 12 rounds the write stops trying and waits for the owner. Activity
    offers Try again, which sends it once more; choosing the field again also
-   plans it.
+   plans it. A round or a Try again runs only while the plan's history has
+   room for one more round's events within the 100 that Activity reads;
+   after that the write waits for the field to be chosen again.
 5. A description whose formatting cannot be written is not tried again,
    because the same check refuses it each time. It waits for the owner at
    once.

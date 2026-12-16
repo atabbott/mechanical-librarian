@@ -14,8 +14,10 @@ from __future__ import annotations
 from mechanical_librarian.domain.automatic_decision import SAFETY_CATEGORY_LANES
 from mechanical_librarian.domain.field_effect import (
     FIELD_EFFECT_COVER_STOPPED_FAILURES,
+    FIELD_EFFECT_HISTORY_LIMIT,
     FIELD_EFFECT_RETRIED_FAILURES,
     FIELD_EFFECT_RETRY_ROUNDS,
+    FIELD_EFFECT_ROUND_EVENTS,
 )
 
 # The owner's authored descriptions are ledger and Automatic's derived
@@ -1388,6 +1390,14 @@ _RETRY_ROUNDS_SQL = (
     + ",".join(f"'{failure}'" for failure in sorted(FIELD_EFFECT_RETRIED_FAILURES))
     + "))"
 )
+# Whether its history has room for one more round (#2245): a write tried
+# again past it would leave a history Activity cannot read.
+_RETRY_ROOM_SQL = (
+    "((SELECT count(*) FROM field_effect_events room "
+    "WHERE room.plan_id=effect.plan_id)<="
+    + str(FIELD_EFFECT_HISTORY_LIMIT - FIELD_EFFECT_ROUND_EVENTS)
+    + ")"
+)
 # A cover that stopped: it is never tried again, so it waits to be chosen
 # again (#2245).
 _COVER_STOPPED_SQL = (
@@ -1398,13 +1408,16 @@ _COVER_STOPPED_SQL = (
     )
     + ")"
 )
-# A stopped write that waits for the owner: one tried every round, a
-# description whose formatting Mechanical Librarian can't write, or a stopped
-# cover (#2245).
+# A stopped write that waits for the owner: one tried every round or whose
+# history has no room for another, a description whose formatting Mechanical
+# Librarian can't write, or a stopped cover (#2245).
 _STOPPED_FOR_OWNER_SQL = (
     "effect.state='stale' AND (json_extract(effect.document,'$.failure')='not_sent' OR ("
     + _RETRIED_STALE_SQL
-    + f" AND {_RETRY_ROUNDS_SQL}>={FIELD_EFFECT_RETRY_ROUNDS}) OR ("
+    + f" AND ({_RETRY_ROUNDS_SQL}>={FIELD_EFFECT_RETRY_ROUNDS} "
+    + "OR NOT "
+    + _RETRY_ROOM_SQL
+    + ")) OR ("
     + _COVER_STOPPED_SQL
     + "))"
 )

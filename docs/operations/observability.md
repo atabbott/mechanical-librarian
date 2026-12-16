@@ -24,7 +24,8 @@ or access; a book failed on a refused key or setting and waits for Scan now or
 Retry; a source's lookups wait for Retry now; Audiobookshelf refused the
 permission to write a field you allowed; Automatic was suspended because a
 decision could not be recorded; preparation stopped; or a field write stopped
-for good: tried 12 times without success, a description whose formatting
+for good: tried 12 times without success or until its history had room for
+no more tries, a description whose formatting
 can't be written, or a cover whose write failed. A book, connection, field or write that is tried
 again by itself, a book or source in a library you
 removed, your own pause or suspension, and fields to review do not count. A
@@ -86,6 +87,8 @@ cached, searched or filtered (#1711):
   one send each time, up to 12 times.
 - **Stopped trying**: a write tried 12 times without success. Details offers
   Try again, which sends it once more; choosing the field again also plans it.
+  Once its history has no room for another try, Details says to choose the
+  field again from the book's page instead.
 - **Stopped**: a cover whose write failed. Choose the cover again from the
   book's page.
 

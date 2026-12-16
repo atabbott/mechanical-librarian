@@ -34,8 +34,10 @@ from mechanical_librarian.domain.automatic_decision import (
     automatic_safety_category,
 )
 from mechanical_librarian.domain.field_effect import (
+    FIELD_EFFECT_HISTORY_LIMIT,
     FIELD_EFFECT_RETRIED_FAILURES,
     FIELD_EFFECT_RETRY_ROUNDS,
+    FIELD_EFFECT_ROUND_EVENTS,
     FieldEffectError,
     FieldEffectOperation,
     field_hold_seconds,
@@ -1056,3 +1058,98 @@ def test_an_exhausted_write_keeps_its_wait_while_the_connection_is_lost(
         failure == "connection_exhausted" for kind, failure in _kinds(effects, plan_id)
     )
     assert rounds == 1
+
+
+def _history(effects: _EffectEnvironment, plan_id: str) -> int:
+    return effects.repository._connection.execute(
+        "SELECT count(*) FROM field_effect_events WHERE plan_id=?", (plan_id,)
+    ).fetchone()[0]
+
+
+def _unknown_outcome_round(effects: _EffectEnvironment, plan_id: str) -> None:
+    """Send until the write stops, each send's outcome unknown and not landed:
+    the longest round a refusing service gives."""
+    while effects.service.status(plan_id).state not in {"stale", "verified"}:
+        effects.target.ambiguous_next = "pre"
+        effects.service.apply(plan_id)
+
+
+def test_try_again_stops_where_the_history_has_no_room_for_another_round(
+    effects: _EffectEnvironment,
+) -> None:
+    """CodeRabbit R1 4948168125: a plan's history is read whole, at most
+    `FIELD_EFFECT_HISTORY_LIMIT` events. A write is tried again only while one
+    more round fits; then it waits for the field to be chosen again, and
+    Activity still reads it."""
+    operation = _plan(effects, suffix="f")
+    plan_id = operation.plan.plan_id
+    _current_case(effects, operation)
+    _unknown_outcome_round(effects, plan_id)
+    for _ in range(FIELD_EFFECT_RETRY_ROUNDS - 1):
+        stopped = effects.service.status(plan_id)
+        assert (
+            effects.repository.revive_due_field_effect_retries(
+                stopped.updated_at + 2 * 86_400
+            )
+            == 1
+        )
+        _unknown_outcome_round(effects, plan_id)
+    # Measured: 13 events to the first stop, 5 for each later round.
+    assert _history(effects, plan_id) == 13 + 5 * (FIELD_EFFECT_RETRY_ROUNDS - 1)
+    assert _stopped_notes(effects) == [("stale", "retry_stopped")]
+    tries = 0
+    while True:
+        try:
+            effects.service.retry_stopped(plan_id)
+        except FieldEffectError as error:
+            assert error.code == "not_retryable"
+            break
+        tries += 1
+        _unknown_outcome_round(effects, plan_id)
+        assert _history(effects, plan_id) <= FIELD_EFFECT_HISTORY_LIMIT
+    assert tries == 4
+    assert (
+        _history(effects, plan_id)
+        > FIELD_EFFECT_HISTORY_LIMIT - FIELD_EFFECT_ROUND_EVENTS
+    )
+    # It waits for the owner, as a stopped cover does, and Activity reads it.
+    assert _stopped_notes(effects) == [("stale", "retry_spent")]
+    assert _owner_count(effects) == 1
+    assert effects.repository.field_effect_activity_summary()["retry_waiting"] == 0
+    assert ("owner_action_required", "write_stopped") in _signals(effects)
+    assert _word(effects) == "needs_owner"
+    assert effects.repository.field_effect_activity_transitions(plan_id)
+
+
+def test_revival_leaves_a_write_whose_history_has_no_room(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Automatic revival never takes a history past what Activity reads: a
+    write with no room for another round is not revived."""
+    from mechanical_librarian.adapters.persistence import field_effects
+
+    operation = _plan(effects, suffix="0")
+    plan_id = operation.plan.plan_id
+    _current_case(effects, operation)
+    _stop_rounds(effects, operation, "retry_exhausted", 1)
+    held = _history(effects, plan_id)
+    monkeypatch.setattr(
+        field_effects,
+        "_RETRY_ROOM_SQL",
+        "((SELECT count(*) FROM field_effect_events room "
+        f"WHERE room.plan_id=effect.plan_id)<={held - 1})",
+    )
+    stopped = effects.service.status(plan_id)
+    assert (
+        effects.repository.revive_due_field_effect_retries(
+            stopped.updated_at + 2 * 86_400
+        )
+        == 0
+    )
+    monkeypatch.undo()
+    assert (
+        effects.repository.revive_due_field_effect_retries(
+            stopped.updated_at + 2 * 86_400
+        )
+        == 1
+    )

@@ -2137,6 +2137,7 @@ class ContinuousGuardedApplication:
                 "cover_stopped",
                 "held",
                 "held_back",
+                "retry_spent",
                 "retry_stopped",
                 "retry_waiting",
                 "waiting_for_check",

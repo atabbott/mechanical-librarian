@@ -144,6 +144,15 @@ FIELD_EFFECT_RETRIED_FAILURES = frozenset(
 # After this many stops on a retried failure the write waits for the owner,
 # who can try it once more from Activity (#2245).
 FIELD_EFFECT_RETRY_ROUNDS = 12
+# A plan's audit history is read whole, and at most this many events: Activity
+# and its transitions refuse a longer one.
+FIELD_EFFECT_HISTORY_LIMIT = 100
+# The most events one more round can add: its retry, a claim, a send whose
+# outcome is unknown, its read-back, a retry and its stop (6), and 3 for each
+# of the 3 re-plans a lost connection may still take. A stopped write is tried
+# again, automatically or at the owner's word, only while its history has room
+# for that; one that has none waits for the field to be chosen again (#2245).
+FIELD_EFFECT_ROUND_EVENTS = 15
 # A cover is never tried again (its recovery and cleanup rest on one send): a
 # cover stopped on one of these waits to be chosen again, and counts at once
 # as waiting on the owner (#2245). Not `authority`: a cover's authority fails

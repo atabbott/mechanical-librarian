@@ -54,9 +54,10 @@ the product sends nothing.
    - Automatic suspended itself because it could not record a decision,
      and waits for Recover in Policy;
    - preparation stopped and needs a restart;
-   - a write tried 12 times without success, a description whose formatting
-     can't be written, or a cover whose write failed, waits for Try again in
-     Activity or for the field to be chosen again (#2245);
+   - a write tried 12 times without success, or until its history had room
+     for no more tries, a description whose formatting can't be written, or a
+     cover whose write failed, waits for Try again in Activity or for the
+     field to be chosen again (#2245);
    - the upgrade waiting page, whatever its reason.
 
    Not counted: anything that retries by itself (outages, throttling,

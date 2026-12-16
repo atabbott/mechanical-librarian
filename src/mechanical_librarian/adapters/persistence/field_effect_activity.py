@@ -100,6 +100,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _LANDED_SQL,
     _PLAN_REPORT_JOIN_SQL,
     _RETRIED_STALE_SQL,
+    _RETRY_ROOM_SQL,
     _RETRY_ROUNDS_SQL,
     _STOPPED_FOR_OWNER_SQL,
     _STOPPED_WRITE_BLOCKED_SQL,
@@ -3941,7 +3942,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _STOPPED_WRITE_CURRENT_SQL
                 + " AND "
                 + _RETRY_ROUNDS_SQL
-                + "<? AND NOT "
+                + "<? AND "
+                + _RETRY_ROOM_SQL
+                + " AND NOT "
                 + _STOPPED_WRITE_BLOCKED_SQL,
                 (FIELD_EFFECT_RETRY_ROUNDS,),
             ).fetchone()[0]
@@ -5559,6 +5562,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _RETRY_ROUNDS_SQL
                 + ",effect.destination,"
                 + _STOPPED_WRITE_BLOCKED_SQL
+                + ","
+                + _RETRY_ROOM_SQL
                 + " FROM (SELECT value AS event_id FROM json_each(?)) candidate "
                 "JOIN field_effects effect ON effect.plan_id=COALESCE((SELECT "
                 "recorded.plan_id FROM field_effect_events recorded "
@@ -5576,18 +5581,22 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 (json.dumps(list(stopped)),),
             ).fetchall()
             # A write that waits without a round, on a pause or a suspension,
-            # is not said to be tried again within a day.
+            # is not said to be tried again within a day. One whose history
+            # has no room for another round is not tried again at all.
             notes.update(
                 (
                     row[0],
                     "cover_stopped"
                     if row[2] == "cover"
+                    else "retry_spent"
+                    if not row[4]
                     else "retry_stopped"
                     if row[1] >= FIELD_EFFECT_RETRY_ROUNDS
                     else "retry_waiting",
                 )
                 for row in rows
                 if row[2] == "cover"
+                or not row[4]
                 or row[1] >= FIELD_EFFECT_RETRY_ROUNDS
                 or not row[3]
             )

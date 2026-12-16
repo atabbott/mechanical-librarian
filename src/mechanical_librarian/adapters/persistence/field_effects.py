@@ -82,6 +82,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _REPORT_KEPT_SQL,
     _REPORT_TITLE_SQL,
     _RETRIED_STALE_SQL,
+    _RETRY_ROOM_SQL,
     _RETRY_ROUNDS_SQL,
     _STOPPED_WRITE_BLOCKED_SQL,
     _STOPPED_WRITE_CURRENT_SQL,
@@ -107,6 +108,7 @@ from mechanical_librarian.domain.description_advice import AuthoredDescriptionDe
 from mechanical_librarian.domain.field_effect import (
     FIELD_EFFECT_EVENT_SCHEMA,
     FIELD_EFFECT_FAILURES,
+    FIELD_EFFECT_HISTORY_LIMIT,
     FIELD_EFFECT_RETRY_ROUNDS,
     FIELD_HOLD_LAST_STEP,
     EffectConsent,
@@ -1358,6 +1360,8 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             + _RETRIED_STALE_SQL
             + " AND "
             + _STOPPED_WRITE_CURRENT_SQL
+            + " AND "
+            + _RETRY_ROOM_SQL
             + " ORDER BY effect.plan_id",
             (connection, connection, library),
         ).fetchall()
@@ -1705,7 +1709,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 "FROM field_effect_events WHERE plan_id=? ORDER BY sequence",
                 (plan_id,),
             ).fetchall()
-            if not rows or len(rows) > 100:
+            if not rows or len(rows) > FIELD_EFFECT_HISTORY_LIMIT:
                 raise FieldEffectError("invalid_event")
             documents: list[str] = []
             event_keys = {
@@ -2090,6 +2094,8 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             + _RETRIED_STALE_SQL
             + " AND "
             + _STOPPED_WRITE_CURRENT_SQL
+            + " AND "
+            + _RETRY_ROOM_SQL
             + " AND NOT "
             + _STOPPED_WRITE_BLOCKED_SQL
             + " ORDER BY effect.updated_at,effect.plan_id",
@@ -2185,6 +2191,8 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 + _RETRIED_STALE_SQL
                 + " AND "
                 + _STOPPED_WRITE_CURRENT_SQL
+                + " AND "
+                + _RETRY_ROOM_SQL
                 + " AND NOT "
                 + _STOPPED_WRITE_BLOCKED_SQL
                 + " ORDER BY effect.updated_at,effect.plan_id"
@@ -2219,8 +2227,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         """Try a write that stopped trying once more, at the owner's word.
 
         Only a write stopped `FIELD_EFFECT_RETRY_ROUNDS` times on a retried
-        failure, whose decision and case are current, is tried, whatever its
-        wait; its count is not reset, so a failure stops it again (#2245).
+        failure, whose decision and case are current and whose history has
+        room for one more round, is tried, whatever its wait; its count is not
+        reset, so a failure stops it again (#2245).
         """
         if type(changed_at) is not int or changed_at < 0:
             raise FieldEffectError("invalid_transition")
@@ -2235,15 +2244,17 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             ):
                 raise FieldEffectError("not_found")
             operation = self._stopped_write(plan_id)
-            if operation is None or (
-                self._connection.execute(
-                    "SELECT "
-                    + _RETRY_ROUNDS_SQL
-                    + " FROM field_effects effect WHERE plan_id=?",
-                    (plan_id,),
-                ).fetchone()[0]
-                < FIELD_EFFECT_RETRY_ROUNDS
-            ):
+            # A history with no room for one more round is never tried again:
+            # Activity could not read it back (#2245).
+            rounds, room = self._connection.execute(
+                "SELECT "
+                + _RETRY_ROUNDS_SQL
+                + ","
+                + _RETRY_ROOM_SQL
+                + " FROM field_effects effect WHERE plan_id=?",
+                (plan_id,),
+            ).fetchone()
+            if operation is None or rounds < FIELD_EFFECT_RETRY_ROUNDS or not room:
                 raise FieldEffectError("not_retryable")
             revived = self._retry_stopped_write(operation, changed_at)
             transaction.commit()

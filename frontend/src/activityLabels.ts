@@ -83,6 +83,7 @@ export const noteLabel: Record<ActivityNote, string> = {
   cover_stopped: 'Stopped',
   held: 'Held by you',
   held_back: 'Held back',
+  retry_spent: 'Stopped trying',
   retry_stopped: 'Stopped trying',
   retry_waiting: 'Waiting to retry',
   waiting_for_check: 'Waiting for check',
@@ -113,6 +114,9 @@ export const noteSentence: Record<ActivityNote, string> = {
   retry_waiting: 'Mechanical Librarian tries this change again within a day.',
   retry_stopped:
     'Mechanical Librarian tried this change 12 times and stopped. Try it again, or choose the field again.',
+  // Its history has no room for another try, so only choosing again plans it.
+  retry_spent:
+    "Mechanical Librarian stopped trying this change. Choose the field again from the book's page.",
   waiting_for_check:
     'Book matching changed, so this change waits until this work is checked again.',
 }
