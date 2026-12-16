@@ -10,6 +10,10 @@ from typing import TYPE_CHECKING, Final, Literal, Protocol
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_cases import ReviewCaseError
 from mechanical_librarian.domain import audiobook_decision_qualification
+from mechanical_librarian.domain.audiobook_corroboration import (
+    owner_band_recordings,
+    recording_identity_decides,
+)
 from mechanical_librarian.domain.audiobook_decision_qualification import (
     qualified_policy_bases,
 )
@@ -533,6 +537,9 @@ def _outcome_fields(
         for destination, field in canonical_target_fields(report.target.fields).items()
     }
     settings, options = dict(policy.destinations), dict(policy.options)
+    # Beside a recording only the owner's link keeps, what stops Automatic is
+    # that link and not the kind of change, so no such reason is given (#2220).
+    owner_band = bool(owner_band_recordings(report))
     previews = []
     for destination, field in fields:
         outcome, target = outcomes.get(destination), targets[destination]
@@ -576,7 +583,7 @@ def _outcome_fields(
                     else outcome.reason_code
                     if conflict and outcome is not None
                     else "automatic_unqualified"
-                    if asked and settings[field] == "automatic"
+                    if asked and settings[field] == "automatic" and not owner_band
                     else None,
                 ),
             )
@@ -743,26 +750,26 @@ def _owner_reading(
         return preview
     return replace(
         preview,
-        fields=tuple(
-            _series_left_to_owner(field, policy, report) for field in preview.fields
-        ),
+        fields=tuple(_left_to_owner(field, policy, report) for field in preview.fields),
     )
 
 
-def _series_left_to_owner(
+def _left_to_owner(
     field: RichFieldPreview, policy: ResolvedMetadataPolicy, report: MetadataReport
 ) -> RichFieldPreview:
-    """Read a recording's series as left to the owner where its outcome is.
+    """Read a recording's write as left to the owner where its outcome is.
 
-    Automatic never writes some series changes, such as one that only reorders
-    the current list, so the preview does not show them as written (#2230).
+    No value is written for an audiobook with no admitted recording, or one
+    only the owner's link keeps (#2220). Automatic never writes some series
+    changes either, such as one that only reorders the current list (#2230),
+    and that stays their reason whoever keeps the recording.
     """
-    setting = dict(policy.destinations)["series"]
+    setting = dict(policy.destinations)[field.field]
+    if field.outcome != "projected" or setting != "automatic":
+        return field
     if (
-        field.field != "series"
-        or field.outcome != "projected"
-        or setting != "automatic"
-        or audiobook_effect_route(
+        field.field == "series"
+        and audiobook_effect_route(
             report,
             "series",
             "series",
@@ -770,11 +777,14 @@ def _series_left_to_owner(
             field.current_value,
             field.desired_value,
             setting,
+            change_alone=True,
         )[0]
-        == "automatic"
+        != "automatic"
     ):
-        return field
-    return replace(field, outcome="suggested", reason="automatic_unqualified")
+        return replace(field, outcome="suggested", reason="automatic_unqualified")
+    if not recording_identity_decides(report):
+        return replace(field, outcome="suggested", reason=None)
+    return field
 
 
 def _library_impact(

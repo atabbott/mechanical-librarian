@@ -17,8 +17,9 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
     asin_lane_admission_basis_replays,
     candidate_edition_asin,
-    candidate_recording_runtime_veto,
     carried_asin_precedence,
+    owner_band_recordings,
+    recording_runtime_refused,
     target_current_asin,
     unconfirmed_audio_editions,
     verified_carried_asin,
@@ -3295,9 +3296,7 @@ def _plausible_narrator_candidates(
             _echoed_languages(report),
         )
         is None
-        and not candidate_recording_runtime_veto(
-            candidate, report.local_claims, report.audio
-        )
+        and not recording_runtime_refused(report, provider, candidate)
         and (
             (
                 candidate in provider.candidates
@@ -3832,9 +3831,7 @@ def _provider_list_observations(
                         _echoed_languages(report),
                     )
                     is not None
-                    or candidate_recording_runtime_veto(
-                        candidate, report.local_claims, report.audio
-                    )
+                    or recording_runtime_refused(report, provider, candidate)
                 )
             ):
                 continue
@@ -5074,11 +5071,9 @@ def provider_candidate_represents_target_recording(
             _echoed_languages(report),
         )
         is None
-        and not candidate_recording_runtime_veto(
-            candidate, report.local_claims, report.audio
-        )
+        and not recording_runtime_refused(report, provider, candidate)
         and not any(
-            candidate_recording_runtime_veto(other, report.local_claims, report.audio)
+            recording_runtime_refused(report, source, other)
             and any(
                 claim.kind is ClaimKind.ASIN
                 and claim.state is FieldState.VALID
@@ -8075,10 +8070,13 @@ def owner_link_reached(
     link lane, the anchored WORK lane and the ASIN lanes it fed. A record
     another lane kept is reached through the link too when that lane's own
     admission, or the record's work representation, holds against the
-    anchor but not against the target's own title and creators (#1477, S26).
+    anchor but not against the target's own title and creators (#1477, S26),
+    and so is one only the owner's running-time band keeps (#2220).
     Such evidence is shadow-first: it reaches review, never an automatic
     decision or an identifier proposal.
     """
+    if (provider.provider, candidate.identity) in owner_band_recordings(report):
+        return "owner_link"
     admission = owner_link_admission(report, provider.provider, candidate.identity)
     if admission is not None:
         return admission

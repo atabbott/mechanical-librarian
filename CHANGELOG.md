@@ -403,10 +403,16 @@ brackets are GitHub issues.
 - A book link whose next preparation could not finish now says "Link not used
   yet", and its link view gives the work's next step, instead of saying it is
   being prepared (#1941).
+- **Derived regeneration required.** In Find this book you can now link an
+  Audible listing as This recording when its running time is up to ten minutes
+  from your files. The confirmation shows both times and which fields each link
+  uses. The recording's values are then offered for review, and nothing on that
+  work is decided automatically (#2220).
 - After you link a book, change the link or withdraw it, the open work in
   Library no longer offers the old options. It says it is finding new ones,
   or that preparation is paused or could not finish, and shows them in place
-  when they are ready (#2219).
+  when they are ready (#2219). A work left with no match then shows its current
+  values, and its row and counts follow (#2220).
 
 ## 0.37.0 — Provider economy (in progress)
 

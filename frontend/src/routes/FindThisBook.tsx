@@ -40,6 +40,7 @@ import {
   refusalFor,
   resultCount,
   scopeButtons,
+  scopeLines,
   sourceName,
   uncertainLinkCopy,
   unusedLinkLine,
@@ -801,7 +802,7 @@ function Confirmation({
   choose: (scope: OwnerLinkScope) => void
   back: () => void
 }) {
-  const contradictions = contradictionLines(card, medium)
+  const contradictions = contradictionLines(card)
   const withheld = withheldLines(card, search.provider)
   return (
     <section className="find-book-confirm" aria-label="Confirm the link">
@@ -822,6 +823,11 @@ function Confirmation({
         </ul>
       ) : null}
       {withheld.map((line) => (
+        <p key={line} className="find-book-withheld">
+          {line}
+        </p>
+      ))}
+      {scopeLines(card, search.provider, medium).map((line) => (
         <p key={line} className="find-book-withheld">
           {line}
         </p>

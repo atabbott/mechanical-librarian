@@ -413,16 +413,19 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
   })
   const observations = evidence.data?.pages.flatMap((page) => page.items) ?? []
   const sourceLedger = evidence.data?.pages[0]?.sourceLedger ?? []
+  // A link no preparation has read yet has no reason of its own: the case's
+  // were about the link before it.
   const evidenceFields = data.fields
     .map((field) => ({
       field,
+      withheldReason: data.linkPending ? null : field.automaticWithheldReason,
       fieldObservations: observations.filter((item) =>
         item.destinations.includes(field.destination),
       ),
     }))
     .filter(
-      ({ field, fieldObservations }) =>
-        fieldObservations.length > 0 || field.automaticWithheldReason !== null,
+      ({ withheldReason, fieldObservations }) =>
+        fieldObservations.length > 0 || withheldReason !== null,
     )
   const missingLineageCount = evidence.data?.pages[0]?.missingLineageCount ?? 0
   if (!data.current)
@@ -495,11 +498,11 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
                   field is empty, one line says so. */}
               {evidenceFields.length ? (
                 <div className="diagnostic-list evidence-fields">
-                  {evidenceFields.map(({ field, fieldObservations }) => (
+                  {evidenceFields.map(({ field, withheldReason, fieldObservations }) => (
                     <section className="diagnostic-entry evidence-field" key={field.destination}>
                       <h3>{destinationLabel(field.destination)}</h3>
-                      {field.automaticWithheldReason ? (
-                        <p className="automatic-withheld-reason">{field.automaticWithheldReason}</p>
+                      {withheldReason ? (
+                        <p className="automatic-withheld-reason">{withheldReason}</p>
                       ) : null}
                       {fieldObservations.length ? (
                         <ul className="evidence-values">

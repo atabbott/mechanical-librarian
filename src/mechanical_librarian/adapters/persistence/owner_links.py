@@ -28,7 +28,10 @@ from mechanical_librarian.adapters.persistence.review_sql import (
 )
 from mechanical_librarian.adapters.persistence.transactions import TransactionScope
 from mechanical_librarian.application.metadata_report import MetadataReportError
-from mechanical_librarian.domain.metadata_report import canonical_json
+from mechanical_librarian.domain.metadata_report import (
+    canonical_json,
+    owner_link_facts_from_data,
+)
 from mechanical_librarian.domain.owner_link import (
     LINK_SOURCES_BY_MEDIUM,
     OWNER_LINK_MEDIA,
@@ -585,19 +588,16 @@ def _write_owner_link(
 def owner_link_bound(connection: sqlite3.Connection, review_case_id: str) -> bool:
     """Whether a case's report binds the item's current link (S27, Q6, L9).
 
-    True when the report's link digest is the current link's, both absent
-    included; a report and a link that disagree in any way, one present and
-    the other absent included, read False. A caller that writes on the answer
-    holds the write transaction, so no link write lands before its commit.
+    True when the report read the current link, in its band (#2220), both
+    absent included; a report and a link that disagree in any way, one present
+    and the other absent included, read False. A caller that writes on the
+    answer holds the write transaction, so no link write lands before its
+    commit.
     """
     try:
         row = connection.execute(
-            "SELECT json_type(report.document,'$.owner_link'),"
-            "json_extract(report.document,'$.owner_link.digest'),"
-            "(SELECT link.link_digest FROM current_owner_links link "
-            "WHERE link.connection_name=report.connection_name "
-            "AND link.library_name=report.library_name "
-            "AND link.item_id=report.item_id) "
+            "SELECT json_extract(report.document,'$.owner_link'),"
+            "report.connection_name,report.library_name,report.item_id "
             "FROM review_cases review JOIN metadata_reports report "
             "ON report.report_id=review.report_id WHERE review.review_case_id=?",
             (review_case_id,),
@@ -607,12 +607,16 @@ def owner_link_bound(connection: sqlite3.Connection, review_case_id: str) -> boo
     if row is None:
         # No such case: its own stale check answers, never this one.
         return True
-    kind, bound, current = row
-    if kind in {None, "null"}:
-        return current is None
-    if kind != "object" or type(bound) is not str:
-        raise OwnerLinkStoreError("persisted owner link is invalid")
-    return bool(bound == current)
+    link = current_owner_link(connection, row[1], row[2], row[3])
+    try:
+        facts = owner_link_facts_from_data(
+            None if row[0] is None else json.loads(row[0])
+        )
+    except (TypeError, ValueError) as error:
+        raise OwnerLinkStoreError("persisted owner link is invalid") from error
+    if facts is None or link is None:
+        return facts is None and link is None
+    return facts.reads(link.lookup)
 
 
 def pending_owner_link(

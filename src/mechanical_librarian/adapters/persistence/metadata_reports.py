@@ -1762,6 +1762,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def take_review_pipeline_claim(self) -> PipelineAction | None:
         return self._review_preparation.take_review_pipeline_claim()
 
+    def take_extraction_ended(self) -> bool:
+        return self._review_preparation.take_extraction_ended()
+
     def bind_review_pipeline_owner(
         self,
         owner: Callable[[PipelineAction | None], None] | None,

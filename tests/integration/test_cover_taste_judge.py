@@ -41,7 +41,8 @@ from mechanical_librarian.domain.cover_taste import (
 )
 from tests.integration.test_cover_taste_build import _Built, _client
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
-from tests.unit.test_cover_taste_judge import WORKS, _Library, _library
+from tests.support.cover_taste import _Library
+from tests.unit.test_cover_taste_judge import WORKS, _library
 from tests.unit.test_cover_taste_suggestions import _choose
 
 MODEL = "example/vision"

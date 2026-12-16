@@ -40,6 +40,44 @@
     "itunes_search": "Checks an ebook's title and author against iTunes audiobook listings.",
     "open_library": "Book editions, ISBNs, publication dates and cover images."
   },
+  "owner_link_fields": {
+    "audiobook": {
+      "audible_catalog": {
+        "work": ["title", "series", "description"],
+        "recording": [
+          "title",
+          "subtitle",
+          "authors",
+          "narrators",
+          "series",
+          "publisher",
+          "description",
+          "language",
+          "cover"
+        ]
+      },
+      "hardcover": { "work": [] },
+      "open_library": { "work": [] }
+    },
+    "ebook": {
+      "google_books": {
+        "work": ["title", "authors", "description", "language"],
+        "edition": ["title", "authors", "description", "language"]
+      },
+      "hardcover": {
+        "work": ["title", "series", "genres", "description", "tags", "cover"],
+        "edition": ["title", "series", "genres", "description", "language", "tags", "cover"]
+      },
+      "inventaire": {
+        "work": ["title", "authors", "series", "cover"],
+        "edition": ["series", "language", "cover"]
+      },
+      "open_library": {
+        "work": ["title", "description", "language", "cover"],
+        "edition": ["title", "description", "language", "cover"]
+      }
+    }
+  },
   "audible_marketplace_order": ["us", "uk", "de", "fr", "au", "in", "ca", "jp", "it", "es"],
   "library_languages": {
     "maximum": 8,

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import logging
-import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -57,7 +56,6 @@ from mechanical_librarian.application.review_web import (
 from mechanical_librarian.domain import cover_qualification_policy
 from mechanical_librarian.domain.automatic_decision import AutomaticDecisionError
 from mechanical_librarian.domain.cover_automatic_decision import CoverAutomaticDecision
-from mechanical_librarian.domain.cover_taste import COVER_TASTE_VERDICT_SCHEMA
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_policy import (
@@ -86,6 +84,7 @@ from tests.support.audiobook_covers import (
     SYNTHETIC_MEASURED_RECORD,
     SYNTHETIC_TASTE_RECORD,
 )
+from tests.support.cover_taste import NOW, _Library, _stored_choose, _version
 from tests.support.owner_field_record import (
     complete_resume,
     hold_token,
@@ -93,10 +92,9 @@ from tests.support.owner_field_record import (
     request_resume,
     resume,
 )
-from tests.unit.test_cover_taste_judge import WORKS, _Library, _report, _version
+from tests.unit.test_cover_taste_judge import WORKS, _report
 from tests.unit.test_cover_taste_suggestions import _detail_suggestion
 
-NOW = 1_000_000
 TASTE = "cover_order:fixed_source_order:taste_replacement"
 
 
@@ -440,59 +438,6 @@ def test_a_full_retained_store_or_a_hold_switches_nothing(
         _stored_choose(library, "keep", NOW + 20)
         assert _wakes(library, NOW + 21) == 0
         assert _taste_selections(library) == switched
-
-
-def _stored_choose(library: _Library, item: str, now: int = NOW + 5) -> str:
-    """A `choose` verdict stored through the judge repository's real
-    `succeed`, bypassing J1 (which never judges an owner-answered field)."""
-    store = library.repository.cover_taste_judge_store()
-    consideration = library.considerations[item]
-    version = library.repository._connection.execute(
-        "SELECT max(version) FROM cover_taste_profile_versions"
-    ).fetchone()[0]
-    judgement = store.claim(
-        consideration["consideration_id"], version, now, "example/vision", 50
-    )
-    if judgement is None:
-        # Already judged under this version: a retry attempt, running.
-        judgement = "taste_judgement_" + uuid.uuid4().hex
-        library.repository._connection.execute(
-            "INSERT INTO cover_taste_judgements SELECT ?,consideration_id,version,"
-            "'retry',judgement_id,'running',NULL,'example/vision',0,?,? "
-            "FROM cover_taste_judgements WHERE consideration_id=? AND version=? "
-            "ORDER BY rowid DESC LIMIT 1",
-            (judgement, now, now, consideration["consideration_id"], version),
-        )
-        library.repository._connection.commit()
-    chosen = [
-        candidate["reference"]
-        for candidate in consideration["candidates"]
-        if not candidate["incumbent"] and candidate["selectable"]
-    ][-1]
-    assert store.succeed(
-        judgement,
-        now,
-        canonical_json(
-            {
-                "candidate_reference": chosen,
-                "candidate_set_sha256": "1" * 64,
-                "confidence": 90,
-                "consideration_id": consideration["consideration_id"],
-                "current_marker": True,
-                "decision": "choose",
-                "engine": "openrouter",
-                "instruction_sha256": "2" * 64,
-                "model": "example/vision",
-                "packet_sha256": "3" * 64,
-                "profile_digest": "4" * 64,
-                "rules": [1],
-                "schema_sha256": "5" * 64,
-                "schema_version": COVER_TASTE_VERDICT_SCHEMA,
-                "version": version,
-            }
-        ),
-    )
-    return chosen
 
 
 def _owner_choice(

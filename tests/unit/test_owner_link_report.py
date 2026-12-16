@@ -45,6 +45,7 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import owner_link_records
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.cover_producers import _preview
+from tests.support.description_advice import _DescriptionRepository
 from tests.support.metadata_report_schemas import default_target_fields
 from tests.support.owner_links import (
     LINKED_AUTHOR,
@@ -139,6 +140,7 @@ def test_admitted_link_and_anchor_round_trip() -> None:
         "outcome": "admitted",
         "provider": "hardcover",
         "reason": None,
+        "runtime_confirmed": False,
         "scope": "work",
     }
 
@@ -314,19 +316,6 @@ def test_a_cover_only_the_link_kept_is_never_verified() -> None:
     with mock.patch.object(cover_identity, "owner_link_reached", return_value=None):
         ungated = _classify_sources(report, (_linked_cover(),), level)
     assert "owner_link_unqualified" not in ungated[1]
-
-
-class _DescriptionRepository:
-    def __init__(self, report: MetadataReport) -> None:
-        self.report = report
-        self.store_reads = 0
-
-    def get(self, _report_id: str) -> str:
-        return self.report.to_json()
-
-    def description_advice_store(self) -> SimpleNamespace:
-        self.store_reads += 1
-        return SimpleNamespace(read=lambda _case: None)
 
 
 @pytest.mark.parametrize(

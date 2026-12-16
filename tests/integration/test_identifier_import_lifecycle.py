@@ -52,17 +52,18 @@ from mechanical_librarian.application.review_pipeline import PreparationTrigger
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.owner_link import OwnerLinkAction
 from tests.integration.test_owner_link_preparation import (
+    WORK_LINK,
+    _open_library,
+    _volume,
+)
+from tests.support.owner_link_preparation import (
     CONNECTION,
     ISBN,
     ITEM,
-    LINKED_AUTHOR,
-    LINKED_TITLE,
-    WORK_LINK,
     _google,
-    _open_library,
     _prepare_ebook,
-    _volume,
 )
+from tests.support.owner_links import LINKED_AUTHOR, LINKED_TITLE
 from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,

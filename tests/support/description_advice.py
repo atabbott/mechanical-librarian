@@ -36,6 +36,7 @@ from mechanical_librarian.domain.metadata_policy import (
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
+    MetadataReport,
     ProviderCandidate,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
@@ -354,3 +355,16 @@ def _guarded_application(repository, root, authority):
         FakePreclaimHook(),
     )
     return application, target
+
+
+class _DescriptionRepository:
+    def __init__(self, report: MetadataReport) -> None:
+        self.report = report
+        self.store_reads = 0
+
+    def get(self, _report_id: str) -> str:
+        return self.report.to_json()
+
+    def description_advice_store(self) -> SimpleNamespace:
+        self.store_reads += 1
+        return SimpleNamespace(read=lambda _case: None)

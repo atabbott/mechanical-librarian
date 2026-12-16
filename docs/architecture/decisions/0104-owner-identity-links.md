@@ -3,7 +3,7 @@
 - Status: accepted (accepted by the owner on 2026-12-07)
 - Date: 2026-11-16
 - Owners: project maintainers
-- Issues: #1477, #1937, #1478
+- Issues: #1477, #1937, #1478, #2220
 - Amends: ADR-0088 (a standing link supersedes the carried ASIN), ADR-0013
   (one more clean rebuild)
 - Relates to: ADR-0092, ADR-0096, ADR-0101, ADR-0102
@@ -82,8 +82,22 @@ about the work, and it should steer what preparation reads.
    the link: it names the identity at every Book matching level. An edition
    link is re-checked at every preparation against the format the record
    states. A recording link is re-checked with ADR-0088's variant, runtime band
-   and narrator gates, without exact work admission. Its runtime must agree
-   positively: a product that states no runtime, or a file that states none,
+   and narrator gates, without exact work admission. The band depends on who
+   compared the running times:
+   - A link from a search is kept up to `RUNTIME_BAND_LOOSE_SECONDS` (600 s)
+     from the file, because the confirmation showed the owner both times
+     (`owner_link.runtime_confirmed`). That time was Audible's, so another
+     source's copy of the ASIN past the tight band is kept only beside an
+     Audible product itself kept past it, and refused otherwise. Until Audible
+     answers, a refused copy is no contradiction: the link reads
+     `unavailable` and waits. A recovery successor reads a retried copy beside
+     what Audible already answered.
+   - A link from an identifiers file stays on the tight band, because nobody
+     compared the times, as does every match the product makes itself.
+
+   The flag is not in the link digest, which names the record alone, so a
+   report has read the current link only when its flag agrees too. The runtime
+   must be stated on both sides: a product or a file that states none
    does not confirm the link, and it reads `contradicted` with reason
    `runtime`. That keeps the closed outcome set; "not confirmed" and
    "disagrees" both leave the owner to look again. A record that fails is
@@ -124,7 +138,9 @@ about the work, and it should steer what preparation reads.
    never admit while the link stands (maintainer ruling on #1937). Clause 1
    carries nothing while one stands, and clause 3's carried lane is not
    planned. Clause 4's variant, band and narrator gates are reused for the
-   recording link without exact work admission. An ASIN the item's own
+   recording link without exact work admission, with the band clause 4 of this
+   ADR gives it. A recording only the loose band keeps is not carried after the
+   link is withdrawn. An ASIN the item's own
    surfaces assert is still asked.
 7. **Shadow-first, until #1479.** Link and anchor evidence reaches proposals in
    the live set, so it works at `identifier` too. It decides nothing
@@ -153,6 +169,20 @@ about the work, and it should steer what preparation reads.
      keeps this rule) abstains for a report that holds such a record.
    - ISBN and ASIN proposals never cite such a record. Identifier fields keep
      their own rules.
+   - A recording past the tight band (`owner_band_recordings`) counts as kept
+     through the link even when the item's own ASIN also found it. While one is
+     linked, its values are offered where a recording's are, and nothing in
+     the report is automatic: no decision, rich field, cover or description,
+     whichever record or local value supports it
+     (`recording_identity_decides`). A value only the link supports asks the
+     owner with `owner_link_unqualified`, as inside the tight band; one
+     Automatic would otherwise have settled keeps its own reason, and the page
+     names the running time where the field offers a choice. Covers are
+     compared, ranked and suggested for the owner as usual; only Automatic's
+     use of them is refused, a taste switch and its preview included. The
+     policy preview shows no write. Everything
+     that replays a report's admission reads the same function, so the report
+     alone settles it.
 
    A record counts as kept through the link or its anchor
    (`owner_link_reached`) when every lane holding it is the link lane, the
@@ -210,6 +240,9 @@ about the work, and it should steer what preparation reads.
     ([ADR-0013](0013-pre-release-clean-schema.md)).
     The `preparation_failed` link state (#1941) is read, not stored: it moves
     `review-library-v11` and `owner-link-view-v3` and needs no rebuild.
+    `metadata-report-v88` adds `owner_link.runtime_confirmed` (#2220). It is a
+    derived document, so the container regenerates it on start; the ledger
+    and the link digest do not change.
 
 ## Consequences
 

@@ -704,6 +704,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         self._current_resolved_metadata_policy = current_resolved_metadata_policy
         self._check_published_cover = check_published_cover
         self._review_pipeline_claim: PipelineAction | None = None
+        self._extraction_ended = False
         self._claim_owner: Callable[[PipelineAction | None], None] | None = None
         self._pending_claim: tuple[PipelineAction | None] | None = None
         self._publication_guard: Callable[[], AbstractContextManager[bool]] | None = (
@@ -2149,6 +2150,12 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         self._review_pipeline_claim = None
         return action
 
+    def take_extraction_ended(self) -> bool:
+        """Whether the last published extraction left its work no further stage."""
+        ended = self._extraction_ended
+        self._extraction_ended = False
+        return ended
+
     def rollback_review_pipeline_output(self) -> None:
         original = sys.exception()
         cleanup_proven, cleanup_error = _unwind_outer(self._connection)
@@ -2347,6 +2354,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             )
         self._settle_extracted_transition_item(action, report_id, completed_at)
         refresh_preparation_work(self._connection, action.action_id, completed_at)
+        self._extraction_ended = kept or provider_failure_code in {
+            "evidence_only",
+            "authentication",
+            "configuration",
+        }
         self._review_pipeline_claim = (
             self.claim_review_pipeline_action(completed_at)
             if claim_next and (self._claim_owner is None or self._publication_admitted)

@@ -9,11 +9,10 @@ import pytest
 from mechanical_librarian.application import metadata_policy as policy_application
 from mechanical_librarian.application.metadata_policy import (
     PolicyFieldComparison,
-    PolicyPreviewCapture,
     PolicyPreviewCover,
-    PolicyPreviewLibraryCapture,
     preview_policy,
 )
+from mechanical_librarian.domain import shadow_outcome
 from mechanical_librarian.domain.automatic_decision import (
     audiobook_title_subtitle_bundle,
 )
@@ -50,9 +49,8 @@ from tests.support.audiobook_reports import (
 from tests.support.cover_producers import adapter_cover_value
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.language_reports import language_report
+from tests.support.policy_preview import BUILTIN, _Capture
 from tests.support.proposal_evidence import _fields, _report
-
-BUILTIN = MetadataPolicyProfile.builtin()
 
 
 def _draft(
@@ -65,41 +63,6 @@ def _draft(
         dict(active.options) | (options or {}),
         dict(active.destinations) | (destinations or {}),
     )
-
-
-class _Capture:
-    """The capture seam over in-memory reports, bound to the active policy."""
-
-    def __init__(
-        self,
-        reports: tuple[MetadataReport, ...],
-        active: MetadataPolicyProfile = BUILTIN,
-        covers: tuple[PolicyPreviewCover | None, ...] = (),
-    ) -> None:
-        self.reports, self.active, self.covers = reports, active, covers
-
-    def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
-    ) -> PolicyPreviewCapture:
-        captured = []
-        for library in libraries:
-            resolved = resolve_policy(self.active, library)
-            pairs = tuple(
-                (
-                    report,
-                    evaluate_report(
-                        report, resolved.resolved_id, dict(resolved.destinations)
-                    ),
-                )
-                for report in self.reports
-                if report.target.library == library
-            )
-            captured.append(
-                PolicyPreviewLibraryCapture(
-                    library, resolved, len(pairs), pairs, self.covers
-                )
-            )
-        return PolicyPreviewCapture(self.active, 2, tuple(captured))
 
 
 def _rows(
@@ -657,6 +620,7 @@ def _series_recording(
     )
 
 
+@pytest.mark.parametrize("close_link", [False, True], ids=["no_link", "close_link"])
 @pytest.mark.parametrize(
     ("option", "current", "sources", "left_to_owner"),
     (
@@ -698,8 +662,18 @@ def test_the_preview_leaves_a_series_to_the_owner_where_the_stored_outcome_does(
     current: tuple[tuple[str, str], ...],
     sources: tuple[tuple[tuple[str, str], ...], ...],
     left_to_owner: bool,
+    close_link: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Replace never only reorders a recording's series or adds to it (#2230)."""
+    """Replace never only reorders a recording's series or adds to it (#2230).
+
+    Beside a recording only the owner's link keeps, that stays the reason, and
+    a change Automatic is offered for is left to the owner too (#2220).
+    """
+    if close_link:
+        for module in (policy_application, shadow_outcome):
+            monkeypatch.setattr(module, "recording_identity_decides", lambda _: False)
+            monkeypatch.setattr(module, "owner_band_recordings", lambda _: {"linked"})
     report = _series_recording(current, *sources)
     library = report.target.library
     draft = _draft({"series": option}, {"series": "automatic"})
@@ -731,8 +705,12 @@ def test_the_preview_leaves_a_series_to_the_owner_where_the_stored_outcome_does(
     assert row.desired_value
     assert row.desired_value != row.current_value
     assert (row.outcome, row.reason) == (
-        ("suggested", "automatic_unqualified") if left_to_owner else ("projected", None)
+        ("suggested", "automatic_unqualified")
+        if left_to_owner
+        else ("suggested" if close_link else "projected", None)
     )
     assert (stored.disposition, stored.reason_code == "automatic_unqualified") == (
-        ("manual", True) if left_to_owner else ("candidate", False)
+        ("manual", True)
+        if left_to_owner
+        else ("manual" if close_link else "candidate", False)
     )

@@ -293,7 +293,7 @@ export default function LibraryPage({
     expectAutomaticSelection,
   } = useLibrarySearchNavigation({ urlQuery, searchIdentity, navigate, revealWorkspace })
   const selectedReviewCaseId = search.preview ?? ''
-  const selectedWork = useOpenedWork(search.work, currentWorks)
+  const [selectedWork, keepWork] = useOpenedWork(search.work, currentWorks)
   const unresolvableWork =
     data !== undefined && !retained && Boolean(search.work) && selectedWork === undefined
   // URL-owned selection has to stay truthful. A ?work= that resolves to nothing
@@ -344,6 +344,7 @@ export default function LibraryPage({
   } = useLinkPendingArrival({
     preview: search.preview,
     caseless: selectedWork,
+    keepWork,
     read: detailRead,
     works: currentWorks,
     openField,

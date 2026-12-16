@@ -1,0 +1,42 @@
+{
+  "body": {
+    "counts": {
+      "all": 1,
+      "decide": 1,
+      "kept": 0,
+      "switched": 0
+    },
+    "items": [
+      {
+        "authors": ["Corin Halloway"],
+        "choosable": true,
+        "cover": {
+          "height": 100,
+          "preview_sha256": "7abedaa4919fe8a31214476dada5833bf40c8e6f6dce93ea9dc44471c004d02c",
+          "url": "/api/v1/library/cover?connection=primary&library=audio&item=item-1&preview=7abedaa4919fe8a31214476dada5833bf40c8e6f6dce93ea9dc44471c004d02c",
+          "width": 100
+        },
+        "group": "proposal",
+        "hold": null,
+        "media_kind": "m4b",
+        "review_case_id": "review_case_a7f7d49a04a2bbbb178f32ae7e2ef9d839bf92f535060f256f4bbfdce769bb93",
+        "suggestion": {
+          "reason": "below_floor",
+          "taste": null
+        },
+        "switched": null,
+        "title": "Ember Tide Protocol",
+        "unreadable_cover": false
+      }
+    ],
+    "next_cursor": null,
+    "page": 1,
+    "previous_cursor": null,
+    "query": null,
+    "schema_version": "review-covers-v4",
+    "view": "decide"
+  },
+  "method": "GET",
+  "path": "/api/v1/covers",
+  "status": 200
+}

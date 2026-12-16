@@ -1,0 +1,1900 @@
+{
+  "body": {
+    "audiobook_review_scope": "recording",
+    "check_given_up": false,
+    "checking": false,
+    "comparison_notices": [],
+    "current": true,
+    "fields": [
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          },
+          {
+            "alternative_id": "alternative_ab36409eb277498d165f867dbabe16784a00f45381fef7d194016c49911c8c47",
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Description: A stubborn engineer has one night to restart the tide engines of a drowned moon in this invented, entirely synthetic adventure.",
+                "role": "external_corroboration",
+                "source": "Audible"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "Audible",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          },
+          {
+            "alternative_id": "alternative_e417586941611fd286fe559a18151f1b4eabc8798ff96f48a161b40a993a5ca8",
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Description: A SYNTHETIC SUMMARY WRITTEN FOR MECHANICAL LIBRARIAN TESTS. • Winner of no award at all • Nell Arvane keeps the tide engines of Kessa, a moon that is mostly sea…",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "Audnexus",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          }
+        ],
+        "classification": "needs_attention",
+        "classification_cause": "review_needed",
+        "classification_reason": "This field needs your review.",
+        "corroboration_sources": [],
+        "cover_consideration": null,
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "description",
+          "formatted": null,
+          "state": "empty",
+          "value": null
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": ["keep_current", "accept"],
+        "description_advice": null,
+        "destination": "description",
+        "deterministic_disposition": "unresolved_choice",
+        "earlier_automatic_value": null,
+        "editable": true,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "primary",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "attention",
+        "needs_attention": true,
+        "no_change_required": false,
+        "notices": ["competing_evidence"],
+        "offer_digest": "167879cd38da13e472d89f4ca39ce479a14ab3aa5bf11ae4237f46930d92de28",
+        "owner_control": null,
+        "pin": null,
+        "pin_control": {
+          "pin": "available",
+          "unpin": false
+        },
+        "preservation_only": false,
+        "proposal_id": "review_proposal_0ca101f881ce3727d1e16e6b96c19b849508900993090590f9093b58a20161b7",
+        "proposed_formatted": [
+          null,
+          "<p><b>A SYNTHETIC SUMMARY WRITTEN FOR </b><b><i>MECHANICAL LIBRARIAN</i></b><b> TESTS.</b></p> <p><b><i>Winner of no award at all</i></b></p> <p>Nell Arvane keeps the tide engines of Kessa, a moon that is mostly sea, turning through the long dark.</p> <p>When the engines stop and the harbour begins to freeze, she has until dawn to learn why – with only a borrowed lantern and a radio that answers in riddles.</p> <p>The engines were built by a dozen rival guilds, none of which wrote anything down, and the only manual is a song the harbour children sing badly. Nell knows three verses. The fourth, the one that matters, was lost when the old lighthouse keeper moved inland to grow turnips.</p> <p>So she sets out across the ice in a flat-bottomed boat with a cat who refuses to be useful, a thermos of lukewarm tea and a growing suspicion that the engines did not stop by accident.</p> <p>Along the way she meets a cartographer who maps only coastlines that have not formed yet, a choir of buoys that hum in a minor key, and a rival engineer who insists on doing everything in the wrong order and is, annoyingly, sometimes right.</p> <p>By the time the sky begins to pale, Nell has learned the fourth verse, lost the cat twice, and discovered that a moon can hold a grudge – and that the tide will only turn if somebody asks it nicely.</p> <p>Meanwhile, back in the harbour, the mayor holds an emergency meeting about the ice, the fishmongers hold a louder one about the mayor, and the lighthouse keeper's turnips win a prize nobody expected. None of this helps Nell in the slightest, but all of it is written down, at length, because a real publisher's summary is long and this invented one has to be long too, so that the documents a test builds from it weigh what the real ones weigh.</p> <p>Part puzzle, part voyage, <i>Ember Tide Protocol</i> is a story invented to exercise a parser, not to be read.</p> <p>PLEASE NOTE: This text is fictional and describes no real recording.</p>"
+        ],
+        "proposed_values": [
+          {
+            "kind": "text",
+            "value": "A stubborn engineer has one night to restart the tide engines of a drowned moon in this invented, entirely synthetic adventure."
+          },
+          {
+            "kind": "text",
+            "value": "A SYNTHETIC SUMMARY WRITTEN FOR MECHANICAL LIBRARIAN TESTS. • Winner of no award at all • Nell Arvane keeps the tide engines of Kessa, a moon that is mostly sea, turning through the long dark. • When the engines stop and the harbour begins to freeze, she has until dawn to learn why – with only a borrowed lantern and a radio that answers in riddles. • The engines were built by a dozen rival guilds, none of which wrote anything down, and the only manual is a song the harbour children sing badly. Nell knows three verses. The fourth, the one that matters, was lost when the old lighthouse keeper moved inland to grow turnips. • So she sets out across the ice in a flat-bottomed boat with a cat who refuses to be useful, a thermos of lukewarm tea and a growing suspicion that the engines did not stop by accident. • Along the way she meets a cartographer who maps only coastlines that have not formed yet, a choir of buoys that hum in a minor key, and a rival engineer who insists on doing everything in the wrong order and is, annoyingly, sometimes right. • By the time the sky begins to pale, Nell has learned the fourth verse, lost the cat twice, and discovered that a moon can hold a grudge – and that the tide will only turn if somebody asks it nicely. • Meanwhile, back in the harbour, the mayor holds an emergency meeting about the ice, the fishmongers hold a louder one about the mayor, and the lighthouse keeper's turnips win a prize nobody expected. None of this helps Nell in the slightest, but all of it is written down, at length, because a real publisher's summary is long and this invented one has to be long too, so that the documents a test builds from it weigh what the real ones weigh. • Part puzzle, part voyage, Ember Tide Protocol is a story invented to exercise a parser, not to be read. • PLEASE NOTE: This text is fictional and describes no real recording."
+          }
+        ],
+        "provenance": [
+          "provider_b3b88fe1fceb6090c1854a80e2da332bdebbedf7d035d381a81e61294c557a31",
+          "provider_eab9cb8dd7ce1f424831891adbabcbb81fcbc4acfab6243a2c4ee20704030eb7",
+          "provider_f4ba36807bc4199fc2ede5f5ef56888f23b3743b8f59caca71ff29129528a42d",
+          "provider_fad927cadeda2705976a13f62376e4027dd3f03f8c8d65f40a91857539e103ce"
+        ],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": ["competing_evidence"],
+        "written_by_case": false
+      },
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Your current value.",
+                "role": "local_presence",
+                "source": "Local library record"
+              },
+              {
+                "language": null,
+                "observation": "Title: Ember Tide Protocol",
+                "role": "external_corroboration",
+                "source": "Audible"
+              },
+              {
+                "language": null,
+                "observation": "Title: Ember Tide Protocol",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          },
+          {
+            "alternative_id": "alternative_30860ff139c86134e9b74918ec1836fd08e863f002f3bb699a38941fe5084a53",
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Title: Ember Tide Protocol",
+                "role": "external_corroboration",
+                "source": "Audible"
+              },
+              {
+                "language": null,
+                "observation": "Title: Ember Tide Protocol",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "Audible, Audnexus",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          }
+        ],
+        "classification": "unsupported",
+        "classification_cause": "nothing_to_decide",
+        "classification_reason": "No source offered a different value. You can enter your own.",
+        "corroboration_sources": [],
+        "cover_consideration": null,
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "title",
+          "formatted": null,
+          "state": "value",
+          "value": "Ember Tide Protocol"
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": [],
+        "description_advice": null,
+        "destination": "title",
+        "deterministic_disposition": "keep",
+        "earlier_automatic_value": null,
+        "editable": false,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "primary",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "inspect",
+        "needs_attention": false,
+        "no_change_required": false,
+        "notices": ["positive_preservation_evidence"],
+        "offer_digest": "3cd0c6abfa788097028bfec98c18527a1160d769f087435bef68eae23a0a4816",
+        "owner_control": {
+          "clear": false,
+          "current": "Ember Tide Protocol",
+          "entry": {
+            "max_characters": 512,
+            "suggestions": []
+          },
+          "names": null,
+          "subset": null,
+          "withdraw": null
+        },
+        "pin": null,
+        "pin_control": {
+          "pin": "available",
+          "unpin": false
+        },
+        "preservation_only": true,
+        "proposal_id": "review_proposal_782f54208f68d05319b0c5e0f14bb37c14295daf1c55b6196a360953865e2b6f",
+        "proposed_formatted": [],
+        "proposed_values": [],
+        "provenance": [
+          "provider_6bc750a608f871404e739564b3975b91a9d14eb559c92c43aba10785bacf6bd7",
+          "provider_75093c294c3f96028c678ac9f55eb6c6a8f87d5ff953743b9fa77fa8ae10a1a6",
+          "provider_d34a677ca8c817a94cf6674fc0b5f914f567bab997104681ce55b8babd44ba46",
+          "provider_e9924161090e6402e249f6cc462b1a493cc2d72b9e3d8799c2a81488572b1243"
+        ],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": [],
+        "written_by_case": false
+      },
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          },
+          {
+            "alternative_id": "alternative_64460e8511d0de99fbaa1bd32f1156f8b2216af4b5559fb8adb2405eb6e5db2e",
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Subtitle: A Drowned Moon Story",
+                "role": "external_corroboration",
+                "source": "Audible"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "Audible",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          }
+        ],
+        "classification": "owner_choosable",
+        "classification_cause": "owner_choosable",
+        "classification_reason": "No review is needed. You can still keep the current value or choose a proposed one.",
+        "corroboration_sources": [],
+        "cover_consideration": null,
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "subtitle",
+          "formatted": null,
+          "state": "empty",
+          "value": null
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": ["keep_current", "accept"],
+        "description_advice": null,
+        "destination": "subtitle",
+        "deterministic_disposition": "propose_change",
+        "earlier_automatic_value": null,
+        "editable": true,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "primary",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "inspect",
+        "needs_attention": false,
+        "no_change_required": false,
+        "notices": ["unique_typed_candidate"],
+        "offer_digest": "3cd0c6abfa788097028bfec98c18527a1160d769f087435bef68eae23a0a4816",
+        "owner_control": {
+          "clear": true,
+          "current": null,
+          "entry": {
+            "max_characters": 512,
+            "suggestions": []
+          },
+          "names": null,
+          "subset": null,
+          "withdraw": null
+        },
+        "pin": null,
+        "pin_control": {
+          "pin": "available",
+          "unpin": false
+        },
+        "preservation_only": false,
+        "proposal_id": "review_proposal_67b830fad189833aa7d1f0ef193342f60bbf5f78208e78138c49ddaa1b5c84bd",
+        "proposed_formatted": [null],
+        "proposed_values": [
+          {
+            "kind": "text",
+            "value": "A Drowned Moon Story"
+          }
+        ],
+        "provenance": [
+          "provider_12fd08d6e95cf2cd0ebf264086b9fccfc65862b083c5c42b0f0d49ba117bfe7d",
+          "provider_56ea9c50902389cc7dd503135af084f5b9277e10ae95024561f6b00402600dee"
+        ],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": [],
+        "written_by_case": false
+      },
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Your current value.",
+                "role": "local_presence",
+                "source": "Local library record"
+              },
+              {
+                "language": null,
+                "observation": "Author: Corin Halloway",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              },
+              {
+                "language": null,
+                "observation": "Author: Corin Halloway",
+                "role": "external_corroboration",
+                "source": "Audible"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          },
+          {
+            "alternative_id": "alternative_0170e10295444a30be7b2199beb41776594f9e696f025d41f96739515f5888f5",
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Author: Corin Halloway",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              },
+              {
+                "language": null,
+                "observation": "Author: Corin Halloway",
+                "role": "external_corroboration",
+                "source": "Audible"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "Audible, Audnexus",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          }
+        ],
+        "classification": "unsupported",
+        "classification_cause": "nothing_to_decide",
+        "classification_reason": "No source offered a different value. You can enter your own.",
+        "corroboration_sources": [],
+        "cover_consideration": null,
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "authors",
+          "formatted": null,
+          "state": "value",
+          "value": ["Corin Halloway"]
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": [],
+        "description_advice": null,
+        "destination": "authors",
+        "deterministic_disposition": "keep",
+        "earlier_automatic_value": null,
+        "editable": false,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "primary",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "inspect",
+        "needs_attention": false,
+        "no_change_required": false,
+        "notices": ["positive_preservation_evidence"],
+        "offer_digest": "f025c161960a7e645b34b1923aa175c8a8bc68029f01eb3e54b8787fdfd5aeac",
+        "owner_control": {
+          "clear": false,
+          "current": ["Corin Halloway"],
+          "entry": null,
+          "names": {
+            "max_characters": 512,
+            "max_items": 32,
+            "previous": null
+          },
+          "subset": null,
+          "withdraw": null
+        },
+        "pin": null,
+        "pin_control": {
+          "pin": "available",
+          "unpin": false
+        },
+        "preservation_only": true,
+        "proposal_id": "review_proposal_9f627c468da5fb638ff7ecaf294c151b334e0ff940420eaf4c13f3f3047d9c3c",
+        "proposed_formatted": [],
+        "proposed_values": [],
+        "provenance": [
+          "provider_467b15e5e96fc026c69ee651513a553d722eb2b954ce529ac1301b54ecb1e236",
+          "provider_5c79cba6eb967119fe5331081b21fde8fffcc4d1d65c038e0602521538af4cfc",
+          "provider_a5b297b5a62a8afd4a27661b096b7c0d16d52a521dfc06eaed6494acd697a709",
+          "provider_b3cd8bdd166359245f5c794d2216a1e0d51fc3994f59fa54b036a8d9cd542ca5"
+        ],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": [],
+        "written_by_case": false
+      },
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          },
+          {
+            "alternative_id": "alternative_31638af066f9947e2c22a130c30936392eb763dc6d22484760b5bec615ad5b89",
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Narration credit: Ilsa Brandt",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              },
+              {
+                "language": null,
+                "observation": "Narration credit: Ilsa Brandt",
+                "role": "external_corroboration",
+                "source": "Audible"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "Audible, Audnexus",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          }
+        ],
+        "classification": "owner_choosable",
+        "classification_cause": "owner_choosable",
+        "classification_reason": "No review is needed. You can still keep the current value or choose a proposed one.",
+        "corroboration_sources": [],
+        "cover_consideration": null,
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "narrators",
+          "formatted": null,
+          "state": "empty",
+          "value": null
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": ["keep_current", "accept"],
+        "description_advice": null,
+        "destination": "narrators",
+        "deterministic_disposition": "propose_change",
+        "earlier_automatic_value": null,
+        "editable": true,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "primary",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "inspect",
+        "needs_attention": false,
+        "no_change_required": false,
+        "notices": ["unique_typed_candidate"],
+        "offer_digest": "e8b0a0a24b9d978858b262cc9e8b8d1c8ea59d93fbcce6c7f7a838667eb1fb98",
+        "owner_control": {
+          "clear": true,
+          "current": null,
+          "entry": null,
+          "names": {
+            "max_characters": 512,
+            "max_items": 32,
+            "previous": null
+          },
+          "subset": null,
+          "withdraw": null
+        },
+        "pin": null,
+        "pin_control": {
+          "pin": "available",
+          "unpin": false
+        },
+        "preservation_only": false,
+        "proposal_id": "review_proposal_3eecdd43b0c3b9870c1e67cc16cea4be01205f4d061b1e83dd5de7021fb01bca",
+        "proposed_formatted": [null],
+        "proposed_values": [
+          {
+            "kind": "list",
+            "value": ["Ilsa Brandt"]
+          }
+        ],
+        "provenance": [
+          "provider_09c22634e28970055c6389ee469a693aeed883eb0d6a44b736c279c447ec9938",
+          "provider_42057f5c9512bf98b60e584c4e25a0b7777185289dd7f189984af1f041c52408",
+          "provider_9760a6b259fdd4cd30e337e46ec253a75e4011811ca919d46b6636968f8c4b5b",
+          "provider_d1bb6ea2e17c9615c1126b309d9278e080df7477add4fd2d5f19bfa8d0b2565e"
+        ],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": [],
+        "written_by_case": false
+      },
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          }
+        ],
+        "classification": "unsupported",
+        "classification_cause": "nothing_to_decide",
+        "classification_reason": "Nothing to decide for this field.",
+        "corroboration_sources": [],
+        "cover_consideration": null,
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "series",
+          "formatted": null,
+          "state": "empty",
+          "value": null
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": [],
+        "description_advice": null,
+        "destination": "series",
+        "deterministic_disposition": "ineligible",
+        "earlier_automatic_value": null,
+        "editable": false,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "contextual",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "inspect",
+        "needs_attention": false,
+        "no_change_required": false,
+        "notices": ["no_supported_evidence"],
+        "offer_digest": "3cd0c6abfa788097028bfec98c18527a1160d769f087435bef68eae23a0a4816",
+        "owner_control": null,
+        "pin": null,
+        "pin_control": {
+          "pin": "available",
+          "unpin": false
+        },
+        "preservation_only": false,
+        "proposal_id": "review_proposal_1692bef6cfd0c6cf1050ada4cc5254958a0242c330edc4354a81e185ff3cd183",
+        "proposed_formatted": [],
+        "proposed_values": [],
+        "provenance": [],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": [],
+        "written_by_case": false
+      },
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          },
+          {
+            "alternative_id": "alternative_d35609c8cb7a653f62c6fbd19783b4236eee03fd88f89d396cb5b334623cfe3b",
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Genre: Science Fiction & Fantasy",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              },
+              {
+                "language": null,
+                "observation": "Genre: Literature & Fiction",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              },
+              {
+                "language": null,
+                "observation": "Genre: Mystery, Thriller & Suspense",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "Audnexus",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          }
+        ],
+        "classification": "owner_choosable",
+        "classification_cause": "owner_choosable",
+        "classification_reason": "No review is needed. You can still keep the current value or choose a proposed one.",
+        "corroboration_sources": [],
+        "cover_consideration": null,
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "genres",
+          "formatted": null,
+          "state": "empty",
+          "value": null
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": ["keep_current", "accept"],
+        "description_advice": null,
+        "destination": "genres",
+        "deterministic_disposition": "propose_change",
+        "earlier_automatic_value": null,
+        "editable": true,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "primary",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "inspect",
+        "needs_attention": false,
+        "no_change_required": false,
+        "notices": ["unique_typed_candidate"],
+        "offer_digest": "7de942eca141b073256a89ec6713b04e808e2dffacd5181f64a247901c670313",
+        "owner_control": {
+          "clear": true,
+          "current": null,
+          "entry": null,
+          "names": null,
+          "subset": {
+            "max_items": 32,
+            "options": [
+              {
+                "current": false,
+                "previous": false,
+                "proposed": true,
+                "value": "Literature & Fiction"
+              },
+              {
+                "current": false,
+                "previous": false,
+                "proposed": true,
+                "value": "Mystery, Thriller & Suspense"
+              },
+              {
+                "current": false,
+                "previous": false,
+                "proposed": true,
+                "value": "Science Fiction & Fantasy"
+              }
+            ]
+          },
+          "withdraw": null
+        },
+        "pin": null,
+        "pin_control": {
+          "pin": "available",
+          "unpin": false
+        },
+        "preservation_only": false,
+        "proposal_id": "review_proposal_fe9cf1d6af1397deef058599d9deef93bfc428dc72eaa6c728b50b9a7f0a8874",
+        "proposed_formatted": [null],
+        "proposed_values": [
+          {
+            "kind": "list",
+            "value": [
+              "Literature & Fiction",
+              "Mystery, Thriller & Suspense",
+              "Science Fiction & Fantasy"
+            ]
+          }
+        ],
+        "provenance": [
+          "provider_18d1448648590f138f71433d815c35004ec05894ef4e547bbc01b497e3f8543d",
+          "provider_4791e59b58000bec6bbead2e7d8b3309e049615e59339a34215a0f7c54bbbe8a",
+          "provider_8755f0624235617518096f2c3a078fada34e053ec94492a64f5222a425a527fc",
+          "provider_c0327da7e7ff6b28f753afb3294856c5e0f6cedc998286eccf2193f3cd815f03",
+          "provider_c0b91b9b9e6e0ad7d9b37204b23d57e77bc24cad6989365e2c3a3d674e9089d2",
+          "provider_e364d4d172065101b8907bc94be7a6450a198fe1661b5f005b38b48e88099ce9"
+        ],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": [],
+        "written_by_case": false
+      },
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          }
+        ],
+        "classification": "unsupported",
+        "classification_cause": "nothing_to_decide",
+        "classification_reason": "Nothing to decide for this field.",
+        "corroboration_sources": [],
+        "cover_consideration": null,
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "publishedDate",
+          "formatted": null,
+          "state": "empty",
+          "value": null
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": [],
+        "description_advice": null,
+        "destination": "publishedDate",
+        "deterministic_disposition": "ineligible",
+        "earlier_automatic_value": null,
+        "editable": false,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "contextual",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "inspect",
+        "needs_attention": false,
+        "no_change_required": false,
+        "notices": ["no_supported_evidence"],
+        "offer_digest": "67a542f5361847a60cdb62dd6576e345d135eca4e3d2526c8a1d3b50c919f97c",
+        "owner_control": null,
+        "pin": null,
+        "pin_control": {
+          "pin": "available",
+          "unpin": false
+        },
+        "preservation_only": false,
+        "proposal_id": "review_proposal_2bcb35e7e845cb3ffbcded9590b9a52e53d11a9f50e5e39ffd4b3d87be065846",
+        "proposed_formatted": [],
+        "proposed_values": [],
+        "provenance": [],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": [],
+        "written_by_case": false
+      },
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          },
+          {
+            "alternative_id": "alternative_161ac30bd609fe3f50da72442f8b48da6e118a4f62b3428fc8305a3a4676ecf9",
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Publisher: Quillfeather Audio",
+                "role": "external_corroboration",
+                "source": "Audible"
+              },
+              {
+                "language": null,
+                "observation": "Publisher: Quillfeather Audio",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "Audible, Audnexus",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          }
+        ],
+        "classification": "owner_choosable",
+        "classification_cause": "owner_choosable",
+        "classification_reason": "No review is needed. You can still keep the current value or choose a proposed one.",
+        "corroboration_sources": [],
+        "cover_consideration": null,
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "publisher",
+          "formatted": null,
+          "state": "empty",
+          "value": null
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": ["keep_current", "accept"],
+        "description_advice": null,
+        "destination": "publisher",
+        "deterministic_disposition": "propose_change",
+        "earlier_automatic_value": null,
+        "editable": true,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "primary",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "inspect",
+        "needs_attention": false,
+        "no_change_required": false,
+        "notices": ["unique_typed_candidate"],
+        "offer_digest": "5658d0526690bb9ac73134358d0f565a2fbd87bfe4a73e2a7797680ce64631f7",
+        "owner_control": {
+          "clear": true,
+          "current": null,
+          "entry": {
+            "max_characters": 512,
+            "suggestions": []
+          },
+          "names": null,
+          "subset": null,
+          "withdraw": null
+        },
+        "pin": null,
+        "pin_control": {
+          "pin": "available",
+          "unpin": false
+        },
+        "preservation_only": false,
+        "proposal_id": "review_proposal_a62326c75b64d1db1152a749cc37bf3a920a6d0371b59539fcb10b2c69440fd0",
+        "proposed_formatted": [null],
+        "proposed_values": [
+          {
+            "kind": "text",
+            "value": "Quillfeather Audio"
+          }
+        ],
+        "provenance": [
+          "provider_833458c7f3df459f294d5624882a58ee1ebcbf5d89037bf2da4ba4c49d797d11",
+          "provider_94749329f1f8cede995befd620b87fde02bcd73430de84b6a3bd43c709a1d824",
+          "provider_d8876d776d47cbe9a7c6ce6e7095cc9d9614d39f571b691f3db13cf958424d6b",
+          "provider_f2f984d9b407a0e4031a3bbc676c910d8ddbece6b814cb33f0bed2aa2f4927b3"
+        ],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": [],
+        "written_by_case": false
+      },
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          },
+          {
+            "alternative_id": "alternative_0393b33e8d186af97fe3ebc1388a88d0606404dd3eebcbf574947ceb6b0b1f30",
+            "evidence": [
+              {
+                "language": null,
+                "observation": "ISBN: 9798000001011",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "Audnexus",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          }
+        ],
+        "classification": "owner_choosable",
+        "classification_cause": "owner_choosable",
+        "classification_reason": "No review is needed. You can still keep the current value or choose a proposed one.",
+        "corroboration_sources": [],
+        "cover_consideration": null,
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "isbn",
+          "formatted": null,
+          "state": "empty",
+          "value": null
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": ["keep_current", "accept"],
+        "description_advice": null,
+        "destination": "isbn",
+        "deterministic_disposition": "propose_change",
+        "earlier_automatic_value": null,
+        "editable": true,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "primary",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "inspect",
+        "needs_attention": false,
+        "no_change_required": false,
+        "notices": ["recording_associated_isbn"],
+        "offer_digest": "f6828ce0f5bff2edde544811cc81d7c9fb513d194250dcfb1eaba51b33a1d5a3",
+        "owner_control": null,
+        "pin": null,
+        "pin_control": {
+          "pin": "available",
+          "unpin": false
+        },
+        "preservation_only": false,
+        "proposal_id": "review_proposal_2e4120dbb410d654f0cf24c4cc9376b0658e774b10f0a76efe7452f6430cb80c",
+        "proposed_formatted": [null],
+        "proposed_values": [
+          {
+            "kind": "text",
+            "value": "9798000001011"
+          }
+        ],
+        "provenance": ["provider_605e0fe3c74e53b222579b61a4c28901bf364eb208d412b29cff1cfae95d6910"],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": [],
+        "written_by_case": false
+      },
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          },
+          {
+            "alternative_id": "alternative_e15e261a3da624da970956f923d489161499a43cec11c96ce6f790a454709a92",
+            "evidence": [
+              {
+                "language": null,
+                "observation": "ASIN: B0SYNE7P2K",
+                "role": "local_presence",
+                "source": "Local library record"
+              },
+              {
+                "language": null,
+                "observation": "ASIN: B0SYNE7P2K",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              },
+              {
+                "language": null,
+                "observation": "ASIN: B0SYNE7P2K",
+                "role": "external_corroboration",
+                "source": "Audible"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "Audible, Audnexus",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          }
+        ],
+        "classification": "owner_choosable",
+        "classification_cause": "owner_choosable",
+        "classification_reason": "No review is needed. You can still keep the current value or choose a proposed one.",
+        "corroboration_sources": [],
+        "cover_consideration": null,
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "asin",
+          "formatted": null,
+          "state": "empty",
+          "value": null
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": ["keep_current", "accept"],
+        "description_advice": null,
+        "destination": "asin",
+        "deterministic_disposition": "propose_change",
+        "earlier_automatic_value": null,
+        "editable": true,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "primary",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "inspect",
+        "needs_attention": false,
+        "no_change_required": false,
+        "notices": ["unique_typed_candidate"],
+        "offer_digest": "93a188587fb12a020631e58393c362dd10231929c4555e926d679a594b07b496",
+        "owner_control": null,
+        "pin": null,
+        "pin_control": {
+          "pin": "available",
+          "unpin": false
+        },
+        "preservation_only": false,
+        "proposal_id": "review_proposal_f80f7fad14ac8db1a0f989c1551ead172b15dfe052ebd6eec8ab0fd27d7c6abc",
+        "proposed_formatted": [null],
+        "proposed_values": [
+          {
+            "kind": "text",
+            "value": "B0SYNE7P2K"
+          }
+        ],
+        "provenance": [
+          "local_0df5de6f50888821ed4777c4c11e3f00591879e916f68e1bc7d996538fcd89d1",
+          "provider_42d0843c6a87434306e298f14dafc7523a0d1973dabdd73a2bc385179c3dfa30",
+          "provider_55c4b6a0ad85c9c92fbe96b19134b5127714ebc3bc84b732cb9514e54701aaff"
+        ],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": [],
+        "written_by_case": false
+      },
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          },
+          {
+            "alternative_id": "alternative_9f7f131e6df0d40e2a272566e8849a5be281139897ff7559be840be7fc93ac20",
+            "evidence": [
+              {
+                "language": "english",
+                "observation": "Language: english",
+                "role": "external_corroboration",
+                "source": "Audible"
+              },
+              {
+                "language": "english",
+                "observation": "Language: english",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "Audible, Audnexus",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          }
+        ],
+        "classification": "owner_choosable",
+        "classification_cause": "owner_choosable",
+        "classification_reason": "No review is needed. You can still keep the current value or choose a proposed one.",
+        "corroboration_sources": [],
+        "cover_consideration": null,
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "language",
+          "formatted": null,
+          "state": "empty",
+          "value": null
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": ["keep_current", "accept"],
+        "description_advice": null,
+        "destination": "language",
+        "deterministic_disposition": "propose_change",
+        "earlier_automatic_value": null,
+        "editable": true,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "primary",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "inspect",
+        "needs_attention": false,
+        "no_change_required": false,
+        "notices": ["unique_typed_candidate"],
+        "offer_digest": "226a291ba91425e5dc5b1cafb324891fa9c59566a1c415d432a2c1d6dc83589b",
+        "owner_control": null,
+        "pin": null,
+        "pin_control": {
+          "pin": "available",
+          "unpin": false
+        },
+        "preservation_only": false,
+        "proposal_id": "review_proposal_4f2223ab687b8a258474d370df00148d0db87974265051b8c0667f750331cf6f",
+        "proposed_formatted": [null],
+        "proposed_values": [
+          {
+            "kind": "text",
+            "value": "English"
+          }
+        ],
+        "provenance": [
+          "provider_090364af0b921574bf47c9c5a55ea21e6c243419fc4af3720f67fad926aca2af",
+          "provider_1633559b1a8690696a69705738109a0e51f13b6af61239139cfa4a3c53bd80d5",
+          "provider_77b998a1a47cdf018b96b0013545df0a69b9e05d81322ef78a6a95ffd3c6b728",
+          "provider_7cff9f58d8802f82083827f4f82bcb69337a6dd61036f23dddbb10fc7c47fa95"
+        ],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": [],
+        "written_by_case": false
+      },
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          }
+        ],
+        "classification": "unsupported",
+        "classification_cause": "nothing_to_decide",
+        "classification_reason": "Nothing to decide for this field.",
+        "corroboration_sources": [],
+        "cover_consideration": null,
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "explicit",
+          "formatted": null,
+          "state": "empty",
+          "value": null
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": [],
+        "description_advice": null,
+        "destination": "explicit",
+        "deterministic_disposition": "ineligible",
+        "earlier_automatic_value": null,
+        "editable": false,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "contextual",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "inspect",
+        "needs_attention": false,
+        "no_change_required": false,
+        "notices": ["no_supported_evidence"],
+        "offer_digest": "87b66e925bb6cb04f8464ce5b02fa44512ede01de750ca6a557fd60e6f6e005c",
+        "owner_control": null,
+        "pin": null,
+        "pin_control": {
+          "pin": "available",
+          "unpin": false
+        },
+        "preservation_only": false,
+        "proposal_id": "review_proposal_0d0307ffb81ac05228d8f8ea254c830358fb5a5c154ba9e909af593f69f936a7",
+        "proposed_formatted": [],
+        "proposed_values": [],
+        "provenance": [],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": [],
+        "written_by_case": false
+      },
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          },
+          {
+            "alternative_id": "alternative_ce7f78d7eed08290d6d8b36595ffa98c0fc6919d43731927bb24f6b4ad4177ee",
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Tag: Adventure",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              },
+              {
+                "language": null,
+                "observation": "Tag: Space Opera",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              },
+              {
+                "language": null,
+                "observation": "Tag: Science Fiction",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              },
+              {
+                "language": null,
+                "observation": "Tag: Hard Science Fiction",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              },
+              {
+                "language": null,
+                "observation": "Tag: Thriller & Suspense",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              },
+              {
+                "language": null,
+                "observation": "Tag: Mystery, Thriller & Suspense",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              },
+              {
+                "language": null,
+                "observation": "Tag: Action & Adventure",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              },
+              {
+                "language": null,
+                "observation": "Tag: Suspense",
+                "role": "external_corroboration",
+                "source": "Audnexus"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "Audnexus",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          }
+        ],
+        "classification": "owner_choosable",
+        "classification_cause": "owner_choosable",
+        "classification_reason": "No review is needed. You can still keep the current value or choose a proposed one.",
+        "corroboration_sources": [],
+        "cover_consideration": null,
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "tags",
+          "formatted": null,
+          "state": "empty",
+          "value": null
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": ["keep_current", "accept"],
+        "description_advice": null,
+        "destination": "tags",
+        "deterministic_disposition": "propose_change",
+        "earlier_automatic_value": null,
+        "editable": true,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "primary",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "inspect",
+        "needs_attention": false,
+        "no_change_required": false,
+        "notices": ["unique_typed_candidate"],
+        "offer_digest": "6de0be51d5db423d04450e40528e14c913ba4ff23bbb8cbb213d945224368821",
+        "owner_control": null,
+        "pin": null,
+        "pin_control": {
+          "pin": "available",
+          "unpin": false
+        },
+        "preservation_only": false,
+        "proposal_id": "review_proposal_7cf74f51b1ecccfd2670c7a4af923bf7c7caffc72fabddd3030d76b01aebc540",
+        "proposed_formatted": [null],
+        "proposed_values": [
+          {
+            "kind": "list",
+            "value": [
+              "Action & Adventure",
+              "Mystery, Thriller & Suspense",
+              "Thriller & Suspense",
+              "Suspense",
+              "Science Fiction",
+              "Adventure",
+              "Hard Science Fiction",
+              "Space Opera"
+            ]
+          }
+        ],
+        "provenance": [
+          "provider_05c54b5bc0286afa1b50574edcf4ade0b12153447cddb83382bcb7db4946b39f",
+          "provider_1b8d9e4da9cb31e6f85061aa024c1ed5dcfa0ccf8a12ef172b5ddae6c3b85531",
+          "provider_1fd0fac59f8a99b594685a913eaf6e45de3a399a23da288b4b750a3e2994922f",
+          "provider_38ce0caabc2098d262826d38697f74903824859e56b605cb658593b52c387584",
+          "provider_469e092ea7700490c41512e3b20ef8ce11bfb8916541ec5f108a5d44395e2f57",
+          "provider_4fe4b1cfda84d16a9842edb680814421d4dd366c2ac6197ef1c7764e76e0196d",
+          "provider_61e8ebc396d2c1c090d1fb561d40dcf022fce96ba656b368ac954b723aaca472",
+          "provider_74078f902ca619f23d298a443c1a5bea79ec5fac9b66734ddc9602e4b9b2c8fa",
+          "provider_7654cf7d6e20b852b49358018c22cfa266fe81be826ac61e43e982cc24ad184e",
+          "provider_90f70624f6014eb53b70e2eefda5c54a9e53db8875d47befeef00c6abad9f75e",
+          "provider_b7fcef0dac76da983e293d02cb77f9459cf5cf79d1bae82265f40aa54c8a2dfc",
+          "provider_ca795881f5ef83a6bf1e50741535fc1f8a0932422413f0f5580631b244009036",
+          "provider_d871a371387a713068d62d60a647ed05853cf53f4dcbc835d6b23728750a137f",
+          "provider_ebecac3a169af880b1213ba7a7fe141b23d540c2f237940f36b48ed6be8849eb",
+          "provider_ec1da4bb8790e35a409afa2679c305968099ddb322ff8fba50fc69ad33ac4c3d",
+          "provider_fba986da88f65c703fbd096111fae1ff189a59ac7c1038efedf3b1dd40df81e4"
+        ],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": [],
+        "written_by_case": false
+      },
+      {
+        "asked_again": null,
+        "automatic_decision": null,
+        "automatic_selection_sources": [],
+        "automatic_withheld_condition": null,
+        "automatic_withheld_reason": "No recorded automatic evaluation is available for this field.",
+        "change_written": false,
+        "choice_contexts": [
+          {
+            "alternative_id": null,
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Your current value.",
+                "role": "local_presence",
+                "source": "Local library record"
+              },
+              {
+                "language": null,
+                "observation": "Metadata: the value cannot be shown.",
+                "role": "external_observation",
+                "source": "Unnamed source"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "current"
+          },
+          {
+            "alternative_id": "alternative_e1a972276d134175befe8206f64687bffb74c2ba01d6d5c1d1f60bc06278b137",
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Metadata: the value cannot be shown.",
+                "role": "external_corroboration",
+                "source": "Audible"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "Audible",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          },
+          {
+            "alternative_id": "alternative_f535cb329647682ee1f4b9d6ed41df546cb94be19ac1bcf11f1612457995b411",
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Metadata: the value cannot be shown.",
+                "role": "external_corroboration",
+                "source": "Audible"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "Audible",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          },
+          {
+            "alternative_id": "alternative_12d3cd007bba5521520a9433d40127fa2fb8a1daaffbd6b677019c0d99f4e254",
+            "evidence": [
+              {
+                "language": null,
+                "observation": "Metadata: the value cannot be shown.",
+                "role": "external_observation",
+                "source": "Unnamed source"
+              }
+            ],
+            "limitations": [],
+            "match_basis": null,
+            "rationale": "",
+            "recommendation": "no_recommendation",
+            "recommendation_reason": "",
+            "selection": "proposed"
+          }
+        ],
+        "classification": "owner_choosable",
+        "classification_cause": "owner_choosable",
+        "classification_reason": "Your current cover is kept, so no review is needed. You can still choose another cover.",
+        "corroboration_sources": [],
+        "cover_consideration": {
+          "candidates": [
+            {
+              "artifact_id": "cover_97b0560280ed60a5a1eaa1bc45492543c8a986ad5a25b468c427eb83c3e88191",
+              "candidate_kind": "candidate",
+              "deterministic_citations": [
+                "cover_ref_0631fd1be7a9f541c06a29d370a3e11cc8b7a6cd74d8af0b4ed2a4bd16a5521d"
+              ],
+              "deterministic_rank": null,
+              "deterministic_rank_key": null,
+              "height": 1000,
+              "identity": {
+                "candidate_reference": "cover_ref_0631fd1be7a9f541c06a29d370a3e11cc8b7a6cd74d8af0b4ed2a4bd16a5521d",
+                "evidence_references": [],
+                "outcome": "unknown",
+                "preview_reference": "cover_preview_ref_058fa5af7c289bf664637164df108e44baa5c2efdb6af3e7749c3659376c0638",
+                "reasons": ["no_provider_identity"]
+              },
+              "incumbent": true,
+              "manual_eligible": false,
+              "match_reason": null,
+              "match_state": "match_not_confirmed",
+              "observation": null,
+              "ordinal": 0,
+              "original_sha256": "97b0560280ed60a5a1eaa1bc45492543c8a986ad5a25b468c427eb83c3e88191",
+              "preview_sha256": "7abedaa4919fe8a31214476dada5833bf40c8e6f6dce93ea9dc44471c004d02c",
+              "reference": "cover_ref_0631fd1be7a9f541c06a29d370a3e11cc8b7a6cd74d8af0b4ed2a4bd16a5521d",
+              "selectable": false,
+              "source_kinds": ["abs"],
+              "state": "excluded",
+              "transport_sha256": "adf038a6dce6340a6ba387834e9af50fe17370abbcfaf84e2c56041555867d35",
+              "width": 1000
+            },
+            {
+              "artifact_id": "cover_217e0399b5251210724c0646dc178841ceb42c1b6c79db3ca8307d651644e316",
+              "candidate_kind": "candidate",
+              "deterministic_citations": [
+                "cover_evidence_ref_cafe71a6c03421e7ab4e37dbcf221b9294f5bcdf8edbf65b53305b44137116c7",
+                "cover_ref_59626ca29b186419b3008fed591b58c581da63c0b8e925c66a08972106855e33"
+              ],
+              "deterministic_rank": 1,
+              "deterministic_rank_key": [
+                1,
+                0,
+                -409600,
+                -640,
+                -640,
+                1,
+                "cover_ref_59626ca29b186419b3008fed591b58c581da63c0b8e925c66a08972106855e33"
+              ],
+              "height": 640,
+              "identity": {
+                "candidate_reference": "cover_ref_59626ca29b186419b3008fed591b58c581da63c0b8e925c66a08972106855e33",
+                "evidence_references": [
+                  "cover_evidence_ref_cafe71a6c03421e7ab4e37dbcf221b9294f5bcdf8edbf65b53305b44137116c7"
+                ],
+                "outcome": "verified_work_match",
+                "preview_reference": "cover_preview_ref_ebc45baac3f5f98c7c60a1e43e4c996b0ca624a5d254078f74ce37b422da27f7",
+                "reasons": ["retained_recording_admission"]
+              },
+              "incumbent": false,
+              "manual_eligible": true,
+              "match_reason": null,
+              "match_state": "same_book",
+              "observation": null,
+              "ordinal": 1,
+              "original_sha256": "217e0399b5251210724c0646dc178841ceb42c1b6c79db3ca8307d651644e316",
+              "preview_sha256": "58dd4add333178fed15c6811cdbc09a89635ec43ed4c7fa8713b467731ac1a32",
+              "reference": "cover_ref_59626ca29b186419b3008fed591b58c581da63c0b8e925c66a08972106855e33",
+              "selectable": true,
+              "source_kinds": ["audible_catalog"],
+              "state": "acceptable",
+              "transport_sha256": "1b09cd4c03f06a70f99917063666642c677ad66cf1df9356b1a8280cfe6e0aea",
+              "width": 640
+            },
+            {
+              "artifact_id": "cover_b93e6cb05e4ec4db658af5d194ddcdf8a9fdfd26a5507a2d98a0ddb5085d6344",
+              "candidate_kind": "candidate",
+              "deterministic_citations": [
+                "cover_ref_eb3ca746a34093683f1723ad8272e3873e10391ac195fb90ee17e198676c9fa2"
+              ],
+              "deterministic_rank": null,
+              "deterministic_rank_key": null,
+              "height": 640,
+              "identity": {
+                "candidate_reference": "cover_ref_eb3ca746a34093683f1723ad8272e3873e10391ac195fb90ee17e198676c9fa2",
+                "evidence_references": [],
+                "outcome": "owner_link_match",
+                "preview_reference": "cover_preview_ref_095b5b8668f4bbb4e7fbcf6d5fba9269746284c3c9935c3b4149dec7af2201be",
+                "reasons": ["owner_link_unqualified"]
+              },
+              "incumbent": false,
+              "manual_eligible": true,
+              "match_reason": "linked_book",
+              "match_state": "same_book",
+              "observation": null,
+              "ordinal": 2,
+              "original_sha256": "b93e6cb05e4ec4db658af5d194ddcdf8a9fdfd26a5507a2d98a0ddb5085d6344",
+              "preview_sha256": "114b18ab62a8c4c218cd1aa8354da2de5be3263e242dd11ffad2d85c8dc14f78",
+              "reference": "cover_ref_eb3ca746a34093683f1723ad8272e3873e10391ac195fb90ee17e198676c9fa2",
+              "selectable": false,
+              "source_kinds": ["audible_catalog"],
+              "state": "excluded",
+              "transport_sha256": "2f26c567e71ab26503d5a74b0c6f15ad821f5c0de054af9f0e63a8ab4f0d363f",
+              "width": 640
+            }
+          ],
+          "choice_contexts": [
+            {
+              "alternative_id": null,
+              "evidence": [
+                {
+                  "language": null,
+                  "observation": "Your current cover.",
+                  "role": "local_presence",
+                  "source": "Local library record"
+                }
+              ],
+              "limitations": [],
+              "rationale": "",
+              "recommendation": "no_recommendation",
+              "recommendation_reason": "",
+              "selection": "current"
+            },
+            {
+              "alternative_id": "cover_ref_59626ca29b186419b3008fed591b58c581da63c0b8e925c66a08972106855e33",
+              "evidence": [
+                {
+                  "language": null,
+                  "observation": "Has this cover in its catalogue.",
+                  "role": "external_corroboration",
+                  "source": "Audible"
+                }
+              ],
+              "limitations": [],
+              "rationale": "",
+              "recommendation": "no_recommendation",
+              "recommendation_reason": "",
+              "selection": "proposed"
+            },
+            {
+              "alternative_id": "cover_ref_eb3ca746a34093683f1723ad8272e3873e10391ac195fb90ee17e198676c9fa2",
+              "evidence": [
+                {
+                  "language": null,
+                  "observation": "Has this cover in its catalogue.",
+                  "role": "external_corroboration",
+                  "source": "Audible"
+                }
+              ],
+              "limitations": [],
+              "rationale": "",
+              "recommendation": "no_recommendation",
+              "recommendation_reason": "",
+              "selection": "proposed"
+            }
+          ],
+          "consideration_id": "cover_consideration_9ca897dc1656f40469f50ecf240ddf9bb539af9aca9521e95b9ec8b1186a395c",
+          "current": true,
+          "incumbent": {
+            "reference": "cover_ref_0631fd1be7a9f541c06a29d370a3e11cc8b7a6cd74d8af0b4ed2a4bd16a5521d",
+            "state": "available"
+          },
+          "omissions": [],
+          "policy": {
+            "acceptable_candidate_references": [
+              "cover_ref_59626ca29b186419b3008fed591b58c581da63c0b8e925c66a08972106855e33"
+            ],
+            "actual_target_state": "unknown",
+            "cover_packet_reference": "cover_packet_eb95f50e05d4daa3d36644a42046ac8eb02c52dfcec7a88ccc209bf08cc29dc4",
+            "identity_classifier_reference": "cover_identity_classifier_a8d5740a463c72bdc5b2dad1f518f510cd71fbf9005e0290f317eba2dfa070d6",
+            "identity_report_sha256": "05161784624e46500d58e5518d47d6bdbc251ccbb56bc5c5482d95be11ad0a07",
+            "observation_report_sha256": null,
+            "observation_taxonomy_reference": "cover_taxonomy_2d0840acea1a8fadc096cf3f66749e3e089b69fb56e583b3f00c6124154ea081",
+            "owner_ready": true,
+            "policy_reference": "cover_policy_dbf24b8e6523f02bfe774a5205bfcebde0a4a3bb1e3eadc30bbed153cd672907",
+            "reasons": ["current_cover_kept"],
+            "recommended_candidate_reference": null,
+            "stage": {
+              "choice": null,
+              "edition_preferred": false,
+              "exclusions": [],
+              "groups": [],
+              "issues": [],
+              "language": null,
+              "outcome": "keep",
+              "reason": null
+            },
+            "status": "abstained"
+          },
+          "policy_preferences": {
+            "avoid_promotional_text": false,
+            "avoid_tie_in_branding": false,
+            "current_protection": "unprotected",
+            "prefer_edition": false,
+            "prefer_minimal_composition": false
+          },
+          "policy_reference": "cover_policy_dbf24b8e6523f02bfe774a5205bfcebde0a4a3bb1e3eadc30bbed153cd672907",
+          "provider_fetching": false,
+          "ready": true,
+          "reviewer_access_revision": null,
+          "reviewer_engine": null,
+          "reviewer_failure_code": null,
+          "reviewer_model": null,
+          "reviewer_status": "unavailable",
+          "reviewer_unavailable_reason": null,
+          "supersedes_id": null,
+          "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485"
+        },
+        "cover_taste_suggestion": null,
+        "current": {
+          "destination": "cover",
+          "formatted": null,
+          "state": "value",
+          "value": "d4d3adb5822affde30663342980544fce3bce30669c851e8b411b8363fbad664"
+        },
+        "current_cover_selection_artifact_id": null,
+        "current_cover_selection_id": null,
+        "decision_actions": ["keep_current", "accept"],
+        "description_advice": null,
+        "destination": "cover",
+        "deterministic_disposition": "unresolved_choice",
+        "earlier_automatic_value": null,
+        "editable": true,
+        "effect_capability": "unavailable",
+        "human_decision": null,
+        "inventory_role": "primary",
+        "manual_hold": false,
+        "manual_required": false,
+        "manual_return_failed": false,
+        "manual_return_requested": false,
+        "navigation_role": "inspect",
+        "needs_attention": false,
+        "no_change_required": false,
+        "notices": ["current_cover_verified", "owner_cover_choice_required"],
+        "offer_digest": "bdc473679317f6118bc5c55147bb5239b6ea75c6f8275e0be41335a67feca216",
+        "owner_control": null,
+        "pin": null,
+        "pin_control": null,
+        "preservation_only": false,
+        "proposal_id": "review_proposal_911db4b2b3de77ac5d4168128fc848edf542d70949d6c745769a69979c117ac5",
+        "proposed_formatted": [null, null],
+        "proposed_values": [
+          {
+            "kind": "cover",
+            "value": "cover_217e0399b5251210724c0646dc178841ceb42c1b6c79db3ca8307d651644e316"
+          },
+          {
+            "kind": "cover",
+            "value": "cover_b93e6cb05e4ec4db658af5d194ddcdf8a9fdfd26a5507a2d98a0ddb5085d6344"
+          }
+        ],
+        "provenance": [
+          "abs_97b0560280ed60a5a1eaa1bc45492543c8a986ad5a25b468c427eb83c3e88191",
+          "audible_catalog_7aa94e78d9f0d65bbfe33fc08ab17102985178462358b3afbc530543b853ccdb",
+          "audible_catalog_b791d6e00610678d634fb66608707aefb7b3bae1d897d3d9d7eeebc9cd078e5f"
+        ],
+        "restore_unavailable": false,
+        "resume_failed": false,
+        "target_fingerprint": "a9f78ff1dd4de6b63f6b24da719b00480f4a439dbac2be8a204f9356e6dcf485",
+        "uncertainty": ["current_cover_verified", "owner_cover_choice_required"],
+        "written_by_case": false
+      }
+    ],
+    "link_pending": null,
+    "media_health": [
+      {
+        "bound": "A complete recording runs within 1 min 30 s of the edition’s stated running time.",
+        "cited": [
+          "local_3ab99fa69a68df78b4bd4bbd6e134d35dcda086df3799bd56c8837dda83168e7",
+          "audible-product-B0SYNE7P1K"
+        ],
+        "expected": "16 h 10 min stated by the matched edition",
+        "kind": "runtime_short_of_provider",
+        "observed": "16 h 6 min of local audio, 4 min shorter than the matched edition",
+        "tracks": []
+      },
+      {
+        "bound": "A complete recording runs within 1 min 30 s of the edition’s stated running time.",
+        "cited": [
+          "local_3ab99fa69a68df78b4bd4bbd6e134d35dcda086df3799bd56c8837dda83168e7",
+          "audnexus-book-B0SYNE7P1K"
+        ],
+        "expected": "16 h 10 min stated by the matched edition",
+        "kind": "runtime_short_of_provider",
+        "observed": "16 h 6 min of local audio, 4 min shorter than the matched edition",
+        "tracks": []
+      }
+    ],
+    "recording_admission_basis": null,
+    "recording_identity_basis": null,
+    "review_case_id": "review_case_ac8f46c8e2f2b2200bb2b94e3aacfa00c0e132cf8662c25ab50ce07430cf5aa5",
+    "schema_version": "review-case-detail-v19",
+    "target": {
+      "authors": ["Corin Halloway"],
+      "connection": "primary",
+      "item": "item-1",
+      "library": "audio",
+      "library_display_name": "audio",
+      "media_kind": "m4b",
+      "title": "Ember Tide Protocol"
+    },
+    "writes_consented": false
+  },
+  "method": "GET",
+  "path": "/api/v1/review-cases/review_case_ac8f46c8e2f2b2200bb2b94e3aacfa00c0e132cf8662c25ab50ce07430cf5aa5",
+  "status": 200
+}

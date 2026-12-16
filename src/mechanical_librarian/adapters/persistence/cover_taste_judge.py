@@ -43,6 +43,9 @@ from mechanical_librarian.application.cover_taste_switching import (
     TastePreviewSwitch,
     TastePreviewWalk,
 )
+from mechanical_librarian.domain.audiobook_corroboration import (
+    recording_identity_decides,
+)
 from mechanical_librarian.domain.cover_taste import (
     COVER_TASTE_VERDICT_SCHEMA,
     TASTE_JUDGE_FAULTS,
@@ -51,6 +54,7 @@ from mechanical_librarian.domain.cover_taste import (
     TasteJudgeFailure,
     TasteProfile,
 )
+from mechanical_librarian.domain.metadata_report import MetadataReport
 
 _TASK = "cover_taste_judge"
 _DAY_SECONDS = 86_400
@@ -450,6 +454,13 @@ def _preview_answer(
     return False, None
 
 
+def _recording_decides(report_document: str) -> bool:
+    """Whether a switch could be Automatic's: never beside a recording only the
+    owner's link keeps (#2220), as `_cover_admission_basis` refuses it."""
+    report = MetadataReport.from_json(report_document)
+    return report.audio is None or recording_identity_decides(report)
+
+
 def taste_preview_walk(
     connection: sqlite3.Connection,
     authority: tuple[str | None, str | None],
@@ -490,7 +501,7 @@ def taste_preview_walk(
         candidate = taste_switch_candidate(
             value, policy_report, verdict_document, protection
         )
-        if candidate is None:
+        if candidate is None or not _recording_decides(value["report_document"]):
             continue
         verdict = json.loads(verdict_document)
         if any(number not in rules for number in verdict["rules"]):

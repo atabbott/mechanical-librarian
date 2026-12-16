@@ -52,7 +52,10 @@ from mechanical_librarian.domain.metadata_report import (
     default_target_fields,
     provider_access_time,
 )
+from mechanical_librarian.domain.owner_link import OwnerLinkTarget
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
+from tests.support.close_recordings import CLOSE, LINK, STATED, _recreated
+from tests.support.close_recordings import _report as _linked_report
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.review_cases import _report
 from tests.unit.test_review_pipeline import (
@@ -285,6 +288,59 @@ def test_an_unchanged_research_keeps_the_open_case(application_path: Path) -> No
     assert 1 == _drain(_pipeline(application_path, new, later + 1, unmatched=True))
 
 
+def test_an_extraction_that_ends_its_work_says_so_once(application_path: Path) -> None:
+    """The open page, the list and the preparation icon wait on this news (#2220).
+
+    A report nothing identifies and a scheduled search that changes nothing both
+    end at extraction, so no later stage speaks for them. One that goes on leaves
+    the news to the stages after it.
+    """
+    old = _report("Prepared once", "a", "b")
+    new = _report("Searched again", "a", "c")
+    later = 20 + _WEEK
+
+    def extracted(
+        report: MetadataReport, now: int, disposition: str | None = None
+    ) -> tuple[list[tuple[str, str | None]], list[tuple[str, str | None]]]:
+        """What the extraction said, and what the stages after it said."""
+        pipeline = _pipeline(
+            application_path, report, now, unmatched=True, disposition=disposition
+        )
+        pipeline.request("primary", "ebooks")
+        assert pipeline.run_next(1)
+        said: list[tuple[str, str | None]] = []
+        pipeline.attach_updates(lambda topic, subject: said.append((topic, subject)))
+        assert pipeline.run_next(1)
+        at_extraction = tuple(said)
+        while pipeline.run_next(1):
+            pass
+        return list(at_extraction), said[len(at_extraction) :]
+
+    ended = [("preparation", None), ("library", None)]
+    said, after = extracted(old, 20)
+    case = _state(application_path)[0][4]
+    assert said == []
+    assert [value for value in after if value[0] != "preparation"] == [
+        ("library", case),
+        ("case", case),
+    ]
+
+    # The scheduled search keeps the case, and the work ends there.
+    assert extracted(new, later) == (ended, [])
+    assert _state(application_path)[0][:3] == ("complete", "complete", "case")
+
+    # Asked again for a withdrawn link, nothing identifies the work.
+    repository = open_repository(application_path)
+    with repository._connection:
+        mark_preparation_work_fresh(
+            repository._connection, "primary", "ebooks", "item-1"
+        )
+    repository.close()
+    withdrawn = _restamped(new, later + 1)
+    assert extracted(withdrawn, later + 1, "evidence_only") == (ended, [])
+    assert _state(application_path)[0][:3] == ("complete", "complete", "evidence_only")
+
+
 def test_a_research_claimed_by_its_work_id_is_a_research_too(
     application_path: Path,
 ) -> None:
@@ -476,6 +532,33 @@ def test_an_unmatched_audiobook_without_a_case_takes_the_new_evidence(
     )
     assert current == second.report_id
     assert package == (second.report_id, None)
+
+
+@pytest.mark.parametrize(
+    ("seconds", "link", "weekly"),
+    [
+        pytest.param(CLOSE, LINK, False, id="linked-past-the-tight-band"),
+        pytest.param(STATED, LINK, False, id="linked-inside-it"),
+        pytest.param(CLOSE, None, True, id="not-linked"),
+    ],
+)
+def test_a_recording_the_owner_linked_waits_for_its_slot(
+    application_path: Path,
+    tmp_path: Path,
+    seconds: int,
+    link: OwnerLinkTarget | None,
+    weekly: bool,
+) -> None:
+    """The owner named it, so it is matched whichever band keeps it (#2220)."""
+    report = _linked_report(tmp_path / "linked", seconds, link=link)
+    report = _recreated(
+        report, target=replace(report.target, library="fiction", item="item")
+    )
+    assert _audio_scan(application_path, report, 10) is not None
+    slot = next_research_slot(
+        preparation_work_id("primary", "fiction", "item"), 14 + _WEEK
+    )
+    assert _state(application_path)[0][5] == (14 + _WEEK if weekly else slot)
 
 
 def test_a_changed_file_clears_the_research_mark(application_path: Path) -> None:
