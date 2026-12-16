@@ -1612,8 +1612,8 @@ def test_a_link_pill_keeps_a_gap_below_the_counts(
 ) -> None:
     """Beside the counts, a link pill never touches the Automatic number above
     it, in its usual state or its longest, also with enlarged text while the
-    counts stay beside the title; "Linked on Hardcover" takes one line at the
-    default size (#2233)."""
+    counts stay beside the title; beside an ordinary title, "Linked on
+    Hardcover" takes one line at the default size (#2233)."""
     states = {
         "linked": _HEADER_STATES["linked"],
         "waiting": (
@@ -1622,7 +1622,11 @@ def test_a_link_pill_keeps_a_gap_below_the_counts(
         ),
     }
     for name, (view, control) in states.items():
-        page = _page(browser, _Served(view=view), width)
+        page = _page(
+            browser,
+            _Served(view=view, case_title="The Lighthouse Keeper's Daughter"),
+            width,
+        )
         try:
             _open_case(page)
             expect(
@@ -1632,7 +1636,7 @@ def test_a_link_pill_keeps_a_gap_below_the_counts(
                 set_root_text(page, text)
             page.evaluate("() => document.fonts.ready")
             measured = page.evaluate(_PILL_UNDER_COUNTS)
-            assert measured["gap"] >= 2, (name, measured)
+            assert measured["gap"] >= 4, (name, measured)
             if name == "linked" and not text:
                 assert measured["lines"] == 1, (name, measured)
         finally:
