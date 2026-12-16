@@ -304,7 +304,9 @@ All application persistence goes through one re-entrant transaction scope
   read this way.
 - If rollback or release cannot be proven, the scope revokes the connection
   before releasing its lock, and keeps the lock if revocation also cannot be
-  proven.
+  proven. A full disk or an I/O fault makes SQLite end the whole transaction
+  itself; a query-only connection held no writes to lose, so it stays open for
+  the next read.
 
 These units are atomic:
 
@@ -393,7 +395,10 @@ authority and never feeds a write path. Its rules:
   matching alignment commits, because its first step's full witness is not
   bounded and could otherwise hold the database past alignment's busy
   timeout (#2122).
-- Overflow or schema drift falls back to the canonical query path.
+- Overflow or schema drift falls back to the canonical query path. It ranks,
+  counts and orders short keys only, then reads full rows for one page, or for
+  64 keys at a time in a search, so no sort of the whole history carries its
+  documents into the container's 64 MiB of temporary space.
 
 The trigger classification it relies on is read from the live schema with
 `pragma_table_list`, which needs SQLite 3.37 or later.
