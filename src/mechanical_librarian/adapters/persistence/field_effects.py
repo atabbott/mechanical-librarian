@@ -102,6 +102,7 @@ from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
     AutomaticDecisionError,
     automatic_safety_category,
+    automatic_safety_row_permits,
 )
 from mechanical_librarian.domain.cover_automatic_decision import CoverAutomaticDecision
 from mechanical_librarian.domain.description_advice import AuthoredDescriptionDecision
@@ -2162,7 +2163,6 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         safety = self._connection.execute(_AUTOMATIC_SAFETY_ROW_SQL).fetchone()
         if safety is None:
             raise FieldEffectError("persistence")
-        suspended = {entry[0] for entry in json.loads(safety[2])}
         for member in (operation.plan, operation.plan.subtitle_plan()):
             if member is None:
                 continue
@@ -2172,8 +2172,6 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 return False
             if member.authority.origin != "automatic_policy":
                 continue
-            if safety[0] or safety[1] is not None:
-                return False
             decision = self._connection.execute(
                 "SELECT document FROM automatic_decisions WHERE decision_id=?",
                 (member.authority.decision_id,),
@@ -2181,11 +2179,11 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if decision is None:
                 return False
             automatic = AutomaticDecision.from_json(decision[0])
-            if (
+            if not automatic_safety_row_permits(
+                safety,
                 automatic_safety_category(
                     automatic.policy_category, automatic.policy_option
-                )
-                in suspended
+                ),
             ):
                 return False
         return True
