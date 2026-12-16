@@ -775,7 +775,12 @@ function useCoverQueue(
   tab: CoverTab,
   inList: boolean,
   setNotice: (notice: string | null) => void,
-  searching: { pending: boolean; automatic: (search: object) => void },
+  searching: {
+    pending: boolean
+    automatic: (search: object) => void
+    /** Whether a typed search has yet to reach the address, read now. */
+    drafting: () => boolean
+  },
 ) {
   const search = libraryRoute.useSearch()
   const navigate = useNavigate({ from: '/library' })
@@ -947,9 +952,33 @@ function useCoverQueue(
     // Switched keeps its last book open, with focus on Change, once none is left.
     select(next?.review_case_id ?? (tab === 'switched' ? work.review_case_id : undefined))
   }
-  const replaced = (reviewCaseId: string) => {
+  // A Reload answer can arrive after the owner has moved to another page,
+  // search, book, filter or tab: the replacement opens only while the book
+  // it was asked for is still the one open, as a decision's answer does
+  // (#2241). The address names that book, except on Switched, which can
+  // show a row with none named; `shown` then says whether it still shows it
+  // (the owner may since have picked that same row), and the page must be
+  // the same, since a new one shows the last one's rows until it reads. A
+  // search still being typed has not reached the address yet, but it will
+  // close the book when it does, so its answer is refused too.
+  const replaced = (from: string, to: string, shown?: () => boolean) => {
+    const current = router.state.location.search as {
+      tab?: CoversTab
+      cover?: string
+      q?: string
+      cursor?: string
+    }
+    if ((current.tab ?? 'decide') !== tab || searching.drafting()) return
+    if (!shown) {
+      if (current.cover !== from) return
+    } else if (
+      (current.cover !== undefined && current.cover !== from) ||
+      `${current.q ?? ''}\u0000${current.cursor ?? ''}` !== pageId ||
+      !shown()
+    )
+      return
     setNotice(null)
-    select(reviewCaseId, true)
+    select(to, true)
   }
   const firstOpen = ordered.find((work) => marked[work.review_case_id] === undefined)
   // A selection the tab no longer holds is dropped, so a phone never shows
@@ -1194,18 +1223,25 @@ export default function CoversView() {
   // and a new search starts at the first page (#2194).
   const searchInput = useRef<HTMLInputElement>(null)
   const revealWorkspace = useRef(false)
-  const { queryText, runSearch, submitSearch, searchPending, expectAutomaticSelection } =
-    useLibrarySearchNavigation({
-      urlQuery: search.q ?? '',
-      searchIdentity: librarySearchIdentity(search),
-      navigate,
-      revealWorkspace,
-      // A new search closes the open book: it may not match (#2194).
-      dropOnSearch: ['cover'],
-    })
+  const {
+    queryText,
+    runSearch,
+    submitSearch,
+    searchPending,
+    searchDrafting,
+    expectAutomaticSelection,
+  } = useLibrarySearchNavigation({
+    urlQuery: search.q ?? '',
+    searchIdentity: librarySearchIdentity(search),
+    navigate,
+    revealWorkspace,
+    // A new search closes the open book: it may not match (#2194).
+    dropOnSearch: ['cover'],
+  })
   const queue = useCoverQueue(tab, inList, setNotice, {
     pending: searchPending,
     automatic: expectAutomaticSelection,
+    drafting: searchDrafting,
   })
   const { pages, works, selectedId, listed, linked, selected, select, ordered, marked } = queue
   // While no taste profile exists, To decide offers 25 picks (#1372 S9).
@@ -1250,7 +1286,7 @@ export default function CoversView() {
       key={work.review_case_id}
       work={work}
       onRecorded={(outcome) => queue.advance(work, outcome)}
-      onReplaced={queue.replaced}
+      onReplaced={(successor) => queue.replaced(work.review_case_id, successor)}
       focusTitle={!holdFocus}
       {...(inQueue
         ? {
@@ -1291,6 +1327,12 @@ export default function CoversView() {
         switched.rows.find((work) => marked[work.review_case_id] === undefined) ??
         switched.rows[0])
       : undefined
+  // The row Switched shows now, for a Reload answer that arrives later. A
+  // narrow screen shows no row until one is picked.
+  const switchedNow = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    switchedNow.current = isWide || selected ? switchedShown?.review_case_id : undefined
+  })
   // To decide, Kept and Switched show the list or the open book on a narrow
   // screen; All and Taste profile keep the list column above their own.
   const opened = inList && tab !== 'all' && selected !== undefined
@@ -1424,7 +1466,15 @@ export default function CoversView() {
                 onRecorded={(o) =>
                   queue.advance(switchedShown, o, switched.rows, Boolean(selected))
                 }
-                onReplaced={queue.replaced}
+                onReplaced={(successor) =>
+                  queue.replaced(
+                    switchedShown.review_case_id,
+                    successor,
+                    selected
+                      ? undefined
+                      : () => switchedNow.current === switchedShown.review_case_id,
+                  )
+                }
               />
             </ul>
           </>

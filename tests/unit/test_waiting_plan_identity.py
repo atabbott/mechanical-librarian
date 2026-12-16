@@ -219,7 +219,8 @@ def test_a_ready_field_plan_under_a_withdrawn_consent_never_starts_waiting(
     effects: _EffectEnvironment, connection: str
 ) -> None:
     """A withdrawn consent outranks a lost connection (#1543); with the
-    connection up the same sequence already staled through `consent`."""
+    connection up the same sequence already staled through `consent`. The
+    stale releases its decision, so the next grant plans it again (#2245)."""
     decision, _, operation, lane = _automatic_tags_lane(effects)
     plan_id = operation.plan.plan_id
     sent = _sent(effects)
@@ -234,13 +235,15 @@ def test_a_ready_field_plan_under_a_withdrawn_consent_never_starts_waiting(
         "primary", (("ebooks", ("tags",)),), effects.clock()
     )
     effects.capabilities.category = "allowed"
+    assert sent == []
     lane.wake()
     lane._run_until_idle()
-    # The stale holds its decision as before: no second plan stands beside it.
-    assert _decision_plans(effects.repository, decision.decision_id) == [
-        (plan_id, "stale", "consent")
-    ]
-    assert sent == []
+    # The grant plans the decision again under its own consent, beside the
+    # closed plan, and writes it once.
+    (closed, replanned) = _decision_plans(effects.repository, decision.decision_id)
+    assert closed == (plan_id, "stale", "consent")
+    assert replanned[0] != plan_id and replanned[1:] == ("verified", None)
+    assert sent == [replanned[0]]
     _reopen(effects)
 
 
