@@ -141,6 +141,14 @@ export const useLibrarySearchNavigation = ({
     event.preventDefault()
     runSearch(queryText)
   }
+  /**
+   * Whether a typed search has yet to reach the address, read when called:
+   * an answer that arrives later sees the draft its render did not (#2241).
+   */
+  const searchDrafting = useCallback(
+    () => pendingSearchQuery.current !== null || searchNavigation.current !== null,
+    [],
+  )
   /** Marks the URL a selection the page made itself, not the owner, is moving to. */
   const expectAutomaticSelection = useCallback((search: object) => {
     automaticSelectionIdentity.current = librarySearchIdentity(search)
@@ -151,6 +159,7 @@ export const useLibrarySearchNavigation = ({
     runSearch,
     changeAttentionSearch,
     submitSearch,
+    searchDrafting,
     expectAutomaticSelection,
   }
 }

@@ -95,7 +95,7 @@ The Activity reader and the shadow preview use their own settings, described
 below.
 
 Three Python SQL functions are registered on every connection: `ml_casefold`,
-which folds text for search and browse keys,
+which folds case and spacing for search and browse keys,
 `ml_cover_consideration_current`, which decides cover currentness inside SQL,
 and `ml_value_flags`, which applies the Looks wrong rules to one report. The
 report browse-fact trigger calls `ml_casefold` and `ml_value_flags`, so a

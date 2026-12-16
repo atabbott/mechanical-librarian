@@ -770,6 +770,29 @@ def test_a_search_keeps_the_works_whose_title_or_an_author_holds_it(
         assert _page(library.repository, "all", None, query="   ")["query"] is None
 
 
+def test_a_search_finds_a_title_or_author_however_its_spacing_reads(
+    tmp_path: Path,
+) -> None:
+    """#2238: a title or an author with a run of spaces is found as typed
+    with single spaces; the title shows as written."""
+    works = {
+        "item-1": _Work(authors=("Hal  Okafor",)),
+        "item-2": _Work(authors=("Mara Venn",)),
+    }
+    with _library(
+        tmp_path, tuple(works), title="The  Lost Map", works=works
+    ) as library:
+        for query in ("the lost map", "The  Lost  Map"):
+            found = _page(library.repository, "all", None, query=query)
+            assert len(found["items"]) == 2, query
+            assert {item["title"] for item in found["items"]} == {"The  Lost Map"}
+        found = _page(library.repository, "all", None, query="hal okafor")
+        assert [item["review_case_id"] for item in found["items"]] == [
+            library.cases["item-1"]
+        ]
+        assert _page(library.repository, "all", None, query="Lost Maps")["items"] == []
+
+
 def test_a_linked_book_is_read_on_its_own_wherever_it_falls(tmp_path: Path) -> None:
     items = tuple(f"item-{index}" for index in range(1, COVER_PAGE_SIZE["all"] + 3))
     with _library(tmp_path, items) as library:

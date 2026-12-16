@@ -3040,6 +3040,7 @@ class _UpgradeNotice(_ClosedModel):
     and the fields a build since the last dismissed notice writes for the
     first time, until dismissed."""
 
+    # The run's ledger id and finish second, `<id>-<finished_at>` (#2232).
     regeneration_id: StrictStr = Field(min_length=1, max_length=128)
     # The first new cases are still being checked; the counts are so far.
     preparing: bool
@@ -3047,8 +3048,8 @@ class _UpgradeNotice(_ClosedModel):
     asked_again: int = Field(ge=0)
     # Answers no new case has checked yet; some can stay so for good.
     not_yet_checked: int = Field(ge=0)
-    # In the upgrade's order, all of them: owner actions bound it, a few
-    # rows per work at most (#2155).
+    # In the upgrades' order, all of them since the last dismissed notice:
+    # owner actions bound it, a few rows per work at most (#2155, #2195).
     set_aside: list[_SetAsideItem]
     set_aside_total: int = Field(ge=0)
     policy_check_settled: bool
@@ -3064,6 +3065,8 @@ class _UpgradeNotice(_ClosedModel):
         Field(max_length=16, json_schema_extra={"uniqueItems": True}),
         AfterValidator(_distinct),
     ]
+    # The restore point still holds the copy this upgrade took (#2195).
+    restore_point_kept: bool
 
 
 class _UpgradeNoticeResponse(_ClosedModel):

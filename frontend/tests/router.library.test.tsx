@@ -15025,6 +15025,108 @@ it('offers advised text in the ordinary Description chooser with its immutable a
   expect(screen.queryByText('Recorded. Opening the next field…')).toBeNull()
 })
 
+// The completion card counts an adviser's description the owner chose, which
+// is recorded as its selection and may have no decision beside it (#2227).
+it.each([
+  ['alone', '1 field recorded.'],
+  ['beside a kept title', '2 fields recorded.'],
+] as const)('counts a chosen adviser description %s on Review complete', async (shape, count) => {
+  const authored = readCaseDetail(descriptionAdviceFixture)
+  const field = authored.fields.find((item) => item.destination === 'description')
+  const title = authored.fields.find((item) => item.destination === 'title')
+  if (!field || !title) throw new Error('description fixture requires its fields')
+  const advice = field.descriptionAdvice
+  if (!advice?.candidate) throw new Error('description fixture requires its candidate')
+  const candidate = advice.candidate
+  field.humanDecision = null
+  const others =
+    shape === 'alone'
+      ? []
+      : [
+          {
+            ...title,
+            needsAttention: false,
+            humanDecision: {
+              actor: 'owner' as const,
+              application: 'apply' as const,
+              application_reason: null,
+              decision_id: 'kept-title',
+              destination: 'title' as const,
+              occurred_at: 1,
+              outcome: 'keep_current' as const,
+              proposal_id: title.proposalId,
+              review_case_id: 'case-1',
+              target_fingerprint: title.targetFingerprint,
+              selected_value: null,
+            },
+          },
+        ]
+  const http = createHttp()
+  http.getCaseDetail = vi.fn(async () => ({
+    ...authored,
+    id: 'case-1',
+    fields: [...others, field],
+  }))
+  http.recordDecision = vi.fn<ReviewHttp['recordDecision']>(async () => ({
+    schema_version: 'description-selection-ack-v1',
+    decision_id: `human_decision_${'a'.repeat(64)}`,
+    advised: true,
+    invalidation_sequences: [],
+    confirmation: {
+      status: 'confirmed',
+      case: {
+        ...authored,
+        id: 'case-1',
+        fields: [
+          ...others,
+          {
+            ...field,
+            needsAttention: false,
+            descriptionAdvice: {
+              ...advice,
+              selected_advice: {
+                candidate,
+                binding: advice.binding,
+                current: true,
+                formatted: null,
+                visible_text: advice.visible_text,
+              },
+              selection: {
+                decision_id: `human_decision_${'a'.repeat(64)}`,
+                candidate_id: candidate.candidate_id,
+                binding: advice.binding,
+                origin: 'human',
+                resolved_policy_id: `resolved_policy_${'b'.repeat(64)}`,
+                qualification_manifest_sha256: 'c'.repeat(64),
+                idempotency_digest: 'd'.repeat(64),
+                occurred_at: 10,
+                destination: 'description' as const,
+                outcome: 'accept',
+                application: 'guarded',
+              },
+            },
+          },
+        ],
+      },
+    },
+  }))
+  renderRoute('/library?lens=all&preview=case-1&field=description', http)
+  await userEvent.setup().click(
+    await screen.findByRole('radio', {
+      name: 'Choose advised value: Authored synthetic description.',
+    }),
+  )
+  const card = (await screen.findByRole('heading', { name: 'Review complete' })).closest('article')
+  if (!(card instanceof HTMLElement)) throw new Error('the completion card is missing')
+  expect(within(card).getByText(count)).toBeVisible()
+  expect(
+    within(card).getByRole('button', {
+      name: 'Description · Adviser’s description chosenAuthored synthetic description.',
+    }),
+  ).toBeVisible()
+  expect(within(card).getAllByRole('listitem')).toHaveLength(shape === 'alone' ? 1 : 2)
+})
+
 // Adviser text with formatting, read into elements from a closed set (ADR-0106).
 const formattedAdvice = '<p>An <b>authored</b> line.</p><ul><li>One</li><li><i>Two</i></li></ul>'
 const formattedVisible = 'An authored line. • One • Two'

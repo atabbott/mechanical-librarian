@@ -291,6 +291,19 @@ def restore_point_revision(parent_descriptor: int) -> str | None:
     return _revision(parent_descriptor)
 
 
+def restore_point_holds(parent_descriptor: int, epoch: int) -> bool:
+    """Whether the restore point still holds the copy taken at `epoch`,
+    `epoch-<epoch>.sqlite3` (#2195); False when nothing is kept, or the
+    folder cannot be read as one the command keeps."""
+    if not backup_held(parent_descriptor):
+        return False
+    try:
+        with _opened_folder(parent_descriptor) as directory:
+            return f"epoch-{epoch}.sqlite3" in held_copies(directory)
+    except (OSError, RegenerationRefusal):
+        return False
+
+
 @dataclass(frozen=True)
 class KeptFiles:
     """What a held restore point keeps from cleanup: the artifact names and
@@ -518,6 +531,7 @@ __all__ = [
     "lapse_restore_point",
     "list_name",
     "restore_point_deletes_at",
+    "restore_point_holds",
     "restore_point_list",
     "restore_point_revision",
 ]

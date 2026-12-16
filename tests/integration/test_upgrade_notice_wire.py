@@ -139,13 +139,14 @@ def test_the_notice_reads_the_ledger_after_a_real_regeneration(
             )
             # Not yet checked is no preparation: nothing runs here.
             assert _notice(client) == {
-                "regeneration_id": str(before.regeneration_id),
+                "regeneration_id": f"{before.regeneration_id}-{before.finished_at}",
                 "preparing": False,
                 "kept": 0,
                 "asked_again": 0,
                 "not_yet_checked": 1,
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
+                "restore_point_kept": True,
             }
 
             store.publish(
@@ -161,13 +162,14 @@ def test_the_notice_reads_the_ledger_after_a_real_regeneration(
                 0,
             )
             assert _notice(client) == {
-                "regeneration_id": str(after.regeneration_id),
+                "regeneration_id": f"{after.regeneration_id}-{after.finished_at}",
                 "preparing": False,
                 "kept": kept,
                 "asked_again": asked_again,
                 "not_yet_checked": 0,
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
+                "restore_point_kept": True,
             }
 
             headers = {
@@ -175,13 +177,20 @@ def test_the_notice_reads_the_ledger_after_a_real_regeneration(
                 "x-csrf-token": csrf,
                 "x-ml-build-identity": TEST_REACT_BUILD_IDENTITY,
             }
-            path = f"/api/v1/upgrade-notice/{after.regeneration_id}/dismiss"
+            run = f"{after.regeneration_id}-{after.finished_at}"
+            path = f"/api/v1/upgrade-notice/{run}/dismiss"
             first = client.post(path, headers=headers)
             assert first.status_code == 204, first.text
             assert _notice(client) is None
             second = client.post(path, headers=headers)
             assert second.status_code == 204, second.text
-            for unknown in (str(after.regeneration_id + 1), "0", "regeneration_1"):
+            for unknown in (
+                f"{after.regeneration_id + 1}-{after.finished_at}",
+                f"{after.regeneration_id}-{after.finished_at + 1}",
+                str(after.regeneration_id),
+                "0",
+                "regeneration_1",
+            ):
                 stale = client.post(
                     f"/api/v1/upgrade-notice/{unknown}/dismiss", headers=headers
                 )
@@ -297,13 +306,14 @@ def test_an_idle_notice_with_answers_not_yet_checked_sends_their_count(
         )
         with _screens_client(store, tmp_path) as client:
             assert _notice(client) == {
-                "regeneration_id": str(partial.regeneration_id),
+                "regeneration_id": f"{partial.regeneration_id}-{partial.finished_at}",
                 "preparing": False,
                 "kept": 1,
                 "asked_again": 1,
                 "not_yet_checked": 4,
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
+                "restore_point_kept": True,
             }
     finally:
         store.close()
@@ -333,6 +343,7 @@ def test_a_carried_description_after_a_real_regeneration_reads_kept_over_the_wir
                 "not_yet_checked": 0,
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
+                "restore_point_kept": True,
             }
 
 
@@ -365,6 +376,7 @@ def test_a_carried_cover_after_a_real_regeneration_reads_kept_over_the_wire(
                 "not_yet_checked": 0,
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
+                "restore_point_kept": True,
             }
         # The case's history projects its cover comparisons, so the served
         # application holds the comparison service, as the product does.
