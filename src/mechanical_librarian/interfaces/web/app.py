@@ -5415,6 +5415,97 @@ def _register_case_and_effect_routes(
             }
         )
 
+    # A case's cover image and its advice retries and selection, registered
+    # here so the route order stays as it was.
+    _register_case_advice_routes(
+        app, application, session_cookie, authenticated_session_cookie
+    )
+
+    @app.post(
+        "/api/v1/review-cases/{review_case_id}/decisions",
+        response_model=_DecisionAcknowledgement,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (400, 401, 403, 404, 409, 413, 422, 503)
+        },
+    )
+    def record_decision(
+        review_case_id: str,
+        payload: _DecisionRequest,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+        idempotency_key: str = Header(min_length=16, max_length=128),
+    ) -> _DecisionAcknowledgement:
+        actor = _require_session(sessions, ml_session, x_csrf_token)
+        _require_case_id(review_case_id)
+        acknowledgement = _DecisionAcknowledgement.model_validate(
+            _decision_call(
+                lambda: application.record_decision(
+                    review_case_id,
+                    proposal_id=payload.proposal_id,
+                    target_fingerprint=payload.target_fingerprint,
+                    destination=payload.destination,
+                    actor=actor,
+                    outcome=payload.outcome,
+                    selected_value=(
+                        None
+                        if payload.selected_value is None
+                        else payload.selected_value.model_dump(mode="json")
+                    ),
+                    idempotency_key=idempotency_key,
+                    consideration_id=payload.consideration_id,
+                    cover_confirmation=None
+                    if payload.cover_confirmation is None
+                    else payload.cover_confirmation.model_dump(mode="json"),
+                    offered_alternatives_digest=payload.offered_alternatives_digest,
+                )
+            )
+        )
+        return acknowledgement
+
+    # Activity's routes, registered here so the route order stays as it was.
+    _register_activity_routes(app, application, authenticated_session_cookie)
+
+    @app.post(
+        "/api/v1/review-cases/{review_case_id}/fields/{destination}/return-to-automatic",
+        status_code=204,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 404, 409, 422, 503)
+        },
+    )
+    def return_field_to_automatic(
+        review_case_id: str,
+        destination: str,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> Response:
+        _require_session(sessions, ml_session, x_csrf_token)
+        _require_case_id(review_case_id)
+        if destination not in SUPPORTED_DESTINATIONS:
+            raise HTTPException(404, detail={"code": "not_found"})
+        _field_effect_call(
+            lambda: application.return_to_automatic(review_case_id, destination)
+        )
+        return Response(status_code=204)
+
+    @app.get("/api/v1/openapi.json", include_in_schema=False)
+    def openapi_document(
+        ml_session: str | None = Security(session_cookie),
+    ) -> JSONResponse:
+        _require_session(sessions, ml_session)
+        return JSONResponse(app.openapi())
+
+
+def _register_case_advice_routes(
+    app: FastAPI,
+    application: ReviewApplication,
+    session_cookie: APIKeyCookie,
+    authenticated_session_cookie: _SessionDependency,
+) -> None:
+    """A case's cover image, and its cover and description advice."""
+    sessions = application
+
     @app.get(
         "/api/v1/review-cases/{review_case_id}/cover-considerations/{consideration_id}/images/{reference}",
         response_class=Response,
@@ -5526,47 +5617,14 @@ def _register_case_and_effect_routes(
             )
         )
 
-    @app.post(
-        "/api/v1/review-cases/{review_case_id}/decisions",
-        response_model=_DecisionAcknowledgement,
-        responses={
-            status: {"model": _ErrorResponse}
-            for status in (400, 401, 403, 404, 409, 413, 422, 503)
-        },
-    )
-    def record_decision(
-        review_case_id: str,
-        payload: _DecisionRequest,
-        ml_session: str = Depends(authenticated_session_cookie),
-        x_csrf_token: str = Header(),
-        idempotency_key: str = Header(min_length=16, max_length=128),
-    ) -> _DecisionAcknowledgement:
-        actor = _require_session(sessions, ml_session, x_csrf_token)
-        _require_case_id(review_case_id)
-        acknowledgement = _DecisionAcknowledgement.model_validate(
-            _decision_call(
-                lambda: application.record_decision(
-                    review_case_id,
-                    proposal_id=payload.proposal_id,
-                    target_fingerprint=payload.target_fingerprint,
-                    destination=payload.destination,
-                    actor=actor,
-                    outcome=payload.outcome,
-                    selected_value=(
-                        None
-                        if payload.selected_value is None
-                        else payload.selected_value.model_dump(mode="json")
-                    ),
-                    idempotency_key=idempotency_key,
-                    consideration_id=payload.consideration_id,
-                    cover_confirmation=None
-                    if payload.cover_confirmation is None
-                    else payload.cover_confirmation.model_dump(mode="json"),
-                    offered_alternatives_digest=payload.offered_alternatives_digest,
-                )
-            )
-        )
-        return acknowledgement
+
+def _register_activity_routes(
+    app: FastAPI,
+    application: ReviewApplication,
+    authenticated_session_cookie: _SessionDependency,
+) -> None:
+    """Activity: its ledger, permission readiness, consent and transitions."""
+    sessions = application
 
     @app.get(
         "/api/v1/activity",
@@ -5692,36 +5750,6 @@ def _register_case_and_effect_routes(
         return _ActivityResponse.model_validate(
             _field_effect_call(lambda: application.revoke_activity(connection, library))
         )
-
-    @app.post(
-        "/api/v1/review-cases/{review_case_id}/fields/{destination}/return-to-automatic",
-        status_code=204,
-        responses={
-            status: {"model": _ErrorResponse}
-            for status in (401, 403, 404, 409, 422, 503)
-        },
-    )
-    def return_field_to_automatic(
-        review_case_id: str,
-        destination: str,
-        ml_session: str = Depends(authenticated_session_cookie),
-        x_csrf_token: str = Header(),
-    ) -> Response:
-        _require_session(sessions, ml_session, x_csrf_token)
-        _require_case_id(review_case_id)
-        if destination not in SUPPORTED_DESTINATIONS:
-            raise HTTPException(404, detail={"code": "not_found"})
-        _field_effect_call(
-            lambda: application.return_to_automatic(review_case_id, destination)
-        )
-        return Response(status_code=204)
-
-    @app.get("/api/v1/openapi.json", include_in_schema=False)
-    def openapi_document(
-        ml_session: str | None = Security(session_cookie),
-    ) -> JSONResponse:
-        _require_session(sessions, ml_session)
-        return JSONResponse(app.openapi())
 
 
 def _field_effect_call(callable_: Callable[[], _Result]) -> _Result:
