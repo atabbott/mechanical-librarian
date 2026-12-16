@@ -1017,6 +1017,9 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Review complete now counts and lists a description you chose from the
+  description adviser. It left the description out, and said "0 fields
+  recorded." when that was the work's only choice (#2227).
 - In Covers, Reload on a book that was prepared again opens it as prepared
   again only if that book is still open when the answer comes. If you moved
   to another book, page, search, Show filter or tab meanwhile, you stay where
