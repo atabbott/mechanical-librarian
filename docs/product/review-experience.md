@@ -205,8 +205,8 @@ The lenses are All (default),
 [New](library-progress.md#new-since-your-last-visit) while works are new,
 [Looks wrong](looks-wrong.md), Needs attention, No attention needed, Not
 matched and Could not finish, in one row that scrolls sideways. Lens, search,
-page, selected work and field live in the URL. An empty list says so; with no library connected it links to
-Settings.
+page, selected work and field live in the URL. An empty list says so; with
+no library connected it links to Settings.
 
 Works that need a decision come first, under "Every lookup finished" and then
 "Some lookups gave no usable answer". Then come Could not finish, Not
@@ -256,8 +256,9 @@ once with its field count, then its fields. The open work shows its Needs you
 and Automatic counts. The queue follows the search, reading
 `Matching: f of a works needing a decision`, and keeps its own place. An empty
 queue says so, naming any search beside Clear search, which keeps Attention
-open. Load more attention moves focus to the first new row. A field asked again says why, with your
-earlier answer and its day; a cover, the day you chose it, beside its picture.
+open. Load more attention moves focus to the first new row. A field asked
+again says why, with your earlier answer and its day. So does a cover, beside
+its picture.
 
 ## Deciding a field
 

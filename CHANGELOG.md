@@ -1017,8 +1017,8 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
-- An empty Attention queue now says so instead of showing nothing. Under a
-  search it names the search, for example
+- An empty Attention queue now says so in words. Under a search it names the
+  search, for example
   `No works matching “tolkien” need a decision.`, beside Clear search, which
   shows the whole queue and keeps Attention open (#2224).
 - **Derived regeneration required.** A Hardcover date of January 1 now counts
