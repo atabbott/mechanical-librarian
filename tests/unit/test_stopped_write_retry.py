@@ -601,3 +601,46 @@ def test_the_try_again_route_tries_only_a_write_that_stopped_trying(
         # Once tried again it is no longer stopped: a second press is refused.
         response = client.post(route(exhausted), headers=headers)
         assert response.status_code == 409, response.text
+
+
+@pytest.mark.parametrize("failure", ("backup", "cover_recovery"))
+@pytest.mark.parametrize("current", ("current", "revoked", "replaced_case"))
+def test_a_stopped_cover_waits_to_be_chosen_again(
+    effects: _EffectEnvironment, failure: str, current: str
+) -> None:
+    """A cover is never tried again, so a stopped one counts at once for the
+    owner while its decision and case are current (#2245)."""
+    cover = _plan(effects, "cover", None, "cover_" + "7" * 64, "d")
+    plan_id = cover.plan.plan_id
+    if current != "replaced_case":
+        _current_case(effects, cover)
+    effects.repository.transition_field_effect(
+        plan_id, "planned", "stale", effects.clock(), failure
+    )
+    if current == "revoked":
+        effects.repository._connection.execute(
+            "UPDATE field_effect_authorities SET current=0"
+        )
+    counted = current == "current"
+    signals = effects.repository.operational_snapshot()["signals"]
+    stopped = [
+        (value["scope"], value["work_id"], value["field"])
+        for value in signals
+        if (value["kind"], value["cause"]) == ("owner_action_required", "write_stopped")
+    ]
+    assert stopped == ([("field", "book-1", "cover")] if counted else [])
+    assert (_word(effects), _owner_count(effects)) == (
+        ("needs_owner", 1) if counted else ("ok", 0)
+    )
+    notes = [
+        event["note"]
+        for event in _events(effects)
+        if event.get("transition_id") == plan_id
+    ]
+    assert notes == (["cover_stopped"] if counted else [None])
+    # It is never tried again, by the pass or by Try again.
+    effects.clock.value += 7 * 86_400
+    assert effects.repository.revive_due_field_effect_retries(effects.clock()) == 0
+    with pytest.raises(FieldEffectError, match="not_retryable"):
+        effects.repository.retry_stopped_field_effect(plan_id, effects.clock())
+    assert effects.service.status(plan_id).state == "stale"

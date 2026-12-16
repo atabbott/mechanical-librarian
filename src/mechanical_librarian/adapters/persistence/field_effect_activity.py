@@ -94,6 +94,7 @@ from mechanical_librarian.adapters.persistence.owner_field_answers import (
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _AUTOMATIC_SAFETY_ROW_SQL,
+    _COVER_STOPPED_SQL,
     _LANDED_IN_EPISODE_SQL,
     _LANDED_LAST_SQL,
     _LANDED_SQL,
@@ -479,8 +480,8 @@ def _effect_signal(
 
     A write in flight is tested first, so a read-back still being checked is
     never taken for a stopped write. A write stopped on a retried failure is
-    tried again by itself (#2245); one that stopped for the owner is read on
-    its own, and a cover is never tried again.
+    tried again by itself (#2245); one that stopped for the owner, a stopped
+    cover among them, is read on its own and never reaches here.
     """
     if state in {"claimed", "applying", "reconciling", "retryable"}:
         return "automatic_recovery", (
@@ -5269,8 +5270,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         posture is not Automatic; a planned owner write waits while its case
         waits for its Book matching check (#1355); an automatic choice an
         owner hold keeps unwritten waits for Resume (ADR-0085); a stopped
-        write is tried again, or stopped trying and waits for Try again
-        (#2245). None changes the row's result.
+        write is tried again, or stopped trying and waits for Try again, and
+        a stopped cover waits to be chosen again (#2245). None changes the row's result.
         """
         decisions: list[str] = []
         planned: list[str] = []
@@ -5433,18 +5434,20 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             notes.update((row[0], "held") for row in rows)
         if stopped:
             # A stopped write's latest row says whether it is tried again or
-            # waits for the owner's Try again, while its decision and case are
+            # waits for the owner's Try again, and a stopped cover that it
+            # waits to be chosen again, while its decision and case are
             # current (#2245).
             rows = self._connection.execute(
-                "SELECT candidate.event_id,"
-                + _RETRY_ROUNDS_SQL
-                + " FROM (SELECT value AS event_id FROM json_each(?)) candidate "
+                "SELECT candidate.event_id," + _RETRY_ROUNDS_SQL + ",effect.destination"
+                " FROM (SELECT value AS event_id FROM json_each(?)) candidate "
                 "JOIN field_effects effect ON effect.plan_id=COALESCE((SELECT "
                 "recorded.plan_id FROM field_effect_events recorded "
                 "WHERE recorded.event_id=candidate.event_id),candidate.event_id) "
-                "WHERE "
+                "WHERE (("
                 + _RETRIED_STALE_SQL
-                + " AND "
+                + ") OR ("
+                + _COVER_STOPPED_SQL
+                + ")) AND "
                 + _STOPPED_WRITE_CURRENT_SQL
                 + " AND NOT EXISTS (SELECT 1 FROM field_effect_events recorded "
                 "JOIN field_effect_events later ON later.plan_id=recorded.plan_id "
@@ -5455,7 +5458,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             notes.update(
                 (
                     row[0],
-                    "retry_stopped"
+                    "cover_stopped"
+                    if row[2] == "cover"
+                    else "retry_stopped"
                     if row[1] >= FIELD_EFFECT_RETRY_ROUNDS
                     else "retry_waiting",
                 )
@@ -6670,8 +6675,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         attempt=attempt,
                     )
                 )
-        # A write that stopped trying, or a description whose formatting can't
-        # be written, waits for the owner's Try again or a new choice (#2245).
+        # A write that stopped trying, a description whose formatting can't be
+        # written, or a stopped cover waits for the owner's Try again or a new
+        # choice (#2245).
         for connection, library, work_id, destination in self._connection.execute(
             _STOPPED_WRITES_SQL, (configured, configured)
         ).fetchall():

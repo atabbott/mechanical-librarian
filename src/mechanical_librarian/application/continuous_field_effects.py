@@ -2120,6 +2120,7 @@ class ContinuousGuardedApplication:
                 "asked_again_retired",
                 "asked_again_value",
                 "asked_again_withdrawn",
+                "cover_stopped",
                 "held",
                 "held_back",
                 "retry_stopped",

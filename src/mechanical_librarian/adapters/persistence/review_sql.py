@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from mechanical_librarian.domain.automatic_decision import SAFETY_CATEGORY_LANES
 from mechanical_librarian.domain.field_effect import (
+    FIELD_EFFECT_COVER_STOPPED_FAILURES,
     FIELD_EFFECT_RETRIED_FAILURES,
     FIELD_EFFECT_RETRY_ROUNDS,
 )
@@ -1352,10 +1353,23 @@ _RETRY_ROUNDS_SQL = (
     + ",".join(f"'{failure}'" for failure in sorted(FIELD_EFFECT_RETRIED_FAILURES))
     + "))"
 )
-# A stopped write that waits for the owner: one tried every round, or a
-# description whose formatting Mechanical Librarian can't write (#2245).
+# A cover that stopped: it is never tried again, so it waits to be chosen
+# again (#2245).
+_COVER_STOPPED_SQL = (
+    "effect.state='stale' AND effect.destination='cover' "
+    "AND json_extract(effect.document,'$.failure') IN ("
+    + ",".join(
+        f"'{failure}'" for failure in sorted(FIELD_EFFECT_COVER_STOPPED_FAILURES)
+    )
+    + ")"
+)
+# A stopped write that waits for the owner: one tried every round, a
+# description whose formatting Mechanical Librarian can't write, or a stopped
+# cover (#2245).
 _STOPPED_FOR_OWNER_SQL = (
     "effect.state='stale' AND (json_extract(effect.document,'$.failure')='not_sent' OR ("
     + _RETRIED_STALE_SQL
-    + f" AND {_RETRY_ROUNDS_SQL}>={FIELD_EFFECT_RETRY_ROUNDS}))"
+    + f" AND {_RETRY_ROUNDS_SQL}>={FIELD_EFFECT_RETRY_ROUNDS}) OR ("
+    + _COVER_STOPPED_SQL
+    + "))"
 )

@@ -2684,7 +2684,8 @@ class _ActivityEvent(_ClosedModel):
     # choice was withdrawn, Resume did not finish, the plan was retired, or
     # Book matching changed it; `asked_again` is any other reason. A stopped
     # write's latest row reads `retry_waiting` while it is tried again, and
-    # `retry_stopped` once it stopped trying and waits for Try again (#2245).
+    # `retry_stopped` once it stopped trying and waits for Try again, and a
+    # stopped cover's `cover_stopped` until it is chosen again (#2245).
     note: (
         Literal[
             "asked_again",
@@ -2695,6 +2696,7 @@ class _ActivityEvent(_ClosedModel):
             "asked_again_retired",
             "asked_again_value",
             "asked_again_withdrawn",
+            "cover_stopped",
             "held",
             "held_back",
             "retry_stopped",

@@ -297,6 +297,40 @@ describe('Activity route', () => {
     expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 
+  it('says a stopped cover waits to be chosen again, with nothing to press (#2245)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(
+      activity({
+        events: [
+          {
+            event_id: 'effect_event_' + 'c'.repeat(64),
+            transition_id: 'effect_plan_' + 'd'.repeat(64),
+            change_id: 'effect_plan_' + 'd'.repeat(64),
+            destination: 'cover',
+            field_label: 'Cover',
+            state: 'stale',
+            failure: 'backup',
+            note: 'cover_stopped',
+            work_label: 'Stopped Cover Work',
+          },
+        ],
+      }),
+    )
+    renderRoute('/activity', http)
+    const row = (await screen.findByText('Stopped Cover Work')).closest('article')
+    if (!row) throw new Error('Expected the Stopped Cover Work row')
+    expect(within(row).getByText('Stopped')).toBeVisible()
+    await user.click(within(row).getByRole('button', { name: /, stopped,/u }))
+    expect(
+      within(row).getByText(
+        "Mechanical Librarian stopped writing this cover. Choose the cover again from the book's page.",
+      ),
+    ).toBeVisible()
+    expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(http.retryFieldEffect).not.toHaveBeenCalled()
+  })
+
   it('tries a write that stopped trying once more from its Details (#2245)', async () => {
     const user = userEvent.setup()
     const http = createHttp()
