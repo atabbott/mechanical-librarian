@@ -23,8 +23,11 @@ Work waits on you when Audiobookshelf refused a connection's certificate, key
 or access; a book failed on a refused key or setting and waits for Scan now or
 Retry; a source's lookups wait for Retry now; Audiobookshelf refused the
 permission to write a field you allowed; Automatic was suspended because a
-decision could not be recorded; or preparation stopped. A book, connection or
-field that is tried again by itself, a book or source in a library you
+decision could not be recorded; preparation stopped; or a field write stopped
+for good: tried 12 times without success or until its history had room for
+no more tries, a description whose formatting
+can't be written, or a cover whose write failed. A book, connection, field or write that is tried
+again by itself, a book or source in a library you
 removed, your own pause or suspension, and fields to review do not count. A
 server whose word could not be checked for five minutes answers
 `503 needs_owner`, and a ready server whose first check failed answers it at
@@ -33,13 +36,12 @@ once. The word says nothing else
 
 ## Operational status
 
-`GET /api/v1/operations/status` (signed in) returns `operational-status-v3`:
+`GET /api/v1/operations/status` (signed in) returns `operational-status-v4`:
 readiness, aggregate counts, bounded stage timing and typed incidents. The
 counts cover every incident, including any past the 64 listed, and
 `summary.needs_owner` follows the same rule as `/health/owner`. An
 incident is one of healthy activity, owner action needed, automatic recovery,
-field or category suspension, authentication failure, backup failure or service
-incompatibility. Common causes are grouped by connection, library or category;
+field or category suspension, authentication failure or backup failure. Common causes are grouped by connection, library or category;
 a currentness conflict stays with its work item and field.
 
 A failed book that is tried again by itself is automatic recovery; one in a
@@ -47,7 +49,9 @@ library you removed is not listed. A refused
 or unavailable connection is `target_connection`. A refused write permission
 is `write_permission`; an unavailable field, a lost connection and a held
 field are `write_field_unavailable`, `write_connection` and `write_hold`, which
-clear by themselves. A source waiting for Retry now is `provider_recovery`.
+clear by themselves. A write that stopped and is tried again on the hold's
+backoff is `write_retry`; once it has stopped trying, or when it can't be
+retried, it is `write_stopped`, which needs you (#2245). A source waiting for Retry now is `provider_recovery`.
 Your Writes pause is `owner_pause`, your Automatic pause `automatic_pause` and
 your suspension `owner_suspension`; a suspension set because an automatic decision
 could not be recorded is `automatic_suspension`.
@@ -81,12 +85,22 @@ cached, searched or filtered (#1711):
   choose Resume automatic handling.
 - **Waiting for check**: a change you chose, not sent, while its work waits to
   be checked under a new Book matching value.
-- **Waiting for book link**: a change not sent, yours or Automatic's, while
-  its work has not been read again since its book link changed.
+- **Waiting for book link**: a change not sent, or one that stopped, yours or
+  Automatic's, while its work has not been read again since its book link
+  changed.
+- **Waiting to retry**: a write that stopped and is tried again within a day,
+  one send each time, up to 12 times.
+- **Stopped trying**: a write tried 12 times without success. Details offers
+  Try again, which sends it once more; choosing the field again also plans it.
+  Once its history has no room for another try, Details says to choose the
+  field again from the book's page instead.
+- **Stopped**: a cover whose write failed. Choose the cover again from the
+  book's page.
 
 The Activity ledger is read-only. Activity offers no queue administration,
 blind retry or export. Its only actions are the existing server-checked
-consent, pause and recovery commands. Provider recovery phases are in
+consent, pause and recovery commands, and Try again on a write that stopped
+trying. Provider recovery phases are in
 [provider recovery](provider-recovery.md#what-activity-shows).
 
 ## Preparation stopped

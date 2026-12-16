@@ -263,6 +263,200 @@ describe('Activity route', () => {
     ).toBeVisible()
   })
 
+  const stoppedWrite = (note: 'retry_waiting' | 'retry_stopped' | 'retry_spent') =>
+    activity({
+      events: [
+        {
+          event_id: 'effect_event_' + 'b'.repeat(64),
+          transition_id: 'effect_plan_' + 'a'.repeat(64),
+          change_id: 'effect_plan_' + 'a'.repeat(64),
+          state: 'stale',
+          failure: 'retry_exhausted',
+          note,
+          work_label: 'Stopped Work',
+        },
+      ],
+    })
+  const stoppedRow = async (user: ReturnType<typeof userEvent.setup>, note: RegExp) => {
+    const row = (await screen.findByText('Stopped Work')).closest('article')
+    if (!row) throw new Error('Expected the Stopped Work row')
+    await user.click(within(row).getByRole('button', { name: note }))
+    return row
+  }
+
+  it('says a stopped write waits to be tried again, with nothing to press (#2245)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(stoppedWrite('retry_waiting'))
+    renderRoute('/activity', http)
+    const row = await stoppedRow(user, /waiting to retry/u)
+    expect(within(row).getByText('Waiting to retry')).toBeVisible()
+    expect(
+      within(row).getByText('Mechanical Librarian tries this change again within a day.'),
+    ).toBeVisible()
+    expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it('says a write with no room for another try waits to be chosen again (#2245)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(stoppedWrite('retry_spent'))
+    renderRoute('/activity', http)
+    const row = await stoppedRow(user, /stopped trying/u)
+    expect(within(row).getByText('Stopped trying')).toBeVisible()
+    expect(
+      within(row).getByText(
+        "Mechanical Librarian stopped trying this change. Choose the field again from the book's page.",
+      ),
+    ).toBeVisible()
+    expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(http.retryFieldEffect).not.toHaveBeenCalled()
+  })
+
+  it('says a stopped cover waits to be chosen again, with nothing to press (#2245)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(
+      activity({
+        events: [
+          {
+            event_id: 'effect_event_' + 'c'.repeat(64),
+            transition_id: 'effect_plan_' + 'd'.repeat(64),
+            change_id: 'effect_plan_' + 'd'.repeat(64),
+            destination: 'cover',
+            field_label: 'Cover',
+            state: 'stale',
+            failure: 'backup',
+            note: 'cover_stopped',
+            work_label: 'Stopped Cover Work',
+          },
+        ],
+      }),
+    )
+    renderRoute('/activity', http)
+    const row = (await screen.findByText('Stopped Cover Work')).closest('article')
+    if (!row) throw new Error('Expected the Stopped Cover Work row')
+    expect(within(row).getByText('Stopped')).toBeVisible()
+    await user.click(within(row).getByRole('button', { name: /, stopped,/u }))
+    expect(
+      within(row).getByText(
+        "Mechanical Librarian stopped writing this cover. Choose the cover again from the book's page.",
+      ),
+    ).toBeVisible()
+    expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(http.retryFieldEffect).not.toHaveBeenCalled()
+  })
+
+  it('tries a write that stopped trying once more from its Details (#2245)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(stoppedWrite('retry_stopped'))
+    let answer: (() => void) | undefined
+    vi.mocked(http.retryFieldEffect).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          answer = resolve
+        }),
+    )
+    renderRoute('/activity', http)
+    const row = await stoppedRow(user, /stopped trying/u)
+    expect(within(row).getByText('Stopped trying')).toBeVisible()
+    expect(
+      within(row).getByText(
+        'Mechanical Librarian tried this change 12 times and stopped. Try it again, or choose the field again.',
+      ),
+    ).toBeVisible()
+    const reads = vi.mocked(http.getActivity).mock.calls.length
+    const press = within(row).getByRole('button', { name: 'Try again' })
+    await user.click(press)
+    expect(press).toHaveTextContent('Trying again…')
+    expect(press).toHaveAttribute('aria-disabled', 'true')
+    // A second press while the first is sending sends nothing.
+    await user.click(press)
+    expect(http.retryFieldEffect).toHaveBeenCalledOnce()
+    expect(http.retryFieldEffect).toHaveBeenCalledWith('effect_plan_' + 'a'.repeat(64))
+    await act(async () => answer?.())
+    await waitFor(() =>
+      expect(vi.mocked(http.getActivity).mock.calls.length).toBeGreaterThan(reads),
+    )
+    expect(within(row).queryByRole('alert')).toBeNull()
+  })
+
+  it('says a Try again on an earlier build was not sent, with Reload (#2245)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(stoppedWrite('retry_stopped'))
+    vi.mocked(http.retryFieldEffect).mockRejectedValue(new BuildMismatchError())
+    renderRoute('/activity', http)
+    const row = await stoppedRow(user, /stopped trying/u)
+    await user.click(within(row).getByRole('button', { name: 'Try again' }))
+    expect(await within(row).findByText('This change was not tried again.')).toBeVisible()
+    expect(within(row).getByRole('button', { name: 'Reload' })).toHaveFocus()
+    expect(within(row).queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it("moves focus to the row's Details once Try again has worked (#2245)", async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    let retried = false
+    vi.mocked(http.getActivity).mockImplementation(() =>
+      Promise.resolve(
+        retried
+          ? activity({
+              events: [
+                {
+                  event_id: 'effect_event_' + 'e'.repeat(64),
+                  transition_id: 'effect_plan_' + 'a'.repeat(64),
+                  change_id: 'effect_plan_' + 'a'.repeat(64),
+                  state: 'verified',
+                  work_label: 'Stopped Work',
+                },
+              ],
+            })
+          : stoppedWrite('retry_stopped'),
+      ),
+    )
+    vi.mocked(http.retryFieldEffect).mockImplementation(() => {
+      retried = true
+      return Promise.resolve()
+    })
+    renderRoute('/activity', http)
+    const row = await stoppedRow(user, /stopped trying/u)
+    await user.click(within(row).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull())
+    const details = await waitFor(() => {
+      const control = document.querySelector<HTMLElement>(
+        `[data-activity-focus="details-effect_plan_${'a'.repeat(64)}"]`,
+      )
+      expect(control).not.toBeNull()
+      expect(control).toHaveFocus()
+      return control
+    })
+    expect(details).not.toBe(document.getElementById('activity-ledger-title'))
+  })
+
+  it.each([
+    [
+      'a refusal',
+      new ApiError(409, 'not_retryable'),
+      "Mechanical Librarian can't try this change again. Choose the field again.",
+    ],
+    ['no answer', new AmbiguousMutationError(), 'No answer came back. Try again.'],
+    ['a server failure', new ApiError(503, 'persistence'), 'No answer came back. Try again.'],
+  ])('says so when Try again meets %s (#2245)', async (_name, failure, line) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(stoppedWrite('retry_stopped'))
+    vi.mocked(http.retryFieldEffect).mockRejectedValue(failure)
+    renderRoute('/activity', http)
+    const row = await stoppedRow(user, /stopped trying/u)
+    await user.click(within(row).getByRole('button', { name: 'Try again' }))
+    expect(await within(row).findByRole('alert')).toHaveTextContent(line)
+    expect(within(row).getByRole('button', { name: 'Try again' })).not.toHaveAttribute(
+      'aria-disabled',
+    )
+  })
+
   it('retains authored preparation provenance without offering another choice interface', async () => {
     const user = userEvent.setup()
     const http = createHttp()
@@ -1930,6 +2124,208 @@ describe('Activity route', () => {
     )
   })
 
+  it('reads an open history again after Try again works (#2245)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const plan = 'effect_plan_' + 'a'.repeat(64)
+    const step = (index: number, state: string) => ({
+      event_id: `transition-${String(index)}`,
+      occurred_at: index,
+      sequence: index,
+      state,
+      failure: state === 'stale' ? 'retry_exhausted' : null,
+    })
+    let retried = false
+    vi.mocked(http.getActivity).mockImplementation(() =>
+      Promise.resolve(
+        activity({
+          events: [
+            retried
+              ? {
+                  event_id: 'effect_event_' + 'e'.repeat(64),
+                  transition_id: plan,
+                  change_id: plan,
+                  state: 'verified',
+                  work_label: 'Stopped Work',
+                }
+              : {
+                  event_id: 'effect_event_' + 'b'.repeat(64),
+                  transition_id: plan,
+                  change_id: plan,
+                  state: 'stale',
+                  failure: 'retry_exhausted',
+                  note: 'retry_stopped',
+                  work_label: 'Stopped Work',
+                },
+          ],
+        }),
+      ),
+    )
+    vi.mocked(http.getActivityTransitions).mockImplementation(() =>
+      Promise.resolve({
+        events: retried
+          ? [step(1, 'planned'), step(2, 'stale'), step(3, 'retryable'), step(4, 'verified')]
+          : [step(1, 'planned'), step(2, 'stale')],
+        has_more: false,
+      }),
+    )
+    vi.mocked(http.retryFieldEffect).mockImplementation(() => {
+      retried = true
+      return Promise.resolve()
+    })
+    renderRoute('/activity', http)
+    const row = (await screen.findByText('Stopped Work')).closest('article')
+    if (!row) throw new Error('Expected the Stopped Work row')
+    await user.click(within(row).getByRole('button', { name: /stopped trying/u }))
+    const history = await within(row).findByRole('list', { name: 'Recorded transitions' })
+    expect(history.querySelectorAll('li')).toHaveLength(2)
+    await user.click(within(row).getByRole('button', { name: 'Try again' }))
+    await waitFor(() =>
+      expect(
+        screen.getByRole('list', { name: 'Recorded transitions' }).querySelectorAll('li'),
+      ).toHaveLength(4),
+    )
+  })
+
+  it('drops a Load more read for the history its row moved past (#2245)', async () => {
+    const user = userEvent.setup()
+    const plan = 'effect_plan_' + 'a'.repeat(64)
+    const step = (index: number) => ({
+      event_id: `transition-${String(index)}`,
+      occurred_at: index,
+      sequence: index,
+      state: 'planned',
+      failure: null,
+    })
+    const range = (start: number, count: number) =>
+      Array.from({ length: count }, (_, index) => step(start + index))
+    const row = (event_id: string) =>
+      activity({ events: [{ event_id, transition_id: plan, change_id: plan }] })
+    let answerMore: (() => void) | undefined
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn(async () => row('effect_event_' + '1'.repeat(64))),
+      getActivityTransitions: vi.fn((_eventId: string, afterSequence?: number) =>
+        afterSequence === undefined
+          ? Promise.resolve({ events: range(1, 20), has_more: true })
+          : new Promise<{ events: ReturnType<typeof range>; has_more: boolean }>((resolve) => {
+              answerMore = () => resolve({ events: range(21, 5), has_more: false })
+            }),
+      ),
+    }
+    const stream = createLiveStream()
+    renderRoute('/activity', http, stream)
+    await user.click(await screen.findByRole('button', { name: /^Details for /u }))
+    await screen.findByRole('list', { name: 'Recorded transitions' })
+    await user.click(screen.getByRole('button', { name: 'Load more transitions' }))
+    await waitFor(() => expect(answerMore).toBeDefined())
+    vi.mocked(http.getActivity).mockResolvedValue(row('effect_event_' + '2'.repeat(64)))
+    await act(async () => stream.announce({ sequence: 1, subject: null, topic: 'activity' }))
+    await waitFor(() =>
+      expect(
+        vi
+          .mocked(http.getActivityTransitions)
+          .mock.calls.filter(([, after]) => after === undefined),
+      ).toHaveLength(2),
+    )
+    await act(async () => answerMore?.())
+    const list = screen.getByRole('list', { name: 'Recorded transitions' })
+    // The page read after the old history's last event is not added.
+    expect(list.querySelectorAll('li')).toHaveLength(21)
+    expect(screen.getByRole('button', { name: 'Load more transitions' })).toBeVisible()
+  })
+
+  it("moves focus to the row's disclosure when a reread removes the focused transition (#2245)", async () => {
+    const user = userEvent.setup()
+    const plan = 'effect_plan_' + 'a'.repeat(64)
+    const transitions = Array.from({ length: 25 }, (_, index) => ({
+      event_id: `transition-${String(index + 1)}`,
+      occurred_at: index + 1,
+      sequence: index + 1,
+      state: 'planned',
+      failure: null,
+    }))
+    const row = (event_id: string) =>
+      activity({ events: [{ event_id, transition_id: plan, change_id: plan }] })
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn(async () => row('effect_event_' + '1'.repeat(64))),
+      getActivityTransitions: vi.fn(async (_eventId: string, afterSequence?: number) => {
+        const start = afterSequence ?? 0
+        const events = transitions.slice(start, start + 20)
+        return { events, has_more: start + events.length < transitions.length }
+      }),
+    }
+    const stream = createLiveStream()
+    renderRoute('/activity', http, stream)
+    await user.click(await screen.findByRole('button', { name: /^Details for /u }))
+    const lifecycle = await screen.findByRole('list', { name: 'Recorded transitions' })
+    await user.click(screen.getByRole('button', { name: 'Load more transitions' }))
+    // The last page moves focus to the first transition it added.
+    await waitFor(() => expect(lifecycle.querySelectorAll('li')[20]).toHaveFocus())
+    vi.mocked(http.getActivity).mockResolvedValue(row('effect_event_' + '2'.repeat(64)))
+    await act(async () => stream.announce({ sequence: 1, subject: null, topic: 'activity' }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /^Hide details for /u })).toHaveFocus(),
+    )
+  })
+
+  it('reads an open history again from its first page when its row moves (#2245)', async () => {
+    const user = userEvent.setup()
+    let length = 25
+    const transitions = () =>
+      Array.from({ length }, (_, index) => ({
+        event_id: `transition-${String(index + 1)}`,
+        occurred_at: index + 1,
+        sequence: index + 1,
+        state: 'planned',
+        failure: null,
+      }))
+    const row = (event_id: string) =>
+      activity({
+        events: [
+          {
+            event_id,
+            transition_id: 'effect_plan_' + 'a'.repeat(64),
+            change_id: 'effect_plan_' + 'a'.repeat(64),
+          },
+        ],
+      })
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn(async () => row('effect_event_' + '1'.repeat(64))),
+      getActivityTransitions: vi.fn(async (_eventId: string, afterSequence?: number) => {
+        const start = afterSequence ?? 0
+        const events = transitions().slice(start, start + 20)
+        return { events, has_more: start + events.length < length }
+      }),
+    }
+    const stream = createLiveStream()
+    renderRoute('/activity', http, stream)
+    await user.click(await screen.findByRole('button', { name: /^Details for /u }))
+    const lifecycle = await screen.findByRole('list', { name: 'Recorded transitions' })
+    await user.click(screen.getByRole('button', { name: 'Load more transitions' }))
+    await waitFor(() => expect(lifecycle.querySelectorAll('li')).toHaveLength(25))
+    // A frame that leaves the row as it was keeps the pages it loaded.
+    const reads = vi.mocked(http.getActivity).mock.calls.length
+    await act(async () => stream.announce({ sequence: 1, subject: null, topic: 'activity' }))
+    await waitFor(() =>
+      expect(vi.mocked(http.getActivity).mock.calls.length).toBeGreaterThan(reads),
+    )
+    expect(http.getActivityTransitions).toHaveBeenCalledTimes(2)
+    expect(lifecycle.querySelectorAll('li')).toHaveLength(25)
+    // The worker adds an event past the loaded page: the row moves, and the
+    // history is read again from its first page.
+    length = 26
+    vi.mocked(http.getActivity).mockResolvedValue(row('effect_event_' + '2'.repeat(64)))
+    await act(async () => stream.announce({ sequence: 2, subject: null, topic: 'activity' }))
+    await waitFor(() => expect(http.getActivityTransitions).toHaveBeenCalledTimes(3))
+    const reread = screen.getByRole('list', { name: 'Recorded transitions' })
+    await waitFor(() => expect(reread.querySelectorAll('li')).toHaveLength(21))
+    await user.click(screen.getByRole('button', { name: 'Load more transitions' }))
+    await waitFor(() => expect(reread.querySelectorAll('li')).toHaveLength(26))
+  })
+
   it('reaches every bounded lifecycle transition and recovers a disclosure read', async () => {
     const user = userEvent.setup()
     const transitions = Array.from({ length: 25 }, (_, index) => ({
@@ -2113,11 +2509,15 @@ describe('Activity route', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /^Hide details for /u })).toHaveFocus(),
     )
-    expect(lifecycle.querySelectorAll('li')).toHaveLength(23)
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'More recorded transitions could not be loaded.',
-    )
-    expect(screen.getByRole('button', { name: 'Try again' })).toBeVisible()
+    // The record gained an event, so its history is read again from its first
+    // page; the pages and the failure that followed the old one go (#2245).
+    await waitFor(() => expect(lifecycle.querySelectorAll('li')).toHaveLength(21))
+    expect(
+      vi.mocked(http.getActivityTransitions).mock.calls.filter(([, after]) => after === undefined),
+    ).toHaveLength(2)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Load more transitions' })).toBeVisible()
+    expect(screen.getByRole('button', { name: /^Hide details for /u })).toHaveFocus()
     expect(continuationFailures).toBe(1)
   })
 
