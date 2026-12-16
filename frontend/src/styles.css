@@ -2319,8 +2319,9 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
    you, so it sits under Needs you and Find this book, or its pill, starts
    under Automatic, in the same 16.5rem, where "Linked on Hardcover" keeps
    one line and the longest pill two (#2057). The actions start a little
-   below the counts, so a two-line pill never touches the Automatic number
-   above it; the row's height, and so every field, stays where it was
+   below the counts, by more as text is enlarged and the pill grows taller
+   than its 44px row, so a two-line pill never touches the Automatic number
+   above it; the row's net height, and so every field, stays where it was
    (#2233). */
 @media (min-width:761px) {
   @container shell (width >= 50rem) {
@@ -2328,7 +2329,7 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
     .selected-work-header > .library-book-mark { grid-column:1; grid-row:1 / span 2; }
     .selected-work-header > div { grid-column:2; grid-row:1 / span 2; }
     .selected-work-header > .selected-work-status { grid-column:3; grid-row:1; align-self:end; }
-    .selected-work-header > .selected-work-diagnostics { grid-column:3; grid-row:2; align-self:start; width:auto; flex-wrap:nowrap; white-space:nowrap; margin:-2px 0 -20px; padding:0; border:0; contain:inline-size; min-width:16.5rem; }
+    .selected-work-header > .selected-work-diagnostics { grid-column:3; grid-row:2; align-self:start; width:auto; flex-wrap:nowrap; white-space:nowrap; margin:calc(1rem - 18px) 0 calc(-4px - 1rem); padding:0; border:0; contain:inline-size; min-width:16.5rem; }
     .selected-work-header > :is(.selected-work-status, .selected-work-diagnostics) { column-gap:.75rem; }
     .selected-work-header > .selected-work-status > div:first-child, .selected-work-header > .selected-work-diagnostics > a:first-child { min-width:4rem; }
     .selected-work-diagnostics > .work-action-pill { min-width:0; padding-block:.1rem; white-space:normal; overflow-wrap:normal; line-height:1.15; border-radius:.75rem; }

@@ -1602,11 +1602,18 @@ _PILL_UNDER_COUNTS = """() => {
 }"""
 
 
-@pytest.mark.parametrize("width", [1440, 1280, 1024], ids=["1440", "1280", "1024"])
-def test_a_link_pill_keeps_a_gap_below_the_counts(browser: Browser, width: int) -> None:
+@pytest.mark.parametrize(
+    ("width", "text"),
+    [(1440, ""), (1280, ""), (1024, ""), (1440, "150%")],
+    ids=["1440", "1280", "1024", "1440-150%"],
+)
+def test_a_link_pill_keeps_a_gap_below_the_counts(
+    browser: Browser, width: int, text: str
+) -> None:
     """Beside the counts, a link pill never touches the Automatic number above
-    it, in its usual state or its longest; "Linked on Hardcover" takes one
-    line (#2233)."""
+    it, in its usual state or its longest, also with enlarged text while the
+    counts stay beside the title; "Linked on Hardcover" takes one line at the
+    default size (#2233)."""
     states = {
         "linked": _HEADER_STATES["linked"],
         "waiting": (
@@ -1621,10 +1628,12 @@ def test_a_link_pill_keeps_a_gap_below_the_counts(browser: Browser, width: int) 
             expect(
                 _actions(page).get_by_role("button", name=control, exact=True)
             ).to_be_visible()
+            if text:
+                set_root_text(page, text)
             page.evaluate("() => document.fonts.ready")
             measured = page.evaluate(_PILL_UNDER_COUNTS)
             assert measured["gap"] >= 2, (name, measured)
-            if name == "linked":
+            if name == "linked" and not text:
                 assert measured["lines"] == 1, (name, measured)
         finally:
             page.close()
