@@ -16299,6 +16299,26 @@ describe('an empty Attention queue', () => {
     expect(within(rail).queryByRole('button', { name: 'Clear search' })).toBeNull()
   })
 
+  it('says nothing when the read starts at a later, empty page', async () => {
+    const http = createHttp()
+    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) =>
+      cursor ? { total: 1, items: [] } : { total: 1, items: [emptyItem] },
+    )
+    renderRoute('/library?lens=all&attention=open&attentionCursor=c2', http)
+    const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
+    await waitFor(() =>
+      expect(http.getAttention).toHaveBeenCalledWith(
+        { q: undefined, cursor: 'c2' },
+        expect.any(AbortSignal),
+        'foreground',
+      ),
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(within(rail).queryByText(/need a decision\.$/u)).toBeNull()
+  })
+
   it('says nothing while a further page may still hold works', async () => {
     const http = createHttp()
     http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) =>

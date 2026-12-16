@@ -302,10 +302,14 @@ export const AttentionRail = ({
             'Loading attention…'
           )}
         </p>
-      ) : attentionGroups.length === 0 && !attention.hasNextPage && !attention.isPlaceholderData ? (
+      ) : attentionGroups.length === 0 &&
+        !attention.hasNextPage &&
+        !attention.isPlaceholderData &&
+        !search.attentionCursor ? (
         // An empty queue says why, so an empty rail never reads as broken. Under
         // a search the queue may be full elsewhere, and the search is one press
-        // away from it (#2224).
+        // away from it. A read that starts at a later page can be empty while
+        // earlier pages hold works, so only the first page speaks (#2224).
         <div className="attention-empty">
           <p>
             {search.q
@@ -317,6 +321,11 @@ export const AttentionRail = ({
               type="button"
               onClick={() => {
                 headingAfterClear.current = true
+                // A clear that never lands (a row chosen meanwhile, or a
+                // failed navigation) must not pull focus at a later search.
+                window.setTimeout(() => {
+                  headingAfterClear.current = false
+                }, 2000)
                 clearSearch()
                 attentionHeading.current?.focus()
               }}
