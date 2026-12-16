@@ -782,7 +782,7 @@ def test_candidate_projection_drives_every_arm_from_its_identity(
     } <= set(plan)
     scans = {re.sub(r"\(subquery-\d+\)", "(subquery)", step) for step in plan}
     assert {step for step in scans if step.startswith("SCAN ")} <= {
-        "SCAN json_each VIRTUAL TABLE INDEX 1:",
+        "SCAN 10 CONSTANT ROWS",
         "SCAN requested",
         "SCAN field VIRTUAL TABLE INDEX 3:",
         "SCAN raw_activity_events",
@@ -825,6 +825,8 @@ def test_every_activity_order_ends_in_the_total_key(ledger: _Ledger) -> None:
     tie = re.compile(
         r"^,(event\.)?source_kind,CASE WHEN (event\.)?source_kind='field_effect' "
         r"THEN (event\.)?source_parent_id ELSE (event\.)?event_id END"
+        # The narrow keys name that group identity ``change_id`` (#2249).
+        r"|^,source_kind,change_id\b"
     )
     # Within a partition the explicit tiebreak, not scan order, decides.
     ranked = [

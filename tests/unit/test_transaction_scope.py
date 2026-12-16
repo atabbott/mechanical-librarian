@@ -169,6 +169,35 @@ def test_commit_and_rollback_are_inert_before_and_after_the_scope() -> None:
     assert not connection.in_transaction
 
 
+@pytest.mark.parametrize("query_only", [True, False])
+def test_a_transaction_sqlite_ended_closes_only_a_connection_that_could_write(
+    query_only: bool,
+) -> None:
+    """SQLite rolls back everything on a full disk, the savepoint included."""
+    connection = _connection()
+    lock = RLock()
+    connection.execute(f"PRAGMA query_only={int(query_only)}")
+    connection.execute("BEGIN")
+    scope = TransactionScope(
+        connection, "inner", serialization_lock=lock, deferred=True
+    )
+    scope.begin()
+    connection.rollback()
+    with pytest.raises(sqlite3.OperationalError, match="disk"):
+        try:
+            raise sqlite3.OperationalError("database or disk is full")
+        except sqlite3.OperationalError:
+            scope.rollback()
+            raise
+    assert lock._recursion_count() == 0
+    _assert_contender_acquires(lock)
+    if query_only:
+        assert _values(connection) == []
+    else:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            _values(connection)
+
+
 def test_a_failing_commit_leaves_the_scope_open_for_its_own_rollback() -> None:
     connection = _connection()
     failing = cast(sqlite3.Connection, _FailingCommit(connection))
