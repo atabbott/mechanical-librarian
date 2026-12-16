@@ -417,6 +417,10 @@ scan fills the catalogue, pending provider retries are lost, every browser
 signs in again, and kept answers and covers are asked for or downloaded again.
 Each folder is deleted at a later start once 30 days old. A cover-download
 copy takes up to 8 GiB until then; delete its folder to free the space sooner.
+A provider-response, reviewer-answer or cover-download database with a
+`-journal`, `-wal` or `-shm` file beside it is not moved: it reads as
+`unavailable` for that run, and a later start moves it once nothing is beside
+it.
 
 | Refused | What to do |
 | --- | --- |
@@ -430,7 +434,8 @@ copy takes up to 8 GiB until then; delete its folder to free the space sooner.
 
 On a volume not yet set up after a clean rebuild, setup starts only on an
 empty volume or on one whose `private/` holds kept stores. It also starts when
-`private/` is empty beside a `set-aside/` folder a start made. If moving a
+`private/` is empty beside a `set-aside/` folder holding only kept stores a
+start moved. If moving a
 store aside by hand leaves `private/` empty, remove it, unless that folder is
 there.
 

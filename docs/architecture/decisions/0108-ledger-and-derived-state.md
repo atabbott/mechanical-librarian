@@ -1531,12 +1531,12 @@ Checking a private copy, as for the other stores, would copy up to 8 GiB and
 could make a start wait on a full volume for a store whose loss costs only
 requests.
 
-A move of one of these stores that cannot finish shows the waiting page, as
-for the other stores. First-run setup also starts beside a private
-`set-aside/` folder, with a `private/` the move left empty or holding only
-kept stores. One `store_set_aside` log line names each store moved, as
-`provider_responses`, `reviewer_answers` or `cover_downloads`; a folder is
-deleted at the first start 30 days after it was made.
+A move of one of these stores that cannot finish shows the waiting page, as for
+the other stores. First-run setup also starts beside a private `set-aside/`
+folder holding only kept stores a start moved, with a `private/` the move left
+empty or holding only kept stores. One `store_set_aside` log line names each
+store moved, as `provider_responses`, `reviewer_answers` or `cover_downloads`;
+a folder is deleted at the first start 30 days after it was made.
 
 A file of no bytes, which a crash before a store's first commit leaves, is no
 longer refused: the server's open creates the store in it as if it were

@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -283,6 +284,22 @@ def test_a_private_store_with_a_log_or_an_open_directory_is_left(
     before = _snapshot(data)
     assert set_aside_stores(data, clock=lambda: NOW) is None
     assert _snapshot(data) == before
+
+
+@pytest.mark.parametrize("store", CACHES)
+@pytest.mark.parametrize("mode", [0o700, 0o400, 0o640], ids=["0700", "0400", "0640"])
+def test_a_cache_not_at_exactly_0600_is_left(
+    tmp_path: Path, store: str, mode: int
+) -> None:
+    """A kept-answer store is moved only at the mode first-run setup admits,
+    so a move never makes a volume setup refused into one it starts on."""
+    data = _volume(tmp_path)
+    path = _build(data, store, "earlier")
+    path.chmod(mode)
+    before = _snapshot(data)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+    assert stat.S_IMODE(path.stat().st_mode) == mode
 
 
 @pytest.mark.parametrize("store", ["review_sessions", *CACHES])

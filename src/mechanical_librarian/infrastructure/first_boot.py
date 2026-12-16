@@ -100,6 +100,25 @@ def _private_directory(path: Path) -> bool:
     )
 
 
+# The folders a start makes when it moves a kept store of another schema
+# aside (store_set_aside.py, #2244).
+_KEPT_SET_ASIDE = re.compile(
+    r"(provider_responses|reviewer_answers|cover_downloads)-\d{4}-\d\d-\d\dT\d{6}Z"
+)
+
+
+def _kept_set_aside(path: Path) -> bool:
+    """Whether `path` is the owner's set-aside folder holding only kept
+    stores a start moved, so it shows a clean rebuild's kept stores and no
+    other runtime state."""
+    if not _private_directory(path):
+        return False
+    try:
+        return all(_KEPT_SET_ASIDE.fullmatch(entry.name) for entry in path.iterdir())
+    except OSError:
+        return False
+
+
 # The stores an owner may carry across a clean rebuild: the providers' answers
 # (ADR-0101), the reviewer's (ADR-0112) and the downloaded covers (ADR-0113).
 # Each is `journal_mode=DELETE`, so only a rollback journal can sit beside it.
@@ -173,9 +192,10 @@ def select_first_boot_mode(
         return FirstBootMode.INITIALIZE_SETUP
     # A clean rebuild may keep the provider and reviewer answers and the
     # downloaded covers, and nothing else. A start may have moved any of them
-    # of another schema aside, perhaps leaving `private/` empty (#2244).
+    # of another schema aside, perhaps leaving `private/` empty (#2244); a
+    # set-aside folder holding anything else is other runtime state.
     rebuilt = set(entries)
-    emptied = _SET_ASIDE in rebuilt and _private_directory(data_path / _SET_ASIDE)
+    emptied = _SET_ASIDE in rebuilt and _kept_set_aside(data_path / _SET_ASIDE)
     if emptied:
         rebuilt.discard(_SET_ASIDE)
     if (

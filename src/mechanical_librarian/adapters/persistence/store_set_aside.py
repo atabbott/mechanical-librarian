@@ -73,18 +73,48 @@ _ORIGIN = ".origin"
 _UNLOGGED = ".unlogged"
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
-# (log and folder name, path under the volume, mode bits its opener refuses,
-# its schema check, the files that may sit beside it, whether it must carry a
+
+def _writable_by_others(mode: int) -> bool:
+    return bool(mode & 0o022)
+
+
+def _readable_by_others(mode: int) -> bool:
+    return bool(mode & 0o077)
+
+
+def _not_owner_only(mode: int) -> bool:
+    # A kept-answer store is moved only at the exact mode first-run setup
+    # admits beside a set-aside folder, so a move never turns a volume setup
+    # refuses into one it starts on.
+    return stat.S_IMODE(mode) != 0o600
+
+
+# (log and folder name, path under the volume, the modes it is left at, its
+# schema check, the files that may sit beside it, whether it must carry a
 # rollback-journal header).
 _STORES: tuple[
-    tuple[str, str, int, Callable[[sqlite3.Connection], bool], tuple[str, ...], bool],
+    tuple[
+        str,
+        str,
+        Callable[[int], bool],
+        Callable[[sqlite3.Connection], bool],
+        tuple[str, ...],
+        bool,
+    ],
     ...,
 ] = (
-    ("catalogue", "catalogue.sqlite3", 0o022, catalogue.other_schema, _SIDECARS, False),
+    (
+        "catalogue",
+        "catalogue.sqlite3",
+        _writable_by_others,
+        catalogue.other_schema,
+        _SIDECARS,
+        False,
+    ),
     (
         "provider_recovery",
         "private/provider-recovery.sqlite",
-        0o022,
+        _writable_by_others,
         provider_recovery.other_schema,
         ("-journal",),
         False,
@@ -92,7 +122,7 @@ _STORES: tuple[
     (
         "review_sessions",
         "private/review-sessions.sqlite",
-        0o077,
+        _readable_by_others,
         review_sessions.other_schema,
         ("-journal",),
         True,
@@ -100,7 +130,7 @@ _STORES: tuple[
     (
         "provider_responses",
         "private/provider-responses.sqlite",
-        0o077,
+        _not_owner_only,
         provider_responses.other_schema,
         (),
         True,
@@ -108,7 +138,7 @@ _STORES: tuple[
     (
         "reviewer_answers",
         "private/reviewer-answers.sqlite",
-        0o077,
+        _not_owner_only,
         reviewer_answers.other_schema,
         (),
         True,
@@ -116,7 +146,7 @@ _STORES: tuple[
     (
         "cover_downloads",
         "private/cover-downloads.sqlite",
-        0o077,
+        _not_owner_only,
         cover_downloads.other_schema,
         (),
         True,
@@ -236,8 +266,8 @@ def _set_aside(data: Path, now: float) -> None:
     created = information is None
     stamp = time.strftime(_STAMP, time.gmtime(now))
     moved = False
-    for name, path, mask, other_schema, sidecars, header in _STORES:
-        if _differs(data / path, folder, mask, other_schema, sidecars, header):
+    for name, path, left_at, other_schema, sidecars, header in _STORES:
+        if _differs(data / path, folder, left_at, other_schema, sidecars, header):
             moved = _move(data / path, folder, name, stamp) or moved
     if created and not moved:
         # Made only for a journal's private copy: leave the volume as found.
@@ -320,7 +350,7 @@ def _taken(stamp: str) -> float:
 def _differs(
     main: Path,
     folder: Path,
-    mask: int,
+    left_at: Callable[[int], bool],
     other_schema: Callable[[sqlite3.Connection], bool],
     sidecars: tuple[str, ...],
     header: bool,
@@ -339,7 +369,7 @@ def _differs(
         or parent.st_mode & 0o077
         or not stat.S_ISREG(information.st_mode)
         or information.st_uid != os.geteuid()
-        or information.st_mode & mask
+        or left_at(information.st_mode)
     ):
         return False
     present: list[str] = []

@@ -767,9 +767,11 @@ def _regular_file(path: Path) -> None:
 
 
 def _directory_link(path: Path) -> None:
-    target = path.with_name("elsewhere")
+    # The target sits outside the data root, so only the link itself is new
+    # on the volume.
+    target = path.parent.parent / f"{path.parent.name}-elsewhere"
     target.mkdir(mode=0o700)
-    path.symlink_to(target.name)
+    path.symlink_to(target)
 
 
 @pytest.mark.parametrize("name", _KEPT_FOLDERS)
@@ -827,6 +829,28 @@ def test_a_clean_rebuild_beside_an_unsafe_set_aside_entry_fails_closed(
     if kept:
         _kept_answers(tmp_path, name=_REVIEWER_ANSWERS)
     make(tmp_path / "set-aside")
+    with pytest.raises(FirstBootError):
+        _select(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "review_sessions-2027-01-15T080000Z",
+        "catalogue-2027-01-15T080000Z",
+        ".cover_downloads-2027-01-15T080000Z.partial",
+        "notes",
+    ],
+    ids=["session_store", "catalogue", "unfinished_move", "other_entry"],
+)
+@pytest.mark.parametrize("kept", [False, True], ids=["emptied", "kept_store"])
+def test_a_set_aside_folder_holding_more_than_kept_stores_fails_closed(
+    tmp_path: Path, folder: str, kept: bool
+) -> None:
+    """Only kept stores a start moved show a clean rebuild: a session store
+    or catalogue set aside is other runtime state (#2244)."""
+    _set_aside_volume(tmp_path, kept)
+    (tmp_path / "set-aside" / folder).mkdir(mode=0o700)
     with pytest.raises(FirstBootError):
         _select(tmp_path)
 
