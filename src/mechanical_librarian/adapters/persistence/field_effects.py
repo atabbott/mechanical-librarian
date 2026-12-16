@@ -84,7 +84,6 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _RETRIED_STALE_SQL,
     _RETRY_ROOM_SQL,
     _RETRY_ROUNDS_SQL,
-    _STOPPED_WRITE_BLOCKED_SQL,
     _STOPPED_WRITE_CURRENT_SQL,
     _active_generation_automatic_sql,
 )
@@ -93,6 +92,7 @@ from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_DEFERRED_SQL,
     _FIELD_EFFECT_READY_STATES_SQL,
     _LINK_UNREAD_EFFECT_SQL,
+    _STOPPED_WRITE_WAITING_SQL,
     _resume_offer_sql,
 )
 from mechanical_librarian.adapters.persistence.transactions import (
@@ -2109,7 +2109,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             + " AND "
             + _RETRY_ROOM_SQL
             + " AND NOT "
-            + _STOPPED_WRITE_BLOCKED_SQL
+            + _STOPPED_WRITE_WAITING_SQL
             + " ORDER BY effect.updated_at,effect.plan_id",
             (connection, destination, destination),
         ).fetchall():
@@ -2206,7 +2206,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 + " AND "
                 + _RETRY_ROOM_SQL
                 + " AND NOT "
-                + _STOPPED_WRITE_BLOCKED_SQL
+                + _STOPPED_WRITE_WAITING_SQL
                 + " ORDER BY effect.updated_at,effect.plan_id"
             ).fetchall():
                 if revived == limit:

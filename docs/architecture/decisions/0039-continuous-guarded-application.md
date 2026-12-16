@@ -270,9 +270,10 @@ nothing said so.
    [Server errors around a write](#server-errors-around-a-write): an hour after
    it stopped, twice as long after each further stop, up to a day, then once a
    day. Each round allows one send and every guard runs again at the claim.
-3. While the owner's own pause or suspension holds, or a permission waits to be
-   restored, the write spends no rounds. Once the permission is restored, its
-   stopped writes are tried on the next pass.
+3. While the owner's own pause or suspension holds, a permission waits to be
+   restored, or the work has not been read with its current book link, the
+   write spends no rounds. Once the permission is restored, its stopped
+   writes are tried on the next pass.
 4. After 12 rounds the write stops trying and waits for the owner. Activity
    offers Try again, which sends it once more; choosing the field again also
    plans it. A round or a Try again runs only while the plan's history has

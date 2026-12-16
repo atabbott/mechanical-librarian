@@ -119,6 +119,7 @@ from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_NOT_DEFERRED_SQL,
     _FIELD_EFFECT_WAITING_STATES_SQL,
     _LINK_UNREAD_EFFECT_SQL,
+    _STOPPED_WRITE_WAITING_SQL,
     _UNRECONCILED_OWNER_EFFECT_SQL,
     _link_unread_case_sql,
     _validate_report_row,
@@ -3957,7 +3958,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + "<? AND "
                 + _RETRY_ROOM_SQL
                 + " AND NOT "
-                + _STOPPED_WRITE_BLOCKED_SQL,
+                + _STOPPED_WRITE_WAITING_SQL,
                 (FIELD_EFFECT_RETRY_ROUNDS,),
             ).fetchone()[0]
             owner_action = self._connection.execute(_OWNER_ACTION_COUNT_SQL).fetchone()
@@ -5404,8 +5405,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         while its case has not read the work's current book link (#2246); an
         automatic choice an owner hold keeps unwritten waits for Resume
         (ADR-0085); a stopped write is tried again, or stopped trying and
-        waits for Try again, and a stopped cover waits to be chosen again
-        (#2245). None changes the row's result.
+        waits for Try again, and a stopped cover waits to be chosen again,
+        unless it too waits for the book link (#2245). None changes the row's
+        result.
         """
         decisions: list[str] = []
         planned: list[str] = []
@@ -5576,7 +5578,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # A stopped write's latest row says whether it is tried again or
             # waits for the owner's Try again, and a stopped cover that it
             # waits to be chosen again, while its decision and case are
-            # current (#2245).
+            # current (#2245). The book link's note wins, as it does on an
+            # unsent write: the next read replaces the case (#2246).
             rows = self._connection.execute(
                 "SELECT candidate.event_id,"
                 + _RETRY_ROUNDS_SQL
@@ -5584,6 +5587,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _STOPPED_WRITE_BLOCKED_SQL
                 + ","
                 + _RETRY_ROOM_SQL
+                + ","
+                + _LINK_UNREAD_EFFECT_SQL
                 + " FROM (SELECT value AS event_id FROM json_each(?)) candidate "
                 "JOIN field_effects effect ON effect.plan_id=COALESCE((SELECT "
                 "recorded.plan_id FROM field_effect_events recorded "
@@ -5606,7 +5611,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             notes.update(
                 (
                     row[0],
-                    "cover_stopped"
+                    "waiting_for_link"
+                    if row[5]
+                    else "cover_stopped"
                     if row[2] == "cover"
                     else "retry_spent"
                     if not row[4]
@@ -5615,7 +5622,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     else "retry_waiting",
                 )
                 for row in rows
-                if row[2] == "cover"
+                if row[5]
+                or row[2] == "cover"
                 or not row[4]
                 or row[1] >= FIELD_EFFECT_RETRY_ROUNDS
                 or not row[3]
