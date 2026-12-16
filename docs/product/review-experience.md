@@ -442,8 +442,8 @@ lists suggested switches under Switch suggested, then open choices under
 Choose. Kept lists works keeping their cover while you can
 choose another. All is a wall of every cover with title and
 author. A cover you chose that is not yet written shows only under All, as
-Your choice, with the cover Audiobookshelf holds now. After an upgrade it
-stays your choice when the same cover is offered; otherwise the work moves
+Your choice, with the cover Audiobookshelf holds now. When the work is read
+again, it stays your choice if the same cover is offered; otherwise it moves
 to To decide.
 
 A suggested switch is a cover the measured cover rules would replace

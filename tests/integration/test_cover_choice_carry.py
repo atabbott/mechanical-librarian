@@ -982,17 +982,20 @@ def test_a_case_with_its_outcome_recorded_is_not_checked_again(
 
 
 @contextmanager
-def _chosen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Prepared]:
-    """A work read under the owner's book link whose cover the owner chose,
-    over a switch Automatic would make, with nothing written."""
+def _chosen(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    link: OwnerLinkTarget | None = WORK_LINK,
+) -> Iterator[_Prepared]:
+    """A work read under the owner's book link, or under none, whose cover
+    the owner chose, over a switch Automatic would make, with nothing
+    written."""
     monkeypatch.setattr(
         cover_qualification_policy,
         "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
         SYNTHETIC_MEASURED_RECORD,
     )
-    with _cover_prepared(
-        tmp_path, duplicate_size=(1200, 1800), link=WORK_LINK
-    ) as prepared:
+    with _cover_prepared(tmp_path, duplicate_size=(1200, 1800), link=link) as prepared:
         _service(prepared)
         yield prepared
         assert_record_recomputes(prepared.repository._connection)
@@ -1049,6 +1052,89 @@ def test_a_changed_book_link_keeps_the_chosen_cover_or_asks_again(
             if row["destination"] == "cover"
         )
         # Automatic decides no cover on the new case in either.
+        assert _automatic_covers(repository) == switches
+        if gone:
+            assert (outcome, carried) == ("question_changed", None)
+            assert "cover" in asked
+            assert cover["asked_again"] is not None
+            assert _cover_group(repository) in {"proposal", "choice"}
+            with pytest.raises(FieldEffectError, match="authority"):
+                PersistedFieldEffectAuthority(repository).resolve(decision)
+            return
+        assert outcome == "carried"
+        assert "cover" not in asked
+        assert cover["asked_again"] is None
+        assert _cover_group(repository) == "chosen"
+        (selection,) = _selections(repository)
+        assert selection["decision_id"] == carried
+        assert selection["candidate_artifact_id"] == chosen["artifact_id"]
+        assert _pending(repository) == [carried]
+
+
+@pytest.mark.parametrize(
+    ("gone", "planned"),
+    [(False, False), (True, False), (False, True), (True, True)],
+    ids=["offered", "gone", "offered_planned", "gone_planned"],
+)
+def test_a_new_reading_within_a_release_keeps_the_chosen_cover_or_asks_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: bool, planned: bool
+) -> None:
+    """With no upgrade and no book link, the work's next reading carries the
+    cover the owner chose where the same picture is offered, and asks again
+    where it is not. A choice already planned is checked once that change
+    ends unsent (#2176).
+
+    Negative control: with the check bounded to answers before the latest
+    upgrade again (main before 90f2781, #2265), no outcome is recorded, the
+    pointer still names the old choice and nothing is written or asked."""
+    with _chosen(tmp_path, monkeypatch, link=None) as prepared:
+        repository = prepared.repository
+        decision, chosen = _choose(prepared)
+        switches = _automatic_covers(repository)
+        offered = {
+            row["artifact_id"]
+            for row in cast(
+                "list[dict[str, Any]]",
+                json.loads(
+                    repository.current_cover_consideration_document(
+                        prepared.review_case_id
+                    )
+                    or "{}"
+                ).get("candidates", []),
+            )
+        }
+        # The next reading loses the chosen picture, or differs only in one
+        # no comparison offered.
+        other = next(
+            source.artifact.artifact_id
+            for source in prepared.report.cover_sources
+            if source.artifact is not None
+            and source.artifact.artifact_id not in offered | {chosen["artifact_id"]}
+        )
+        report = _without(prepared.report, chosen["artifact_id"] if gone else other)
+        assert report.report_id != prepared.report.report_id
+        if planned:
+            application, target, operation = _planned_write(prepared, decision)
+        later, service = _read_again(prepared.root, repository, report, prepared.report)
+        assert later.review_case_id != prepared.review_case_id
+        if planned:
+            ((_, case, _, outcome, _),) = _outcomes(repository)
+            assert (case, outcome) == (later.review_case_id, "deferred")
+            closed = application.apply(operation.plan.plan_id)
+            assert (closed.state, closed.failure) == ("stale", "authority")
+            assert target.read(operation.plan).value == operation.plan.pre_value
+            assert (
+                repository.retry_question_checks(None, 60, provisional_only=True) == 1
+            )
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case) == (decision.decision_id, later.review_case_id)
+        asked = [item["destination"] for item in _attention(repository)]
+        detail = InspectCurrentReviewCase(repository, service).run(case)
+        cover = next(
+            row
+            for row in cast("list[dict[str, Any]]", detail["fields"])
+            if row["destination"] == "cover"
+        )
         assert _automatic_covers(repository) == switches
         if gone:
             assert (outcome, carried) == ("question_changed", None)
