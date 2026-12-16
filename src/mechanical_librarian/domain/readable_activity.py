@@ -122,7 +122,8 @@ _FAILURE_REASONS = {
     f"stopped after it was prepared again {CONNECTION_REPLAN_LIMIT} times",
     "consent": "Write permission was not given",
     "consent_revoked": "Write permission was removed",
-    "cover_recovery": "Cover recovery took this change over",
+    "cover_recovery": "Mechanical Librarian could not read the current cover to "
+    "keep a copy, so it left the cover unchanged",
     "cover_retention": "Mechanical Librarian could not save a copy of the current "
     "cover, so it left the cover unchanged",
     "dependency": "Something this change depended on moved",
@@ -208,14 +209,14 @@ _STALE_FAILURE_REASONS = {
 
 
 # A stopped write that is tried again, noted `retry_waiting`, is not finished:
-# its cause says what happened on its last try, beside the note that says it
+# its cause says what happened on its latest try, beside the note that says it
 # is tried again. One that stopped trying keeps the cause above (#2245).
 RETRY_WAITING = "retry_waiting"
 _RETRY_WAITING_REASONS = {
-    "authority": "The policy did not allow this change on its last try",
+    "authority": "The policy did not allow this change on its latest try",
     "connection_exhausted": "Audiobookshelf could not be reached for this book "
-    "on its last try",
-    "retry_exhausted": "Audiobookshelf did not take the change on its last try",
+    "on its latest try",
+    "retry_exhausted": "Audiobookshelf did not take the change on its latest try",
 }
 
 

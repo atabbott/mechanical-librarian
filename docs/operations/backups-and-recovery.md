@@ -192,8 +192,8 @@ A write that stops for any of these reasons, after its retries or after its
 third lost connection, is tried again an hour later, then twice as long after
 each further stop, up to once a day. After 12 tries it waits for you: Activity
 offers Try again and `/health/owner` answers `needs_owner`. Covers and
-descriptions whose formatting can't be written are not tried again; they wait
-for you at once
+descriptions whose formatting can't be written are not tried again; a failed
+one waits for you at once
 ([ADR-0039](../architecture/decisions/0039-continuous-guarded-application.md#writes-that-stopped)).
 
 A denied readiness probe immediately removes that destination from Library and

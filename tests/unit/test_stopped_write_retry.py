@@ -801,12 +801,12 @@ def _what_happened(row: dict[str, object]) -> str:
 @pytest.mark.parametrize(
     ("failure", "waiting"),
     (
-        ("retry_exhausted", "Audiobookshelf did not take the change on its last try"),
+        ("retry_exhausted", "Audiobookshelf did not take the change on its latest try"),
         (
             "connection_exhausted",
-            "Audiobookshelf could not be reached for this book on its last try",
+            "Audiobookshelf could not be reached for this book on its latest try",
         ),
-        ("authority", "The policy did not allow this change on its last try"),
+        ("authority", "The policy did not allow this change on its latest try"),
         ("backup", "No backup of the current value could be made"),
     ),
 )

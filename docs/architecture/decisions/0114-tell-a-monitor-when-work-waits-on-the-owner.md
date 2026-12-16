@@ -55,7 +55,7 @@ the product sends nothing.
      and waits for Recover in Policy;
    - preparation stopped and needs a restart;
    - a write tried 12 times without success, a description whose formatting
-     can't be written, or a cover whose write stopped, waits for Try again in
+     can't be written, or a cover whose write failed, waits for Try again in
      Activity or for the field to be chosen again (#2245);
    - the upgrade waiting page, whatever its reason.
 

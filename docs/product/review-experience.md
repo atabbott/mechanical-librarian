@@ -565,8 +565,8 @@ permission, and neither says no action is needed while no library has permission
 The ledger shows one row per change: the work or setting, the field, the exact
 before and after, who chose it, and whether Audiobookshelf confirmed it.
 Categories are your choice, automatic choice, policy change and recovery.
-Values come from the record made at the time. A write that stopped trying
-offers Try again in Details. Details on an answer asked again say why. A record that was no
+Values come from the record made then. A write that stopped trying offers
+Try again in Details. Details on an answer asked again say why. A record that was no
 change, such as a paused preparation, says what happened. Automatic checks
 with nothing to write gather into one row, "Checked N fields, no changes".
 Each Details control names its row's

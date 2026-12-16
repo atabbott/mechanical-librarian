@@ -1007,7 +1007,7 @@ brackets are GitHub issues.
   after each further stop, up to once a day, one send each time. After 12
   tries it waits for you: Activity offers Try again and `/health/owner`
   answers `needs_owner`. A description whose formatting can't be written and a
-  cover whose write stopped wait for you at once. Writes that stopped on a
+  cover whose write failed wait for you at once. Writes that stopped on a
   permission are tried again once you restore it, and writes that stopped when
   you withdrew consent are planned again when you grant it. Signed-in status
   is now `operational-status-v4` (#2245).

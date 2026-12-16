@@ -189,7 +189,7 @@ class ActivityProjectionError(ValueError):
 
 
 def say_last_try(event: dict[str, object]) -> None:
-    """Say what happened on its last try on a stopped write tried again.
+    """Say what happened on its latest try on a stopped write tried again.
 
     The recorded row says why its write stopped. While the `retry_waiting`
     note says it is tried again, that cause must not read as the end of the

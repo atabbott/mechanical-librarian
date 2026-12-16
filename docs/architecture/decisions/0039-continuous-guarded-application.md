@@ -263,7 +263,8 @@ nothing said so.
    service, on a failed backup check, on a refused permission or field, after
    its third re-plan for a lost connection, or on an authority check while its
    decision is still current and its case is still the work's current case, is
-   tried again. A cover is not: it waits to be chosen again.
+   tried again. A cover is not: one whose write failed waits to be chosen
+   again.
 2. It is tried again on the curve of
    [Server errors around a write](#server-errors-around-a-write): an hour after
    it stopped, twice as long after each further stop, up to a day, then once a
