@@ -180,16 +180,21 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
     const valueless =
       item.category === 'owner' &&
       (item.outcome === 'withdraw' || item.outcome === 'pin' || item.outcome === 'unpin')
+    // A cover's values are its picture's internal ids, which no owner can
+    // read, so a cover choice shows no From, To or Kept line, and its sentence
+    // names the cover, as its reviewer entry does (#2177).
+    const cover = item.destination === 'cover'
+    const thing = cover ? 'cover' : 'value'
     // A keep after the case's own write wrote back what the case read before
     // it, so its From and To differ; a plain keep's match (#1523).
     const action =
       item.category === 'owner'
         ? item.outcome === 'accept'
-          ? 'You chose a proposed value.'
+          ? `You chose a proposed ${thing}.`
           : item.outcome === 'keep_current'
             ? !isRetention(item)
-              ? 'You went back to the value before your change.'
-              : 'You kept the current value.'
+              ? `You went back to the ${thing} before your change.`
+              : `You kept the current ${thing}.`
             : item.outcome === 'owner_entered'
               ? isClear(item.selectedValue)
                 ? clearedSentence(item.destination)
@@ -198,17 +203,16 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
                 ? 'You withdrew your choice.'
                 : item.outcome === 'pin' || item.outcome === 'unpin'
                   ? humanReasons[item.outcome]
-                  : 'You declined the proposed change.'
+                  : cover
+                    ? coverOwnerSentences.reject
+                    : 'You declined the proposed change.'
         : item.outcome === 'candidate'
-          ? 'Automatic chose a proposed value.'
+          ? `Automatic chose a proposed ${thing}.`
           : item.outcome === 'keep_current'
-            ? 'Automatic kept the current value.'
+            ? `Automatic kept the current ${thing}.`
             : 'Automatic left this field unchanged.'
     const previousFormatted = item.previousFormatted ?? null
     const selectedFormatted = item.selectedFormatted ?? null
-    // A cover's values are its picture's internal ids, which no owner can
-    // read, so a cover choice shows no From, To or Kept line (#2177).
-    const unreadable = item.destination === 'cover'
     return (
       <article className="diagnostic-entry">
         <h3>{destinationLabel(item.destination)}</h3>
@@ -220,7 +224,7 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
           // A carried answer keeps the choice it was carried from (#2039).
           <p className="diagnostic-note">{keptFromSentence(item.keptFrom, item.destination)}</p>
         ) : null}
-        {unreadable ? null : isRetention(item) ? (
+        {cover ? null : isRetention(item) ? (
           <HistoryValue
             label="Kept"
             text={displayRetainedHistoryValue(item)}

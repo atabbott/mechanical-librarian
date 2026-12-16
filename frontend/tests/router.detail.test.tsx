@@ -2071,8 +2071,11 @@ it('shows no internal cover ids in a cover choice History item (#2177)', async (
     ],
   }))
   renderRoute('/review/case-1?subview=history', http)
-  expect(await screen.findAllByText('You chose a proposed value.')).toHaveLength(2)
-  expect(screen.getByText('Automatic chose a proposed value.')).toBeVisible()
+  // Each sentence names the cover, as the cover reviewer's entry does.
+  expect(await screen.findAllByText('You chose a proposed cover.')).toHaveLength(2)
+  expect(screen.getByText('You kept the current cover.')).toBeVisible()
+  expect(screen.getByText('You declined the cover change.')).toBeVisible()
+  expect(screen.getByText('Automatic chose a proposed cover.')).toBeVisible()
   const entries = [...document.querySelectorAll('.diagnostic-entry')]
   expect(entries).toHaveLength(5)
   for (const entry of entries) {
