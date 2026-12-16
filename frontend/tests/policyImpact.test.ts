@@ -102,6 +102,19 @@ describe('policy impact projections', () => {
         'automatic',
       ),
     ).toEqual({ effect: 'ask', value: 'Ilsa Brandt', note: sentence })
+    const linked = 'Only the book you linked supports this value, so it is left to you.'
+    expect(
+      policyCell(
+        field({
+          field: 'genres',
+          outcome: 'suggested',
+          desired_value: ['Mystery'],
+          reason: 'owner_link_unqualified',
+          refusal: linked,
+        }),
+        'automatic',
+      ),
+    ).toEqual({ effect: 'ask', value: 'Mystery', note: linked })
     // With no value proposed, the sentence stands alone.
     expect(
       policyCell(

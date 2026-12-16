@@ -1025,6 +1025,11 @@ brackets are GitHub issues.
 - The policy preview no longer says Automatic will replace an audiobook's
   series when the new list only reorders the current one or adds to it.
   Automatic leaves that to you, and the preview now says so (#2230).
+- The policy preview now shows every other change Automatic leaves to you as
+  left to you, with the reason: some changes to an audiobook's tags, subtitle,
+  description, ISBN and ASIN, and any value only the book you linked supports.
+  Policy also loads its recent Preview results again when a work has such a
+  value (#2231).
 - The cover observation smoke accepts a Claude or GPT reviewer on your
   Anthropic or OpenAI key, not only an OpenRouter model (#2225).
 - Clicking a long description's text, or any empty part of a choice, now
