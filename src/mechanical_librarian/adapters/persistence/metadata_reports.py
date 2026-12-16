@@ -1351,6 +1351,14 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def lift_field_effect_holds(self, now: int) -> int:
         return self._field_effects.lift_field_effect_holds(now)
 
+    def revive_due_field_effect_retries(self, now: int, limit: int = 100) -> int:
+        return self._field_effects.revive_due_field_effect_retries(now, limit)
+
+    def retry_stopped_field_effect(
+        self, plan_id: str, changed_at: int
+    ) -> FieldEffectOperation:
+        return self._field_effects.retry_stopped_field_effect(plan_id, changed_at)
+
     def claim_field_effect(
         self, plan_id: str, expected_state: str, claim_token: str, claimed_at: int
     ) -> FieldEffectOperation:

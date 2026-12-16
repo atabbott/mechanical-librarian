@@ -4056,6 +4056,7 @@ def test_openapi_is_deterministic_and_secret_free(
         ),
         ("post", "/api/v1/field-effects/{plan_id}/apply"),
         ("post", "/api/v1/field-effects/{plan_id}/reconcile"),
+        ("post", "/api/v1/field-effects/{plan_id}/retry"),
         ("post", "/api/v1/field-effects/pause"),
         ("post", "/api/v1/field-effects/resume"),
         ("post", "/api/v1/metadata-policy/activate"),
@@ -4235,6 +4236,15 @@ def test_openapi_is_deterministic_and_secret_free(
             "422",
             "503",
         }
+    assert response_statuses[("post", "/api/v1/field-effects/{plan_id}/retry")] == {
+        "204",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "503",
+    }
     assert response_statuses[
         (
             "post",

@@ -80,6 +80,7 @@ from mechanical_librarian.domain.cover_evidence import (
     cover_source_id,
 )
 from mechanical_librarian.domain.field_effect import (
+    FIELD_EFFECT_RETRY_ROUNDS,
     FIELD_HOLD_FIRST_SECONDS,
     FIELD_HOLD_LAST_STEP,
     SUPPORTED_DESTINATIONS,
@@ -144,8 +145,10 @@ from tests.support.field_effects import (
     CAPABILITY,
     DEPENDENCY,
     _authorize,
+    _current_case,
     _EffectEnvironment,
     _plan,
+    _stop_rounds,
     decision,
     envelope,
     metadata_report,
@@ -5063,7 +5066,15 @@ def test_every_owner_stop_status_shows_is_one_the_owner_word_reads(
 ) -> None:
     """#2208 guard: for one store holding every kind of stop status can
     show, the owner-stop read alone yields the same counted pairs, so the
-    endpoint and `summary.needs_owner` cannot follow two rules."""
+    endpoint and `summary.needs_owner` cannot follow two rules. A write that
+    stopped for good, or whose formatting cannot be written, counts (#2245)."""
+    exhausted = _plan(effects, destination="language", suffix="f")
+    unsendable = _plan(effects, destination="subtitle", suffix="9")
+    _current_case(effects, exhausted)
+    _stop_rounds(effects, exhausted, "retry_exhausted", FIELD_EFFECT_RETRY_ROUNDS)
+    effects.repository.transition_field_effect(
+        unsendable.plan.plan_id, "planned", "stale", effects.clock(), "not_sent"
+    )
     effects.repository.set_automatic_safety_state(
         AutomaticSafetyState(
             True,
@@ -5113,12 +5124,24 @@ def test_every_owner_stop_status_shows_is_one_the_owner_word_reads(
         ("field_suspended", "write_permission"),
         ("field_suspended", "automatic_suspension"),
         ("category_suspended", "automatic_suspension"),
+        ("owner_action_required", "write_stopped"),
     }
 
 
-def test_shared_backup_and_service_failures_project_above_field_scope(
+def test_shared_backup_failures_project_above_field_scope_and_stops_retry(
     effects: _EffectEnvironment,
 ) -> None:
+    """A stopped write reads in status only while its case is current
+    (#2245): `capability` waits on its retry curve, `backup` stays a
+    library failure, a write reading back is in flight, and a revoked row is
+    history."""
+    reading = _plan(effects, destination="language", suffix="7")
+    effects.target.after_apply = lambda plan: effects.target.drift(
+        plan, "synthetic-third-value"
+    )
+    read = effects.service.apply(reading.plan.plan_id)
+    assert (read.state, read.failure) == ("reconciling", "readback")
+    effects.target.after_apply = None
     failures = (
         (_plan(effects, destination="title", suffix="a"), "backup"),
         (_plan(effects, destination="subtitle", suffix="b"), "backup"),
@@ -5135,40 +5158,52 @@ def test_shared_backup_and_service_failures_project_above_field_scope(
             effects.clock(),
             failure,
         )
+    _current_case(effects, reading)
 
     signals = effects.repository.operational_snapshot()["signals"]
-    backup = [value for value in signals if value["kind"] == "backup_failure"]
-    service = [value for value in signals if value["kind"] == "service_incompatibility"]
-    currentness = [
-        value for value in signals if value["cause"] == "currentness_conflict"
-    ]
-    assert {
-        (value["scope"], value["library"], value["work_id"], value["field"])
-        for value in backup
-    } == {("library", "books", None, None)}
-    assert {
-        (value["scope"], value["library"], value["work_id"], value["field"])
-        for value in service
-    } == {("connection", None, None, None)}
-    assert {
-        (value["scope"], value["work_id"], value["field"]) for value in currentness
-    } == {("field", "book-1", "isbn"), ("field", "book-1", "asin")}
+    assert "service_incompatibility" not in {value["kind"] for value in signals}
+    by_cause: dict[tuple[str, str], set[tuple[object, ...]]] = {}
+    for value in signals:
+        by_cause.setdefault((value["kind"], value["cause"]), set()).add(
+            (value["scope"], value["library"], value["work_id"], value["field"])
+        )
+    assert by_cause[("backup_failure", "backup")] == {("library", "books", None, None)}
+    assert by_cause[("automatic_recovery", "write_retry")] == {
+        ("field", "books", "book-1", "publisher"),
+        ("field", "books", "book-1", "description"),
+    }
+    assert by_cause[("owner_action_required", "currentness_conflict")] == {
+        ("field", "books", "book-1", "isbn"),
+        ("field", "books", "book-1", "asin"),
+    }
+    # Fix while here: reading a write back is in flight, never a conflict.
+    assert by_cause[("automatic_recovery", "reconciliation")] == {
+        ("field", "books", "book-1", "language"),
+    }
     incidents = aggregate_incidents(signals)
     assert sorted(
-        (value.kind, value.count)
+        (value.kind, value.cause, value.count)
         for value in incidents
-        if value.kind
-        in {
-            "backup_failure",
-            "service_incompatibility",
-            "owner_action_required",
-        }
+        if value.kind in {"backup_failure", "owner_action_required"}
     ) == [
-        ("backup_failure", 2),
-        ("owner_action_required", 1),
-        ("owner_action_required", 1),
-        ("service_incompatibility", 2),
+        ("backup_failure", "backup", 2),
+        ("owner_action_required", "currentness_conflict", 1),
+        ("owner_action_required", "currentness_conflict", 1),
     ]
+
+    # A revoked authority makes every stopped row history: it leaves status.
+    effects.repository._connection.execute(
+        "UPDATE field_effect_authorities SET current=0"
+    )
+    stale = {
+        (value["kind"], value["cause"])
+        for value in effects.repository.operational_snapshot()["signals"]
+    }
+    assert not stale & {
+        ("backup_failure", "backup"),
+        ("automatic_recovery", "write_retry"),
+        ("owner_action_required", "currentness_conflict"),
+    }
 
 
 def test_cover_recovery_survives_restart_and_rejects_permission_drift(

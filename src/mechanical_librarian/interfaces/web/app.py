@@ -270,6 +270,7 @@ _FIELD_EFFECT_STATE_CONFLICT = frozenset(
         "claim_conflict",
         "consent",
         "draining",
+        "not_retryable",
         "paused",
         "transition_conflict",
     }
@@ -2681,7 +2682,9 @@ class _ActivityEvent(_ClosedModel):
     # `held` (ADR-0085). The record's answer the work's current case asks
     # again says why (#2039): the choices or the value changed, a later
     # choice was withdrawn, Resume did not finish, the plan was retired, or
-    # Book matching changed it; `asked_again` is any other reason.
+    # Book matching changed it; `asked_again` is any other reason. A stopped
+    # write's latest row reads `retry_waiting` while it is tried again, and
+    # `retry_stopped` once it stopped trying and waits for Try again (#2245).
     note: (
         Literal[
             "asked_again",
@@ -2694,6 +2697,8 @@ class _ActivityEvent(_ClosedModel):
             "asked_again_withdrawn",
             "held",
             "held_back",
+            "retry_stopped",
+            "retry_waiting",
             "waiting_for_check",
         ]
         | None
@@ -4223,6 +4228,7 @@ def _register_routes(
     _register_case_and_effect_routes(
         app, application, session_cookie, authenticated_session_cookie
     )
+    _register_field_effect_routes(app, application, authenticated_session_cookie)
     _register_browse_and_preparation_routes(
         app, application, session_cookie, authenticated_session_cookie
     )
@@ -5560,20 +5566,6 @@ def _register_case_and_effect_routes(
         )
         return acknowledgement
 
-    def field_effect_call(callable_: Callable[[], _Result]) -> _Result:
-        try:
-            return callable_()
-        except (GuardedApplicationError, FieldEffectError, RuntimeError) as error:
-            code = getattr(error, "code", "unavailable")
-            status_code = (
-                404
-                if code == "not_found"
-                else 409
-                if code in _FIELD_EFFECT_STATE_CONFLICT
-                else 503
-            )
-            raise HTTPException(status_code, detail={"code": code}) from None
-
     @app.get(
         "/api/v1/activity",
         response_model=_ActivityResponse,
@@ -5602,7 +5594,7 @@ def _register_case_and_effect_routes(
         if range_days not in {7, 30, 90} or page_size not in {25, 50, 100}:
             raise HTTPException(status_code=422, detail={"code": "invalid"})
         return _ActivityResponse.model_validate(
-            field_effect_call(
+            _field_effect_call(
                 lambda: application.activity(
                     search=q,
                     event_type=event_type,
@@ -5623,7 +5615,7 @@ def _register_case_and_effect_routes(
     ) -> _ActivityPermissionReadiness:
         _require_session(sessions, ml_session)
         return _ActivityPermissionReadiness.model_validate(
-            field_effect_call(application.activity_permission_readiness)
+            _field_effect_call(application.activity_permission_readiness)
         )
 
     @app.get(
@@ -5636,7 +5628,7 @@ def _register_case_and_effect_routes(
     ) -> _ActivityConsentState:
         _require_session(sessions, ml_session)
         return _ActivityConsentState.model_validate(
-            field_effect_call(application.activity_consent)
+            _field_effect_call(application.activity_consent)
         )
 
     @app.get(
@@ -5652,7 +5644,7 @@ def _register_case_and_effect_routes(
         _require_session(sessions, ml_session)
         if not valid_activity_transition_id(event_id):
             raise HTTPException(status_code=422, detail={"code": "invalid"})
-        return field_effect_call(
+        return _field_effect_call(
             lambda: application.activity_transitions(event_id, after_sequence)
         )
 
@@ -5671,7 +5663,7 @@ def _register_case_and_effect_routes(
     ) -> _ActivityResponse:
         _require_session(sessions, ml_session, x_csrf_token)
         return _ActivityResponse.model_validate(
-            field_effect_call(
+            _field_effect_call(
                 lambda: application.enable_activity(
                     tuple(
                         (grant.library, tuple(grant.destinations))
@@ -5696,7 +5688,7 @@ def _register_case_and_effect_routes(
     ) -> _ActivityResponse:
         _require_session(sessions, ml_session, x_csrf_token)
         return _ActivityResponse.model_validate(
-            field_effect_call(lambda: application.revoke_activity(connection, library))
+            _field_effect_call(lambda: application.revoke_activity(connection, library))
         )
 
     @app.post(
@@ -5717,10 +5709,41 @@ def _register_case_and_effect_routes(
         _require_case_id(review_case_id)
         if destination not in SUPPORTED_DESTINATIONS:
             raise HTTPException(404, detail={"code": "not_found"})
-        field_effect_call(
+        _field_effect_call(
             lambda: application.return_to_automatic(review_case_id, destination)
         )
         return Response(status_code=204)
+
+    @app.get("/api/v1/openapi.json", include_in_schema=False)
+    def openapi_document(
+        ml_session: str | None = Security(session_cookie),
+    ) -> JSONResponse:
+        _require_session(sessions, ml_session)
+        return JSONResponse(app.openapi())
+
+
+def _field_effect_call(callable_: Callable[[], _Result]) -> _Result:
+    try:
+        return callable_()
+    except (GuardedApplicationError, FieldEffectError, RuntimeError) as error:
+        code = getattr(error, "code", "unavailable")
+        status_code = (
+            404
+            if code == "not_found"
+            else 409
+            if code in _FIELD_EFFECT_STATE_CONFLICT
+            else 503
+        )
+        raise HTTPException(status_code, detail={"code": code}) from None
+
+
+def _register_field_effect_routes(
+    app: FastAPI,
+    application: ReviewApplication,
+    authenticated_session_cookie: _SessionDependency,
+) -> None:
+    """One write's state, apply, read-back and Try again; writes' pause."""
+    sessions = application
 
     @app.get(
         "/api/v1/field-effects/{plan_id}",
@@ -5734,7 +5757,7 @@ def _register_case_and_effect_routes(
     ) -> dict[str, object]:
         if not re.fullmatch(r"effect_plan_[0-9a-f]{64}", plan_id):
             raise HTTPException(404, detail={"code": "not_found"})
-        return field_effect_call(lambda: application.field_effect_status(plan_id))
+        return _field_effect_call(lambda: application.field_effect_status(plan_id))
 
     @app.post(
         "/api/v1/field-effects/{plan_id}/apply",
@@ -5752,7 +5775,7 @@ def _register_case_and_effect_routes(
         _require_session(sessions, ml_session, x_csrf_token)
         if not re.fullmatch(r"effect_plan_[0-9a-f]{64}", plan_id):
             raise HTTPException(404, detail={"code": "not_found"})
-        return field_effect_call(lambda: application.apply_field_effect(plan_id))
+        return _field_effect_call(lambda: application.apply_field_effect(plan_id))
 
     @app.post(
         "/api/v1/field-effects/{plan_id}/reconcile",
@@ -5770,7 +5793,27 @@ def _register_case_and_effect_routes(
         _require_session(sessions, ml_session, x_csrf_token)
         if not re.fullmatch(r"effect_plan_[0-9a-f]{64}", plan_id):
             raise HTTPException(404, detail={"code": "not_found"})
-        return field_effect_call(lambda: application.reconcile_field_effect(plan_id))
+        return _field_effect_call(lambda: application.reconcile_field_effect(plan_id))
+
+    @app.post(
+        "/api/v1/field-effects/{plan_id}/retry",
+        status_code=204,
+        responses={
+            status: {"model": _ErrorResponse}
+            for status in (401, 403, 404, 409, 422, 503)
+        },
+    )
+    def retry_field_effect(
+        plan_id: str,
+        ml_session: str = Depends(authenticated_session_cookie),
+        x_csrf_token: str = Header(),
+    ) -> Response:
+        """Try once more a write that stopped trying (#2245)."""
+        _require_session(sessions, ml_session, x_csrf_token)
+        if not re.fullmatch(r"effect_plan_[0-9a-f]{64}", plan_id):
+            raise HTTPException(404, detail={"code": "not_found"})
+        _field_effect_call(lambda: application.retry_field_effect(plan_id))
+        return Response(status_code=204)
 
     @app.post(
         "/api/v1/field-effects/pause",
@@ -5784,7 +5827,7 @@ def _register_case_and_effect_routes(
         x_csrf_token: str = Header(),
     ) -> Response:
         _require_session(sessions, ml_session, x_csrf_token)
-        field_effect_call(application.pause_field_effects)
+        _field_effect_call(application.pause_field_effects)
         return Response(status_code=204)
 
     @app.post(
@@ -5799,15 +5842,8 @@ def _register_case_and_effect_routes(
         x_csrf_token: str = Header(),
     ) -> Response:
         _require_session(sessions, ml_session, x_csrf_token)
-        field_effect_call(application.resume_field_effects)
+        _field_effect_call(application.resume_field_effects)
         return Response(status_code=204)
-
-    @app.get("/api/v1/openapi.json", include_in_schema=False)
-    def openapi_document(
-        ml_session: str | None = Security(session_cookie),
-    ) -> JSONResponse:
-        _require_session(sessions, ml_session)
-        return JSONResponse(app.openapi())
 
 
 class _BrowseDisconnected(Exception):

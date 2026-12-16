@@ -53,6 +53,7 @@ from tests.support.field_effects import (
     CAPABILITY,
     DEPENDENCY,
     _authorize,
+    _current_case,
     _EffectEnvironment,
     _plan,
     _replan,
@@ -877,18 +878,17 @@ def test_a_lone_waiting_plan_ends_once_the_service_answers(
     ("failure", "signal"),
     (
         ("connection", ("automatic_recovery", "in_progress")),
-        (
-            "connection_exhausted",
-            ("service_incompatibility", "service_incompatibility"),
-        ),
-        ("capability", ("service_incompatibility", "service_incompatibility")),
+        ("connection_exhausted", ("automatic_recovery", "write_retry")),
+        ("capability", ("automatic_recovery", "write_retry")),
     ),
 )
 def test_a_stopped_connection_stale_signals_as_a_capability_stale_did(
     effects: _EffectEnvironment, failure: str, signal: tuple[str, str]
 ) -> None:
-    """The bound's terminal stale keeps the signal a lost connection had (#1402)."""
+    """The bound's terminal stale is tried again as a capability stale is
+    (#1402, #2245)."""
     operation = _plan(effects, suffix="1")
+    _current_case(effects, operation)
     effects.repository.transition_field_effect(
         operation.plan.plan_id, "planned", "stale", effects.clock(), failure
     )

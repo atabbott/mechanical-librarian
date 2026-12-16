@@ -75,12 +75,16 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
 from mechanical_librarian.adapters.persistence.review_sql import (
     _ATTENTION_FACT_CURRENT_SQL,
     _ATTENTION_FACTS_JOIN_SQL,
+    _AUTOMATIC_SAFETY_ROW_SQL,
     _CURRENT_REVIEW_FROM_SQL,
     _PLAN_AUTHORS_SQL,
     _PLAN_TITLE_SQL,
     _REPORT_AUTHORS_SQL,
     _REPORT_KEPT_SQL,
     _REPORT_TITLE_SQL,
+    _RETRIED_STALE_SQL,
+    _RETRY_ROUNDS_SQL,
+    _STOPPED_WRITE_CURRENT_SQL,
     _active_generation_automatic_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
@@ -97,12 +101,14 @@ from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
     AutomaticDecisionError,
+    automatic_safety_category,
 )
 from mechanical_librarian.domain.cover_automatic_decision import CoverAutomaticDecision
 from mechanical_librarian.domain.description_advice import AuthoredDescriptionDecision
 from mechanical_librarian.domain.field_effect import (
     FIELD_EFFECT_EVENT_SCHEMA,
     FIELD_EFFECT_FAILURES,
+    FIELD_EFFECT_RETRY_ROUNDS,
     FIELD_HOLD_LAST_STEP,
     EffectConsent,
     FieldEffectError,
@@ -2021,6 +2027,185 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+
+    @local_operation
+    def revive_due_field_effect_retries(self, now: int, limit: int = 100) -> int:
+        """Try each stopped write again once its wait has passed (#2245).
+
+        A write stopped on a retried failure, other than a cover's, whose
+        decision and case are still current, waits `field_hold_seconds` of
+        its rounds so far and is then made retryable for one more send. Every
+        guard runs again before that send. A write that has stopped
+        `FIELD_EFFECT_RETRY_ROUNDS` times waits for the owner instead. While
+        writes are paused, while a suspension refuses its field, or while
+        Automatic is paused or suspended for an automatic decision's
+        category, the write is not tried and spends no round. Returns how
+        many were made retryable, at most `limit`.
+        """
+        if (
+            type(now) is not int
+            or now < 0
+            or type(limit) is not int
+            or not 1 <= limit <= 100
+        ):
+            raise FieldEffectError("invalid_limit")
+        transaction = self._transaction("revive_due_field_effect_retries")
+        try:
+            transaction.begin()
+            revived = 0
+            if not self.field_effect_paused():
+                for plan_id, updated_at, rounds in self._connection.execute(
+                    "SELECT effect.plan_id,effect.updated_at,"
+                    + _RETRY_ROUNDS_SQL
+                    + " FROM field_effects effect WHERE "
+                    + _RETRIED_STALE_SQL
+                    + " AND "
+                    + _STOPPED_WRITE_CURRENT_SQL
+                    + " ORDER BY effect.updated_at,effect.plan_id"
+                ).fetchall():
+                    if revived == limit:
+                        break
+                    if not 1 <= rounds < FIELD_EFFECT_RETRY_ROUNDS or now - (
+                        updated_at
+                    ) <= field_hold_seconds(min(rounds, FIELD_HOLD_LAST_STEP)):
+                        continue
+                    operation = self._stopped_write(plan_id)
+                    if operation is not None and self._stopped_write_may_retry(
+                        operation
+                    ):
+                        self._retry_stopped_write(operation, now)
+                        revived += 1
+            transaction.commit()
+            return revived
+        except (
+            sqlite3.Error,
+            FieldEffectError,
+            AutomaticDecisionError,
+            json.JSONDecodeError,
+        ) as error:
+            transaction.rollback()
+            if isinstance(error, FieldEffectError):
+                raise
+            raise FieldEffectError("persistence") from error
+
+    @local_operation
+    def retry_stopped_field_effect(
+        self, plan_id: str, changed_at: int
+    ) -> FieldEffectOperation:
+        """Try a write that stopped trying once more, at the owner's word.
+
+        Only a write stopped `FIELD_EFFECT_RETRY_ROUNDS` times on a retried
+        failure, whose decision and case are current, is tried, whatever its
+        wait; its count is not reset, so a failure stops it again (#2245).
+        """
+        if type(changed_at) is not int or changed_at < 0:
+            raise FieldEffectError("invalid_transition")
+        transaction = self._transaction("retry_stopped_field_effect")
+        try:
+            transaction.begin()
+            if (
+                self._connection.execute(
+                    "SELECT 1 FROM field_effects WHERE plan_id=?", (plan_id,)
+                ).fetchone()
+                is None
+            ):
+                raise FieldEffectError("not_found")
+            operation = self._stopped_write(plan_id)
+            if operation is None or (
+                self._connection.execute(
+                    "SELECT "
+                    + _RETRY_ROUNDS_SQL
+                    + " FROM field_effects effect WHERE plan_id=?",
+                    (plan_id,),
+                ).fetchone()[0]
+                < FIELD_EFFECT_RETRY_ROUNDS
+            ):
+                raise FieldEffectError("not_retryable")
+            revived = self._retry_stopped_write(operation, changed_at)
+            transaction.commit()
+            return revived
+        except (sqlite3.Error, FieldEffectError) as error:
+            transaction.rollback()
+            if isinstance(error, FieldEffectError):
+                raise
+            raise FieldEffectError("persistence") from error
+
+    def _stopped_write(self, plan_id: str) -> FieldEffectOperation | None:
+        """The write, if it stopped on a retried failure and is still current,
+        each member's decision included."""
+        row = self._connection.execute(
+            "SELECT effect.document FROM field_effects effect WHERE effect.plan_id=? AND "
+            + _RETRIED_STALE_SQL
+            + " AND "
+            + _STOPPED_WRITE_CURRENT_SQL,
+            (plan_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        operation = FieldEffectOperation.from_json(row[0])
+        if not all(
+            self._connection.execute(
+                "SELECT current FROM field_effect_authorities WHERE decision_id=?",
+                (member.authority.decision_id,),
+            ).fetchone()
+            == (1,)
+            for member in (operation.plan, operation.plan.subtitle_plan())
+            if member is not None
+        ):
+            return None
+        return operation
+
+    def _stopped_write_may_retry(self, operation: FieldEffectOperation) -> bool:
+        """Whether a try now could send: no suspension refuses a member's
+        field (a hold only defers it), and Automatic, for an automatic
+        decision, is neither paused nor suspended for its category."""
+        safety = self._connection.execute(_AUTOMATIC_SAFETY_ROW_SQL).fetchone()
+        if safety is None:
+            raise FieldEffectError("persistence")
+        suspended = {entry[0] for entry in json.loads(safety[2])}
+        for member in (operation.plan, operation.plan.subtitle_plan()):
+            if member is None:
+                continue
+            if self.field_effect_capability_suspension(
+                member.connection, member.destination
+            ) not in {None, "unexpected_effect_behavior"}:
+                return False
+            if member.authority.origin != "automatic_policy":
+                continue
+            if safety[0] or safety[1] is not None:
+                return False
+            decision = self._connection.execute(
+                "SELECT document FROM automatic_decisions WHERE decision_id=?",
+                (member.authority.decision_id,),
+            ).fetchone()
+            if decision is None:
+                return False
+            automatic = AutomaticDecision.from_json(decision[0])
+            if (
+                automatic_safety_category(
+                    automatic.policy_category, automatic.policy_option
+                )
+                in suspended
+            ):
+                return False
+        return True
+
+    def _retry_stopped_write(
+        self, operation: FieldEffectOperation, changed_at: int
+    ) -> FieldEffectOperation:
+        """Make a stopped write retryable for one send, in the caller's
+        transaction. It keeps its plan and history, as a connection's revive
+        does; its next claim spends its last attempt."""
+        retried = replace(
+            operation,
+            state="retryable",
+            failure=None,
+            attempt=min(operation.attempt, 2),
+            updated_at=max(changed_at, operation.updated_at),
+        )
+        self._update_field_effect(retried, "stale")
+        self._record_field_effect_event(retried, "retryable", retried.updated_at)
+        return retried
 
     def _forget_field_hold_steps(self, operation: FieldEffectOperation) -> None:
         """A verified write starts its fields' next hold at an hour (#2188).

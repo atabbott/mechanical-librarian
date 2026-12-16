@@ -600,7 +600,8 @@ _NOT_OWNER_STOPS = (
     ("authentication_failure", "provider_authentication"),
     ("healthy_activity", "planned"),
     ("backup_failure", "backup"),
-    ("service_incompatibility", "service_incompatibility"),
+    # A stopped write tried again by itself (#2245).
+    ("automatic_recovery", "write_retry"),
 )
 
 
@@ -618,6 +619,7 @@ def test_needs_owner_names_each_owner_stop_and_nothing_else() -> None:
         ("field_suspended", "write_permission"),
         ("field_suspended", "automatic_suspension"),
         ("category_suspended", "automatic_suspension"),
+        ("owner_action_required", "write_stopped"),
     }
     for kind, cause in NEEDS_OWNER:
         assert needs_owner([_incident(kind, cause)]), (kind, cause)
@@ -625,6 +627,10 @@ def test_needs_owner_names_each_owner_stop_and_nothing_else() -> None:
         assert not needs_owner([_incident(kind, cause)]), (kind, cause)
     assert not needs_owner([_incident(kind, cause) for kind, cause in _NOT_OWNER_STOPS])
     assert not needs_owner([])
+    # Nothing produces a service incompatibility any more: a write it named
+    # is tried again (#2245).
+    with pytest.raises(OperationsError):
+        _incident("service_incompatibility", "service_incompatibility")
 
 
 def test_status_counts_an_owner_stop_past_the_incident_cut() -> None:

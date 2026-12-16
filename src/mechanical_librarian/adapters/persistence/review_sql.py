@@ -12,6 +12,10 @@ executed SQL, and a rewrap would change statements this unit must leave alone.
 from __future__ import annotations
 
 from mechanical_librarian.domain.automatic_decision import SAFETY_CATEGORY_LANES
+from mechanical_librarian.domain.field_effect import (
+    FIELD_EFFECT_RETRIED_FAILURES,
+    FIELD_EFFECT_RETRY_ROUNDS,
+)
 
 # The owner's authored descriptions are ledger and Automatic's derived
 # (ADR-0108). A statement that reads a description decision of either origin
@@ -1319,3 +1323,39 @@ def _terminal_library_sql(catalogue_attached: bool) -> str:
         "SELECT 1 FROM current_review_packages p WHERE p.connection_name=w.connection_name "
         "AND p.library_name=w.library_name AND p.item_id=w.item_id))"
     )
+
+
+# A stopped write is current while the ledger still holds its decision and its
+# case is still its work's current case; any other is history, which status,
+# Activity and the retry leave alone (#1430, #2245). Each reads `effect`.
+_STOPPED_WRITE_CURRENT_SQL = (
+    "EXISTS (SELECT 1 FROM field_effect_authorities authority "
+    "WHERE authority.decision_id=effect.decision_id AND authority.current=1) "
+    "AND EXISTS (SELECT 1 FROM current_review_case_lineages lineage "
+    "WHERE lineage.connection_name=effect.connection_name "
+    "AND lineage.library_name=effect.library_name "
+    "AND lineage.item_id=effect.work_id AND lineage.review_case_id="
+    "json_extract(effect.document,'$.plan.authority.review_case_id'))"
+)
+# A write stopped on a failure that is tried again; a cover never is (#2245).
+_RETRIED_STALE_SQL = (
+    "effect.state='stale' AND effect.destination!='cover' "
+    "AND json_extract(effect.document,'$.failure') IN ("
+    + ",".join(f"'{failure}'" for failure in sorted(FIELD_EFFECT_RETRIED_FAILURES))
+    + ")"
+)
+# Its rounds: each of its own stops on a retried failure, from its ledger.
+_RETRY_ROUNDS_SQL = (
+    "(SELECT count(*) FROM field_effect_events round "
+    "WHERE round.plan_id=effect.plan_id AND round.kind='stale' "
+    "AND json_extract(round.document,'$.failure') IN ("
+    + ",".join(f"'{failure}'" for failure in sorted(FIELD_EFFECT_RETRIED_FAILURES))
+    + "))"
+)
+# A stopped write that waits for the owner: one tried every round, or a
+# description whose formatting Mechanical Librarian can't write (#2245).
+_STOPPED_FOR_OWNER_SQL = (
+    "effect.state='stale' AND (json_extract(effect.document,'$.failure')='not_sent' OR ("
+    + _RETRIED_STALE_SQL
+    + f" AND {_RETRY_ROUNDS_SQL}>={FIELD_EFFECT_RETRY_ROUNDS}))"
+)

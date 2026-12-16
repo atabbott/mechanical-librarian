@@ -375,7 +375,7 @@ def _write_facts(
                 # A waiting change and an ended one both say what happened;
                 # the summary carries the result word (#1402, #1765).
                 "label": "What happened",
-                "value": failure_reason(failure),
+                "value": failure_reason(failure, state),
             },
             {"label": "Chosen by", "value": chosen},
         ]

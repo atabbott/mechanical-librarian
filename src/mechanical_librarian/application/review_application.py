@@ -2228,6 +2228,11 @@ class ReviewApplication:
     def reconcile_field_effect(self, plan_id: str) -> dict[str, object]:
         return self._field_effect("reconcile", plan_id)
 
+    def retry_field_effect(self, plan_id: str) -> None:
+        """Try once more a write that stopped trying (#2245)."""
+        self._continuous_application().retry_stopped(plan_id)
+        self._updates.publish("activity")
+
     def pause_field_effects(self) -> None:
         self._set_field_effect_paused(True)
 

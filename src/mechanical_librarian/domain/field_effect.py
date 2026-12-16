@@ -127,6 +127,23 @@ CONNECTION_REPLAN_LIMIT = 3
 FIELD_HOLD_FIRST_SECONDS = 3_600
 FIELD_HOLD_LONGEST_SECONDS = 86_400
 FIELD_HOLD_LAST_STEP = 6
+# A write stopped on one of these is tried again on the hold curve above, one
+# send per round, while its authority is current (#2245). Every guard runs
+# again before the send; `authority` counts only while the ledger still holds
+# the decision, so a newer decision or case is never retried over.
+FIELD_EFFECT_RETRIED_FAILURES = frozenset(
+    {
+        "authority",
+        "backup",
+        "capability",
+        "circuit_open",
+        "connection_exhausted",
+        "retry_exhausted",
+    }
+)
+# After this many stops on a retried failure the write waits for the owner,
+# who can try it once more from Activity (#2245).
+FIELD_EFFECT_RETRY_ROUNDS = 12
 
 
 def field_hold_seconds(step: int) -> int:

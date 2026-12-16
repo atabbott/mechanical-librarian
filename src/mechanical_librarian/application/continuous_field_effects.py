@@ -238,6 +238,7 @@ class ContinuousFieldEffectRepository(Protocol):
         self, connection: str, destination: str
     ) -> str | None: ...
     def lift_field_effect_holds(self, now: int) -> int: ...
+    def revive_due_field_effect_retries(self, now: int, limit: int = 100) -> int: ...
     def field_effect_connection_replan(
         self, decision_id: str
     ) -> FieldEffectOperation | None: ...
@@ -816,6 +817,29 @@ class ContinuousGuardedApplication:
             # out of, as well as to Activity's write holds.
             self._announce("activity", None)
             self._announce("library", None)
+
+    def _revive_due_retries(self) -> None:
+        """Try each stopped write again once its wait has passed (#2245).
+
+        A write stopped on a retried failure waits as a field hold does, an
+        hour after its first stop and twice as long after each further one,
+        at most a day, and is then tried once more; after its last round it
+        waits for the owner. Activity shows the write waiting again.
+        """
+        now = self._clock()
+        # No stopped write can be due within its first wait of the epoch.
+        if now > FIELD_HOLD_FIRST_SECONDS and (
+            self._repository.revive_due_field_effect_retries(now)
+        ):
+            self.wake()
+            self._announce("activity", None)
+
+    def retry_stopped(self, plan_id: str) -> FieldEffectOperation:
+        """Try a write that stopped trying once more, at the owner's word."""
+        operation = self._repository.get_field_effect(plan_id)
+        retried = self._application(operation).retry_stopped(plan_id)
+        self.wake()
+        return retried
 
     def _advance_schedule_cursor(
         self,
@@ -2098,6 +2122,8 @@ class ContinuousGuardedApplication:
                 "asked_again_withdrawn",
                 "held",
                 "held_back",
+                "retry_stopped",
+                "retry_waiting",
                 "waiting_for_check",
             }
             for key, value in notes.items()
@@ -2542,6 +2568,8 @@ class ContinuousGuardedApplication:
                         failures.append(error)
             if not self._stop.is_set():
                 self._lift_expired_holds()
+            if not self._stop.is_set():
+                self._revive_due_retries()
             if not self._stop.is_set():
                 self._observe_waiting_connections()
             while not self._stop.is_set() and self.run_cycle():

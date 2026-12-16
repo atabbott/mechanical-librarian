@@ -250,6 +250,8 @@ class _PagedRepository:
         self.revision = 0
         self.whole_reads = 0
         self.case_reads: list[str] = []
+        self.retries_asked: list[int] = []
+        self.retries_due = 0
 
     def pending_field_effect_decision_documents(self, limit, after=None):
         self.whole_reads += 1
@@ -417,6 +419,12 @@ class _PagedRepository:
         for key in lifted:
             del self.suspensions[key]
         return len(lifted)
+
+    def revive_due_field_effect_retries(self, now, limit=100):
+        # Which stopped writes are due is the repository's
+        # (tests/unit/test_stopped_write_retry.py); the pass only asks.
+        self.retries_asked.append(now)
+        return self.retries_due
 
     def field_effect_capability_suspension(self, connection, destination):
         connection_value = self.suspensions.get(("connection", connection, ""))
@@ -3968,6 +3976,36 @@ def test_each_pass_lifts_a_field_hold_once_its_time_has_passed() -> None:
     assert service._schedule_generation == generation + 1
     assert service._walk_cause == "wake"
     assert ("activity", None) in announced and ("library", None) in announced
+    announced.clear()
+    service._run_until_idle()
+    assert service._schedule_generation == generation + 1
+    assert announced == []
+
+
+def test_each_pass_revives_due_stopped_writes_and_announces_activity() -> None:
+    """The worker's own pass tries stopped writes again once they are due
+    and starts the walk over; a pass that revives nothing is quiet (#2245)."""
+    service, repository, _, _, now = _walk_service([])
+    announced: list[tuple[str, str | None]] = []
+    service.attach_updates(lambda topic, case: announced.append((topic, case)))
+    now[0] = FIELD_HOLD_FIRST_SECONDS
+    service._run_until_idle()
+    # No stopped write can be due within the epoch's first wait.
+    assert repository.retries_asked == []
+    generation = service._schedule_generation
+    now[0] = FIELD_HOLD_FIRST_SECONDS + 1
+    service._run_until_idle()
+    assert repository.retries_asked == [FIELD_HOLD_FIRST_SECONDS + 1]
+    assert service._schedule_generation == generation
+    assert announced == []
+    repository.retries_due = 2
+    now[0] += 1
+    service._run_until_idle()
+    assert service._schedule_generation == generation + 1
+    assert service._walk_cause == "wake"
+    assert announced.count(("activity", None)) == 1
+    assert ("library", None) not in announced
+    repository.retries_due = 0
     announced.clear()
     service._run_until_idle()
     assert service._schedule_generation == generation + 1

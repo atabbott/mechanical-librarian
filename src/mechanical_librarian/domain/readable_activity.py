@@ -198,8 +198,19 @@ def chooser_label(origin: str) -> str:
     return _CHOOSER_LABELS.get(origin, "Not recorded")
 
 
-def failure_reason(failure: str) -> str:
+# A cause whose stop says more than its failure does: a description whose
+# formatting Audiobookshelf can't take is never sent, so trying again cannot
+# help, while one not sent for any other reason is still retried (#2245).
+_STALE_FAILURE_REASONS = {
+    "not_sent": "Mechanical Librarian can't write this description's formatting. "
+    "Choose the description again",
+}
+
+
+def failure_reason(failure: str, state: str | None = None) -> str:
     """State an owner-readable cause for a durable failure code."""
+    if state == "stale" and failure in _STALE_FAILURE_REASONS:
+        return _STALE_FAILURE_REASONS[failure]
     return _FAILURE_REASONS.get(failure, "The change stopped")
 
 
