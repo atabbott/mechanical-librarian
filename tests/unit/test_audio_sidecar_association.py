@@ -1267,19 +1267,20 @@ def test_the_association_context_accepts_nullable_title_and_file_list() -> None:
 @pytest.mark.parametrize(
     ("target", "stated", "echo"),
     (
-        ("EN", "en", False),
-        ("en", "EN", False),
+        ("EN", "en", True),
+        ("en", "EN", True),
         ("en", "en", True),
         ("en", "en-GB", True),
         ("XQ", "xq", True),
     ),
-    ids=("unread_target", "unread_sidecar", "equal", "one_class", "both_unread"),
+    ids=("upper_target", "upper_sidecar", "equal", "one_class", "both_unread"),
 )
 def test_a_case_only_language_echo_needs_equal_recognition(
     target: str, stated: str, echo: bool
 ) -> None:
     """Codex R1: an echo restores the target's value for refusals, so a case-only
-    match counts only where both spellings refuse alike."""
+    match counts only where both spellings refuse alike. Tags are read in any
+    case (#2251), so `EN` and `en` now refuse alike."""
     context = _context(language=target)
     assert target_echo(context, _F.LANGUAGE, stated, ()) is echo
 

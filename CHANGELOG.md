@@ -1020,6 +1020,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** A language code in capitals or mixed
+  case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
+  whose language is `EN` and whose sources say English is written as
+  "English" without asking you, and so is an audiobook's. A code with no display name is written in its
+  usual case, such as `en-Shui`. An unknown language, script or region still
+  asks, and an audiobook's regional tag such as `EN-GB` still asks (#2251).
 - An empty Attention queue now says so in words. Under a search it names the
   search, for example
   `No works matching “tolkien” need a decision.`, beside Clear search, which

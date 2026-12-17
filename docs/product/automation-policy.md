@@ -418,9 +418,10 @@ Language names and codes are grouped before a choice is made, on both media
 language is written as one display name, such as "English" or "Chinese
 (Simplified)", whatever spelling the evidence used. A current value already
 spelled that way stays unchanged. A current value of the same language spelled
-another way, such as `en`, `eng` or `en-GB`, is respelled automatically, as a
-fill is, and never asks you. The exception is an audiobook regional tag such as
-`en-GB`, which still asks: dropping the region is a replacement the audiobook
+another way, such as `en`, `EN`, `eng` or `en-GB`, is respelled
+automatically, as a fill is, and never asks you. Codes are read in any letter
+case. The exception is an audiobook regional tag such as `en-GB` or `EN-GB`,
+which still asks: dropping the region is a replacement the audiobook
 qualification never measured. Beside a different language, a value that only
 respells the current one is not offered. Region is not written, and base or
 script disagreements stay your choice. No language is inferred.

@@ -125,8 +125,8 @@ AI.
   never queued; it, and a single proposed list for empty Tags, stays the
   owner's to choose and reads as left as it is by the setting, on every medium
   (#1661).
-- **Language** values in one base-and-script class (`English`, `en`, `eng`,
-  regional variants) form one alternative that keeps every reference and
+- **Language** values in one base-and-script class (`English`, `en`, `EN`,
+  `eng`, regional variants; codes in any case) form one alternative that keeps every reference and
   states the class's display name, such as `English`. `bh` resolves to `bih`,
   and `und` gives no authority. A current value of that class spelled another
   way gets a `language_display_name` proposal, which Automatic decides like a

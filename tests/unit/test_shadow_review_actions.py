@@ -221,7 +221,9 @@ def test_unknown_candidate_fails_closed_with_stable_exclusion_identity() -> None
     assert first_catalogue.actions[0].action_id == second_catalogue.actions[0].action_id
 
 
-@pytest.mark.parametrize("language, eligible", (("en-US", True), ("EN-US", False)))
+@pytest.mark.parametrize(
+    "language, eligible", (("en-US", True), ("EN-US", True), ("EN-XA", False))
+)
 def test_language_keep_current_uses_compatible_cited_source_evidence(
     language, eligible
 ) -> None:

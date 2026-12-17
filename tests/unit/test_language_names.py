@@ -6,8 +6,10 @@ from mechanical_librarian.domain.field_outcomes import (
     _ISO_639_ALIASES,
     _SCRIPTS,
     language_canonical_name,
+    language_canonical_tag,
     language_equivalence_class,
     language_identity,
+    language_is_unknown,
 )
 from mechanical_librarian.domain.language_names import (
     LANGUAGE_BASE_NAMES,
@@ -85,6 +87,41 @@ def test_canonical_name_of_a_supported_representation(value, name) -> None:
 @pytest.mark.parametrize("value", ("und", "UND", "qqq", "en-Shui", "Klingonese", ""))
 def test_unknown_unsupported_and_unnamed_classes_have_no_name(value) -> None:
     assert language_canonical_name(value) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "tag", "base"),
+    (
+        ("EN", "en", "en"),
+        ("En", "en", "en"),
+        ("en-us", "en-US", "en"),
+        ("EN-GB", "en-GB", "en"),
+        ("zh-hans", "zh-Hans", "zh"),
+        ("ZH-HANT-tw", "zh-Hant-TW", "zh"),
+        ("ENG", "eng", "en"),
+    ),
+)
+def test_a_tag_is_read_in_any_case_and_recased(value, tag, base) -> None:
+    """Language tags are case-insensitive (RFC 5646 2.1.1); files write them
+    in every case (#2251)."""
+    identity = language_identity(value)
+    assert identity is not None and identity.base == base
+    assert language_canonical_tag(value) == tag
+    assert language_identity(tag) == identity
+
+
+def test_an_undetermined_tag_in_any_case_is_unknown() -> None:
+    assert language_is_unknown("UND")
+    assert language_equivalence_class("UND") is None
+
+
+@pytest.mark.parametrize(
+    "value", ("EN-XA", "en-QAAA", "QQQ", "en-Kelvin", "\u212a\u212a", "English")
+)
+def test_an_unknown_part_in_any_case_is_still_refused(value) -> None:
+    assert language_canonical_tag(value) is None
+    if value != "English":
+        assert language_identity(value) is None
 
 
 def test_a_tag_is_read_before_a_name() -> None:

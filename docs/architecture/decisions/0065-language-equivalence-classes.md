@@ -139,6 +139,23 @@ adoption is supplied.
   table needs deliberate maintenance alongside the alias registry.
 - Cross-language and script conflicts remain owner decisions.
 
+## Amendment: tags are read in any letter case (#2251)
+
+Status: accepted (accepted by the owner on 2026-12-17) (#2251)
+
+The Decision says noncanonical tags remain conflicts. Language tags are
+case-insensitive (RFC 5646, section 2.1.1), and ebook files write them in every
+case: on one full library, 20 of the 45 language fields asked only because a
+tag such as `EN` or `en-us` was not in canonical case.
+
+A tag is now read in any letter case and recased (lower-case language,
+title-case script, upper-case region) before its class is found. An unknown
+language, script or region is still refused, so a malformed tag still
+conflicts. Only a canonical spelling is ever written: a class with a display
+name writes the name, and one without writes its recased tag. A library's own
+language list still accepts only canonical tags. Proposal policy
+`fixed-conservative-v52` and derived version 17 carry the change.
+
 ## Alternatives considered
 
 ### Preserve one alternative per representation

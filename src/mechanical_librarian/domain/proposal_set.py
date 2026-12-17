@@ -37,6 +37,7 @@ from mechanical_librarian.domain.evidence_bounds import (
 )
 from mechanical_librarian.domain.field_outcomes import (
     language_canonical_name,
+    language_canonical_tag,
     language_equivalence_class,
     language_identity,
     language_is_unknown,
@@ -151,7 +152,7 @@ PROPOSAL_SCHEMA = "proposal-set-v8"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v51"
+POLICY_VERSION = "fixed-conservative-v52"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
@@ -6188,7 +6189,12 @@ def select_language_representation(
     ):
         return None
     name = language_canonical_name(candidate.value.value)
-    return candidate.value.value if name is None else name
+    if name is not None:
+        return name
+    # Only a canonical spelling is ever written; `EN-SHUI` is read, never
+    # stated (#2251).
+    value = candidate.value.value
+    return value if language_canonical_tag(value) == value else None
 
 
 def _field_policy_accepts_all(
@@ -6429,6 +6435,15 @@ def _alternatives(
             # same class is a respelling, decided like a fill (#1496).
             proposal_value = ProposalValue(ProposalValueKind.TEXT, name)
             preserves = target.state is TargetFieldState.VALUE and target.value == name
+        elif (
+            destination is TargetDestination.LANGUAGE
+            and type(proposal_value.value) is str
+            and (tag := language_canonical_tag(proposal_value.value)) is not None
+        ):
+            # A class with no display name states its tag in canonical case,
+            # whichever case the evidence used (#2251).
+            proposal_value = ProposalValue(ProposalValueKind.TEXT, tag)
+            preserves = target.state is TargetFieldState.VALUE and target.value == tag
         else:
             preserves = target.state is TargetFieldState.VALUE and _matches(
                 destination, target.value, proposal_value
