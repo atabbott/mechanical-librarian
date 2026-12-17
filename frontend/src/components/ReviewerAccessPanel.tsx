@@ -484,7 +484,7 @@ function TaskWords({ task, view }: { task: ReviewerTask; view: ReviewerAccessVie
       <>
         <p>Looks at each work’s covers and tells you what it sees.</p>
         <p>One request per work, with every cover it compares.</p>
-        <p>A new model or service compares your covers again. Your cover decisions stay.</p>
+        <p>A new model or service compares your covers again.</p>
       </>
     )
   if (task === 'description_rewrite')
