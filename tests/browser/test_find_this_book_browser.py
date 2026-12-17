@@ -1588,6 +1588,68 @@ def test_a_long_link_pill_takes_no_width_from_an_ordinary_title(
     assert measured["waiting"] == measured["linked"] == measured["not-linked"], measured
 
 
+# The pill's distance below the counts' numbers, how many lines it takes and
+# the height of its target.
+_PILL_UNDER_COUNTS = """() => {
+  const pill = document.querySelector('.selected-work-diagnostics > .work-action-pill')
+  const numbers = Array.from(document.querySelectorAll('.selected-work-status dd'))
+  const box = pill.getBoundingClientRect()
+  const style = getComputedStyle(pill)
+  const text = box.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+  return {
+    gap: box.top - Math.max(...numbers.map((number) => number.getBoundingClientRect().bottom)),
+    lines: Math.round(text / parseFloat(style.lineHeight)),
+    target: parseFloat(getComputedStyle(pill, '::after').height),
+  }
+}"""
+
+
+_PILL_STATES = {
+    "linked": _HEADER_STATES["linked"],
+    "waiting": (
+        _view(_current(provider="google_books", state="waiting")),
+        "Linked, waiting for Google Books",
+    ),
+}
+
+
+@pytest.mark.parametrize("state", list(_PILL_STATES))
+@pytest.mark.parametrize(
+    ("width", "text"),
+    [(1440, ""), (1280, ""), (1024, ""), (1440, "150%")],
+    ids=["1440", "1280", "1024", "1440-150%"],
+)
+def test_a_link_pill_keeps_a_gap_below_the_counts(
+    browser: Browser, width: int, text: str, state: str
+) -> None:
+    """Beside the counts, a link pill never touches the Automatic number above
+    it, in its usual state or its longest, also with enlarged text while the
+    counts stay beside the title; beside an ordinary title, "Linked on
+    Hardcover" takes one line at the default size, and every pill keeps a
+    44px target (#2233)."""
+    view, control = _PILL_STATES[state]
+    page = _page(
+        browser,
+        _Served(view=view, case_title="The Lighthouse Keeper's Daughter"),
+        width,
+    )
+    try:
+        _open_case(page)
+        expect(
+            _actions(page).get_by_role("button", name=control, exact=True)
+        ).to_be_visible()
+        if text:
+            set_root_text(page, text)
+        page.evaluate("() => document.fonts.ready")
+        measured = page.evaluate(_PILL_UNDER_COUNTS)
+        assert measured["gap"] >= 4, measured
+        assert measured["target"] >= 44, measured
+        if state == "linked" and not text:
+            assert measured["lines"] == 1, measured
+    finally:
+        page.close()
+
+
 _ACTION_COLUMNS = """() => {
   const left = (element) => element.getBoundingClientRect().left
   const counts = Array.from(document.querySelectorAll('.selected-work-status > div'), left)
