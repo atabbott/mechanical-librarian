@@ -4234,6 +4234,11 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
             "Matching: 0 of 1 work needing a decision"
         )
         expect(rail.locator("button.attention-queue-item")).to_have_count(0)
+        # The empty queue says why, beside Clear search (#2224).
+        expect(rail.locator(".attention-empty p")).to_have_text(
+            "No works matching “Retained Terminal” need a decision."
+        )
+        expect(rail.get_by_role("button", name="Clear search")).to_be_visible()
         expect(badge).to_have_text("1 work")
         expect(handoff).to_have_text("3 works are in Library. Writes are off.")
         search.fill("zzz-no-match")

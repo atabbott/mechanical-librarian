@@ -1489,6 +1489,7 @@ export default function LibraryPage({
           attentionHeading={attentionHeading}
           selected={selected}
           closeAttention={closeAttention}
+          clearSearch={() => runSearch('')}
           selectFromQueue={selectFromQueue}
           restartSentence={railRestartSentence}
         />

@@ -1020,6 +1020,10 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- An empty Attention queue now says so in words. Under a search it names the
+  search, for example
+  `No works matching “tolkien” need a decision.`, beside Clear search, which
+  shows the whole queue and keeps Attention open (#2224).
 - `regenerate-derived` no longer stops with a traceback when it cannot finish
   closing the database after its run. After a saved update or regeneration it
   says it could not finish closing the database and exits 0, and starting the

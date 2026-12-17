@@ -16353,6 +16353,118 @@ it('commits an explicitly cleared search together with Attention', async () => {
   expect(query).toHaveValue('')
 })
 
+// An empty queue says why. Under a search, Clear search shows the whole
+// queue without closing it and leaves focus on its heading (#2224).
+describe('an empty Attention queue', () => {
+  const emptyItem = {
+    id: 'case-1',
+    destination: 'title' as const,
+    title: 'A Book',
+    authors: [],
+    library: 'Books',
+    mediaKind: 'epub' as const,
+    classificationReason: 'Title needs a decision',
+    notices: [],
+    provenance: [],
+    workAttentionCount: 1,
+  }
+
+  it('says no work matching the search needs a decision, and clears it in place', async () => {
+    const http = createHttp()
+    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ q }) =>
+      q === 'none' ? { total: 0, items: [] } : { total: 1, items: [emptyItem] },
+    )
+    const { router } = renderRoute('/library?lens=all&q=none&attention=open', http)
+    const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
+    await routeSettled()
+    expect(await within(rail).findByText('No works matching “none” need a decision.')).toBeVisible()
+    await userEvent.setup().click(within(rail).getByRole('button', { name: 'Clear search' }))
+    expect(within(rail).getByRole('heading', { name: 'Attention' })).toHaveFocus()
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({ lens: 'all', attention: 'open' }),
+    )
+    expect(await within(rail).findByRole('button', { name: /^Title · .*, A Book$/u })).toBeVisible()
+    expect(within(rail).queryByText(/need a decision\.$/u)).toBeNull()
+    expect(within(rail).queryByRole('button', { name: 'Clear search' })).toBeNull()
+    expect(screen.getByRole('searchbox')).toHaveValue('')
+    await waitFor(() =>
+      expect(within(rail).getByRole('heading', { name: 'Attention' })).toHaveFocus(),
+    )
+  })
+
+  // The owner may move on before the clear lands; the rail then does not take
+  // focus back to its heading. Where focus goes when the route lands is
+  // Library's own route-ready focus, the same for every search navigation.
+  it('does not take focus back to its heading when the owner moves on before the clear lands', async () => {
+    const http = createHttp()
+    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ q }) =>
+      q === 'none' ? { total: 0, items: [] } : { total: 1, items: [emptyItem] },
+    )
+    const { router } = renderRoute('/library?lens=all&q=none&attention=open', http)
+    const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
+    await routeSettled()
+    expect(await within(rail).findByText('No works matching “none” need a decision.')).toBeVisible()
+    // The rail's opening reveal has taken focus to its heading.
+    await waitFor(() =>
+      expect(within(rail).getByRole('heading', { name: 'Attention' })).toHaveFocus(),
+    )
+    fireEvent.click(within(rail).getByRole('button', { name: 'Clear search' }))
+    const next = within(screen.getByRole('group', { name: 'Library views' })).getByRole('button', {
+      name: 'Works',
+    })
+    next.focus()
+    await waitFor(() =>
+      expect(router.state.location.search).toEqual({ lens: 'all', attention: 'open' }),
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    })
+    expect(within(rail).getByRole('heading', { name: 'Attention' })).not.toHaveFocus()
+  })
+
+  it('says no work needs a decision, with nothing to clear, without a search', async () => {
+    const http = createHttp()
+    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async () => ({ total: 0, items: [] }))
+    renderRoute('/library?lens=all&attention=open', http)
+    const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
+    expect(await within(rail).findByText('No works need a decision.')).toBeVisible()
+    expect(within(rail).queryByRole('button', { name: 'Clear search' })).toBeNull()
+  })
+
+  it('says nothing when the read starts at a later, empty page', async () => {
+    const http = createHttp()
+    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) =>
+      cursor ? { total: 1, items: [] } : { total: 1, items: [emptyItem] },
+    )
+    renderRoute('/library?lens=all&attention=open&attentionCursor=c2', http)
+    const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
+    await waitFor(() =>
+      expect(http.getAttention).toHaveBeenCalledWith(
+        { q: undefined, cursor: 'c2' },
+        expect.any(AbortSignal),
+        'foreground',
+      ),
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(within(rail).queryByText(/need a decision\.$/u)).toBeNull()
+  })
+
+  it('says nothing while a further page may still hold works', async () => {
+    const http = createHttp()
+    http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ cursor }) =>
+      cursor
+        ? { total: 1, items: [emptyItem] }
+        : { total: 1, items: [], nextCursor: 'attention-page-2' },
+    )
+    renderRoute('/library?lens=all&q=book&attention=open', http)
+    const rail = await screen.findByRole('complementary', { name: 'Attention queue' })
+    expect(await within(rail).findByRole('button', { name: 'Load more attention' })).toBeVisible()
+    expect(within(rail).queryByText(/need a decision\.$/u)).toBeNull()
+  })
+})
+
 // On a wide screen the first work is selected as the list arrives. An
 // Attention press just before that selection lands still opens the queue.
 it('keeps an Attention press made as the wide default selection lands', async () => {

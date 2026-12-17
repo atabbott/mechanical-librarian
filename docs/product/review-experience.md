@@ -205,13 +205,12 @@ The lenses are All (default),
 [New](library-progress.md#new-since-your-last-visit) while works are new,
 [Looks wrong](looks-wrong.md), Needs attention, No attention needed, Not
 matched and Could not finish, in one row that scrolls sideways. Lens, search,
-page, selected work and field live in the URL, so links, Back and Forward
-work. An empty list says so; with no library connected it links to
-Settings.
+page, selected work and field live in the URL. An empty list says so; with
+no library connected it links to Settings.
 
 Works that need a decision come first, under "Every lookup finished" and then
-"Some lookups gave no usable answer". Works that could not finish
-follow under Could not finish, then Not matched, then the rest. The other
+"Some lookups gave no usable answer". Then come Could not finish, Not
+matched and the rest. The other
 lenses, except Looks wrong, are alphabetical.
 
 A work with no case, nothing to decide and no source evidence accepted for it
@@ -253,12 +252,13 @@ record that is its book.
 ## Attention
 
 Attention is the queue of undecided fields inside Library. Each work appears
-once with its field count, and its fields follow. The open work shows its
-Needs you and Automatic counts. The queue follows the search,
-reading `Matching: f of a works needing a decision`, and keeps its own place.
-Load more attention moves focus to the first new row. A field asked again
-says why, with your earlier answer and its day. A cover asked again says the
-day you chose it, beside its picture.
+once with its field count, then its fields. The open work shows its Needs you
+and Automatic counts. The queue follows the search, reading
+`Matching: f of a works needing a decision`, and keeps its own place. An empty
+queue says so, naming any search beside Clear search, which keeps Attention
+open. Load more attention moves focus to the first new row. A field asked
+again says why, with your earlier answer and its day. So does a cover, beside
+its picture.
 
 ## Deciding a field
 
