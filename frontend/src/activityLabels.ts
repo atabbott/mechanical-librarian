@@ -80,8 +80,12 @@ export const noteLabel: Record<ActivityNote, string> = {
   asked_again_retired: 'Asked again',
   asked_again_value: 'Asked again',
   asked_again_withdrawn: 'Asked again',
+  cover_stopped: 'Stopped',
   held: 'Held by you',
   held_back: 'Held back',
+  retry_spent: 'Stopped trying',
+  retry_stopped: 'Stopped trying',
+  retry_waiting: 'Waiting to retry',
   waiting_for_check: 'Waiting for check',
   waiting_for_link: 'Waiting for book link',
 }
@@ -104,6 +108,16 @@ export const noteSentence: Record<ActivityNote, string> = {
     'Book matching changed what this field offers, so this choice no longer counts and the field is asking you again. Audiobookshelf keeps the value already written.',
   held: 'Your earlier decision holds this field, so this is not written until you choose Resume automatic handling.',
   held_back: 'Automatic is off, so this is not written until you turn it on again.',
+  // A cover is never tried again; it waits to be chosen again (#2245).
+  cover_stopped:
+    "Mechanical Librarian stopped writing this cover. Choose the cover again from the book's page.",
+  // A stopped write is tried again within a day, at most 12 times (#2245).
+  retry_waiting: 'Mechanical Librarian tries this change again within a day.',
+  retry_stopped:
+    'Mechanical Librarian tried this change 12 times and stopped. Try it again, or choose the field again.',
+  // Its history has no room for another try, so only choosing again plans it.
+  retry_spent:
+    "Mechanical Librarian stopped trying this change. Choose the field again from the book's page.",
   waiting_for_check:
     'Book matching changed, so this change waits until this work is checked again.',
   waiting_for_link:

@@ -227,6 +227,17 @@ describe('Design tokens', () => {
     ).toEqual([".settings-reviewer button[aria-disabled='true']"])
   })
 
+  it("spaces Try again's block from the stopped write's evidence below it", () => {
+    // Its refusal line sat 4px above the evidence and read as its heading;
+    // the block keeps the note's own .75rem below it (#2245).
+    const block = rules(styles).find(
+      ({ selector }) => selector === '.cm-activity-evidence > .identifier-withdrawal',
+    )
+    expect(block && property(block.body, 'margin-bottom')).toBe('.75rem')
+    const note = rules(styles).find(({ selector }) => selector === '.cm-activity-note-detail')
+    expect(note && property(note.body, 'margin')).toBe('0 0 .75rem')
+  })
+
   it("keeps a chosen card's radio dot solid under the pointer", () => {
     // The hover preview pales the dot; a chosen card is excluded, so a press
     // that sends nothing never makes it look unchosen (#1980).

@@ -432,6 +432,16 @@ INVENTORY: dict[tuple[str, str], Row] = {
         (503, "claim_failed"): "pre-commit",
     },
     ("POST", "/api/v1/field-effects/{plan_id}/reconcile"): _FIELD_EFFECT,
+    # `retry_stopped_field_effect` refuses a plan it cannot find or one that
+    # has not stopped trying inside its one transaction, before its write;
+    # without the continuous worker the application answers `unavailable`
+    # before any read (review_application.py `_continuous_application`).
+    ("POST", "/api/v1/field-effects/{plan_id}/retry"): {
+        (404, "not_found"): "pre-commit",
+        (409, "not_retryable"): "pre-commit",
+        (503, "unavailable"): "pre-commit",
+        (503, "*"): "post-commit",
+    },
     (
         "POST",
         "/api/v1/review-cases/{review_case_id}/fields/{destination}/return-to-automatic",

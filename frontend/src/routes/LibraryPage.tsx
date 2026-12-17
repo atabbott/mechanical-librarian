@@ -54,7 +54,7 @@ import { useOpenedWork } from '../openedWork'
 import { emptyUnproposed, primaryField, railOffers } from '../reviewChoiceCounts'
 import { advancePresentationSettled } from '../reviewAdvancePresentation'
 
-import type { ReviewField } from '../fieldDecision'
+import { completionRecorded, type ReviewField } from '../fieldDecision'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { CaseCheckingLine } from '../components/CaseCheckingLine'
 import { ReviewCompletion } from './ReviewCompletion'
@@ -576,7 +576,7 @@ export default function LibraryPage({
         setCompletionInspection(null)
         setComplete({
           id: selectedReviewCaseId,
-          fields: fields.filter((field) => field.humanDecision !== null),
+          fields: fields.filter(completionRecorded),
           priorAttention: new Set(
             // A retained rail is the previous search's queue, not a prefix of the next one.
             (activeQueueIndex < 0 || attention.isPlaceholderData
@@ -1489,6 +1489,7 @@ export default function LibraryPage({
           attentionHeading={attentionHeading}
           selected={selected}
           closeAttention={closeAttention}
+          clearSearch={() => runSearch('')}
           selectFromQueue={selectFromQueue}
           restartSentence={railRestartSentence}
         />

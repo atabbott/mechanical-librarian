@@ -339,6 +339,12 @@ export const recordedAnswer = (field: ReviewField, pinShown: boolean) => {
   }
 }
 
+// What Review complete lists: the owner's decisions, and an adviser's
+// description the owner chose, which is recorded as its selection and may
+// have no decision beside it. One Automatic chose is not the owner's (#2227).
+export const completionRecorded = (field: ReviewField) =>
+  field.humanDecision !== null || authoredOwnerRecorded(field)
+
 export const completionOutcome = (field: ReviewField) =>
   authoredOwnerRecorded(field)
     ? 'Adviser’s description chosen'

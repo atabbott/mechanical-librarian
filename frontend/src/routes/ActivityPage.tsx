@@ -225,7 +225,11 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const eventsElement = useRef<HTMLDivElement | null>(null)
   // The focused ledger control, and the focus key of the checks toggle whose
   // list holds it, if any.
-  const ledgerFocus = useRef<{ control: HTMLElement; toggle: string | undefined } | null>(null)
+  const ledgerFocus = useRef<{
+    control: HTMLElement
+    toggle: string | undefined
+    row?: string | undefined
+  } | null>(null)
   const pagerFallback = useRef<HTMLElement | null>(null)
   // A control the user left is forgotten; one a refetch removed is still
   // remembered, whether or not the engine fired a blur for it.
@@ -241,8 +245,9 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     })
   }
   // A focused ledger control that a changed page removed hands focus to its
-  // replacement, then to its group's toggle, then to the ledger heading; it
-  // never falls to the document. A page control removed because one page is
+  // replacement, then to its row's Details (a Try again that worked, #2245),
+  // then to its group's toggle, then to the ledger heading; it never falls to
+  // the document. A page control removed because one page is
   // left hands focus to the page size beside it.
   useLayoutEffect(() => {
     const removed = ledgerFocus.current
@@ -257,6 +262,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
       key ? controls.find((control) => control.dataset.activityFocus === key) : undefined
     ;(
       find(removed.control.dataset.activityFocus) ??
+      find(removed.row) ??
       find(removed.toggle) ??
       document.getElementById('activity-ledger-title')
     )?.focus({ preventScroll: true })
@@ -885,9 +891,14 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
             // A member's list is `activity-checks-{key}`, never a field's own
             // inner list; its toggle's focus key is `checks-{key}`.
             const list = event.target.closest('.cm-activity-event-group > .cm-activity-checks')
+            // A control inside a row's Details falls back to that row's Details.
+            const details = event.target
+              .closest('article')
+              ?.querySelector<HTMLElement>(':scope > [data-activity-focus^="details-"]')
             ledgerFocus.current = {
               control: event.target,
               toggle: list ? list.id.replace(/^activity-/u, '') : undefined,
+              row: details?.dataset.activityFocus,
             }
           }}
           onBlur={(event) => forgetLeftControl(event.target)}

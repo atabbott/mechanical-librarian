@@ -141,7 +141,7 @@ adoption is supplied.
 
 ## Amendment: tags are read in any letter case (#2251)
 
-Status: proposed (#2251)
+Status: accepted (accepted by the owner on 2026-12-17) (#2251)
 
 The Decision says noncanonical tags remain conflicts. Language tags are
 case-insensitive (RFC 5646, section 2.1.1), and ebook files write them in every
@@ -154,7 +154,7 @@ language, script or region is still refused, so a malformed tag still
 conflicts. Only a canonical spelling is ever written: a class with a display
 name writes the name, and one without writes its recased tag. A library's own
 language list still accepts only canonical tags. Proposal policy
-`fixed-conservative-v52` and derived version 16 carry the change.
+`fixed-conservative-v52` and derived version 17 carry the change.
 
 ## Alternatives considered
 

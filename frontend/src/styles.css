@@ -301,6 +301,8 @@ main { width:min(100%,98rem); margin:auto; padding:clamp(1rem,3vw,2.6rem); outli
 .compact-back { display:none; }
 .empty-copy { padding:1rem; color:var(--soft); }
 .empty-copy p { text-wrap:pretty; }
+.attention-empty { color:var(--soft); }
+.attention-empty p { margin:0 0 .5rem; text-wrap:pretty; overflow-wrap:anywhere; }
 
 .page-heading, .policy-layout, .activity-layout { display:grid; grid-template-columns:minmax(0,2fr) minmax(16rem,1fr); gap:1.5rem; }
 .detail-layout { display:grid; grid-template-columns:minmax(12rem,15rem) minmax(0,1fr); align-items:start; gap:1.5rem; }
@@ -2312,23 +2314,29 @@ dialog.first-review-guide::backdrop { background:rgb(23 32 30 / .42); }
    (#1477, option B); their 44px targets overlap the space around them. Where
    the shell is under 50rem (a phone, or enlarged text) they keep their own
    line below, as before, so the title keeps its width and a longer link pill
-   never wraps them. Their column is as wide as the counts or a fixed width,
-   whichever is wider, and never as wide as a link pill: a long pill's label
-   wraps inside the pill, within the 44px row, so no link state narrows the
-   title or moves a field. Evidence takes the same first column as Needs
-   you, so it sits under Needs you and Find this book, or its pill, starts
-   under Automatic, in the same 15rem, where the longest pill still keeps
-   two lines (#2057). */
+   never wraps them. The counts and actions share a column of at least 15rem
+   that takes only the room the title does not need, and are at most 16.5rem
+   wide inside it, so no link state, and no change here, narrows the title or
+   moves a field. They are never as wide as a link pill: a long pill's label wraps inside the pill,
+   within the 44px row. Evidence takes the same first column as Needs you,
+   so it sits under Needs you and Find this book, or its pill, starts under
+   Automatic; at 16.5rem "Linked on Hardcover" keeps one line, and at 15rem
+   the longest pill keeps two (#2057). The actions start a little below the
+   counts, by more as text is enlarged and the pill grows taller than its
+   44px row, so a two-line pill never touches the Automatic number above it;
+   the row's net height stays as it was (#2233). A one-line pill there is
+   short, so its target is centred on it and kept at 44px. */
 @media (min-width:761px) {
   @container shell (width >= 50rem) {
-    .selected-work-header { display:grid; grid-template-columns:auto minmax(0,1fr) auto; grid-template-rows:auto auto; align-items:center; row-gap:0; }
+    .selected-work-header { display:grid; grid-template-columns:auto minmax(0,max-content) minmax(15rem,1fr); grid-template-rows:auto auto; align-items:center; row-gap:0; }
     .selected-work-header > .library-book-mark { grid-column:1; grid-row:1 / span 2; }
     .selected-work-header > div { grid-column:2; grid-row:1 / span 2; }
     .selected-work-header > .selected-work-status { grid-column:3; grid-row:1; align-self:end; }
-    .selected-work-header > .selected-work-diagnostics { grid-column:3; grid-row:2; align-self:start; width:auto; flex-wrap:nowrap; white-space:nowrap; margin:-7px 0 -15px; padding:0; border:0; contain:inline-size; min-width:15rem; }
-    .selected-work-header > :is(.selected-work-status, .selected-work-diagnostics) { column-gap:.75rem; }
+    .selected-work-header > .selected-work-diagnostics { grid-column:3; grid-row:2; align-self:start; flex-wrap:nowrap; white-space:nowrap; margin:calc(1rem - 18px) 0 calc(-4px - 1rem); padding:0; border:0; contain:inline-size; min-width:0; }
+    .selected-work-header > :is(.selected-work-status, .selected-work-diagnostics) { justify-self:end; box-sizing:border-box; width:min(100%,16.5rem); column-gap:.75rem; }
     .selected-work-header > .selected-work-status > div:first-child, .selected-work-header > .selected-work-diagnostics > a:first-child { min-width:4rem; }
     .selected-work-diagnostics > .work-action-pill { min-width:0; padding-block:.1rem; white-space:normal; overflow-wrap:normal; line-height:1.15; border-radius:.75rem; }
+    .selected-work-diagnostics > .work-action-pill::after { inset:50% 0 auto; height:max(100% + 1.5rem, 44px); transform:translateY(-50%); }
   }
 }
 .work-action { display:inline-flex; align-items:center; min-height:44px; padding:0; border:0; border-radius:0; background:none; color:var(--accent-strong); font-size:.76rem; font-weight:700; text-decoration:underline; text-underline-offset:.2em; }
@@ -2478,6 +2486,8 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
 .identifier-withdrawal-status { margin:.6rem 0 0; padding-top:.65rem; border-top:1px solid var(--line); font-weight:650; }
 .identifier-withdrawal-status.is-empty { margin:0; padding:0; border:0; }
 .identifier-withdrawal.is-loading { min-height:2.75rem; box-sizing:content-box; }
+/* Try again sits above a stopped write's evidence, so its block keeps the note's space below it (#2245). */
+.cm-activity-evidence > .identifier-withdrawal { margin-bottom:.75rem; }
 /* Suggested because (#1372 PR 4b), after the prototype's cr-why: below a
    work's cards, the judge's strength and the rules it cited. */
 .cover-taste-why { display:grid; gap:.45rem; min-width:0; padding:.75rem .9rem; border:1px solid var(--accent); border-radius:.65rem; background:color-mix(in srgb,var(--accent-soft) 45%,var(--surface-strong)); }

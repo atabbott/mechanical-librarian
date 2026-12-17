@@ -417,8 +417,11 @@ brackets are GitHub issues.
 - After you link a book, or change or withdraw its link, a change not yet sent
   waits, shown in Activity as "Waiting for book link", until the work is read
   again; if the link returns, it is written. One you chose that is already
-  being sent finishes (#2246). A cover you chose that was not written is then
-  kept if the same picture is offered, and otherwise asked again (#2240).
+  being sent finishes (#2246).
+- A cover you chose that is not yet written is kept when its work is read again
+  and the same picture is offered, and asked again otherwise. Before, it was
+  checked only after an upgrade, so it was neither written nor asked again
+  (#2240, #2176).
 
 ## 0.37.0 — Provider economy (in progress)
 
@@ -1023,6 +1026,42 @@ brackets are GitHub issues.
   "English" without asking you, and so is an audiobook's. A code with no display name is written in its
   usual case, such as `en-Shui`. An unknown language, script or region still
   asks, and an audiobook's regional tag such as `EN-GB` still asks (#2251).
+- An empty Attention queue now says so in words. Under a search it names the
+  search, for example
+  `No works matching “tolkien” need a decision.`, beside Clear search, which
+  shows the whole queue and keeps Attention open (#2224).
+- `regenerate-derived` no longer stops with a traceback when it cannot finish
+  closing the database after its run. After a saved update or regeneration it
+  says it could not finish closing the database and exits 0, and starting the
+  server finishes closing it. Otherwise it says it could not continue and
+  nothing was changed, and exits 1 (#2180).
+- A cover choice in a work's History no longer shows the cover's internal
+  ids under From, To or Kept. It says what you did with the cover, for
+  example that you chose a proposed cover, and the day of an earlier choice it
+  was kept from (#2177).
+- On a wide window, a work's link pill no longer touches the Automatic
+  count above it. "Linked on Hardcover" fits on one line wherever the title
+  leaves room. The title keeps its width and no field moves (#2233).
+- **Derived regeneration required.** Some audiobooks with a missing or small
+  cover would not open in Library or Covers. This happened when the files carry
+  their own ASIN but no running time. Such a book now opens. Until its
+  recording is confirmed, no cover is recommended, and a small current cover is
+  kept. You can still choose any cover it offers (#2239).
+- A field write that stops is tried again an hour later, then twice as long
+  after each further stop, up to once a day, one send each time. After 12
+  tries it waits for you: Activity offers Try again and `/health/owner`
+  answers `needs_owner`. A description whose formatting can't be written and a
+  cover whose write failed wait for you at once. Writes that stopped on a
+  permission are tried again once you restore it, and writes that stopped when
+  you withdrew consent are planned again when you grant it. Signed-in status
+  is now `operational-status-v4` (#2245).
+- Review complete now counts and lists a description you chose from the
+  description adviser. It left the description out, and said "0 fields
+  recorded." when that was the work's only choice (#2227).
+- In Covers, Reload on a book that was prepared again opens it as prepared
+  again only if that book is still open when the answer comes. If you moved
+  to another book, page, search, Show filter or tab meanwhile, you stay where
+  you are (#2241).
 - **Derived regeneration required.** Library search now finds a work whose
   title or author has extra spaces, or another kind of space, when you type it
   with single spaces. This holds in Works, Covers and Attention. Titles and
