@@ -417,9 +417,10 @@ _FAILED_ANSWER_SQL = (
     "AND decided.kind IN ('selected','kept_incumbent','no_action'))"
 )
 # Whether a failed answer is due by its pace: its comparison and up to four
-# before it, each superseding the last, all failed, and the hours since the
-# current one reached 1, 2, 4, 8 or 16 for one to five of them. A sixth
-# failure in a row is asked again only by a reviewer save or Scan now.
+# before it, each superseding the last, all failed under the same reviewer
+# engine and model, and the hours since the current one reached 1, 2, 4, 8 or
+# 16 for one to five of them. A sixth failure in a row is asked again only by
+# a reviewer save or Scan now; a new reviewer starts its own count.
 _FAILED_ANSWER_PACE_SQL = (
     "(WITH RECURSIVE failed(consideration_id,depth) AS ("
     "SELECT consideration.consideration_id,1 UNION ALL "
@@ -429,7 +430,11 @@ _FAILED_ANSWER_PACE_SQL = (
     "JOIN cover_considerations earlier "
     "ON earlier.consideration_id=later.supersedes_id "
     "WHERE failed.depth<6 "
-    "AND json_extract(earlier.document,'$.reviewer_failure') IS NOT NULL) "
+    "AND json_extract(earlier.document,'$.reviewer_failure') IS NOT NULL "
+    "AND json_extract(earlier.document,'$.reviewer_engine') "
+    "IS json_extract(consideration.document,'$.reviewer_engine') "
+    "AND json_extract(earlier.document,'$.reviewer_model') "
+    "IS json_extract(consideration.document,'$.reviewer_model')) "
     "SELECT max(depth)<=5 "
     "AND consideration.occurred_at+(3600<<(max(depth)-1))<=:now FROM failed)"
 )

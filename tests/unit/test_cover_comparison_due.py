@@ -32,8 +32,13 @@ def _store() -> sqlite3.Connection:
     return connection
 
 
-def _fail(connection: sqlite3.Connection, at: int, revision: int | None) -> str:
-    """Record a failed comparison superseding the latest one."""
+def _fail(
+    connection: sqlite3.Connection,
+    at: int,
+    revision: int | None,
+    model: str = "synthetic/reviewer",
+) -> str:
+    """Record a failed comparison by `model` superseding the latest one."""
     (count,) = connection.execute(
         "SELECT count(*) FROM cover_considerations"
     ).fetchone()
@@ -48,6 +53,8 @@ def _fail(connection: sqlite3.Connection, at: int, revision: int | None) -> str:
                 {
                     "replay_reference": _REPLAY,
                     "reviewer_access_revision": revision,
+                    "reviewer_engine": "openrouter",
+                    "reviewer_model": model,
                     "reviewer_failure": {"attempts": [], "code": "unavailable"},
                 }
             ),
@@ -100,3 +107,23 @@ def test_a_failure_the_owner_decided_on_is_never_due() -> None:
         "INSERT INTO cover_consideration_events VALUES(?,?)", (latest, "no_action")
     )
     assert not _due(connection, latest, 1_000 + 10_000 * _HOUR)
+
+
+def test_a_new_reviewer_starts_its_own_count_of_failures() -> None:
+    """Six failures in a row under one model leave a new model's failures
+    their own pace: they count from its first failure, not the old model's.
+
+    Negative control: walking the chain across models, the new model's
+    first failure is already past the sixth and is never due by its pace."""
+    connection = _store()
+    at = 1_000
+    for _failure in range(6):
+        _fail(connection, at, 7)
+        at += 20 * _HOUR
+    latest = _fail(connection, at, 7, "synthetic/other-reviewer")
+    for hours in (1, 2, 4, 8, 16):
+        assert not _due(connection, latest, at + hours * _HOUR - 900), hours
+        assert _due(connection, latest, at + hours * _HOUR), hours
+        at += hours * _HOUR
+        latest = _fail(connection, at, 7, "synthetic/other-reviewer")
+    assert not _due(connection, latest, at + 10_000 * _HOUR)
