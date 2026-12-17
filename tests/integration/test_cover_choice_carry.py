@@ -1233,6 +1233,84 @@ def test_a_cover_compared_again_after_a_reviewer_change_keeps_the_choice(
         assert _write(prepared, HumanDecision.from_json(document)).state == "verified"
 
 
+@pytest.mark.parametrize("outcome", ["keep_current", "reject"])
+@pytest.mark.parametrize("change", ["reviewer", "policy"])
+def test_a_kept_or_left_cover_stands_when_it_is_compared_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, change: str
+) -> None:
+    """A cover the owner kept, or chose to leave, is compared again after a
+    cover reviewer change (#2289), as after a Policy change, and the owner's
+    decision stands: it is not asked again, stays in Kept and plans
+    nothing."""
+    with _chosen(tmp_path, monkeypatch, link=None) as prepared:
+        repository = prepared.repository
+        case = ReviewCase.create_from_data(
+            json.loads(repository.get_review_case(prepared.review_case_id))["case"]
+        )
+        proposal = next(row for row in case.proposals if row["destination"] == "cover")
+        document = repository.current_cover_consideration_document(
+            prepared.review_case_id
+        )
+        assert document is not None
+        current = _selections(repository)
+        repository.record_human_decision(
+            HumanDecision.create(
+                case,
+                proposal_id=str(proposal["proposal_id"]),
+                target_fingerprint=case.target_fingerprint,
+                destination="cover",
+                actor="owner",
+                outcome=outcome,
+                selected_value=None,
+                idempotency_key="synthetic-owner-decides-cover-0001",
+                occurred_at=_CHOSEN_AT,
+            ),
+            cover_consideration_id=json.loads(document)["consideration_id"],
+            cover_confirmation={
+                "expected_selection_id": current[0]["selection_id"]
+                if current
+                else None,
+                "confirm_unverified_match": False,
+            },
+        )
+        review = _pipeline_configuration().review
+        assert review is not None
+        service = composition._compose_cover_considerations(
+            repository,
+            prepared.root / "artifacts",
+            dataclasses.replace(review, cover_current_protection="proposals_only")
+            if change == "policy"
+            else review,
+            _test_reviewer_access(repository, _observer_result, "synthetic/other")
+            if change == "reviewer"
+            else _test_reviewer_access(repository),
+        )
+        _reprepare(service, prepared)
+
+        assert repository._connection.execute(
+            "SELECT count(*) FROM cover_considerations WHERE review_case_id=?",
+            (prepared.review_case_id,),
+        ).fetchone() == (2,)
+        (selection,) = _selections(repository)
+        assert selection["kind"] == "owner"
+        assert (
+            HumanDecision.from_json(selection["decision_document"]).outcome == outcome
+        )
+        assert "cover" not in [item["destination"] for item in _attention(repository)]
+        detail = InspectCurrentReviewCase(repository, service).run(
+            prepared.review_case_id
+        )
+        cover = next(
+            row
+            for row in cast("list[dict[str, Any]]", detail["fields"])
+            if row["destination"] == "cover"
+        )
+        assert (cover["needs_attention"], cover["asked_again"]) == (False, None)
+        assert _cover_group(repository) == "kept"
+        assert _outcomes(repository) == []
+        assert _pending(repository) == []
+
+
 def test_a_cover_whose_change_is_waiting_is_checked_once_it_ends(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

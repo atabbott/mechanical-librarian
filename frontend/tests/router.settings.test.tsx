@@ -1842,7 +1842,9 @@ describe('owner settings route', () => {
     expect(cover.getByText('Cover review: not measured for this model.')).toBeVisible()
     expect(cover.getByText('One request per work, with every cover it compares.')).toBeVisible()
     expect(
-      cover.getByText('A new model or service compares every cover you have not decided again.'),
+      cover.getByText(
+        'A new model or service compares your covers again. Your cover decisions stay.',
+      ),
     ).toBeVisible()
     expect(cover.queryByText(/Metadata observed|Maximum-size|sample|methodology/u)).toBeNull()
     // The Model row tracks a controlled input, so the list must not be a live

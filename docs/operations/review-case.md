@@ -351,9 +351,10 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
 
 - Only preparation and an explicit retry run the observer; reads never do.
   Without a working reviewer, manual choices stay usable.
-- Saving a new cover reviewer model, service or profile compares every
-  current cover the owner has not decided again, once, with Activity naming
-  the reviewer change; a save that leaves them as they were compares none. A
+- Saving a new cover reviewer model, service or profile compares each
+  current case's cover again, once, as a Policy cover change does, with
+  Activity naming the reviewer change; a save that leaves them as they were
+  compares none. A cover the owner kept or left stays decided. A
   comparison whose reviewer answer failed is compared again after a reviewer
   save while the cover reviewer has its key, at Scan now or Retry, and by
   itself 1, 2, 4, 8 and 16 hours after each failure in a row, then no more.

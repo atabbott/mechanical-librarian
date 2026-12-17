@@ -1021,11 +1021,11 @@ brackets are GitHub issues.
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
 - **Derived regeneration required.** A new cover reviewer model or service
-  compares each undecided cover again, with no Policy change; other reviewer
-  saves compare none. A failed cover answer is asked again after a reviewer
-  save, at Scan now, or by itself 1, 2, 4, 8 and 16 hours on. A chosen cover
-  not yet written stays when the same picture is offered. Activity names the
-  reviewer change (#2289).
+  compares covers again, with no Policy change, and your decisions stay;
+  other reviewer saves compare none. A failed cover answer is asked again
+  after a reviewer save, at Scan now, or by itself 1, 2, 4, 8 and 16 hours
+  on. A chosen cover not yet written stays when the same picture is offered.
+  Activity names the reviewer change (#2289).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
