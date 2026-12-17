@@ -1420,3 +1420,16 @@ _STOPPED_FOR_OWNER_SQL = (
     + _COVER_STOPPED_SQL
     + "))"
 )
+
+
+# Whether the comparison `consideration` carries a decision of the owner's:
+# a keep, a leave, or a selection that is no automatic fill, which a later
+# answer can replace (#2289). Shared by preparation and the cover store.
+_OWNER_DECIDED_COVER_SQL = (
+    "EXISTS (SELECT 1 FROM cover_consideration_events decided "
+    "WHERE decided.consideration_id=consideration.consideration_id "
+    "AND decided.kind IN ('selected','kept_incumbent','no_action') "
+    "AND (decided.kind<>'selected' OR NOT EXISTS ("
+    "SELECT 1 FROM automatic_cover_selections automatic "
+    "WHERE automatic.decision_id=decided.decision_id)))"
+)

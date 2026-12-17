@@ -9,9 +9,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from mechanical_librarian.adapters.persistence.cover_considerations import (
+    SQLiteCoverConsiderationRepository,
+)
 from mechanical_librarian.adapters.persistence.review_preparation import (
     _COVER_DUE_SQL,
 )
@@ -27,8 +32,10 @@ def _store() -> sqlite3.Connection:
         "supersedes_id TEXT,occurred_at INTEGER,document TEXT)"
     )
     connection.execute(
-        "CREATE TABLE cover_consideration_events(consideration_id TEXT,kind TEXT)"
+        "CREATE TABLE cover_consideration_events(consideration_id TEXT,kind TEXT,"
+        "decision_id TEXT)"
     )
+    connection.execute("CREATE TABLE automatic_cover_selections(decision_id TEXT)")
     return connection
 
 
@@ -100,13 +107,41 @@ def test_a_failure_at_another_recorded_revision_is_due_at_once() -> None:
     assert _due(connection, latest, 1_000)
 
 
-def test_a_failure_the_owner_decided_on_is_never_due() -> None:
+@pytest.mark.parametrize(
+    ("kind", "automatic", "decided"),
+    [
+        ("no_action", False, True),
+        ("kept_incumbent", False, True),
+        ("selected", False, True),
+        ("selected", True, False),
+    ],
+    ids=["left", "kept", "owner_choice", "automatic_fill"],
+)
+def test_only_an_owner_decision_stops_a_failed_answer_being_asked_again(
+    kind: str, automatic: bool, decided: bool
+) -> None:
+    """A keep, a leave or the owner's choice is never asked again for its
+    failed answer; an automatic fill, which a later answer may replace, is
+    asked again by its pace. Preparation and the cover store agree.
+
+    Negative control: counting every `selected` event as decided, the
+    automatic fill is never due."""
     connection = _store()
     latest = _fail(connection, 1_000, None)
     connection.execute(
-        "INSERT INTO cover_consideration_events VALUES(?,?)", (latest, "no_action")
+        "INSERT INTO cover_consideration_events VALUES(?,?,?)",
+        (latest, kind, "synthetic-decision"),
     )
-    assert not _due(connection, latest, 1_000 + 10_000 * _HOUR)
+    if automatic:
+        connection.execute(
+            "INSERT INTO automatic_cover_selections VALUES(?)",
+            ("synthetic-decision",),
+        )
+    assert _due(connection, latest, 1_000 + _HOUR) is not decided
+    # The store's own query, read without its admission.
+    query: Any = SQLiteCoverConsiderationRepository.cover_consideration_decided
+    store = SimpleNamespace(_connection=connection)
+    assert query.__wrapped__(store, latest) is decided
 
 
 def test_a_new_reviewer_starts_its_own_count_of_failures() -> None:

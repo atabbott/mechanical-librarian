@@ -74,6 +74,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _LANDED_LAST_SQL,
     _LATEST_VERIFIED_WRITE_SQL,
     _LIBRARY_LATEST_SCAN_SQL,
+    _OWNER_DECIDED_COVER_SQL,
     _REDISCOVER_FAILED_LATEST_SCAN_SQL,
     _REOPEN_LATEST_SCAN_SQL,
     _REOPENED_AT_SQL,
@@ -412,9 +413,7 @@ def request_matching_check(
 # that failed and no decision of the owner's on it (#2289).
 _FAILED_ANSWER_SQL = (
     "json_extract(consideration.document,'$.reviewer_failure') IS NOT NULL "
-    "AND NOT EXISTS (SELECT 1 FROM cover_consideration_events decided "
-    "WHERE decided.consideration_id=consideration.consideration_id "
-    "AND decided.kind IN ('selected','kept_incumbent','no_action'))"
+    "AND NOT " + _OWNER_DECIDED_COVER_SQL
 )
 # Whether a failed answer is due by its pace: its comparison and up to four
 # before it, each superseding the last, all failed under the same reviewer

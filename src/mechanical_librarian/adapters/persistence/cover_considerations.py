@@ -38,6 +38,7 @@ from mechanical_librarian.adapters.persistence.retained_covers import (
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _AUTOMATIC_SAFETY_ROW_SQL,
+    _OWNER_DECIDED_COVER_SQL,
     _OWNER_SELECTION_COPIES,
     _OWNER_SELECTION_COPY_JOIN_SQL,
 )
@@ -982,12 +983,13 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
 
     @local_operation
     def cover_consideration_decided(self, consideration_id: str) -> bool:
-        """Whether the owner kept, chose or left the cover on the comparison."""
+        """Whether the owner kept, chose or left the cover on the comparison;
+        an automatic fill is no owner decision."""
         return (
             self._connection.execute(
-                "SELECT 1 FROM cover_consideration_events "
-                "WHERE consideration_id=? AND kind IN "
-                "('selected','kept_incumbent','no_action') LIMIT 1",
+                "SELECT 1 FROM cover_considerations consideration "
+                "WHERE consideration.consideration_id=? AND "
+                + _OWNER_DECIDED_COVER_SQL,
                 (consideration_id,),
             ).fetchone()
             is not None
