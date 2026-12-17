@@ -129,6 +129,9 @@ class _ReviewerAccess:
     def revision_is_current(self, _revision: int) -> bool:
         return True
 
+    def cover_observation_ready(self) -> int | None:
+        return None
+
 
 def _reviewer_access(
     _database: Path, _configuration: ApplicationConfiguration
