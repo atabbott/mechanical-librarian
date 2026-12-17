@@ -17,7 +17,9 @@ read (ADR-0108 step 4); no list stops it, as each is kept or asked again
 (decisions 7 and 10, #2154). Every run closes writes never sent. Admission's scratch copy of the ledger is the run's first write, so the
 store checks the same reserve before it, and a write that meets a full volume
 later is the same refusal. It returns what happened; the caller prints it and turns it into the
-exit status.
+exit status. Releasing the database after the run can fail: a saved change
+stays saved, says so and the server's open recovers what is left, as after a
+crash; with nothing saved the run failed (#2180).
 
 The container entry point runs the same steps with the flag when it starts
 (`upgrade_on_start`, #2155): before the server opens the database, it updates
@@ -32,7 +34,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Literal, Protocol
 
@@ -230,7 +232,8 @@ class Outcome:
     `startup` carries a startup refusal's own guidance as `message`; a
     `failed` run carries no text, as nothing internal is shown. `report`
     stops for the owner to read the report, with `items` the waiting things
-    the flag would close.
+    the flag would close. `closed` is False when a saved run could not
+    release the database afterwards (#2180).
     """
 
     kind: Literal[
@@ -250,6 +253,11 @@ class Outcome:
     backup_held: bool = False
     items: tuple[BlockingItem, ...] = ()
     reports: tuple[LibraryReport, ...] = field(default=())
+    closed: bool = True
+
+
+# The outcomes that saved the run's change.
+_SAVED = frozenset({"indexes_updated", "regenerated"})
 
 
 def configured_libraries(
@@ -274,17 +282,29 @@ def regenerate_derived(
     configuration: Callable[[], ApplicationConfiguration],
 ) -> Outcome:
     """Run the command once. Nothing is written unless it returns
-    `indexes_updated` or `regenerated`."""
+    `indexes_updated` or `regenerated`; one that then could not release the
+    database says so in `closed`, and any other run that could not is
+    `failed` (#2180)."""
     try:
         session = store.admit()
     except (MetadataReportError, OSError) as error:
         return _stopped(error)
+    closed = True
     try:
-        return _run(session, retire_pending, configuration)
+        outcome = _run(session, retire_pending, configuration)
     except (MetadataReportError, OSError) as error:
-        return _stopped(error)
+        outcome = _stopped(error)
     finally:
-        session.close()
+        # An exception still on its way out is released and kept.
+        try:
+            session.close()
+        except (MetadataReportError, OSError):
+            closed = False
+    if closed:
+        return outcome
+    if outcome.kind in _SAVED:
+        return replace(outcome, closed=False)
+    return Outcome("failed")
 
 
 def _stopped(error: MetadataReportError | OSError) -> Outcome:
@@ -423,7 +443,7 @@ def upgrade_on_start(
     saved = False
     try:
         outcome = _run(session, True, configuration)
-        saved = outcome.kind in {"indexes_updated", "regenerated"}
+        saved = outcome.kind in _SAVED
         reason = _OUTCOMES.get(outcome.kind, Waiting.STOPPED)
     except (MetadataReportError, OSError) as error:
         reason = _failed(error)

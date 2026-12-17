@@ -2966,3 +2966,131 @@ def test_a_run_lists_what_it_set_aside_in_order(
             with pytest.raises(sqlite3.IntegrityError, match="append-only"):
                 connection.execute(statement)
     assert opens(path)
+
+
+# --- A release that fails after the run (#2180) ----------------------------------
+
+
+def _alias_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The release cannot remove the command's binding alias, as a volume
+    that refuses the unlink leaves it."""
+    unlink = os.unlink
+
+    def kept_alias(name: str | Path, *, dir_fd: int | None = None) -> None:
+        if str(name).startswith(".metadata-report-binding-"):
+            raise PermissionError("synthetic: the alias cannot be removed")
+        unlink(name, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "unlink", kept_alias)
+
+
+def _contained(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(container, "DATA", path.parent)
+    monkeypatch.setattr(container, "DATABASE", path)
+    monkeypatch.setattr(container, "CONFIG", path.parent / "config.json")
+
+
+def _command() -> int | str | None:
+    with pytest.raises(SystemExit) as exited:
+        container.main(["regenerate-derived"])
+    return exited.value.code
+
+
+def _aliases(path: Path) -> list[str]:
+    return [name for name in os.listdir(path.parent) if name.startswith(".metadata")]
+
+
+@pytest.mark.parametrize(
+    ("change", "line"),
+    [(_PLAIN_ONLY, cli.INDEXES_UPDATED), (None, cli.REGENERATED)],
+    ids=["index_update", "regeneration"],
+)
+def test_a_saved_run_whose_release_fails_says_so_and_exits_0(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: str | None,
+    line: str,
+) -> None:
+    """The run saved its change before the release failed: its own line, the
+    one that says the database was not closed, no traceback and exit 0. The
+    server's open recovers the alias left, and the next run has nothing to
+    do."""
+    path = _fresh(tmp_path / "data")
+    if change is None:
+        _another_build(path)
+    else:
+        _change(path, change)
+    _contained(path, monkeypatch)
+    with monkeypatch.context() as patched:
+        _alias_kept(patched)
+        assert _command() == 0
+    printed = capsys.readouterr()
+    assert printed.out == line + "\n" + cli.NOT_CLOSED + "\n"
+    assert "Traceback" not in printed.err
+    assert len(_aliases(path)) == 1
+    server = open_repository(path, create=False, recover_stale_bindings=True)
+    server.close()
+    assert sorted(os.listdir(path.parent)) == [
+        "application.sqlite3",
+        "regeneration-backup",
+    ]
+    assert opens(path)
+    assert _command() == 0
+    assert capsys.readouterr().out == cli.NOTHING_TO_DO + "\n"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [None, _inspection_fails, _backup_fails],
+    ids=["nothing_to_do", "inspection", "backup"],
+)
+def test_a_run_that_saved_nothing_and_whose_release_fails_prints_failed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: Callable[[Path, pytest.MonkeyPatch], None] | None,
+) -> None:
+    """Nothing was saved, so the could-not-continue line stays true: it is
+    printed alone with exit 1, the database unchanged; the next run recovers
+    the alias left."""
+    path = _fresh(tmp_path / "data")
+    if failure is not None:
+        _another_build(path)
+    before = _sha(path)
+    _contained(path, monkeypatch)
+    with monkeypatch.context() as patched:
+        if failure is not None:
+            failure(path, patched)
+        _alias_kept(patched)
+        assert _command() == 1
+    printed = capsys.readouterr()
+    assert printed.out == cli.FAILED + "\n"
+    assert "Traceback" not in printed.err
+    assert _sha(path) == before
+    assert len(_aliases(path)) == 1
+    assert _command() == 0
+    assert _aliases(path) == []
+
+
+def test_a_report_whose_release_fails_prints_failed_and_shows_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run stopped at its report saved nothing, so a failed release prints
+    the could-not-continue line alone, never the report with the new line;
+    the next run recovers the alias and shows the report again."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    path = _resume_after_a_regeneration(root)
+    _another_build(path)
+    before = _sha(path)
+    _contained(path, monkeypatch)
+    with monkeypatch.context() as patched:
+        _alias_kept(patched)
+        assert _command() == 1
+    assert capsys.readouterr().out == cli.FAILED + "\n"
+    assert _sha(path) == before
+    assert len(_aliases(path)) == 1
+    assert _command() == 1
+    assert capsys.readouterr().out.endswith(cli.GO_AHEAD + "\n")
+    assert _aliases(path) == []
