@@ -1604,7 +1604,11 @@ class CoverConsiderationService:
             cast("str | None", value["reviewer_engine"]),
             cast("str | None", value["reviewer_model"]),
             self._reviewer_profile if dynamic_identity is None else dynamic_identity[3],
-            cast("int | None", value["reviewer_access_revision"]),
+            # The replay reference no longer names the access revision
+            # (#2289), so an answer kept across a save that left the observer
+            # as it was is bound to the live revision; a later save is still
+            # refused by the fence.
+            None if dynamic_identity is None else dynamic_identity[0],
             replay_reference,
         )
 

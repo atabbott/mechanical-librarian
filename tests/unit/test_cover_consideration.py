@@ -216,6 +216,7 @@ def _revisioned_service(
     revision: list[int],
     reviewer: object,
     model: str = "example/vision",
+    **options: Any,
 ) -> CoverConsiderationService:
     """A dynamic-dispatch service whose access revision the test moves."""
     profile = b"openrouter-profile"
@@ -229,7 +230,58 @@ def _revisioned_service(
         ),
         reviewer_identity=lambda: (revision[0], "openrouter", model, profile),
         reviewer_revision_current=lambda value: value == revision[0],
+        **options,
     )
+
+
+def test_a_kept_answer_reused_at_a_new_level_is_bound_to_the_live_revision(
+    case: _Case,
+) -> None:
+    """A Book matching level change after a save that left the observer as it
+    was reuses the stored answer through the staged path (#1355) bound to
+    the live access revision, so the fence admits it (#2289); a save made
+    after it was captured is still refused."""
+    dispatches: list[int] = []
+
+    def reviewer(*args: object) -> str:
+        dispatches.append(1)
+        return _observer_result(
+            *cast(
+                "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
+                args,
+            )
+        )
+
+    revision = [7]
+    case_id = "review_case_" + "l" * 64
+    report = case.report.to_json()
+    _revisioned_service(
+        case, revision, reviewer, provider_fetching=lambda _report: False
+    ).ensure(case_id, report, case.proposal)
+    revision[0] = 8
+    service = _revisioned_service(
+        case,
+        revision,
+        reviewer,
+        work_identity_level=WorkIdentityLevel.TITLE_AND_CREATOR,
+        provider_fetching=lambda _report: False,
+    )
+
+    stale = service.observe(service.prepare_observation(case_id, report))
+    assert stale.reviewer_access_revision == 8
+    revision[0] = 9
+    with pytest.raises(CoverConsiderationError, match="stale"):
+        service.ensure(case_id, report, case.proposal, reviewer_evidence=stale)
+
+    evidence = service.observe(service.prepare_observation(case_id, report))
+    assert evidence.reviewer_access_revision == 9
+    stored = service.ensure(case_id, report, case.proposal, reviewer_evidence=evidence)
+    current = json.loads(case.store.current[case_id])
+    assert (current["consideration_id"], current["reviewer_access_revision"]) == (
+        stored["consideration_id"],
+        9,
+    )
+    assert dispatches == [1]
 
 
 def test_a_save_that_keeps_the_cover_observer_keeps_its_comparison_current(
