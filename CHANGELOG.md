@@ -1020,6 +1020,9 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- On a wide window, a work's link pill no longer touches the Automatic
+  count above it. "Linked on Hardcover" fits on one line wherever the title
+  leaves room. The title keeps its width and no field moves (#2233).
 - **Derived regeneration required.** Some audiobooks with a missing or small
   cover would not open in Library or Covers. This happened when the files carry
   their own ASIN but no running time. Such a book now opens. Until its
