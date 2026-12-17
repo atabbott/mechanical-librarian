@@ -2307,9 +2307,12 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             )
             transaction.commit()
             return queued
-        except sqlite3.Error as error:
+        except BaseException as error:
             transaction.rollback()
-            raise MetadataReportError("cover comparison request failed") from error
+            failure = error
+        if isinstance(failure, sqlite3.Error):
+            raise MetadataReportError("cover comparison request failed") from failure
+        raise failure
 
     def require_reconciled_case(self, review_case_id: str, refused_at: int) -> None:
         self._decisions.require_reconciled_case(review_case_id, refused_at)

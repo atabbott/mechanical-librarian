@@ -41,7 +41,7 @@ from mechanical_librarian.application.reviewer_access import (
 )
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
-from mechanical_librarian.domain.proposal_set import ProposalSet
+from mechanical_librarian.domain.proposal_set import ProposalSet, ProposalValueError
 from tests.integration.test_reviewer_answer_reuse import (
     KEY,
     _Reviewer,
@@ -732,3 +732,37 @@ def test_a_reviewer_save_through_the_application_queues_each_cover(
         (_OTHER_MODEL, "completed"),
         (_OTHER_MODEL, "completed"),
     ]
+
+
+def test_a_stored_proposal_that_fails_validation_ends_the_request_unchanged(
+    library: _Library,
+) -> None:
+    """A ProposalSet that no longer validates refuses the cover comparison
+    request with its own error, and the request's transaction is rolled
+    back: nothing is queued and the store takes the next write."""
+    with sqlite3.connect(library.database) as connection:
+        (trigger,) = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE name='proposal_sets_no_update'"
+        ).fetchone()
+        connection.execute("DROP TRIGGER proposal_sets_no_update")
+        connection.execute(
+            "UPDATE proposal_sets SET document="
+            "json_set(document,'$.proposals',json('[{\"synthetic\":1}]'))"
+        )
+        connection.execute(trigger)
+        (live,) = connection.execute(
+            "SELECT DISTINCT json_extract(document,'$.replay_reference') "
+            "FROM cover_considerations"
+        ).fetchone()
+    repository = open_repository(library.database)
+    try:
+        with pytest.raises(ProposalValueError):
+            repository.request_cover_comparison("cover_replay_" + "b" * 64, None, 20)
+        assert not repository._connection.in_transaction
+        assert repository.request_cover_comparison(live, None, 20) == 0
+    finally:
+        repository.close()
+    with sqlite3.connect(library.database) as connection:
+        assert connection.execute(
+            "SELECT DISTINCT stage,state FROM review_preparation_work"
+        ).fetchall() == [("complete", "complete")]
