@@ -5,9 +5,9 @@ Two synthetic works go through the real composed preparation with an
 OpenRouter fake answering every reviewer task, as in
 `test_reviewer_answer_reuse`. A reviewer save is made through the real
 reviewer access, and the eager request a committed save makes
-(`ReviewApplication._reviewer_changed`, tested in `test_review_application`)
-is made through the real supervisor; the next scan's discovery is the
-backstop. Each read counts the reviewer's cover requests and the comparisons
+(`ReviewApplication._reviewer_changed`) is made through the real
+supervisor, and once through the composed review application; the next
+scan's discovery is the backstop. Each read counts the reviewer's cover requests and the comparisons
 stored.
 """
 
@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +29,11 @@ from mechanical_librarian.adapters.persistence import review_preparation
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
+)
+from mechanical_librarian.application import review_pipeline
+from mechanical_librarian.application.operation_admission import OperationAdmission
+from mechanical_librarian.application.review_application import (
+    compose_review_application,
 )
 from mechanical_librarian.application.reviewer_access import (
     OpenRouterFactory,
@@ -41,6 +48,7 @@ from tests.integration.test_reviewer_answer_reuse import (
     _Volume,
     prepared_volume,
 )
+from tests.unit.test_shadow_outcome_persistence import _pipeline_configuration
 
 _OTHER_MODEL = "synthetic/other-reviewer"
 _HOUR = 3600
@@ -62,25 +70,53 @@ class _Library(_Volume):
     made while one is asked, read with the eager request a save makes."""
 
     covers_fail: bool = False
+    # Whether the reviewer cannot be dispatched at all, as a fault that is
+    # no reviewer access refusal leaves it: the comparison records no
+    # access revision.
+    dispatch_fails: bool = False
+    # Whether the reviewer's service cannot be reached: reviewer access
+    # refuses the dispatch and names the access revision it refused at.
+    unreachable: bool = False
     during: Callable[[], None] | None = None
+    # How many more cover requests each see a reviewer save to a new model
+    # before they are answered.
+    interrupts: int = 0
 
     def access(
         self, repository: SQLiteMetadataReportRepository
     ) -> ReviewerAccessOperations:
         def client(_key: str, model: str) -> _Reviewer:
+            if self.unreachable:
+                raise ConnectionError("synthetic unreachable reviewer")
             reviewer = _HookedReviewer(model, self.counts)
             reviewer.answering = self._answering
             return reviewer
 
-        return ReviewerAccessOperations(
+        operations = ReviewerAccessOperations(
             repository.reviewer_access_store(),
             openrouter_factory=cast("OpenRouterFactory", client),
         )
+        dispatch = operations.dispatch_cover_observation
+
+        def dispatched() -> Any:
+            if self.dispatch_fails:
+                raise RuntimeError("synthetic dispatch fault")
+            return dispatch()
+
+        cast(Any, operations).dispatch_cover_observation = dispatched
+        return operations
 
     def _answering(self) -> None:
         if self.during is not None:
             during, self.during = self.during, None
             during()
+        if self.interrupts:
+            self.interrupts -= 1
+            self.save(
+                api_key=KEY,
+                model=f"synthetic/interrupting-{self.interrupts}",
+                task="cover_observation",
+            )
         if self.covers_fail:
             self.counts["cover_observation"] += 1
             raise RuntimeError("synthetic reviewer failure")
@@ -425,4 +461,274 @@ def test_a_cover_compared_again_reads_the_kept_answer_first(
     assert [row[2:] for row in library.comparisons()] == [
         ("synthetic/reviewer", "completed", 3),
         ("synthetic/reviewer", "completed", 3),
+    ]
+
+
+def _compared(library: _Library) -> list[int]:
+    """How many comparisons each case has."""
+    return [row[4] for row in library.comparisons()]
+
+
+def test_a_reviewer_that_cannot_be_dispatched_adds_no_comparison(
+    library: _Library,
+) -> None:
+    """A3 bound: a reviewer that cannot be dispatched, by a fault that is no
+    reviewer access refusal, gives an answer with no access revision under
+    another replay reference than the live one. The fence refuses it, so
+    no comparison is stored, none is added at later polls and no request
+    is made."""
+    library.dispatch_fails = True
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    assert library.read(saved=True) == 2
+    for _poll in range(3):
+        library.now += 900
+        library.read()
+        assert [row[2:] for row in library.comparisons()] == [
+            ("synthetic/reviewer", "completed", 1),
+            ("synthetic/reviewer", "completed", 1),
+        ]
+    assert library.asked() == 0
+
+
+def test_an_unreachable_reviewer_waits_for_its_pace_or_a_save(
+    library: _Library,
+) -> None:
+    """A3: a cover reviewer that cannot be reached is refused by reviewer
+    access, which names the revision it was refused at. Each cover is
+    stored unavailable at that revision and is not asked again at the next
+    discoveries; a save of the key at a new revision asks each once."""
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    library.unreachable = True
+    assert library.read(saved=True) == 2
+    assert library.asked() == 0
+    with sqlite3.connect(library.database) as connection:
+        assert connection.execute(
+            "SELECT json_extract(c.document,'$.reviewer_status'),"
+            "json_extract(c.document,'$.reviewer_access_revision') IS NOT NULL,"
+            "json_extract(c.document,'$.reviewer_failure') IS NOT NULL "
+            "FROM current_cover_considerations pointer JOIN cover_considerations c "
+            "ON c.consideration_id=pointer.consideration_id"
+        ).fetchall() == [("unavailable", 1, 1), ("unavailable", 1, 1)]
+    for _poll in range(3):
+        library.now += 900
+        library.read()
+        assert _compared(library) == [2, 2]
+
+    library.unreachable = False
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    library.taken()
+    assert library.read(saved=True) == 2
+    assert library.asked() == 2
+    assert [row[2:] for row in library.comparisons()] == [
+        (_OTHER_MODEL, "completed", 3),
+        (_OTHER_MODEL, "completed", 3),
+    ]
+    library.now += 900
+    library.read()
+    assert library.asked() == 0
+
+
+def test_a_cover_reviewer_set_up_later_compares_each_cover_once(
+    library: _Library,
+) -> None:
+    """A3: covers compared with no cover reviewer are each compared once
+    more when one is saved, and then not again."""
+    repository = open_repository(library.database, cross_thread=True)
+    try:
+        access = library.access(repository)
+        access.clear_openrouter(expected_revision=access.read().revision)
+        assert access.cover_observation_ready() is None
+    finally:
+        repository.close()
+    library.read(saved=True)
+    assert library.asked() == 0
+    assert [row[3:] for row in library.comparisons()] == [
+        ("unavailable", 2),
+        ("unavailable", 2),
+    ]
+    library.now += 100 * _HOUR
+    library.read()
+    assert _compared(library) == [2, 2]
+
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    assert library.read(saved=True) == 2
+    assert library.asked() == 2
+    assert [row[2:] for row in library.comparisons()] == [
+        (_OTHER_MODEL, "completed", 3),
+        (_OTHER_MODEL, "completed", 3),
+    ]
+    library.now += 900
+    assert library.read(saved=True) == 0
+    assert library.asked() == 0
+
+
+@pytest.mark.parametrize("eager", [True, False], ids=["eager", "discovery"])
+def test_a_cover_whose_stale_retries_ran_out_is_compared_at_the_next_read(
+    library: _Library, eager: bool
+) -> None:
+    """A4: saves made while every attempt at a cover is being compared use
+    up its stale retries, and its work ends `stale`; the next read, by the
+    eager request a save makes or by discovery alone, compares it under the
+    model saved last and completes the work. The stale work is run again by
+    the existing stale handling, which brings it back with
+    `_COVER_DUE_SQL` reading nothing as due."""
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    library.interrupts = 12
+    library.read(saved=True)
+    with sqlite3.connect(library.database) as connection:
+        states = connection.execute(
+            "SELECT stage,state FROM review_preparation_work ORDER BY item_id"
+        ).fetchall()
+        assert ("projection", "stale") in states, states
+        # A reviewer save also asks for description work; without it only
+        # the cover's own test brings the work back.
+        connection.execute("DELETE FROM description_preparation_pending")
+    library.interrupts = 0
+    library.save(
+        api_key=KEY, model="synthetic/third-reviewer", task="cover_observation"
+    )
+    library.taken()
+
+    library.now += 900
+    library.read(saved=eager)
+
+    assert [row[2:4] for row in library.comparisons()] == [
+        ("synthetic/third-reviewer", "completed"),
+        ("synthetic/third-reviewer", "completed"),
+    ]
+    with sqlite3.connect(library.database) as connection:
+        assert connection.execute(
+            "SELECT DISTINCT stage,state FROM review_preparation_work"
+        ).fetchall() == [("complete", "complete")]
+    library.taken()
+    library.now += 900
+    library.read(saved=eager)
+    assert library.asked() == 0
+
+
+def test_a_reviewer_save_through_the_application_queues_each_cover(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A1 composed: a Settings → Reviewer save made through the review
+    application, composed as the server composes it (the reviewer access
+    whose change hook and serialization the application attaches, the
+    store's admission and operation lock, the real preparation supervisor
+    and cover comparisons), rebinds the live cover authority and queues
+    each cover at projection with Activity naming the reviewer change. The
+    save makes no reviewer request and returns within the test's bound.
+
+    Negative control: with `_compare_covers_again` doing nothing, no work
+    is queued and the bound replay reference is unchanged."""
+    # The supervisor's pipeline keeps its own clock; it reads the volume's
+    # too, so the read after the save moves on from the run it began.
+    monkeypatch.setattr(
+        review_pipeline,
+        "time",
+        SimpleNamespace(
+            time=lambda: float(library.now),
+            monotonic=time.monotonic,
+            sleep=time.sleep,
+        ),
+    )
+    review = _pipeline_configuration().review
+    assert review is not None
+    repository = open_repository(
+        library.database, cross_thread=True, admission=OperationAdmission()
+    )
+    recovery = composition.SQLiteProviderRecoveryStore.open(
+        library.root / "provider-recovery.sqlite"
+    )
+    access = library.access(repository)
+    supervisor = composition.create_review_pipeline(
+        _pipeline_configuration(),
+        library.database,
+        library.root / "catalogue.sqlite",
+        library.root / "artifacts",
+        access,
+        database_authority=repository.authority,
+        provider_recovery=recovery,
+        private_root=library.root / "private",
+    )
+    try:
+        considerations = composition._compose_cover_considerations(
+            repository,
+            library.root / "artifacts",
+            review,
+            access,
+            recovery,
+            retained_root=library.root / "private" / "retained-covers",
+        )
+        application = compose_review_application(
+            state_owner=repository,
+            session_store=composition._OfflineSessionStore(),
+            case_store=repository,
+            decision_store=repository,
+            library_store=repository,
+            policy_store=repository,
+            admission=repository.operation_admission,
+            operation_lock=repository.operation_lock,
+            verify_password=lambda _: False,
+            session_digest=lambda _: "",
+            client_digest=lambda _: "",
+            clock=lambda: library.now,
+            session_lifetime_seconds=1,
+            graceful_shutdown_seconds=1,
+            close_state_owner=False,
+            preparation=supervisor,
+            cover_considerations=considerations,
+            reviewer_access=access,
+        )
+        considerations.refresh_authority()
+        before = cast(Any, repository)._current_cover_authority[1]
+        assert before == considerations.replay_reference
+        library.taken()
+
+        reviewer = application.reviewer_access
+        assert reviewer is not None
+        failure: list[BaseException] = []
+
+        def save() -> None:
+            try:
+                reviewer.configure_openrouter(
+                    expected_revision=reviewer.read().revision,
+                    api_key=KEY,
+                    model=_OTHER_MODEL,
+                    task="cover_observation",
+                )
+            except BaseException as error:  # noqa: BLE001 - reported below
+                failure.append(error)
+
+        thread = threading.Thread(target=save, daemon=True)
+        thread.start()
+        thread.join(30)
+        assert not thread.is_alive(), "the reviewer save did not return"
+        assert failure == []
+
+        after = cast(Any, repository)._current_cover_authority[1]
+        assert after != before
+        assert after == considerations.replay_reference
+        assert library.asked() == 0
+        with sqlite3.connect(library.database) as connection:
+            assert connection.execute(
+                "SELECT stage,state,count(*) FROM review_preparation_work "
+                "GROUP BY stage,state"
+            ).fetchall() == [("projection", "queued", 2)]
+        presentation = repository.preparation_presentation(library.now)
+        assert presentation is not None
+        assert (
+            PreparationTrigger.REVIEWER_CHANGED.value,
+            1,
+        ) in [
+            (item.trigger.value, item.accepted_count) for item in presentation.triggers
+        ]
+    finally:
+        supervisor.stop()
+        recovery.close()
+        repository.close()
+
+    library.read()
+    assert library.asked() == 2
+    assert [row[2:4] for row in library.comparisons()] == [
+        (_OTHER_MODEL, "completed"),
+        (_OTHER_MODEL, "completed"),
     ]

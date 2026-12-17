@@ -437,15 +437,17 @@ _FAILED_ANSWER_PACE_SQL = (
 # compared again (#2289): it was made under another replay reference than the
 # live `:replay` (another cover policy, observer, contract or Book matching
 # level), or, while a cover reviewer is ready at access revision `:ready`, its
-# answer failed and either was given at another revision or is due by its
-# pace. With no live reference or no ready reviewer that half is false.
+# answer failed and either was given at another recorded revision or is due
+# by its pace. A failure that recorded no revision is due by its pace alone,
+# so it cannot be asked again at every discovery. With no live reference or
+# no ready reviewer that half is false.
 _COVER_DUE_SQL = (
     "((:replay IS NOT NULL AND "
     "json_extract(consideration.document,'$.replay_reference') IS NOT :replay) "
     "OR (:ready IS NOT NULL AND "
     + _FAILED_ANSWER_SQL
     + " AND (json_extract(consideration.document,'$.reviewer_access_revision') "
-    "IS NOT :ready OR " + _FAILED_ANSWER_PACE_SQL + ")))"
+    "!= :ready OR " + _FAILED_ANSWER_PACE_SQL + ")))"
 )
 # The works `_requeue_cover_comparisons` may project again: complete, or
 # whose projection failed or went stale, with the current comparison of
