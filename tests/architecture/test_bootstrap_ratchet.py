@@ -146,8 +146,9 @@ CEILING = {
     # both served generations to delete the restore point after 30 days: one
     # keyword each, no decision added. 3404 since #2208 hands both served
     # generations' provider recovery rows to status: one keyword each. 3390
-    # since #2225 moved the description identity to application.
-    "composition.py": 3390,
+    # since #2225 moved the description identity to application. 3391 since
+    # #2289 passes the cover observer's readiness to the stages: one keyword.
+    "composition.py": 3391,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -211,8 +212,9 @@ RESIDUAL: dict[str, int | None] = {
     # re-wrapped (owner's instruction, 2026-11-24). 262 since #2150 opens and
     # closes the reviewer-answer store and passes it to three stages: wiring.
     # 271 since #2151 opens and closes the cover-download store the same way
-    # and passes it to the report composer: wiring.
-    _C + "create_review_pipeline": 271,
+    # and passes it to the report composer: wiring. 272 since #2289 passes
+    # the cover observer's readiness to the stages: one keyword.
+    _C + "create_review_pipeline": 272,
     # Wires recovery to the built pipeline; catches an adapter error type.
     # 96 since #1064 passes the response store to the retry constructor.
     _C + "_provider_recovery_wiring": 96,

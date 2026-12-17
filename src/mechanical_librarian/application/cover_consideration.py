@@ -1126,6 +1126,8 @@ class CoverConsiderationStore(Protocol):
         self, review_case_id: str, limit: int = 50
     ) -> tuple[dict[str, object], ...]: ...
 
+    def cover_consideration_decided(self, consideration_id: str) -> bool: ...
+
 
 ReviewRunner = Callable[
     [bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]], str
@@ -1354,8 +1356,11 @@ class CoverConsiderationService:
             "schema_version": SCHEMA_VERSION,
             "work_identity_level": level.value,
         }
+        # The access revision is not a member (#2289): a save that leaves the
+        # cover observer's engine, model and profile as they were makes no
+        # comparison out of date. The ADR-0062 fence still binds each
+        # observation to its revision through `ensure` and the store.
         if dynamic_identity is not None:
-            value["reviewer_access_revision"] = dynamic_identity[0]
             value["reviewer_engine"] = dynamic_identity[1]
             value["reviewer_model"] = dynamic_identity[2]
         if self._reviewer_unavailable_reason is not None:
@@ -1379,7 +1384,11 @@ class CoverConsiderationService:
         )
 
     def existing(
-        self, review_case_id: str, report_document: str
+        self,
+        review_case_id: str,
+        report_document: str,
+        *,
+        reask_failed: bool = False,
     ) -> dict[str, object] | None:
         report = MetadataReport.from_json(report_document)
         provider_fetching = self._provider_fetching(report)
@@ -1391,7 +1400,18 @@ class CoverConsiderationService:
                 provider_fetching=provider_fetching,
             ),
         )
-        return None if document is None else self._project(document, current=True)
+        if document is None or (reask_failed and self._asked_again(document)):
+            return None
+        return self._project(document, current=True)
+
+    def _asked_again(self, document: str) -> bool:
+        """Whether preparation asks the reviewer again rather than reuse this
+        current comparison (#2289): its reviewer answer failed, and the owner
+        has not decided on it."""
+        value = json.loads(document)
+        return value["reviewer_failure"] is not None and not (
+            self._store.cover_consideration_decided(str(value["consideration_id"]))
+        )
 
     def latest_id(self, review_case_id: str) -> str | None:
         document = self._store.latest_cover_consideration_document(review_case_id)
@@ -1772,6 +1792,7 @@ class CoverConsiderationService:
         *,
         retry: bool = False,
         reviewer_evidence: _ReviewerEvidence | None = None,
+        reask_failed: bool = False,
     ) -> dict[str, object]:
         report = MetadataReport.from_json(report_document)
         provider_fetching = self._provider_fetching(report)
@@ -1800,7 +1821,9 @@ class CoverConsiderationService:
             existing = self._store.current_cover_consideration(
                 review_case_id, replay_digest
             )
-            if existing is not None:
+            if existing is not None and not (
+                reask_failed and self._asked_again(existing)
+            ):
                 return self._project(existing, current=True)
 
         previous = self._store.latest_cover_consideration_document(review_case_id)

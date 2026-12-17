@@ -1150,15 +1150,38 @@ class ReviewApplication:
         return scan_requested
 
     def _reviewer_changed(self) -> None:
-        # Other sessions still invalidate when a rescan request is refused.
+        """After a committed reviewer save, compare covers again (#2289),
+        then ask for a scan of every library. Other sessions still
+        invalidate when a request is refused."""
         try:
-            if self._preparation is not None:
-                for connection, library, *_ in self._preparation.libraries:
-                    self._preparation.request(connection, library)
+            try:
+                self._compare_covers_again()
+            finally:
+                if self._preparation is not None:
+                    for connection, library, *_ in self._preparation.libraries:
+                        self._preparation.request(connection, library)
         finally:
             self._updates.publish("preparation")
             self._updates.publish("case")
             self._updates.publish("library")
+
+    def _compare_covers_again(self) -> None:
+        """Bind the live cover authority, so an owner's cover choice is
+        checked against the reviewer now set, and queue every cover due to be
+        compared again under it (#2289)."""
+        considerations = self._cover_considerations
+        if considerations is None:
+            return
+
+        def refreshed() -> str:
+            considerations.refresh_authority()
+            return considerations.replay_reference
+
+        replay = self.serialized(refreshed)
+        if self._preparation is not None and self._reviewer_access is not None:
+            self._preparation.request_cover_comparison(
+                replay, self._reviewer_access.cover_observation_ready()
+            )
 
     @property
     def updates(self) -> LiveUpdateChannel:
@@ -2636,11 +2659,14 @@ def prepare_cover_consideration(
     retry: bool = False,
     snapshot: Callable[[], tuple[str, str, bool] | None] | None = None,
     finalize: SerializedGate | None = None,
+    reask_failed: bool = False,
 ) -> dict[str, object]:
     """Prepare one exact-current advisory cover consideration.
 
     Web/CLI requests and ordinary preparation share this operation. Its sole
-    retry authority remains the explicit owner retry path.
+    retry authority remains the explicit owner retry path. Preparation passes
+    ``reask_failed``, so a current comparison whose reviewer answer failed,
+    with no owner decision on it, is compared again (#2289).
     """
     if cover_considerations is None:
         raise ReviewApplicationError("unavailable")
@@ -2680,7 +2706,9 @@ def prepare_cover_consideration(
         existing = (
             None
             if retry
-            else cover_considerations.existing(review_case_id, report_document)
+            else cover_considerations.existing(
+                review_case_id, report_document, reask_failed=reask_failed
+            )
         )
         request = (
             None
@@ -2738,7 +2766,7 @@ def prepare_cover_consideration(
                 raise ReviewApplicationError("already_decided")
             if not retry:
                 reopened = cover_considerations.existing(
-                    review_case_id, report_document
+                    review_case_id, report_document, reask_failed=reask_failed
                 )
                 if reopened is not None:
                     return reopened
@@ -2750,6 +2778,7 @@ def prepare_cover_consideration(
                 {"proposal_id": proposal_id},
                 retry=retry,
                 reviewer_evidence=evidence,
+                reask_failed=reask_failed,
             )
 
         return (serialized if finalize is None else finalize)(persist)

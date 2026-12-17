@@ -123,10 +123,10 @@ from mechanical_librarian.domain.review_case import (
 )
 
 # Each work whose current report and current case it prepared, in a package
-# at the case's current checkpoint. Both requeues of a complete work to
-# projection read through it; each adds its own filter.
-_COMPLETE_CURRENT_CASE_WORK_SQL = (
-    "SELECT DISTINCT w.work_id,w.scan_id FROM review_preparation_work w "
+# at the case's current checkpoint. Every requeue of such a work to
+# projection reads through it; each adds its own filter.
+_CURRENT_CASE_WORK_SQL = (
+    "FROM review_preparation_work w "
     "JOIN current_metadata_report_lineages m ON m.connection_name=w.connection_name "
     "AND m.library_name=w.library_name AND m.item_id=w.item_id AND m.report_id=w.report_id "
     "JOIN current_metadata_reports f ON f.connection_name=w.connection_name "
@@ -140,6 +140,9 @@ _COMPLETE_CURRENT_CASE_WORK_SQL = (
     "AND p.library_name=c.library_name AND p.item_id=c.item_id "
     "AND p.report_id=c.report_id AND p.proposal_set_id=c.proposal_set_id "
     "AND p.review_case_id=c.review_case_id AND p.checkpoint=c.checkpoint "
+)
+_COMPLETE_CURRENT_CASE_WORK_SQL = (
+    "SELECT DISTINCT w.work_id,w.scan_id " + _CURRENT_CASE_WORK_SQL
 )
 # Whether a report predates a write the product verified: the item's verified
 # write that landed last was planned against a case built on that report's
@@ -405,6 +408,143 @@ def request_matching_check(
         refresh_preparation_presentation(connection, updated_at)
 
 
+# Whether the current cover comparison `consideration` has a reviewer answer
+# that failed and no decision of the owner's on it (#2289).
+_FAILED_ANSWER_SQL = (
+    "json_extract(consideration.document,'$.reviewer_failure') IS NOT NULL "
+    "AND NOT EXISTS (SELECT 1 FROM cover_consideration_events decided "
+    "WHERE decided.consideration_id=consideration.consideration_id "
+    "AND decided.kind IN ('selected','kept_incumbent','no_action'))"
+)
+# Whether a failed answer is due by its pace: its comparison and up to four
+# before it, each superseding the last, all failed, and the hours since the
+# current one reached 1, 2, 4, 8 or 16 for one to five of them. A sixth
+# failure in a row is asked again only by a reviewer save or Scan now.
+_FAILED_ANSWER_PACE_SQL = (
+    "(WITH RECURSIVE failed(consideration_id,depth) AS ("
+    "SELECT consideration.consideration_id,1 UNION ALL "
+    "SELECT earlier.consideration_id,failed.depth+1 FROM failed "
+    "JOIN cover_considerations later "
+    "ON later.consideration_id=failed.consideration_id "
+    "JOIN cover_considerations earlier "
+    "ON earlier.consideration_id=later.supersedes_id "
+    "WHERE failed.depth<6 "
+    "AND json_extract(earlier.document,'$.reviewer_failure') IS NOT NULL) "
+    "SELECT max(depth)<=5 "
+    "AND consideration.occurred_at+(3600<<(max(depth)-1))<=:now FROM failed)"
+)
+# Whether a current case's cover comparison `consideration` is due to be
+# compared again (#2289): it was made under another replay reference than the
+# live `:replay` (another cover policy, observer, contract or Book matching
+# level), or, while a cover reviewer is ready at access revision `:ready`, its
+# answer failed and either was given at another revision or is due by its
+# pace. With no live reference or no ready reviewer that half is false.
+_COVER_DUE_SQL = (
+    "((:replay IS NOT NULL AND "
+    "json_extract(consideration.document,'$.replay_reference') IS NOT :replay) "
+    "OR (:ready IS NOT NULL AND "
+    + _FAILED_ANSWER_SQL
+    + " AND (json_extract(consideration.document,'$.reviewer_access_revision') "
+    "IS NOT :ready OR " + _FAILED_ANSWER_PACE_SQL + ")))"
+)
+# The works `_requeue_cover_comparisons` may project again: complete, or
+# whose projection failed or went stale, with the current comparison of
+# their current case as `consideration`.
+_COVER_COMPARISON_WORK_SQL = (
+    "SELECT DISTINCT w.work_id,w.scan_id,w.proposal_set_id "
+    + _CURRENT_CASE_WORK_SQL
+    + "JOIN current_cover_considerations pointer "
+    "ON pointer.review_case_id=c.review_case_id "
+    "JOIN cover_considerations consideration "
+    "ON consideration.consideration_id=pointer.consideration_id "
+    "WHERE ((w.state='complete' AND w.stage='complete' AND w.outcome='case') "
+    "OR (w.stage='projection' AND w.state IN ('failed','stale'))) "
+)
+
+
+def _proposal_actionable(
+    connection: sqlite3.Connection, proposal_set_id: str | None
+) -> bool:
+    """Whether the stored ProposalSet has anything actionable.
+
+    A current case whose ProposalSet has nothing actionable is kept, for a
+    recent write or a changed pin, and asks no advice (ADR-0105), so a
+    pending description or a stale cover never projects it again.
+    """
+    row = connection.execute(
+        "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
+        (proposal_set_id,),
+    ).fetchone()
+    return row is not None and is_actionable(ProposalSet.from_json(row[0]))
+
+
+def _requeue_cover_comparisons(
+    connection: sqlite3.Connection,
+    condition: str,
+    parameters: dict[str, object],
+    updated_at: int,
+    trigger: PreparationTrigger | None,
+) -> int:
+    """Project again each work `_COVER_COMPARISON_WORK_SQL` finds under
+    ``condition`` whose ProposalSet has anything actionable (a kept case asks
+    no advice), in the caller's transaction; returns how many."""
+    rows = [
+        (work_id, scan_id)
+        for work_id, scan_id, proposal_set_id in connection.execute(
+            _COVER_COMPARISON_WORK_SQL + "AND " + condition + " ORDER BY w.work_id",
+            parameters,
+        ).fetchall()
+        if _proposal_actionable(connection, proposal_set_id)
+    ]
+    requeue_projection_work(connection, rows, updated_at, trigger)
+    return len(rows)
+
+
+def request_cover_comparison(
+    connection: sqlite3.Connection,
+    replay_reference: str,
+    ready_revision: int | None,
+    *,
+    updated_at: int,
+) -> int:
+    """Compare covers again after a reviewer save (#2289).
+
+    Each current cover due under the live replay reference and the ready
+    reviewer's access revision (`_COVER_DUE_SQL`) is projected again, which
+    prepares its comparison with the reviewer now set. Activity shows the run
+    as started by the reviewer change, with the covers it compares. A work
+    queued or running is left to finish; discovery's own test is the
+    backstop for anything this misses. Returns how many works were queued.
+    """
+    return _requeue_cover_comparisons(
+        connection,
+        _COVER_DUE_SQL,
+        {"replay": replay_reference, "ready": ready_revision, "now": updated_at},
+        updated_at,
+        PreparationTrigger.REVIEWER_CHANGED,
+    )
+
+
+def make_failed_cover_answers_due(
+    connection: sqlite3.Connection,
+    connection_name: str,
+    library: str,
+    updated_at: int,
+) -> None:
+    """Ask again, on the owner's Scan now or Retry, each cover of a library
+    whose reviewer answer failed and that the owner has not decided (#2289),
+    whatever its pace. Runs with `make_failed_preparation_work_due`, in the
+    transaction that requests the scan."""
+    _requeue_cover_comparisons(
+        connection,
+        "w.connection_name=:connection AND w.library_name=:library AND "
+        + _FAILED_ANSWER_SQL,
+        {"connection": connection_name, "library": library},
+        updated_at,
+        None,
+    )
+
+
 # The stages that read only stored data: retrying one makes no file,
 # Audiobookshelf or provider request.
 _STORED_DATA_STAGES = frozenset({"provider", "proposal", "admission"})
@@ -642,7 +782,8 @@ def make_failed_preparation_work_due(
 
     The owner's Scan now and Retry run this for every work of the library,
     in the transaction that requests the scan, so a failed work waits for no
-    backoff and a refused key or setting is tried again. A Resume runs it for
+    backoff and a refused key or setting is tried again; a failed reviewer
+    answer is asked again beside it (`make_failed_cover_answers_due`). A Resume runs it for
     its own book's work, which skips a refused key or setting: only Scan now,
     Retry or a changed producer tries that again (ADR-0031, #2198). A scan
     already past its last rediscovery leaves the marks for the next one.
@@ -1256,6 +1397,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         completed_at: int,
         *,
         cover_policy_reference: str | None = None,
+        cover_replay_reference: str | None = None,
+        cover_ready_revision: int | None = None,
     ) -> None:
         if action.stage != "discovery":
             raise MetadataReportError("review preparation state is invalid")
@@ -1354,7 +1497,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     ordinal,
                     entry,
                     completed_at,
-                    cover_policy_reference,
+                    (
+                        cover_policy_reference,
+                        cover_replay_reference,
+                        cover_ready_revision,
+                    ),
                 )
             # This scan takes over every work of its library (#2023): each
             # one is now on it or goes.
@@ -1524,14 +1671,17 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         ordinal: int,
         entry: CatalogueEntry,
         completed_at: int,
-        cover_policy_reference: str | None = None,
+        cover_authority: tuple[str | None, str | None, int | None],
     ) -> None:
         """Carry one eligible item's work forward, or queue it afresh.
 
         A work whose file, source and producer are unchanged keeps the stage
         its report and lineage still support; anything else starts again at
         extraction. A complete case whose cover was compared under another
-        cover policy goes back to projection, which compares it again (#1363).
+        cover policy (#1363), or is due to be compared again under the live
+        replay reference and ready reviewer (#2289), goes back to projection,
+        which compares it again. ``cover_authority`` is that policy
+        reference, replay reference and ready revision.
         An unchanged failed work keeps its failure until it is due (#2198).
         Runs inside `complete_review_discovery`'s transaction.
         """
@@ -1619,7 +1769,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     action,
                     entry.item_id,
                     (proposal_set_id, report_id, review_case_id),
-                    cover_policy_reference,
+                    cover_authority,
                     completed_at,
                 )
             if state == "complete" and research_not_before is None:
@@ -1686,34 +1836,21 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ),
         )
 
-    def _proposal_actionable(self, proposal_set_id: str | None) -> bool:
-        """Whether the stored ProposalSet has anything actionable.
-
-        A current case whose ProposalSet has nothing actionable is kept, for a
-        recent write or a changed pin, and asks no advice (ADR-0105), so a
-        pending description or a stale cover never projects it again.
-        """
-        row = self._connection.execute(
-            "SELECT document FROM proposal_sets WHERE proposal_set_id=?",
-            (proposal_set_id,),
-        ).fetchone()
-        return row is not None and is_actionable(ProposalSet.from_json(row[0]))
-
     def _settled_work_stage(
         self,
         action: PipelineAction,
         item_id: str,
         prepared: tuple[str | None, str | None, str | None],
-        cover_policy_reference: str | None,
+        cover_authority: tuple[str | None, str | None, int | None],
         completed_at: int,
     ) -> tuple[str, str, str | None, str | None]:
         """Where an unchanged work prepared to the end resumes.
 
         It stays complete while its current case or answer stands, is projected
         again for a pending description or a cover compared under another
-        policy when its ProposalSet has anything actionable (a kept case asks
-        no advice), and is otherwise admitted again. Returns its stage, state,
-        outcome and case.
+        policy or due again (`_COVER_DUE_SQL`) when its ProposalSet has
+        anything actionable (a kept case asks no advice), and is otherwise
+        admitted again. Returns its stage, state, outcome and case.
         """
         proposal_set_id, report_id, review_case_id = prepared
         state = "queued"
@@ -1747,7 +1884,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         if (
             pointer_matches
             and pending_description
-            and not self._proposal_actionable(proposal_set_id)
+            and not _proposal_actionable(self._connection, proposal_set_id)
         ):
             # A kept case asks no description advice, so nothing else would
             # consume its request and its library would stay listed as
@@ -1757,16 +1894,24 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 (review_case_id,),
             )
             pending_description = False
+        policy, replay, ready = cover_authority
         stale_cover = (
-            cover_policy_reference is not None
-            and review_case_id is not None
+            review_case_id is not None
+            and cover_authority != (None, None, None)
             and self._connection.execute(
                 "SELECT 1 FROM current_cover_considerations pointer "
                 "JOIN cover_considerations consideration "
                 "ON consideration.consideration_id=pointer.consideration_id "
-                "WHERE pointer.review_case_id=? AND json_extract("
-                "consideration.document,'$.policy_reference') IS NOT ?",
-                (review_case_id, cover_policy_reference),
+                "WHERE pointer.review_case_id=:case AND ((:policy IS NOT NULL "
+                "AND json_extract(consideration.document,'$.policy_reference') "
+                "IS NOT :policy) OR " + _COVER_DUE_SQL + ")",
+                {
+                    "case": review_case_id,
+                    "policy": policy,
+                    "replay": replay,
+                    "ready": ready,
+                    "now": completed_at,
+                },
             ).fetchone()
             is not None
         )
@@ -1790,7 +1935,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         elif (
             pointer_matches
             and (pending_description or stale_cover)
-            and self._proposal_actionable(proposal_set_id)
+            and _proposal_actionable(self._connection, proposal_set_id)
         ):
             stage = "projection"
             state = "queued"

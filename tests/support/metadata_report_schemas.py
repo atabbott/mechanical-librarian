@@ -1305,12 +1305,14 @@ assert PRIOR_AUTOMATIC_DECISIONS_SQL != persistence_schema._AUTOMATIC_DECISIONS_
 
 # Every producer before #1573 had four preparation triggers; confirming
 # Automatic reopened preparation under title recovery, and neither Book
-# matching (#1355) nor a book link (#1477) had a trigger of its own.
+# matching (#1355), a book link (#1477) nor a reviewer change (#2289) had a
+# trigger of its own.
 PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL = (
     persistence_schema._REVIEW_PREPARATION_PRESENTATION_SQL.replace(
-        "'title_recovery','automatic_confirmed','matching_changed','book_linked')",
+        "'title_recovery','automatic_confirmed','matching_changed','book_linked',"
+        "'reviewer_changed')",
         "'title_recovery')",
-    ).replace("trigger_ordinal BETWEEN 0 AND 6", "trigger_ordinal BETWEEN 0 AND 3")
+    ).replace("trigger_ordinal BETWEEN 0 AND 7", "trigger_ordinal BETWEEN 0 AND 3")
 )
 assert PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL.count("'title_recovery')") == 1
 assert PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL.count("BETWEEN 0 AND 3") == 1

@@ -132,6 +132,7 @@ from mechanical_librarian.adapters.persistence.review_cases import (
 from mechanical_librarian.adapters.persistence.review_preparation import (
     SQLiteReviewPreparationRepository,
     matching_check_counts,
+    request_cover_comparison,
     request_matching_check,
 )
 from mechanical_librarian.adapters.persistence.review_projections import (
@@ -268,6 +269,7 @@ from mechanical_librarian.domain.shadow_review import (
     ShadowReviewPacket,
     ShadowReviewValueError,
 )
+from mechanical_librarian.domain.validation import non_negative_integer
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 
 if sys.platform.startswith("linux"):
@@ -1751,6 +1753,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         completed_at: int,
         *,
         cover_policy_reference: str | None = None,
+        cover_replay_reference: str | None = None,
+        cover_ready_revision: int | None = None,
     ) -> None:
         self._review_preparation.complete_review_discovery(
             action,
@@ -1759,6 +1763,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             entries,
             completed_at,
             cover_policy_reference=cover_policy_reference,
+            cover_replay_reference=cover_replay_reference,
+            cover_ready_revision=cover_ready_revision,
         )
 
     def advance_review_pipeline_action(
@@ -2278,6 +2284,33 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             transaction.rollback()
             raise MetadataReportError("book matching alignment failed") from error
 
+    @local_operation
+    def request_cover_comparison(
+        self, replay_reference: str, ready_revision: int | None, requested_at: int
+    ) -> int:
+        """Queue each current cover due to be compared again after a reviewer
+        save (#2289); returns how many works were queued."""
+        if (
+            re.fullmatch(r"cover_replay_[0-9a-f]{64}", replay_reference) is None
+            or (ready_revision is not None and not non_negative_integer(ready_revision))
+            or not non_negative_integer(requested_at)
+        ):
+            raise MetadataReportError("cover comparison request is invalid")
+        transaction = self._transaction("request_cover_comparison")
+        try:
+            transaction.begin()
+            queued = request_cover_comparison(
+                self._connection,
+                replay_reference,
+                ready_revision,
+                updated_at=requested_at,
+            )
+            transaction.commit()
+            return queued
+        except sqlite3.Error as error:
+            transaction.rollback()
+            raise MetadataReportError("cover comparison request failed") from error
+
     def require_reconciled_case(self, review_case_id: str, refused_at: int) -> None:
         self._decisions.require_reconciled_case(review_case_id, refused_at)
 
@@ -2784,6 +2817,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._cover_considerations.current_cover_consideration(
             review_case_id, replay_digest
         )
+
+    def cover_consideration_decided(self, consideration_id: str) -> bool:
+        return self._cover_considerations.cover_consideration_decided(consideration_id)
 
     def current_cover_consideration_level(self, review_case_id: str) -> str | None:
         return self._cover_considerations.current_cover_consideration_level(

@@ -1313,6 +1313,21 @@ class ReviewerAccessOperations:
             ),
         )
 
+    def cover_observation_ready(self) -> int | None:
+        """The access revision while a cover reviewer is selected with its
+        key saved, else None (#2289). Preparation asks a failed cover answer
+        again only while it is ready; recognising a reviewer that cannot
+        answer for another reason (#2279) belongs here."""
+        document, keys = self._keys()
+        lab = _lab(document.cover_observation)
+        if lab is not None:
+            engine: ReviewerEngine = lab.engine
+        elif _openrouter(document.cover_observation) is not None:
+            engine = "openrouter"
+        else:
+            return None
+        return document.revision if engine in keys else None
+
     def revision_is_current(self, revision: int) -> bool:
         return cast(
             "bool",

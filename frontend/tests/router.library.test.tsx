@@ -1606,6 +1606,8 @@ describe('Library route', () => {
       ['automatic_confirmed', 2, 'Automatic turned on 2 times'],
       ['matching_changed', 1, 'Started when Book matching was saved'],
       ['matching_changed', 2, 'Book matching saved 2 times'],
+      ['reviewer_changed', 1, 'Started when the reviewer changed'],
+      ['reviewer_changed', 2, 'Reviewer changed 2 times'],
     ] as const) {
       act(() => {
         queryClient.setQueryData(['review-preparation'], {

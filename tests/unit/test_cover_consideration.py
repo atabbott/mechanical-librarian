@@ -211,6 +211,112 @@ def test_failed_dynamic_dispatch_preserves_current_owner_identity(case: _Case) -
     assert projected["reviewer_access_revision"] == 7
 
 
+def _revisioned_service(
+    case: _Case,
+    revision: list[int],
+    reviewer: object,
+    model: str = "example/vision",
+) -> CoverConsiderationService:
+    """A dynamic-dispatch service whose access revision the test moves."""
+    profile = b"openrouter-profile"
+    return CoverConsiderationService(
+        case.store,
+        read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
+        read_preview_digest=lambda digest: case.payload_by_preview[digest],
+        clock=lambda: case.now,
+        reviewer_dispatch=lambda: ReviewerDispatch(
+            revision[0], "openrouter", model, profile, cast("ReviewRunner", reviewer)
+        ),
+        reviewer_identity=lambda: (revision[0], "openrouter", model, profile),
+        reviewer_revision_current=lambda value: value == revision[0],
+    )
+
+
+def test_a_save_that_keeps_the_cover_observer_keeps_its_comparison_current(
+    case: _Case,
+) -> None:
+    """A reviewer save that moves only the access revision makes no
+    comparison out of date (#2289); a changed model does."""
+    dispatches: list[int] = []
+
+    def reviewer(*args: object) -> str:
+        dispatches.append(1)
+        return _observer_result(
+            *cast(
+                "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
+                args,
+            )
+        )
+
+    revision = [7]
+    service = _revisioned_service(case, revision, reviewer)
+    case_id = "review_case_" + "r" * 64
+    first = service.ensure(case_id, case.report.to_json(), case.proposal)
+    reference = service.replay_reference
+
+    revision[0] = 8
+    assert service.replay_reference == reference
+    assert service.existing(case_id, case.report.to_json()) is not None
+    assert (
+        service.ensure(case_id, case.report.to_json(), case.proposal)[
+            "consideration_id"
+        ]
+        == first["consideration_id"]
+    )
+    assert json.loads(case.store.current[case_id])["reviewer_access_revision"] == 7
+    assert dispatches == [1]
+
+    changed = _revisioned_service(case, revision, reviewer, "example/other")
+    assert changed.replay_reference != reference
+    assert changed.existing(case_id, case.report.to_json()) is None
+    assert (
+        changed.ensure(case_id, case.report.to_json(), case.proposal)["supersedes_id"]
+        == first["consideration_id"]
+    )
+    assert dispatches == [1, 1]
+
+
+def test_preparation_asks_a_failed_answer_again_unless_the_owner_decided(
+    case: _Case,
+) -> None:
+    """A current comparison whose reviewer answer failed is reused by every
+    reader, and compared again only by preparation's ``reask_failed``, and
+    never once the owner decided on it (#2289)."""
+    answers = ["fail", "answer"]
+
+    def reviewer(*args: object) -> str:
+        if answers.pop(0) == "fail":
+            raise RuntimeError("contained reviewer exited")
+        return _observer_result(
+            *cast(
+                "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
+                args,
+            )
+        )
+
+    service = _revisioned_service(case, [7], reviewer)
+    case_id = "review_case_" + "s" * 64
+    report = case.report.to_json()
+    failed = service.ensure(case_id, report, case.proposal)
+    assert failed["reviewer_status"] == "failed"
+    assert service.existing(case_id, report) is not None
+    assert service.ensure(case_id, report, case.proposal) == failed
+
+    case.store.decided.add(str(failed["consideration_id"]))
+    assert service.existing(case_id, report, reask_failed=True) is not None
+    assert service.ensure(case_id, report, case.proposal, reask_failed=True) == failed
+    assert answers == ["answer"]
+
+    case.store.decided.clear()
+    assert service.existing(case_id, report, reask_failed=True) is None
+    asked = service.ensure(case_id, report, case.proposal, reask_failed=True)
+    assert asked["reviewer_status"] == "completed"
+    assert asked["supersedes_id"] == failed["consideration_id"]
+    assert answers == []
+    # A completed answer is reused, whoever reads it.
+    assert service.existing(case_id, report, reask_failed=True) == asked
+
+
 class _Case:
     """The coupled service, store and clock a `setUp` used to carry."""
 

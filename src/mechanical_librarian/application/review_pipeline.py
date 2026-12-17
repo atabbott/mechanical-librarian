@@ -741,7 +741,13 @@ class ReviewPipelineRepository(Protocol):
         completed_at: int,
         *,
         cover_policy_reference: str | None = None,
+        cover_replay_reference: str | None = None,
+        cover_ready_revision: int | None = None,
     ) -> None: ...
+
+    def request_cover_comparison(
+        self, replay_reference: str, ready_revision: int | None, requested_at: int
+    ) -> int: ...
 
     def advance_review_pipeline_action(
         self,
@@ -820,6 +826,9 @@ class ReviewPreparationPipeline:
         first_boot: bool = False,
         admission: OperationAdmission | None = None,
         cover_policy_reference: str | None = None,
+        cover_comparison: Callable[
+            [ReviewPipelineRepository], tuple[str, int | None] | None
+        ] = lambda _repository: None,
     ) -> None:
         if not libraries or len(libraries) != len(set(libraries)):
             raise ReviewPipelineError("configuration")
@@ -852,6 +861,10 @@ class ReviewPreparationPipeline:
         self._timing = timing or StageTimer(None)
         self._first_boot = first_boot
         self._cover_policy_reference = cover_policy_reference
+        # The live cover replay reference and the ready reviewer's access
+        # revision, read at each discovery (#2289); None leaves the policy
+        # test alone.
+        self._cover_comparison = cover_comparison
         self._cooperative_wait: Callable[[], None] = lambda: time.sleep(
             _COOPERATIVE_ACTION_DWELL_SECONDS
         )
@@ -1010,6 +1023,21 @@ class ReviewPreparationPipeline:
         progress = self._with_foreground_repository(request)
         self._announce("preparation", None)
         return progress
+
+    def request_cover_comparison(
+        self, replay_reference: str, ready_revision: int | None
+    ) -> int:
+        """Queue each current cover due to be compared again after a reviewer
+        save (#2289); returns how many."""
+        if self.recovery_required:
+            raise ReviewPipelineError("preparation_restart_required")
+        queued = self._with_foreground_repository(
+            lambda repository: repository.request_cover_comparison(
+                replay_reference, ready_revision, self._clock()
+            )
+        )
+        self._announce("preparation", None)
+        return queued
 
     def request_library_addition(
         self, connection: str, library: str
@@ -1634,6 +1662,7 @@ class ReviewPreparationPipeline:
         entries: tuple[CatalogueEntry, ...],
     ) -> None:
         try:
+            replay, ready = self._cover_comparison(repository) or (None, None)
             repository.complete_review_discovery(
                 action,
                 generation,
@@ -1641,6 +1670,8 @@ class ReviewPreparationPipeline:
                 entries,
                 self._clock(),
                 cover_policy_reference=self._cover_policy_reference,
+                cover_replay_reference=replay,
+                cover_ready_revision=ready,
             )
             self._own(None)
         except ReviewPipelineError:
@@ -2019,6 +2050,15 @@ class ReviewPreparationSupervisor:
             self._next_schedule_at = None
         self._wake.set()
         return progress
+
+    def request_cover_comparison(
+        self, replay_reference: str, ready_revision: int | None
+    ) -> int:
+        queued = self._pipeline.request_cover_comparison(
+            replay_reference, ready_revision
+        )
+        self._wake.set()
+        return queued
 
     def request_library_addition(
         self, connection: str, library: str

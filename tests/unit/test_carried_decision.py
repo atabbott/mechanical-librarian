@@ -393,7 +393,11 @@ def test_a_cover_choice_is_carried_to_the_same_picture(
     case, original = cover_choice
     artifact = str((original.selected_value or {})["value"])
 
-    def carry(episode: int, root: HumanDecision = original) -> HumanDecision:
+    def carry(
+        episode: int,
+        root: HumanDecision = original,
+        consideration: str = "cover_consideration_" + "a" * 64,
+    ) -> HumanDecision:
         return HumanDecision.carried_cover(
             case,
             root,
@@ -401,6 +405,7 @@ def test_a_cover_choice_is_carried_to_the_same_picture(
             offer=case.proposals,
             episode=episode,
             occurred_at=2_000,
+            consideration_id=consideration,
         )
 
     carried = carry(7)
@@ -415,7 +420,17 @@ def test_a_cover_choice_is_carried_to_the_same_picture(
     # names the same root.
     assert carry(7).decision_id == carried.decision_id
     assert carry(8).decision_id != carried.decision_id
-    assert carry(7, carried).idempotency_digest == carried.idempotency_digest
+    assert carry(8, carried).idempotency_digest == carry(8).idempotency_digest
+    # On its own case and episode, once the comparison it was chosen on is
+    # replaced, one carried row per comparison (#2289).
+    other = "cover_consideration_" + "b" * 64
+    assert original.episode != 7
+    assert carry(7, carried).idempotency_digest != carried.idempotency_digest
+    assert (
+        carry(7, carried).idempotency_digest
+        != carry(7, carried, other).idempotency_digest
+    )
+    assert carry(7, consideration=other).decision_id == carried.decision_id
 
 
 @pytest.mark.parametrize(
@@ -449,5 +464,6 @@ def test_what_is_never_carried_as_a_cover_is_refused(
             offer=offer,
             episode=episode,
             occurred_at=2_000,
+            consideration_id="cover_consideration_" + "a" * 64,
         )
     assert raised.value.code == code

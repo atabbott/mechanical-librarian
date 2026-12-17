@@ -981,6 +981,19 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         return None if row is None else expand_cover_consideration(*row)
 
     @local_operation
+    def cover_consideration_decided(self, consideration_id: str) -> bool:
+        """Whether the owner kept, chose or left the cover on the comparison."""
+        return (
+            self._connection.execute(
+                "SELECT 1 FROM cover_consideration_events "
+                "WHERE consideration_id=? AND kind IN "
+                "('selected','kept_incumbent','no_action') LIMIT 1",
+                (consideration_id,),
+            ).fetchone()
+            is not None
+        )
+
+    @local_operation
     def current_cover_consideration_level(self, review_case_id: str) -> str | None:
         """The Book matching level the case's current comparison was made at."""
         row = self._connection.execute(

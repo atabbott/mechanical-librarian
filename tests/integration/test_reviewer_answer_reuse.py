@@ -165,6 +165,8 @@ class _Volume:
     root: Path
     counts: Counter[str] = field(default_factory=Counter)
     reports: dict[str, MetadataReport] = field(default_factory=dict)
+    # The preparation clock; the comparisons' own clock is the real one.
+    now: int = 10
 
     @property
     def database(self) -> Path:
@@ -325,7 +327,8 @@ class _Volume:
             project=project,
             before_projection=inner._before_projection,
             after_advance=inner._after_advance,
-            clock=lambda: 10,
+            clock=lambda: self.now,
+            cover_comparison=inner._cover_comparison,
         )
 
     def regenerate(self) -> list[str]:
@@ -405,6 +408,14 @@ class _Volume:
 
 @pytest.fixture
 def volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Volume:
+    return prepared_volume(tmp_path, monkeypatch, _Volume)
+
+
+def prepared_volume[V: _Volume](
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: type[V]
+) -> V:
+    """Two works and a configured reviewer, before the first read, in a
+    volume of ``kind``."""
     # The seeded profile version is an owner edit without a build's history,
     # which the version check (tested in `test_cover_taste_persistence`)
     # refuses at reopen; only the judge's answers are under test here. A
@@ -416,7 +427,7 @@ def volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Volume:
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
     (root / "private").mkdir(mode=0o700)
-    value = _Volume(root)
+    value = kind(root)
     value.reports = {
         "item-1": _report("item-1", "A first synthetic description.", (1, 2)),
         "item-2": _report("item-2", "A second synthetic description.", (3, 4)),

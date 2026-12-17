@@ -177,8 +177,10 @@ class ReviewPipelineStages:
         prepare_description: DescriptionPreparation | None = None,
         observation_repository_factory: Callable[[], ReviewPipelineRepository]
         | None = None,
+        cover_observation_ready: Callable[[], int | None] | None = None,
     ) -> None:
         self._google_burst_remaining = google_burst_remaining
+        self._cover_observation_ready = cover_observation_ready
         self._prepare_description = prepare_description
         self._admit_description = admit_description
         self._configuration = configuration
@@ -243,12 +245,34 @@ class ReviewPipelineStages:
                 if self._configuration.review is None
                 else cover_policy_of(self._configuration.review).reference
             ),
+            cover_comparison=self.cover_comparison,
             project=self.project,
             before_projection=self.prepare_advice,
             after_advance=self.after_advance,
             check_connection=self.check_connection,
             timing=timing,
         )
+
+    def cover_comparison(
+        self, repository: ReviewPipelineRepository
+    ) -> tuple[str, int | None] | None:
+        """The live cover replay reference and the ready reviewer's access
+        revision, which discovery holds each current cover against (#2289).
+
+        Reading them composes the cover service over ``repository`` and reads
+        reviewer access, either of which may fail: a reviewer save between
+        the two reads, a closed store. This is a last resort over both, and
+        it narrows no further, because discovery must not fail for it: a
+        failure leaves discovery the cover policy test alone, and the next
+        discovery reads them again.
+        """
+        if self._configuration.review is None or self._cover_observation_ready is None:
+            return None
+        try:
+            replay = self._cover_considerations(repository).replay_reference
+            return replay, self._cover_observation_ready()
+        except Exception:  # noqa: BLE001 - see the docstring
+            return None
 
     def discover(
         self, connection: str, library: str
@@ -558,6 +582,7 @@ class ReviewPipelineStages:
                         "ReviewStageRepository", pipeline_repository
                     ).atomic_cover_preparation,
                 ),
+                reask_failed=True,
             )
         except ReviewAdmissionStaleError as error:
             raise ReviewPipelineError("stale") from error

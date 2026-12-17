@@ -1182,6 +1182,7 @@ class SQLiteDecisionRepository(ConnectionScoped):
             offer=offer,
             episode=episode,
             occurred_at=occurred_at,
+            consideration_id=consideration_id,
         )
         follows, _nothing_to_write = self._recorded_follows(decision)
         decision = replace(decision, follows=follows)

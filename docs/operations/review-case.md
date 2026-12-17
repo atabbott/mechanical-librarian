@@ -349,9 +349,19 @@ reviewer observations and policy never choose
 ([review experience](../product/review-experience.md)). Setup and Settings
 recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
 
-- Preparing or retrying a comparison is explicit; reads never run the
-  observer. Without a working reviewer, manual choices stay usable. Changing
-  reviewer configuration makes older comparisons stale.
+- Only preparation and an explicit retry run the observer; reads never do.
+  Without a working reviewer, manual choices stay usable.
+- Saving a new cover reviewer model, service or profile compares every
+  current cover the owner has not decided again, once, with Activity naming
+  the reviewer change; a save that leaves them as they were compares none. A
+  comparison whose reviewer answer failed is compared again after a reviewer
+  save while the cover reviewer has its key, at Scan now or Retry, and by
+  itself 1, 2, 4, 8 and 16 hours after each failure in a row, then no more.
+  A comparison the owner decided is not compared again for a failed answer,
+  and an answer the reviewer has kept is used before it is asked.
+- A cover the owner chose and has not had written is checked against its
+  case's new comparison: it stays chosen where the same picture is offered,
+  and is asked again otherwise.
 - Identity contradictions, unavailable artifacts and active searches are
   refused. Keep current stays available when every alternative is ineligible.
 - A choice can be revised until a cover effect is claimed. Each revision

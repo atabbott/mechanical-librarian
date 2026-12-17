@@ -3242,8 +3242,10 @@ describe('ReviewApiClient', () => {
       'title_recovery',
       'automatic_confirmed',
       'matching_changed',
+      'book_linked',
+      'reviewer_changed',
     ].map((trigger) => ({ ...presentation.triggers[0], trigger }))
-    expect((await read({ triggers: allTriggers })).presentation?.triggers).toHaveLength(6)
+    expect((await read({ triggers: allTriggers })).presentation?.triggers).toHaveLength(8)
     expect((await read({ triggers: [allTriggers[3]] })).presentation?.triggers[0]?.trigger).toBe(
       'title_recovery',
     )
@@ -3253,6 +3255,10 @@ describe('ReviewApiClient', () => {
     // Saving Book matching re-checks current works as its own cause (#1355).
     expect((await read({ triggers: [allTriggers[5]] })).presentation?.triggers[0]?.trigger).toBe(
       'matching_changed',
+    )
+    // A cover reviewer change compares covers again as its own cause (#2289).
+    expect((await read({ triggers: [allTriggers[7]] })).presentation?.triggers[0]?.trigger).toBe(
+      'reviewer_changed',
     )
     await expect(
       read({ triggers: [...allTriggers, { ...allTriggers[0], trigger: 'unknown' }] }),
