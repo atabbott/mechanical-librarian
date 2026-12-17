@@ -215,12 +215,16 @@ export const AttentionRail = ({
   // Clear search keeps focus on the rail's heading. The cleared search is a
   // new route identity whose ready focus moves to Library's header a frame
   // later, so the heading takes it back once that has run, unless the owner
-  // has moved on (#2224).
+  // has moved on, before the clear landed or after (#2224).
   const headingAfterClear = useRef(false)
   useEffect(() => {
     if (!headingAfterClear.current) return
     headingAfterClear.current = false
     if (search.q) return
+    // Focus is on the heading, or dropped to the page as the rail redrew; on
+    // anything else the owner moved it before the clear landed.
+    const held = document.activeElement
+    if (held !== attentionHeading.current && held !== document.body) return
     let focusFrame = 0
     const routeFrame = requestAnimationFrame(() => {
       focusFrame = requestAnimationFrame(() => {
