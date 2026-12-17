@@ -417,8 +417,11 @@ brackets are GitHub issues.
 - After you link a book, or change or withdraw its link, a change not yet sent
   waits, shown in Activity as "Waiting for book link", until the work is read
   again; if the link returns, it is written. One you chose that is already
-  being sent finishes (#2246). A cover you chose that was not written is then
-  kept if the same picture is offered, and otherwise asked again (#2240).
+  being sent finishes (#2246).
+- A cover you chose that is not yet written is kept when its work is read again
+  and the same picture is offered, and asked again otherwise. Before, it was
+  checked only after an upgrade, so it was neither written nor asked again
+  (#2240, #2176).
 
 ## 0.37.0 — Provider economy (in progress)
 
@@ -1021,6 +1024,9 @@ brackets are GitHub issues.
   ids under From, To or Kept. It says what you did with the cover, for
   example that you chose a proposed cover, and the day of an earlier choice it
   was kept from (#2177).
+- On a wide window, a work's link pill no longer touches the Automatic
+  count above it. "Linked on Hardcover" fits on one line wherever the title
+  leaves room. The title keeps its width and no field moves (#2233).
 - **Derived regeneration required.** Some audiobooks with a missing or small
   cover would not open in Library or Covers. This happened when the files carry
   their own ASIN but no running time. Such a book now opens. Until its
