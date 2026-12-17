@@ -1044,3 +1044,6 @@ def test_a_kept_cover_says_in_history_which_choice_it_kept(
             expect(line).to_be_visible()
             entry = page.locator("article.diagnostic-entry", has=line)
             expect(entry).to_contain_text("Cover")
+            # A cover's values are internal ids, so the entry shows none (#2177).
+            expect(entry).not_to_contain_text("cover_")
+            expect(entry.locator(".diagnostic-value")).to_have_count(0)

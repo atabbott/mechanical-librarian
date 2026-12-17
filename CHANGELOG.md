@@ -1020,6 +1020,10 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A cover choice in a work's History no longer shows the cover's internal
+  ids under From, To or Kept. It says what you did with the cover, for
+  example that you chose a proposed cover, and the day of an earlier choice it
+  was kept from (#2177).
 - On a wide window, a work's link pill no longer touches the Automatic
   count above it. "Linked on Hardcover" fits on one line wherever the title
   leaves room. The title keeps its width and no field moves (#2233).
