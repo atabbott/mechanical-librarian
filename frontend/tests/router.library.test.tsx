@@ -16392,9 +16392,10 @@ describe('an empty Attention queue', () => {
     )
   })
 
-  // The owner may move on before the clear lands; the rail then leaves focus
-  // alone instead of taking it to its heading.
-  it('leaves focus alone when the owner moves on before the clear lands', async () => {
+  // The owner may move on before the clear lands; the rail then does not take
+  // focus back to its heading. Where focus goes when the route lands is
+  // Library's own route-ready focus, the same for every search navigation.
+  it('does not take focus back to its heading when the owner moves on before the clear lands', async () => {
     const http = createHttp()
     http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ q }) =>
       q === 'none' ? { total: 0, items: [] } : { total: 1, items: [emptyItem] },
