@@ -1020,6 +1020,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- `regenerate-derived` no longer stops with a traceback when it cannot finish
+  closing the database after its run. After a saved update or regeneration it
+  says it could not finish closing the database and exits 0, and starting the
+  server finishes closing it. Otherwise it says it could not continue and
+  nothing was changed, and exits 1 (#2180).
 - A cover choice in a work's History no longer shows the cover's internal
   ids under From, To or Kept. It says what you did with the cover, for
   example that you chose a proposed cover, and the day of an earlier choice it
