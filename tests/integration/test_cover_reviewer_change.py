@@ -86,15 +86,18 @@ class _Library(_Volume):
             raise RuntimeError("synthetic reviewer failure")
 
     def save(self, **change: Any) -> None:
-        """One reviewer save through the real reviewer access."""
-        repository = open_repository(self.database, cross_thread=True)
+        """One reviewer save through the real reviewer access, over the
+        store a read has open, as the server makes it, or else over its own."""
+        live = self._live
+        repository = live or open_repository(self.database, cross_thread=True)
         try:
             access = self.access(repository)
             access.configure_openrouter(
                 expected_revision=access.read().revision, **change
             )
         finally:
-            repository.close()
+            if live is None:
+                repository.close()
 
     def read(self, *, saved: bool = False, scan_now: bool = False) -> int | None:
         """Read the library through preparation; after a reviewer ``saved``,
@@ -102,15 +105,20 @@ class _Library(_Volume):
         many covers it queued, and with ``scan_now`` request the scan as Scan
         now does."""
         self._before = (saved, scan_now)
-        with self.composed(kept=True):
-            pass
+        try:
+            with self.composed(kept=True):
+                pass
+        finally:
+            self._live = None
         return self._queued
 
+    _live: SQLiteMetadataReportRepository | None = None
     _before: tuple[bool, bool] = (False, False)
     _queued: int | None = None
 
     def _pipeline(self, repository: Any, supervisor: Any) -> Any:
         pipeline = super()._pipeline(repository, supervisor)
+        self._live = repository
         saved, scan_now = self._before
         self._queued = None
         if saved:

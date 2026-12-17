@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -836,7 +837,8 @@ def test_a_projection_owing_no_cover_reads_no_comparison(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With no cover answer owed, the publish-time check reads only keyed
-    rows (`cover_answer_owed`) and never the comparison or report."""
+    rows (`cover_answer_owed`), the case's current comparison pointer among
+    them (#2289), and never the comparison or report."""
     monkeypatch.setattr(
         cover_qualification_policy,
         "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
@@ -858,7 +860,7 @@ def test_a_projection_owing_no_cover_reads_no_comparison(
         assert not [
             sql
             for sql in statements
-            if "cover_considerations" in sql
+            if re.search(r"\bcover_considerations\b", sql)
             or "metadata_reports" in sql
             or "human_decisions" in sql
         ], statements
