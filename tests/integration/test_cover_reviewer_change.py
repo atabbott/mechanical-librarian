@@ -377,9 +377,9 @@ def test_a_failed_cover_answer_is_asked_again_after_a_save_or_scan_now(
     assert library.asked() == 0
 
 
-def _resume(library: _Library) -> None:
-    """Project each current case again with no trigger, as Resume's request
-    does (`requeue_case_projection`), and read."""
+def _queue(library: _Library) -> None:
+    """Queue each current case's projection again with no trigger, as
+    Resume's request does (`requeue_case_projection`)."""
     repository = open_repository(library.database)
     try:
         connection = repository._connection
@@ -391,6 +391,11 @@ def _resume(library: _Library) -> None:
         connection.execute("COMMIT")
     finally:
         repository.close()
+
+
+def _resume(library: _Library) -> None:
+    """Queue each current case's projection again, as Resume does, and read."""
+    _queue(library)
     library.read()
 
 
@@ -482,6 +487,23 @@ def test_scan_now_asks_a_failed_answer_awaiting_a_fresh_read(
             review_preparation.mark_preparation_work_fresh(
                 connection, "primary", "ebooks", item
             )
+    library.read(scan_now=True)
+    assert library.asked() == 2
+    assert [row[3] for row in library.comparisons()] == ["completed", "completed"]
+
+
+def test_scan_now_asks_a_failed_answer_of_a_work_already_queued(
+    library: _Library,
+) -> None:
+    """A3: Scan now over works another request already queued, as
+    Automatic's confirmation does, keeps their place and still asks each
+    failed answer again, whatever its pace.
+
+    Negative control: with only the works Scan now projects marked, the
+    queued works keep their failures and nothing is asked."""
+    _failed_twice(library)
+    library.covers_fail = False
+    _queue(library)
     library.read(scan_now=True)
     assert library.asked() == 2
     assert [row[3] for row in library.comparisons()] == ["completed", "completed"]

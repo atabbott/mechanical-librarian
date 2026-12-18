@@ -459,8 +459,7 @@ _COVER_DUE_SQL = (
 # The current case works with the current comparison of their case as
 # `consideration`.
 _CURRENT_COVER_WORK_SQL = (
-    _CURRENT_CASE_WORK_SQL
-    + "JOIN current_cover_considerations pointer "
+    _CURRENT_CASE_WORK_SQL + "JOIN current_cover_considerations pointer "
     "ON pointer.review_case_id=c.review_case_id "
     "JOIN cover_considerations consideration "
     "ON consideration.consideration_id=pointer.consideration_id "
@@ -560,9 +559,10 @@ def make_failed_cover_answers_due(
     """Ask again, on the owner's Scan now or Retry, each cover of a library
     whose reviewer answer failed and that the owner has not decided (#2289),
     whatever its pace. Runs with `make_failed_preparation_work_due`, in the
-    transaction that requests the scan. A work waiting to be read afresh
-    after a cover write is not projected now, but marked, so the projection
-    its extraction leads to asks."""
+    transaction that requests the scan. A work already queued, as by
+    Automatic's confirmation, keeps its place, and one waiting to be read
+    afresh after a cover write is not projected now: each is marked, so the
+    projection it reaches asks. A running work is left to finish."""
     condition = (
         "w.connection_name=:connection AND w.library_name=:library AND "
         + _FAILED_ANSWER_SQL
@@ -573,11 +573,8 @@ def make_failed_cover_answers_due(
     )
     connection.execute(
         "UPDATE review_preparation_work SET cover_reask=1 WHERE work_id IN "
-        "(SELECT w.work_id "
-        + _CURRENT_COVER_WORK_SQL
-        + "WHERE w.refresh_requested=1 AND w.state<>'running' AND "
-        + condition
-        + ")",
+        "(SELECT w.work_id " + _CURRENT_COVER_WORK_SQL + "WHERE w.state<>'running' "
+        "AND (w.state='queued' OR w.refresh_requested=1) AND " + condition + ")",
         parameters,
     )
 
