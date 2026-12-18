@@ -83,12 +83,12 @@ from tests.integration.test_regenerate_derived_owner_state import (
     _run,
 )
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+from tests.support.cover_reviewer_results import _observer_result
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.ledger_partition import rewrite
 from tests.support.owner_field_record import assert_record_recomputes, request_resume
 from tests.support.owner_links import OTHER_LINK, WORK_LINK, read_under, set_link
 from tests.support.prepared_library import current_proposal
-from tests.unit.test_cover_packets import _observer_result
 from tests.unit.test_review_attention_facts import _derived, _facts
 from tests.unit.test_shadow_outcome_persistence import (
     _pipeline_configuration,
