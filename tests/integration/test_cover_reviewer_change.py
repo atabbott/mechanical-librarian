@@ -546,6 +546,50 @@ def test_scan_now_asks_once_though_the_projection_then_fails(
     assert library.asked() == 2
 
 
+def test_scan_now_while_a_projection_runs_past_its_comparison_asks_next(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A3: Scan now made while a projection runs past its comparison, which
+    kept a failure not yet due, marks that work too, and the next
+    discovery projects it and asks; the comparison that answers consumes
+    the request, so later reads ask nothing.
+
+    Negative control: with a running work left unmarked, the request is
+    lost and the next read asks nothing."""
+    _failed_twice(library)
+    persist = SQLiteMetadataReportRepository.persist_shadow_outcome
+    seen: list[str] = []
+
+    def scan_now_once(self: Any, review_case_id: str, *args: Any, **kwargs: Any) -> Any:
+        # The owner's Scan now lands while the first projection runs, after
+        # its comparison; the other work is still queued.
+        if not seen:
+            outer = self._connection.in_transaction
+            if not outer:
+                self._connection.execute("BEGIN IMMEDIATE")
+            review_preparation.make_failed_cover_answers_due(
+                self._connection, "primary", "ebooks", library.now
+            )
+            if not outer:
+                self._connection.execute("COMMIT")
+        seen.append(review_case_id)
+        return persist(self, review_case_id, *args, **kwargs)
+
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "persist_shadow_outcome", scan_now_once
+    )
+    library.now += 60
+    _resume(library)
+    # The queued work asks at its projection; the running one has passed.
+    assert library.asked() == 1
+    library.read()
+    assert library.asked() == 1
+    assert [row[3] for row in library.comparisons()] == ["failed", "failed"]
+    assert _compared(library) == [3, 3]
+    library.read()
+    assert library.asked() == 0
+
+
 def test_a_failed_answer_the_owner_decided_on_is_not_asked_again(
     library: _Library,
 ) -> None:

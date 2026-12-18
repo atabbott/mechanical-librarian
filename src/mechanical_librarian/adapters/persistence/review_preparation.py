@@ -560,9 +560,10 @@ def make_failed_cover_answers_due(
     whose reviewer answer failed and that the owner has not decided (#2289),
     whatever its pace. Runs with `make_failed_preparation_work_due`, in the
     transaction that requests the scan. A work already queued, as by
-    Automatic's confirmation, keeps its place, and one waiting to be read
-    afresh after a cover write is not projected now: each is marked, so the
-    projection it reaches asks. A running work is left to finish."""
+    Automatic's confirmation, or running keeps its place, and one waiting to
+    be read afresh after a cover write is not projected now: each is marked,
+    so the projection it reaches asks, a running one's next projection if it
+    has already passed its comparison."""
     condition = (
         "w.connection_name=:connection AND w.library_name=:library AND "
         + _FAILED_ANSWER_SQL
@@ -573,8 +574,10 @@ def make_failed_cover_answers_due(
     )
     connection.execute(
         "UPDATE review_preparation_work SET cover_reask=1 WHERE work_id IN "
-        "(SELECT w.work_id " + _CURRENT_COVER_WORK_SQL + "WHERE w.state<>'running' "
-        "AND (w.state='queued' OR w.refresh_requested=1) AND " + condition + ")",
+        "(SELECT w.work_id " + _CURRENT_COVER_WORK_SQL + "WHERE "
+        "(w.state IN ('queued','running') OR w.refresh_requested=1) AND "
+        + condition
+        + ")",
         parameters,
     )
 
@@ -591,8 +594,9 @@ def cover_answer_due(
     (#2289): the owner's Scan now or Retry asked for it, or the answer is due
     under the ready reviewer (`_FAILED_ANSWER_DUE_SQL`). Any other requeue (a
     Resume, a matching check, a failed projection's retry) keeps it. The
-    owner's mark is consumed by the comparison that answers it, in the
-    transaction that records it, or else when the projection completes."""
+    owner's mark is consumed only by the next comparison of the case, in the
+    transaction that records it, so a request made while a projection runs
+    past its comparison waits for the next."""
     row = connection.execute(
         "SELECT w.cover_reask=1 OR EXISTS (SELECT 1 "
         "FROM current_cover_considerations pointer "
@@ -1915,7 +1919,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
 
         It stays complete while its current case or answer stands, is projected
         again for a pending description or a cover compared under another
-        policy or due again (`_COVER_DUE_SQL`) when its ProposalSet has
+        policy, due again (`_COVER_DUE_SQL`) or asked again by the owner
+        (`cover_answer_due`) when its ProposalSet has
         anything actionable (a kept case asks no advice), and is otherwise
         admitted again. Returns its stage, state, outcome and case.
         """
@@ -1971,8 +1976,17 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 "ON consideration.consideration_id=pointer.consideration_id "
                 "WHERE pointer.review_case_id=:case AND ((:policy IS NOT NULL "
                 "AND json_extract(consideration.document,'$.policy_reference') "
-                "IS NOT :policy) OR " + _COVER_DUE_SQL + ")",
+                "IS NOT :policy) OR " + _COVER_DUE_SQL + " "
+                # A failed answer the owner's Scan now asked again while
+                # the work ran past its comparison (#2289).
+                "OR (EXISTS (SELECT 1 FROM review_preparation_work marked "
+                "WHERE marked.work_id=:work AND marked.cover_reask=1) AND "
+                + _FAILED_ANSWER_SQL
+                + "))",
                 {
+                    "work": preparation_work_id(
+                        action.connection, action.library, item_id
+                    ),
                     "case": review_case_id,
                     "policy": policy,
                     "replay": replay,
@@ -2196,7 +2210,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     else "NULL"
                 )
                 + ",updated_at=?"
-                + (",failure_count=0,cover_reask=0" if target[0] == "complete" else "")
+                + (",failure_count=0" if target[0] == "complete" else "")
                 + assignment
                 + " WHERE work_id=? AND stage=? AND state='running' AND attempt=?",
                 tuple(values),

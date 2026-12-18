@@ -943,7 +943,8 @@ _REVIEW_WORK_SQL = (
     # cover before the write, and is cleared when an extraction is claimed.
     "refresh_requested INTEGER NOT NULL DEFAULT 0 CHECK(refresh_requested IN (0,1)), "
     # #2289: the owner's Scan now or Retry asked this work's projection to ask
-    # its failed cover answer again whatever its pace; cleared when it ends.
+    # its failed cover answer again whatever its pace; cleared by the case's
+    # next comparison.
     "cover_reask INTEGER NOT NULL DEFAULT 0 CHECK(cover_reask IN (0,1)), "
     # #2198, ADR-0031: a failed work's backoff. failed_retry_at is when the
     # next discovery tries it again: 0 at once, NULL only on the owner's Scan
