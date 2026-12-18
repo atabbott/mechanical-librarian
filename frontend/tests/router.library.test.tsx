@@ -1597,52 +1597,60 @@ describe('Library route', () => {
     expect(await screen.findByText('Started by setup')).toBeVisible()
     expect(screen.queryByText(/Initial setup requested/u)).toBeNull()
 
-    // Turning on Automatic prepares the current works again (#1573); that is
-    // its own cause, never title recovery.
-    // Saving Book matching re-checks current works the same way, as its own
-    // cause (#1355).
-    for (const [trigger, count, line] of [
-      ['automatic_confirmed', 1, 'Started when Automatic was turned on'],
-      ['automatic_confirmed', 2, 'Automatic turned on 2 times'],
-      ['matching_changed', 1, 'Started when Book matching was saved'],
-      ['matching_changed', 2, 'Book matching saved 2 times'],
-      ['reviewer_changed', 1, 'Started when the reviewer changed'],
-      ['reviewer_changed', 2, 'Reviewer changed 2 times'],
-    ] as const) {
-      act(() => {
-        queryClient.setQueryData(['review-preparation'], {
-          ...running,
-          presentation: {
-            ...runningPresentation,
-            run_id: `preparation_run_${'d'.repeat(64)}`,
-            state: 'running',
-            triggers: [
-              {
-                trigger,
-                accepted_count: count,
-                first_accepted_at: 200,
-                last_accepted_at: 200 + count,
-              },
-            ],
-            passage: {
-              read: 1,
-              searches_finished: 0,
-              compared: 0,
-              checked: 0,
-              ready: 0,
-              failed: 0,
-            },
-            recent_completions: [],
-            updated_at: 223,
-          },
-        })
-      })
-      expect(await screen.findByText(line)).toBeVisible()
-      expect(screen.queryByText(/Title recovery/u)).toBeNull()
-    }
     expect(screen.queryByText(/Preparation unavailable/u)).toBeNull()
     expect(document.querySelectorAll('.preparation-completions a')).toHaveLength(0)
   })
+
+  // Turning on Automatic prepares the current works again (#1573); that is
+  // its own cause, never title recovery. Saving Book matching re-checks
+  // current works the same way, as its own cause (#1355), and so does a
+  // reviewer change (#2289).
+  it.each([
+    ['automatic_confirmed', 1, 'Started when Automatic was turned on'],
+    ['automatic_confirmed', 2, 'Automatic turned on 2 times'],
+    ['matching_changed', 1, 'Started when Book matching was saved'],
+    ['matching_changed', 2, 'Book matching saved 2 times'],
+    ['reviewer_changed', 1, 'Started when the reviewer changed'],
+    ['reviewer_changed', 2, 'Reviewer changed 2 times'],
+  ] as const)(
+    'names a run started by %s %i time(s) as its own cause',
+    async (trigger, count, line) => {
+      const base = terminalPreparation(`preparation_run_${'d'.repeat(64)}`)
+      const running: PreparationView = {
+        ...base,
+        active: true,
+        actionable: false,
+        presentation: {
+          ...base.presentation,
+          state: 'running',
+          triggers: [
+            {
+              trigger,
+              accepted_count: count,
+              first_accepted_at: 200,
+              last_accepted_at: 200 + count,
+            },
+          ],
+          passage: { read: 1, searches_finished: 0, compared: 0, checked: 0, ready: 0, failed: 0 },
+          recent_completions: [],
+          completed_at: null,
+          dismissible: false,
+          updated_at: 223,
+        },
+      }
+      const http = createHttp()
+      http.getPreparation = vi.fn(async () => running)
+      renderRoute('/library?lens=all', http, createLiveStream())
+
+      fireEvent.click(
+        await screen.findByRole('button', {
+          name: /^Preparing libraries\s*(This run|Reconnecting)/u,
+        }),
+      )
+      expect(await screen.findByText(line)).toBeVisible()
+      expect(screen.queryByText(/Title recovery/u)).toBeNull()
+    },
+  )
 
   it('states every passage numerator and only a current throughput', async () => {
     const runId = `preparation_run_${'e'.repeat(64)}`
