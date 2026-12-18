@@ -42,7 +42,7 @@ from mechanical_librarian.application.reviewer_access import (
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
 from mechanical_librarian.domain.proposal_set import ProposalSet, ProposalValueError
-from tests.integration.test_reviewer_answer_reuse import (
+from tests.support.reviewer_answer_volume import (
     KEY,
     _Reviewer,
     _Volume,
