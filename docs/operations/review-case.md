@@ -364,7 +364,8 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   and an answer the reviewer has kept is used before it is asked.
 - A cover the owner chose and has not had written is checked against its
   case's new comparison: it stays chosen where the same picture is offered,
-  and is asked again otherwise.
+  and is asked again otherwise. A larger copy or Put back is asked again
+  even then, as the check cannot match its picture.
 - Identity contradictions, unavailable artifacts and active searches are
   refused. Keep current stays available when every alternative is ineligible.
 - A choice can be revised until a cover effect is claimed. Each revision

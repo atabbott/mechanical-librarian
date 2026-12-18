@@ -26,6 +26,9 @@ from typing import Any, cast
 import pytest
 
 from mechanical_librarian.adapters.persistence import review_preparation
+from mechanical_librarian.adapters.persistence.cover_considerations import (
+    SQLiteCoverConsiderationRepository,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -588,6 +591,35 @@ def test_scan_now_while_a_projection_runs_past_its_comparison_asks_next(
     assert _compared(library) == [3, 3]
     library.read()
     assert library.asked() == 0
+
+
+def test_a_comparison_that_copies_a_failure_keeps_the_owners_request(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A3: the owner's Scan now request is met only by a comparison that asked
+    the reviewer, or that holds no failed answer. One recorded without a
+    live request that still holds a failure, as a failure copied to a new
+    Book matching level is, keeps the mark for the next projection.
+
+    Negative control: with the mark cleared by every comparison, the copied
+    failure ends the owner's request."""
+    _failed_twice(library)
+    record = SQLiteCoverConsiderationRepository.record_cover_consideration
+
+    def copied(self: Any, *args: Any, **kwargs: Any) -> Any:
+        kwargs["reviewer_asked"] = False
+        return record(self, *args, **kwargs)
+
+    monkeypatch.setattr(
+        SQLiteCoverConsiderationRepository, "record_cover_consideration", copied
+    )
+    library.read(scan_now=True)
+    assert _compared(library) == [3, 3]
+    with sqlite3.connect(library.database) as connection:
+        marks = connection.execute(
+            "SELECT cover_reask FROM review_preparation_work ORDER BY work_id"
+        ).fetchall()
+    assert marks == [(1,), (1,)]
 
 
 def test_a_failed_answer_the_owner_decided_on_is_not_asked_again(
