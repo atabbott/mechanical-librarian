@@ -50,10 +50,11 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
 from mechanical_librarian.interfaces.cli import regenerate as cli
-from tests.integration.test_cover_taste_judge import _answer as _taste_answer
 from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.cover_producers import _preview, _source
 from tests.support.cover_reviewer_results import _observer_result
+from tests.support.cover_taste import _answer as _taste_answer
+from tests.support.cover_taste import _first_version
 from tests.support.description_advice import _description_candidate
 from tests.support.ledger_partition import rewrite
 from tests.support.preparation_pipeline import _pipeline_configuration
@@ -202,8 +203,6 @@ class _Volume:
         )
 
     def taste_version(self, repository: SQLiteMetadataReportRepository) -> None:
-        from tests.integration.test_cover_taste_judge import _first_version
-
         _first_version(
             cast(Any, type("L", (), {"repository": repository})()), "Calm colour."
         )

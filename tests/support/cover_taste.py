@@ -310,3 +310,66 @@ def _stored_choose(library: _Library, item: str, now: int = NOW + 5) -> str:
         ),
     )
     return chosen
+
+
+# The taste judge model the judge tests configure.
+JUDGE_MODEL = "example/vision"
+
+
+def _answer(request: AdmittedTasteJudgeRequest) -> str:
+    """keep_current when a current cover was sent, else choose the first."""
+    if request.current is not None:
+        return canonical_json(
+            {
+                "candidate": None,
+                "confidence": 92,
+                "decision": "keep_current",
+                "rules": [1],
+            }
+        )
+    return canonical_json(
+        {
+            "candidate": request.images[0][0],
+            "confidence": 64,
+            "decision": "choose",
+            "rules": [1],
+        }
+    )
+
+
+def _first_version(library: _Library, rule: str) -> None:
+    """A profile version as an owner edit keeps a build's facts (#1372 PR 2)."""
+    library.repository._connection.execute(
+        "INSERT INTO cover_taste_profile_versions VALUES(1,NULL,0,?)",
+        (
+            canonical_json(
+                {
+                    "build_id": None,
+                    "built_at": 0,
+                    "input": {
+                        "corrections": 0,
+                        "dropped": 0,
+                        "eligible": 25,
+                        "images": 50,
+                        "included": 25,
+                        "input_sha256": "0" * 64,
+                        "truncated": False,
+                    },
+                    "left_out": 0,
+                    "model": JUDGE_MODEL,
+                    "removed": [],
+                    "rules": [
+                        {
+                            "number": 1,
+                            "provenance": "owner",
+                            "section": "drawn_to",
+                            "text": rule,
+                        }
+                    ],
+                    "schema_version": COVER_TASTE_PROFILE_SCHEMA,
+                    "source": "edit",
+                    "version": 1,
+                }
+            ),
+        ),
+    )

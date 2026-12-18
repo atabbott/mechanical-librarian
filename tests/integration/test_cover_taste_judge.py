@@ -36,39 +36,17 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
 )
 from mechanical_librarian.domain.cover_taste import (
-    COVER_TASTE_PROFILE_SCHEMA,
     TASTE_JUDGE_SETTLE_SECONDS,
 )
 from tests.integration.test_cover_taste_build import _Built, _client
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
-from tests.support.cover_taste import _Library
+from tests.support.cover_taste import JUDGE_MODEL, _answer, _first_version, _Library
 from tests.unit.test_cover_taste_judge import WORKS, _library
 from tests.unit.test_cover_taste_suggestions import _choose
 
-MODEL = "example/vision"
+MODEL = JUDGE_MODEL
 NOW = 30 * 86_400
 SENTINEL = "Drawn to JUDGEQUILL painted art."
-
-
-def _answer(request: AdmittedTasteJudgeRequest) -> str:
-    """keep_current when a current cover was sent, else choose the first."""
-    if request.current is not None:
-        return canonical_json(
-            {
-                "candidate": None,
-                "confidence": 92,
-                "decision": "keep_current",
-                "rules": [1],
-            }
-        )
-    return canonical_json(
-        {
-            "candidate": request.images[0][0],
-            "confidence": 64,
-            "decision": "choose",
-            "rules": [1],
-        }
-    )
 
 
 @dataclass
@@ -122,44 +100,6 @@ class _Judged:
 
     def rows(self, sql: str) -> list[tuple[object, ...]]:
         return self.library.repository._connection.execute(sql).fetchall()
-
-
-def _first_version(library: _Library, rule: str) -> None:
-    """A profile version as an owner edit keeps a build's facts (#1372 PR 2)."""
-    library.repository._connection.execute(
-        "INSERT INTO cover_taste_profile_versions VALUES(1,NULL,0,?)",
-        (
-            canonical_json(
-                {
-                    "build_id": None,
-                    "built_at": 0,
-                    "input": {
-                        "corrections": 0,
-                        "dropped": 0,
-                        "eligible": 25,
-                        "images": 50,
-                        "included": 25,
-                        "input_sha256": "0" * 64,
-                        "truncated": False,
-                    },
-                    "left_out": 0,
-                    "model": MODEL,
-                    "removed": [],
-                    "rules": [
-                        {
-                            "number": 1,
-                            "provenance": "owner",
-                            "section": "drawn_to",
-                            "text": rule,
-                        }
-                    ],
-                    "schema_version": COVER_TASTE_PROFILE_SCHEMA,
-                    "source": "edit",
-                    "version": 1,
-                }
-            ),
-        ),
-    )
 
 
 @contextmanager
