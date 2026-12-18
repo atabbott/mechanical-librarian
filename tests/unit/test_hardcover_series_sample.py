@@ -732,7 +732,7 @@ def test_the_statement_carries_the_product_fragments_verbatim() -> None:
     assert _REVIEW_FIELD_ATTENTION_CLEAR_SQL not in sample._FIELDS_SQL
 
 
-_OWNER_MARKER = " AND COALESCE((SELECT decision.outcome FROM human_decisions decision "
+_OWNER_MARKER = " AND (COALESCE((SELECT decision.outcome FROM human_decisions decision "
 
 
 @pytest.mark.parametrize(
