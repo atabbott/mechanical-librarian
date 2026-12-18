@@ -408,8 +408,9 @@ class _Transient(Exception):
 
 
 # The book's published current case, where the record's answer of a field
-# was given on another case or episode and the check has no final outcome
-# there; `{scope}` narrows it.
+# was given on another case or episode, or is a cover answer, which its own
+# case checks once its comparison is replaced (#2289), and the check has no
+# final outcome there; `{scope}` narrows it.
 _RETRY_CASES_SQL = (
     "SELECT DISTINCT lineage.review_case_id FROM owner_field_answers record "
     "JOIN current_review_case_lineages lineage "
@@ -423,7 +424,8 @@ _RETRY_CASES_SQL = (
     "AND package.checkpoint=lineage.checkpoint "
     "WHERE lineage.review_case_id IS NOT NULL "
     "AND record.pin_fingerprint IS NULL AND record.outcome<>'pin' "
-    "AND NOT (record.review_case_id=lineage.review_case_id AND record.episode="
+    "AND NOT (record.destination<>'cover' "
+    "AND record.review_case_id=lineage.review_case_id AND record.episode="
     "COALESCE((SELECT episode.decision_floor FROM review_case_episodes episode "
     "WHERE episode.review_case_id=lineage.review_case_id),0)) "
     "AND NOT EXISTS (SELECT 1 FROM carry_outcomes outcome "

@@ -1315,6 +1315,59 @@ def test_a_larger_copy_chosen_on_the_case_is_asked_again_there(
         assert "cover" not in [item["destination"] for item in _attention(repository)]
 
 
+def test_a_put_off_check_of_a_cover_chosen_on_the_case_is_retried_there(
+    tmp_path: Path,
+) -> None:
+    """A cover chosen on the case, checked there when a reviewer change
+    replaces its comparison (#2289), whose check is put off because the
+    carried row's evidence cannot be read, is retried by the schedule like
+    one from another case, and carries.
+
+    Negative control: with the retry leaving out answers given on the case
+    for every field, as before, nothing is retried and the check stays
+    deferred."""
+    with _cover_prepared(tmp_path) as prepared:
+        _service(prepared)
+        repository = prepared.repository
+        decision, _chosen = _choose(prepared)
+        review = _pipeline_configuration().review
+        assert review is not None
+        service = composition._compose_cover_considerations(
+            repository,
+            prepared.root / "artifacts",
+            review,
+            _test_reviewer_access(
+                repository, _observer_result, "synthetic/cover-reviewer-1"
+            ),
+        )
+        store = repository._cover_considerations
+        validate = store.require_owner_cover
+
+        def unreadable(_document: str, _artifact_id: str | None) -> None:
+            raise HumanDecisionError("unavailable")
+
+        store.require_owner_cover = unreadable
+        _reprepare(service, prepared)
+        ((answer, case, _, outcome, _),) = _outcomes(repository)
+        assert (answer, case, outcome) == (
+            decision.decision_id,
+            prepared.review_case_id,
+            "deferred",
+        )
+
+        store.require_owner_cover = validate
+        assert repository.retry_question_checks(None, 60, provisional_only=True) == 1
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome) == (
+            decision.decision_id,
+            prepared.review_case_id,
+            "carried",
+        )
+        (selection,) = _selections(repository)
+        assert (selection["kind"], selection["decision_id"]) == ("owner", carried)
+        assert repository.retry_question_checks(None, 90, provisional_only=True) == 0
+
+
 @pytest.mark.parametrize("outcome", ["keep_current", "reject"])
 @pytest.mark.parametrize("change", ["reviewer", "policy"])
 def test_a_kept_or_left_cover_stands_when_it_is_compared_again(
