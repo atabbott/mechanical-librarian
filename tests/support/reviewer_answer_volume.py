@@ -56,7 +56,7 @@ from tests.support.cover_producers import _preview, _source
 from tests.support.cover_reviewer_results import _observer_result
 from tests.support.description_advice import _description_candidate
 from tests.support.ledger_partition import rewrite
-from tests.unit.test_shadow_outcome_persistence import _pipeline_configuration
+from tests.support.preparation_pipeline import _pipeline_configuration
 
 MODEL = "synthetic/reviewer"
 KEY = "synthetic-openrouter-key-0000"
