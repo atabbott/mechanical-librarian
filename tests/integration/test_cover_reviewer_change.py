@@ -43,7 +43,9 @@ from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
 from mechanical_librarian.domain.proposal_set import ProposalSet, ProposalValueError
 from tests.support.reviewer_answer_volume import (
+    ITEMS,
     KEY,
+    _report,
     _Reviewer,
     _Volume,
     prepared_volume,
@@ -418,6 +420,71 @@ def test_a_requeue_asks_a_failed_cover_answer_only_when_it_is_due(
     _resume(library)
     assert library.asked() == 2
     assert _compared(library) == [4, 4]
+
+
+def test_a_cover_written_since_it_failed_is_compared_after_its_fresh_read(
+    library: _Library,
+) -> None:
+    """A3: a reviewer save leaves a work a cover write asked to be read
+    afresh to its next discovery, which reads the written cover before it
+    compares, so the reviewer is asked about that picture alone and never
+    about the one from before the write.
+
+    Negative control: with works awaiting a fresh read projected at the
+    save, the save queues both, and the reviewer is asked about the
+    superseded pictures too."""
+    _failed_twice(library)
+    library.covers_fail = False
+    library.stage((5, 6, 7, 8))
+    library.reports = {
+        "item-1": _report("item-1", "A first synthetic description.", (5, 6)),
+        "item-2": _report("item-2", "A second synthetic description.", (7, 8)),
+    }
+    with sqlite3.connect(library.database) as connection:
+        for item in ITEMS:
+            review_preparation.mark_preparation_work_fresh(
+                connection, "primary", "ebooks", item
+            )
+    library.save(
+        api_key="synthetic-openrouter-key-1111",
+        task="cover_observation",
+        model=_OTHER_MODEL,
+    )
+    assert library.read(saved=True) == 0
+    assert library.asked() == 2
+    with sqlite3.connect(library.database) as connection:
+        compared = {
+            row[0]
+            for row in connection.execute(
+                "SELECT c.report_id FROM current_review_case_lineages lineage "
+                "JOIN current_cover_considerations pointer "
+                "ON pointer.review_case_id=lineage.review_case_id "
+                "JOIN cover_considerations c "
+                "ON c.consideration_id=pointer.consideration_id"
+            )
+        }
+    assert compared == {report.report_id for report in library.reports.values()}
+
+
+def test_scan_now_asks_a_failed_answer_awaiting_a_fresh_read(
+    library: _Library,
+) -> None:
+    """A3: Scan now leaves a work awaiting a fresh read to its extraction,
+    and the projection that follows still asks its failed answer again,
+    whatever its pace.
+
+    Negative control: with only the works Scan now projects marked, the
+    fresh read's projection keeps the failure and asks nothing."""
+    _failed_twice(library)
+    library.covers_fail = False
+    with sqlite3.connect(library.database) as connection:
+        for item in ITEMS:
+            review_preparation.mark_preparation_work_fresh(
+                connection, "primary", "ebooks", item
+            )
+    library.read(scan_now=True)
+    assert library.asked() == 2
+    assert [row[3] for row in library.comparisons()] == ["completed", "completed"]
 
 
 def test_a_failed_answer_the_owner_decided_on_is_not_asked_again(

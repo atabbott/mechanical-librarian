@@ -456,18 +456,26 @@ _COVER_DUE_SQL = (
     "json_extract(consideration.document,'$.replay_reference') IS NOT :replay) "
     "OR " + _FAILED_ANSWER_DUE_SQL + ")"
 )
-# The works `_requeue_cover_comparisons` may project again: complete, or
-# whose projection failed or went stale, with the current comparison of
-# their current case as `consideration`.
-_COVER_COMPARISON_WORK_SQL = (
-    "SELECT DISTINCT w.work_id,w.scan_id,w.proposal_set_id "
-    + _CURRENT_CASE_WORK_SQL
+# The current case works with the current comparison of their case as
+# `consideration`.
+_CURRENT_COVER_WORK_SQL = (
+    _CURRENT_CASE_WORK_SQL
     + "JOIN current_cover_considerations pointer "
     "ON pointer.review_case_id=c.review_case_id "
     "JOIN cover_considerations consideration "
     "ON consideration.consideration_id=pointer.consideration_id "
-    "WHERE ((w.state='complete' AND w.stage='complete' AND w.outcome='case') "
+)
+# The works `_requeue_cover_comparisons` may project again: complete, or
+# whose projection failed or went stale. A work a cover write asked to be
+# read afresh is left to its next discovery, which extracts the written
+# cover before it projects: projected now, it would ask about the picture
+# from before the write.
+_COVER_COMPARISON_WORK_SQL = (
+    "SELECT DISTINCT w.work_id,w.scan_id,w.proposal_set_id "
+    + _CURRENT_COVER_WORK_SQL
+    + "WHERE ((w.state='complete' AND w.stage='complete' AND w.outcome='case') "
     "OR (w.stage='projection' AND w.state IN ('failed','stale'))) "
+    "AND w.refresh_requested=0 "
 )
 
 
@@ -552,15 +560,25 @@ def make_failed_cover_answers_due(
     """Ask again, on the owner's Scan now or Retry, each cover of a library
     whose reviewer answer failed and that the owner has not decided (#2289),
     whatever its pace. Runs with `make_failed_preparation_work_due`, in the
-    transaction that requests the scan."""
-    _requeue_cover_comparisons(
-        connection,
+    transaction that requests the scan. A work waiting to be read afresh
+    after a cover write is not projected now, but marked, so the projection
+    its extraction leads to asks."""
+    condition = (
         "w.connection_name=:connection AND w.library_name=:library AND "
-        + _FAILED_ANSWER_SQL,
-        {"connection": connection_name, "library": library},
-        updated_at,
-        None,
-        ask_failed=True,
+        + _FAILED_ANSWER_SQL
+    )
+    parameters = {"connection": connection_name, "library": library}
+    _requeue_cover_comparisons(
+        connection, condition, parameters, updated_at, None, ask_failed=True
+    )
+    connection.execute(
+        "UPDATE review_preparation_work SET cover_reask=1 WHERE work_id IN "
+        "(SELECT w.work_id "
+        + _CURRENT_COVER_WORK_SQL
+        + "WHERE w.refresh_requested=1 AND w.state<>'running' AND "
+        + condition
+        + ")",
+        parameters,
     )
 
 
