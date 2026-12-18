@@ -567,7 +567,7 @@ def make_failed_cover_answers_due(
         "w.connection_name=:connection AND w.library_name=:library AND "
         + _FAILED_ANSWER_SQL
     )
-    parameters = {"connection": connection_name, "library": library}
+    parameters: dict[str, object] = {"connection": connection_name, "library": library}
     _requeue_cover_comparisons(
         connection, condition, parameters, updated_at, None, ask_failed=True
     )
