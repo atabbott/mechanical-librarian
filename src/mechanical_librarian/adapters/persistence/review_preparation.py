@@ -445,13 +445,16 @@ _FAILED_ANSWER_PACE_SQL = (
 # by its pace. A failure that recorded no revision is due by its pace alone,
 # so it cannot be asked again at every discovery. With no live reference or
 # no ready reviewer that half is false.
+_FAILED_ANSWER_DUE_SQL = (
+    "(:ready IS NOT NULL AND "
+    + _FAILED_ANSWER_SQL
+    + " AND (json_extract(consideration.document,'$.reviewer_access_revision') "
+    "!= :ready OR " + _FAILED_ANSWER_PACE_SQL + "))"
+)
 _COVER_DUE_SQL = (
     "((:replay IS NOT NULL AND "
     "json_extract(consideration.document,'$.replay_reference') IS NOT :replay) "
-    "OR (:ready IS NOT NULL AND "
-    + _FAILED_ANSWER_SQL
-    + " AND (json_extract(consideration.document,'$.reviewer_access_revision') "
-    "!= :ready OR " + _FAILED_ANSWER_PACE_SQL + ")))"
+    "OR " + _FAILED_ANSWER_DUE_SQL + ")"
 )
 # The works `_requeue_cover_comparisons` may project again: complete, or
 # whose projection failed or went stale, with the current comparison of
@@ -490,10 +493,14 @@ def _requeue_cover_comparisons(
     parameters: dict[str, object],
     updated_at: int,
     trigger: PreparationTrigger | None,
+    *,
+    ask_failed: bool = False,
 ) -> int:
     """Project again each work `_COVER_COMPARISON_WORK_SQL` finds under
     ``condition`` whose ProposalSet has anything actionable (a kept case asks
-    no advice), in the caller's transaction; returns how many."""
+    no advice), in the caller's transaction; returns how many. With
+    ``ask_failed`` the projection asks a failed answer again whatever its
+    pace (`cover_answer_due`)."""
     rows = [
         (work_id, scan_id)
         for work_id, scan_id, proposal_set_id in connection.execute(
@@ -503,6 +510,11 @@ def _requeue_cover_comparisons(
         if _proposal_actionable(connection, proposal_set_id)
     ]
     requeue_projection_work(connection, rows, updated_at, trigger)
+    if ask_failed:
+        connection.executemany(
+            "UPDATE review_preparation_work SET cover_reask=1 WHERE work_id=?",
+            ((work_id,) for work_id, _scan_id in rows),
+        )
     return len(rows)
 
 
@@ -548,7 +560,39 @@ def make_failed_cover_answers_due(
         {"connection": connection_name, "library": library},
         updated_at,
         None,
+        ask_failed=True,
     )
+
+
+def cover_answer_due(
+    connection: sqlite3.Connection,
+    work_id: str,
+    review_case_id: str,
+    replay_reference: str | None,
+    ready_revision: int | None,
+    now: int,
+) -> bool:
+    """Whether projecting this work asks the case's failed cover answer again
+    (#2289): the owner's Scan now or Retry asked for it, or the answer is due
+    under the ready reviewer (`_FAILED_ANSWER_DUE_SQL`). Any other requeue (a
+    Resume, a matching check, a failed projection's retry) keeps it."""
+    row = connection.execute(
+        "SELECT w.cover_reask=1 OR EXISTS (SELECT 1 "
+        "FROM current_cover_considerations pointer "
+        "JOIN cover_considerations consideration "
+        "ON consideration.consideration_id=pointer.consideration_id "
+        "WHERE pointer.review_case_id=:case AND "
+        + _FAILED_ANSWER_DUE_SQL
+        + ") FROM review_preparation_work w WHERE w.work_id=:work",
+        {
+            "work": work_id,
+            "case": review_case_id,
+            "replay": replay_reference,
+            "ready": ready_revision,
+            "now": now,
+        },
+    ).fetchone()
+    return row is not None and bool(row[0])
 
 
 # The stages that read only stored data: retrying one makes no file,
@@ -2135,7 +2179,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     else "NULL"
                 )
                 + ",updated_at=?"
-                + (",failure_count=0" if target[0] == "complete" else "")
+                + (",failure_count=0,cover_reask=0" if target[0] == "complete" else "")
                 + assignment
                 + " WHERE work_id=? AND stage=? AND state='running' AND attempt=?",
                 tuple(values),

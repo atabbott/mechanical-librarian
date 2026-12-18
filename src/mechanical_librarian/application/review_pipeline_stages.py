@@ -141,6 +141,14 @@ class ReviewStageRepository(ReviewPipelineRepository, Protocol):
 
     def current_cover_consideration_level(self, review_case_id: str) -> str | None: ...
 
+    def cover_answer_due(
+        self,
+        action: PipelineAction,
+        replay_reference: str | None,
+        ready_revision: int | None,
+        now: int,
+    ) -> bool: ...
+
     def review_case_kept(self, review_case_id: str) -> bool: ...
 
     def description_advice_store(self) -> DescriptionAdviceStore: ...
@@ -568,6 +576,19 @@ class ReviewPipelineStages:
             if snapshot() is None:
                 return
             considerations = self._cover_considerations(pipeline_repository)
+            # A failed answer is asked again only when it is due, or the
+            # owner's Scan now or Retry asked for it: a Resume, a matching
+            # check or a failed projection's retry pays for no question.
+            reask_failed = cast(
+                "ReviewStageRepository", pipeline_repository
+            ).cover_answer_due(
+                action,
+                considerations.replay_reference,
+                None
+                if self._cover_observation_ready is None
+                else self._cover_observation_ready(),
+                self._clock(),
+            )
             prepare_cover_consideration(
                 None,
                 considerations,
@@ -582,7 +603,7 @@ class ReviewPipelineStages:
                         "ReviewStageRepository", pipeline_repository
                     ).atomic_cover_preparation,
                 ),
-                reask_failed=True,
+                reask_failed=reask_failed,
             )
         except ReviewAdmissionStaleError as error:
             raise ReviewPipelineError("stale") from error

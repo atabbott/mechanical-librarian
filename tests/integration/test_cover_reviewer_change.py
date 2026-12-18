@@ -375,6 +375,51 @@ def test_a_failed_cover_answer_is_asked_again_after_a_save_or_scan_now(
     assert library.asked() == 0
 
 
+def _resume(library: _Library) -> None:
+    """Project each current case again with no trigger, as Resume's request
+    does (`requeue_case_projection`), and read."""
+    repository = open_repository(library.database)
+    try:
+        connection = repository._connection
+        connection.execute("BEGIN IMMEDIATE")
+        for (case,) in connection.execute(
+            "SELECT review_case_id FROM current_cover_considerations"
+        ).fetchall():
+            review_preparation.requeue_case_projection(connection, case, library.now)
+        connection.execute("COMMIT")
+    finally:
+        repository.close()
+    library.read()
+
+
+def test_a_requeue_asks_a_failed_cover_answer_only_when_it_is_due(
+    library: _Library,
+) -> None:
+    """A3: a projection queued again for another reason, as by Resume,
+    asks no failed answer that is not due, so it costs the owner nothing;
+    Scan now still asks it whatever its pace, and once its pace is reached
+    a plain requeue asks it.
+
+    Negative control: with every projection asking a failed answer again,
+    the first Resume asks both."""
+    _failed_twice(library)
+    library.now += 60
+    _resume(library)
+    assert library.asked() == 0
+    assert _compared(library) == [2, 2]
+    library.read(scan_now=True)
+    assert library.asked() == 2
+    assert _compared(library) == [3, 3]
+    library.now += 60
+    _resume(library)
+    assert library.asked() == 0
+    # The Scan now answer was the second failure in a row: due 2 hours on.
+    library.now += 2 * _HOUR
+    _resume(library)
+    assert library.asked() == 2
+    assert _compared(library) == [4, 4]
+
+
 def test_a_failed_answer_the_owner_decided_on_is_not_asked_again(
     library: _Library,
 ) -> None:

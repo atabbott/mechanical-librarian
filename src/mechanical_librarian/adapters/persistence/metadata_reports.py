@@ -131,6 +131,7 @@ from mechanical_librarian.adapters.persistence.review_cases import (
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
     SQLiteReviewPreparationRepository,
+    cover_answer_due,
     matching_check_counts,
     request_cover_comparison,
     request_matching_check,
@@ -2823,6 +2824,29 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     def cover_consideration_decided(self, consideration_id: str) -> bool:
         return self._cover_considerations.cover_consideration_decided(consideration_id)
+
+    def cover_answer_due(
+        self,
+        action: PipelineAction,
+        replay_reference: str | None,
+        ready_revision: int | None,
+        now: int,
+    ) -> bool:
+        """Whether this projection asks its case's failed cover answer again
+        (#2289)."""
+        if action.review_case_id is None:
+            return False
+        try:
+            return cover_answer_due(
+                self._connection,
+                action.action_id,
+                action.review_case_id,
+                replay_reference,
+                ready_revision,
+                now,
+            )
+        except sqlite3.Error as error:
+            raise MetadataReportError("cover answer check failed") from error
 
     def current_cover_consideration_level(self, review_case_id: str) -> str | None:
         return self._cover_considerations.current_cover_consideration_level(
