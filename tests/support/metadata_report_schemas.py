@@ -417,8 +417,15 @@ assert (
 )
 
 
+# Every producer before #2289 kept no owner's request to ask a failed cover
+# answer again.
+WITHOUT_COVER_REASK_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+    "cover_reask INTEGER NOT NULL DEFAULT 0 CHECK(cover_reask IN (0,1)), ", ""
+)
+assert WITHOUT_COVER_REASK_REVIEW_WORK_SQL.count("cover_reask") == 0
+
 # Every producer before #2198 kept no backoff on a failed work.
-WITHOUT_BACKOFF_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+WITHOUT_BACKOFF_REVIEW_WORK_SQL = WITHOUT_COVER_REASK_REVIEW_WORK_SQL.replace(
     "failure_count INTEGER NOT NULL DEFAULT 0 CHECK(failure_count BETWEEN 0 AND 5), "
     "failed_retry_at INTEGER DEFAULT 0 "
     "CHECK(failed_retry_at IS NULL OR failed_retry_at>=0), ",
