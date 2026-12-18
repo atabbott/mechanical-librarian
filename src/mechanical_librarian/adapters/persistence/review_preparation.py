@@ -590,7 +590,9 @@ def cover_answer_due(
     """Whether projecting this work asks the case's failed cover answer again
     (#2289): the owner's Scan now or Retry asked for it, or the answer is due
     under the ready reviewer (`_FAILED_ANSWER_DUE_SQL`). Any other requeue (a
-    Resume, a matching check, a failed projection's retry) keeps it."""
+    Resume, a matching check, a failed projection's retry) keeps it. The
+    owner's mark is consumed by the comparison that answers it, in the
+    transaction that records it, or else when the projection completes."""
     row = connection.execute(
         "SELECT w.cover_reask=1 OR EXISTS (SELECT 1 "
         "FROM current_cover_considerations pointer "

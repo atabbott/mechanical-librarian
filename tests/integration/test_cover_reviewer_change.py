@@ -509,6 +509,43 @@ def test_scan_now_asks_a_failed_answer_of_a_work_already_queued(
     assert [row[3] for row in library.comparisons()] == ["completed", "completed"]
 
 
+def test_scan_now_asks_once_though_the_projection_then_fails(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A3: the comparison that answers Scan now meets its request as it is
+    recorded, so when the projection then fails, its retry keeps the new
+    failure until its own pace rather than asking again under the same
+    request.
+
+    Negative control: with the mark cleared only when a projection
+    completes, the retry an hour later asks both again."""
+    _failed_twice(library)
+    persist = SQLiteMetadataReportRepository.persist_shadow_outcome
+    failed: set[str] = set()
+
+    def fail_once(self: Any, review_case_id: str, *args: Any, **kwargs: Any) -> Any:
+        if review_case_id not in failed:
+            failed.add(review_case_id)
+            raise sqlite3.OperationalError("synthetic projection failure")
+        return persist(self, review_case_id, *args, **kwargs)
+
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "persist_shadow_outcome", fail_once
+    )
+    library.read(scan_now=True)
+    assert library.asked() == 2
+    assert _compared(library) == [3, 3]
+    # The failed projections are tried again an hour on (#2198); the new
+    # failure, the second in a row, is due two hours on.
+    library.now += _HOUR
+    library.read()
+    assert library.asked() == 0
+    assert _compared(library) == [3, 3]
+    library.now += _HOUR
+    library.read()
+    assert library.asked() == 2
+
+
 def test_a_failed_answer_the_owner_decided_on_is_not_asked_again(
     library: _Library,
 ) -> None:

@@ -1191,6 +1191,14 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             )
             if reviewer_asked:
                 count_reviewer_request(self._connection, "cover_observation")
+            # The owner's request to ask a failed answer again is met by
+            # this comparison, so a projection that fails after it commits
+            # does not ask again under the same request (#2289).
+            self._connection.execute(
+                "UPDATE review_preparation_work SET cover_reask=0 "
+                "WHERE review_case_id=? AND cover_reask=1",
+                (review_case_id,),
+            )
             self._connection.execute(
                 "DELETE FROM cover_automatic_held WHERE review_case_id=?",
                 (review_case_id,),
