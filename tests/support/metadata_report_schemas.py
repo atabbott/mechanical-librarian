@@ -812,6 +812,18 @@ _RECORD_ANSWER_STEPS = (
     ),
 )
 _RECORD_ATTENTION_STEPS = (
+    # Nor did a cover the cover check asked again keep the case's own choice
+    # from settling it (#2289).
+    (
+        "OR (result.destination='cover' AND "
+        + review_sql._COVER_ASKED_AGAIN_SQL
+        + ")) ",
+        "",
+    ),
+    (
+        " AND (COALESCE((SELECT decision.outcome",
+        " AND COALESCE((SELECT decision.outcome",
+    ),
     # Nor did a cover the cover check asked again keep a pointer from
     # settling it (#2154).
     (" AND NOT " + review_sql._COVER_ASKED_AGAIN_SQL, ""),

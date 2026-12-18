@@ -1233,6 +1233,62 @@ def test_a_cover_compared_again_after_a_reviewer_change_keeps_the_choice(
         assert _write(prepared, HumanDecision.from_json(document)).state == "verified"
 
 
+def test_a_larger_copy_chosen_on_the_case_is_asked_again_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A larger copy of the current cover, chosen on the case and not
+    written, names no transport digest, so when a reviewer change compares
+    the case again the check cannot keep it and asks it again there (#2289).
+    The case page and Attention ask it, though the answer was given on the
+    case itself.
+
+    Negative control: with the case's own choice settling the field, as
+    before, the outcome is recorded but nothing asks."""
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _cover_prepared(
+        tmp_path, duplicate_size=(1200, 1800), candidate_size=(250, 375), link=None
+    ) as prepared:
+        _service(prepared)
+        repository = prepared.repository
+        decision, _chosen_copy = _choose(prepared, "larger_copy")
+        review = _pipeline_configuration().review
+        assert review is not None
+        service = composition._compose_cover_considerations(
+            repository,
+            prepared.root / "artifacts",
+            review,
+            _test_reviewer_access(
+                repository, _observer_result, "synthetic/cover-reviewer-1"
+            ),
+        )
+        _reprepare(service, prepared)
+
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome, carried) == (
+            decision.decision_id,
+            prepared.review_case_id,
+            "asked_again",
+            None,
+        )
+        assert "cover" in [item["destination"] for item in _attention(repository)]
+        assert _cover_group(repository) == "choice"
+        detail = InspectCurrentReviewCase(repository, service).run(
+            prepared.review_case_id
+        )
+        cover = next(
+            row
+            for row in cast("list[dict[str, Any]]", detail["fields"])
+            if row["destination"] == "cover"
+        )
+        assert cover["needs_attention"] is True
+        assert cover["asked_again"]["reason"] == "other"
+        assert cover["asked_again"]["earlier"]["outcome"] == "accept"
+
+
 @pytest.mark.parametrize("outcome", ["keep_current", "reject"])
 @pytest.mark.parametrize("change", ["reviewer", "policy"])
 def test_a_kept_or_left_cover_stands_when_it_is_compared_again(

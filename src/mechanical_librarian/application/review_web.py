@@ -1755,7 +1755,15 @@ def _other_human(
     code-size guide."""
     snapshot = context.snapshot
     return (
-        decision is not None
+        # The case's own cover choice decides it unless the cover check asked
+        # it again here, as a later comparison could not keep it (#2289).
+        (
+            decision is not None
+            and not (
+                destination == "cover"
+                and destination in snapshot.asked_again_destinations
+            )
+        )
         # With nothing to choose, an answer from elsewhere settles its field
         # unless Automatic's decision does, under an open Resume (C2b-18).
         or (
