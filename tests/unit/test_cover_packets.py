@@ -56,6 +56,7 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.audiobook_reports import asserted_asin_report
 from tests.support.cover_producers import _preview, _source
+from tests.support.cover_reviewer_results import _observer_result
 
 ROOT = Path(__file__).parents[2]
 sys.path.insert(0, str(ROOT / "workbench"))
@@ -91,7 +92,6 @@ from mechanical_librarian.application.cover_observation import (  # noqa: E402
     LEGACY_OUTPUT_SCHEMA_VERSION,
     LEGACY_TAXONOMY,
     LEGACY_TAXONOMY_REFERENCE,
-    OUTPUT_SCHEMA_VERSION,
     PREVIOUS_INSTRUCTION_SHA256,
     PREVIOUS_SCHEMA_VERSION,
     RETAINED_V3_INSTRUCTION_SHA256,
@@ -300,67 +300,6 @@ def _admit_produced(packet) -> object:
         tuple(
             (value.reference, value.digest, value.payload) for value in packet.images
         ),
-    )
-
-
-def _observer_result(
-    profile: bytes,
-    instruction: bytes,
-    packet: bytes,
-    schema: bytes,
-    images: tuple[tuple[str, str, bytes], ...],
-    *,
-    mutate: object | None = None,
-) -> str:
-    admitted = admit_cover_review_request(
-        instruction.decode(), packet.decode(), schema.decode(), images
-    )
-    candidates = json.loads(packet)["candidates"]
-    defaults = {name: values[0][0] for name, values in TAXONOMY}
-    result: dict[str, object] = {
-        "observations": [
-            {
-                "candidate_reference": value["reference"],
-                **defaults,
-                "composition": "minimal" if index % 2 else "dense",
-                "medium": "illustrated" if index % 2 else "photographic",
-                "promotional_text": "absent",
-                "tie_in_branding": "unknown",
-            }
-            for index, value in enumerate(candidates, start=1)
-        ],
-        "schema_version": OUTPUT_SCHEMA_VERSION,
-    }
-    if mutate is not None:
-        assert callable(mutate)
-        mutate(result)
-    image_binding = canonical_json(
-        [
-            {"reference": reference, "sha256": digest}
-            for reference, digest, _payload in images
-        ]
-    )
-    execution_identity = canonical_json(
-        {
-            "profile_sha256": hashlib.sha256(profile).hexdigest(),
-            "request_sha256": admitted.digest,
-        }
-    )
-    return canonical_json(
-        {
-            "attempt_evidence": [{"dispatched": True}],
-            "execution_sha256": hashlib.sha256(execution_identity.encode()).hexdigest(),
-            "image_binding_sha256": hashlib.sha256(image_binding.encode()).hexdigest(),
-            "image_count": len(images),
-            "input_sha256": hashlib.sha256(packet).hexdigest(),
-            "request_sha256": admitted.digest,
-            "result": result,
-            "result_sha256": hashlib.sha256(
-                canonical_json(result).encode()
-            ).hexdigest(),
-            "schema_version": "cover-contained-reviewer-result-v1",
-            "status": "completed",
-        }
     )
 
 

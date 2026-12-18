@@ -155,17 +155,19 @@ def test_failed_outcomes_are_independent_but_all_counts_are_bounded_by_total() -
         _presentation(passage=PreparationPassage(3, 1, 1, 1, 1, 0), total=2)
 
 
-def test_a_book_link_is_the_seventh_preparation_trigger() -> None:
+def test_a_reviewer_change_is_the_eighth_preparation_trigger() -> None:
     # The persisted ordinal is the enum position, and the presentation CHECK
-    # admits it (`trigger_ordinal BETWEEN 0 AND 6`).
+    # admits it (`trigger_ordinal BETWEEN 0 AND 7`).
     assert PreparationTrigger("book_linked") is PreparationTrigger.BOOK_LINKED
     assert tuple(PreparationTrigger).index(PreparationTrigger.BOOK_LINKED) == 6
-    assert len(PreparationTrigger) == 7
-    record = PreparationTriggerRecord(PreparationTrigger.BOOK_LINKED, 2, 100, 101)
-    assert record.to_data()["trigger"] == "book_linked"
+    assert PreparationTrigger("reviewer_changed") is PreparationTrigger.REVIEWER_CHANGED
+    assert tuple(PreparationTrigger).index(PreparationTrigger.REVIEWER_CHANGED) == 7
+    assert len(PreparationTrigger) == 8
+    record = PreparationTriggerRecord(PreparationTrigger.REVIEWER_CHANGED, 2, 100, 101)
+    assert record.to_data()["trigger"] == "reviewer_changed"
 
 
-def test_the_presentation_table_admits_a_book_link_trigger_row() -> None:
+def test_the_presentation_table_admits_a_reviewer_change_trigger_row() -> None:
     import sqlite3
 
     from mechanical_librarian.adapters.persistence import schema
@@ -173,8 +175,15 @@ def test_the_presentation_table_admits_a_book_link_trigger_row() -> None:
     connection = sqlite3.connect(":memory:")
     connection.execute(schema._REVIEW_PREPARATION_PRESENTATION_SQL)
     text = schema._REVIEW_PREPARATION_PRESENTATION_SQL
-    assert "'matching_changed','book_linked')" in text
-    assert "trigger_ordinal BETWEEN 0 AND 6" in text
+    assert "'matching_changed','book_linked','reviewer_changed')" in text
+    assert "trigger_ordinal BETWEEN 0 AND 7" in text
+    connection.execute(
+        "INSERT INTO review_preparation_presentation(row_id,row_kind,run_id,"
+        "trigger,trigger_ordinal,accepted_count,first_accepted_at,"
+        "last_accepted_at,updated_at) VALUES('trigger:reviewer_changed',"
+        "'trigger',?,?,7,1,1,1,1)",
+        ("preparation_run_" + "0" * 64, "reviewer_changed"),
+    )
 
 
 def _discovered_run(

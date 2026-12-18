@@ -2,7 +2,9 @@
 
 A cover the owner chose and has not had written is kept across a new reading
 of its work, as across a regeneration, whose run keeps its pointer: each new
-case of the work checks it at its first complete comparison (#2240).
+case of the work checks it at its first complete comparison (#2240), as does
+the case it was chosen on once that comparison is replaced, after a reviewer
+change for one (#2289).
 `check_cover_answer` runs inside the comparison's own transaction, before
 Automatic's admission, and writes the answer's `carry_outcomes` row: `carried`
 where the comparison offers the same picture, by its transport digest, and
@@ -13,7 +15,8 @@ answer is under way or a Resume over it is open, or after a published case's
 check was refused for a reason that may pass, the row is provisional and the
 schedule's retry runs the check again (`retry_cases`). A case is skipped once
 it has a final outcome row for the answer, so a later comparison of the same
-case is not checked again, while a later new case of the work is.
+case is not checked again for it, while a later new case of the work is; a
+carried answer is the record's answer then, and is checked in its turn.
 """
 
 from __future__ import annotations
@@ -85,9 +88,19 @@ _SETTLED_SQL = (
     + ",".join(f"'{value}'" for value in sorted(PROVISIONAL_CARRY_OUTCOMES))
     + "))"
 )
+# The answer `record` was given on the case and episode, on the comparison
+# still current there: the check has nothing to carry it to. One given there
+# on a comparison since replaced, by a reviewer change for one, is owed as an
+# answer from another case is (#2289). Its reads are keyed.
+_ANSWERED_HERE_SQL = (
+    "(record.review_case_id=:case AND record.episode=:episode "
+    "AND selection.consideration_id IS (SELECT current.consideration_id "
+    "FROM current_cover_considerations current "
+    "WHERE current.review_case_id=:case))"
+)
 # The work's record cover answer that the check still owes the case: an
-# accept not yet written, given on another case or episode, with no final
-# outcome on the case and episode; with the case's document, its chosen
+# accept not yet written, not answered here (`_ANSWERED_HERE_SQL`), with no
+# final outcome on the case and episode; with the case's document, its chosen
 # picture's digest, whether it took the cover over, whether its owner
 # confirmed an unverified match, and its provisional outcome there. Bound by
 # the comparison's case and that case's episode.
@@ -106,7 +119,7 @@ _OWED_SQL = (
     "JOIN owner_cover_selections selection "
     "ON selection.selection_id=record.cover_selection_id "
     "WHERE lineage.review_case_id=:case AND record.outcome='accept' "
-    "AND NOT (record.review_case_id=:case AND record.episode=:episode) "
+    "AND NOT " + _ANSWERED_HERE_SQL + " "
     "AND NOT " + answer_written_sql("record.answer_id") + " AND NOT " + _SETTLED_SQL
 )
 # Whether the case may owe the check a cover answer: `_OWED_SQL`'s terms
@@ -120,9 +133,10 @@ _MAY_OWE_SQL = (
     "JOIN owner_field_answers record ON record.connection_name=lineage.connection_name "
     "AND record.library_name=lineage.library_name "
     "AND record.item_id=lineage.item_id AND record.destination='cover' "
+    "JOIN owner_cover_selections selection "
+    "ON selection.selection_id=record.cover_selection_id "
     "WHERE lineage.review_case_id=:case AND record.outcome='accept' "
-    "AND NOT (record.review_case_id=:case AND record.episode=:episode) "
-    "AND NOT " + _SETTLED_SQL
+    "AND NOT " + _ANSWERED_HERE_SQL + " AND NOT " + _SETTLED_SQL
 )
 # Whether the case is its work's published one, as `retry_cases` reads it.
 _PUBLISHED_SQL = (

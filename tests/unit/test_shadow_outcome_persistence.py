@@ -61,12 +61,6 @@ from mechanical_librarian.adapters.persistence.review_sql import (
 from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterAccountStatus
 from mechanical_librarian.application import cover_policy as cover_policy_module
 from mechanical_librarian.application.catalogue import CatalogueEntry
-from mechanical_librarian.application.configuration import (
-    ApplicationConfiguration,
-    LibraryConfiguration,
-    ReviewWebConfiguration,
-    TargetConnectionConfiguration,
-)
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
@@ -203,6 +197,7 @@ from tests.support.owner_field_record import (
     insert_record_row,
     resume,
 )
+from tests.support.preparation_pipeline import _pipeline_configuration
 from tests.support.proposal_evidence import (
     _claim,
     _exact_edition_cover,
@@ -681,25 +676,6 @@ def _preview_automatic_profile() -> MetadataPolicyProfile:
     )
     return MetadataPolicyProfile.create(
         "Preview automatic intent", dict(DEFAULT_OPTIONS), destinations
-    )
-
-
-def _pipeline_configuration() -> ApplicationConfiguration:
-    return ApplicationConfiguration(
-        (
-            TargetConnectionConfiguration(
-                "primary", "https://example.invalid", "/run/target-token"
-            ),
-        ),
-        (LibraryConfiguration("ebooks", "primary", "library-1", "book", None, ()),),
-        (),
-        (),
-        review=ReviewWebConfiguration(
-            "https://review.example.invalid",
-            "/run/owner-password",
-            tls_certificate_file="/synthetic/review.crt",
-            tls_private_key_file="/synthetic/review.key",
-        ),
     )
 
 

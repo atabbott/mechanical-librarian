@@ -36,6 +36,7 @@ from mechanical_librarian.adapters.persistence.preparation_presentation import (
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
     FAILURE_BACKOFF,
+    make_failed_cover_answers_due,
     make_failed_preparation_work_due,
     recover_stranded_preparation_work,
 )
@@ -332,6 +333,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
     ) -> PipelineProgress:
         if trigger is PreparationTrigger.MANUAL_SCAN:
             make_failed_preparation_work_due(self._connection, connection, library)
+            make_failed_cover_answers_due(
+                self._connection, connection, library, requested_at
+            )
         row = self._connection.execute(
             "SELECT scan_id,state,producer_fingerprint,rescan_requested FROM review_preparation_scans "
             "WHERE connection_name=? AND library_name=? "

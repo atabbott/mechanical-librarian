@@ -30,7 +30,8 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     default_target_fields,
 )
-from tests.unit.test_cover_packets import _observer_result, _preview, _source
+from tests.support.cover_producers import _preview, _source
+from tests.support.cover_reviewer_results import _observer_result
 
 _PROFILE = b"synthetic-profile"
 

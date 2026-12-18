@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
-from typing import cast, get_protocol_members, get_type_hints
+from typing import Any, cast, get_protocol_members, get_type_hints
 
 import pytest
 
@@ -1578,6 +1578,88 @@ def test_reviewer_change_publishes_when_preparation_refuses(
             application._reviewer_changed()
         assert requested == [("primary", "ebooks")]
         assert {event.topic for event in subscription.take()} == {
+            "preparation",
+            "case",
+            "library",
+        }
+    finally:
+        application.updates.release(subscription)
+
+
+@pytest.mark.parametrize("refuses", [False, True], ids=["queued", "refused"])
+def test_reviewer_change_compares_covers_again_before_the_scans(
+    repository: FakeReviewRepository, refuses: bool
+) -> None:
+    """A committed reviewer save binds the live cover authority, then asks
+    preparation to compare again each cover due under it with the cover
+    reviewer's readiness, then asks for each library's scan, which it still
+    does when that request is refused (#2289)."""
+    calls: list[tuple[object, ...]] = []
+    replay = "cover_replay_" + "c" * 64
+
+    class Considerations:
+        replay_reference = replay
+
+        def refresh_authority(self) -> None:
+            calls.append(("refresh",))
+
+    class Access:
+        def attach_serialization(self, _serialized: object) -> None:
+            return None
+
+        def attach_changes(self, _changed: object) -> None:
+            return None
+
+        def cover_observation_ready(self) -> int | None:
+            return 7
+
+    class Preparation:
+        recovery_required = False
+        recovery_incidents = ()
+        libraries: tuple[tuple[str, str, str], ...] = (("primary", "ebooks", "ebook"),)
+
+        def attach_updates(self, announce: object) -> None:
+            return None
+
+        def request_cover_comparison(self, reference: str, ready: int | None) -> int:
+            calls.append(("compare", reference, ready))
+            if refuses:
+                raise ReviewPipelineError("preparation_restart_required")
+            return 1
+
+        def request(self, connection: str, library: str) -> None:
+            calls.append(("scan", connection, library))
+
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda _: True,
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        preparation=cast("ReviewPreparationSupervisor", Preparation()),
+        cover_considerations=cast("Any", Considerations()),
+        reviewer_access=cast("Any", Access()),
+    )
+    subscription = application.updates.subscribe(application.updates.sequence)
+    try:
+        if refuses:
+            with pytest.raises(ReviewPipelineError):
+                application._reviewer_changed()
+        else:
+            application._reviewer_changed()
+        assert calls == [
+            ("refresh",),
+            ("compare", replay, 7),
+            ("scan", "primary", "ebooks"),
+        ]
+        assert {event.topic for event in subscription.take()} >= {
             "preparation",
             "case",
             "library",

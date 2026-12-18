@@ -1223,16 +1223,21 @@ class HumanDecision:
         offer: tuple[dict[str, object], ...],
         episode: int,
         occurred_at: int,
+        consideration_id: str,
     ) -> Self:
         """The cover check's copy of ``original``, an owner's unwritten cover
-        choice, on a later case of the same work whose comparison offers the
-        same picture as ``artifact_id`` (ADR-0108 amendment, decision 7).
+        choice, on a later case of the same work, or on its own case and
+        episode once the comparison it was chosen on is replaced (#2289),
+        whose comparison ``consideration_id`` offers the same picture as
+        ``artifact_id`` (ADR-0108 amendment, decision 7).
 
         It accepts that artifact, which may be another original of the same
         picture than the root's (contract Q6), binds the case's cover
         proposal and offer, keeps the original's application so it plans
         under every guard, and names its root. Its idempotency digest names
-        the root, the case and the episode, as `carried`'s does.
+        the root, the case and the episode, as `carried`'s does, and on the
+        original's own case and episode the comparison too, so each
+        comparison there gets one carried row.
         """
         if (
             type(original) is not cls
@@ -1240,6 +1245,7 @@ class HumanDecision:
             or original.outcome != "accept"
             or original.cause is not None
             or type(artifact_id) is not str
+            or type(consideration_id) is not str
             or not non_negative_integer(episode)
             or not non_negative_integer(occurred_at)
         ):
@@ -1250,6 +1256,12 @@ class HumanDecision:
         if proposal is None:
             raise HumanDecisionError("stale")
         root = original.carried_from or original.decision_id
+        visit = f"{root}:{case.review_case_id}:{episode}"
+        if (original.review_case_id, original.episode) == (
+            case.review_case_id,
+            episode,
+        ):
+            visit += f":{consideration_id}"
         value = cls._formed(
             case.review_case_id,
             cast("str", proposal["proposal_id"]),
@@ -1257,7 +1269,7 @@ class HumanDecision:
             "cover",
             "accept",
             {"kind": "cover", "value": artifact_id},
-            _sha256(f"carried-v1:{root}:{case.review_case_id}:{episode}"),
+            _sha256(f"carried-v1:{visit}"),
             occurred_at,
             offer_digest(offer, "cover"),
             None,

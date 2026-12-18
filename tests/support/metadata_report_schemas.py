@@ -417,8 +417,15 @@ assert (
 )
 
 
+# Every producer before #2289 kept no owner's request to ask a failed cover
+# answer again.
+WITHOUT_COVER_REASK_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+    "cover_reask INTEGER NOT NULL DEFAULT 0 CHECK(cover_reask IN (0,1)), ", ""
+)
+assert WITHOUT_COVER_REASK_REVIEW_WORK_SQL.count("cover_reask") == 0
+
 # Every producer before #2198 kept no backoff on a failed work.
-WITHOUT_BACKOFF_REVIEW_WORK_SQL = persistence_schema._REVIEW_WORK_SQL.replace(
+WITHOUT_BACKOFF_REVIEW_WORK_SQL = WITHOUT_COVER_REASK_REVIEW_WORK_SQL.replace(
     "failure_count INTEGER NOT NULL DEFAULT 0 CHECK(failure_count BETWEEN 0 AND 5), "
     "failed_retry_at INTEGER DEFAULT 0 "
     "CHECK(failed_retry_at IS NULL OR failed_retry_at>=0), ",
@@ -812,6 +819,18 @@ _RECORD_ANSWER_STEPS = (
     ),
 )
 _RECORD_ATTENTION_STEPS = (
+    # Nor did a cover the cover check asked again keep the case's own choice
+    # from settling it (#2289).
+    (
+        "OR (result.destination='cover' AND "
+        + review_sql._COVER_ASKED_AGAIN_SQL
+        + ")) ",
+        "",
+    ),
+    (
+        " AND (COALESCE((SELECT decision.outcome",
+        " AND COALESCE((SELECT decision.outcome",
+    ),
     # Nor did a cover the cover check asked again keep a pointer from
     # settling it (#2154).
     (" AND NOT " + review_sql._COVER_ASKED_AGAIN_SQL, ""),
@@ -1305,12 +1324,14 @@ assert PRIOR_AUTOMATIC_DECISIONS_SQL != persistence_schema._AUTOMATIC_DECISIONS_
 
 # Every producer before #1573 had four preparation triggers; confirming
 # Automatic reopened preparation under title recovery, and neither Book
-# matching (#1355) nor a book link (#1477) had a trigger of its own.
+# matching (#1355), a book link (#1477) nor a reviewer change (#2289) had a
+# trigger of its own.
 PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL = (
     persistence_schema._REVIEW_PREPARATION_PRESENTATION_SQL.replace(
-        "'title_recovery','automatic_confirmed','matching_changed','book_linked')",
+        "'title_recovery','automatic_confirmed','matching_changed','book_linked',"
+        "'reviewer_changed')",
         "'title_recovery')",
-    ).replace("trigger_ordinal BETWEEN 0 AND 6", "trigger_ordinal BETWEEN 0 AND 3")
+    ).replace("trigger_ordinal BETWEEN 0 AND 7", "trigger_ordinal BETWEEN 0 AND 3")
 )
 assert PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL.count("'title_recovery')") == 1
 assert PRIOR_REVIEW_PREPARATION_PRESENTATION_SQL.count("BETWEEN 0 AND 3") == 1

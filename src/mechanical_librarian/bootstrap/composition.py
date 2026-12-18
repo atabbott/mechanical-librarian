@@ -1755,6 +1755,7 @@ def create_review_pipeline(
             create_proposal_set=create_proposal_set_for,
             admit_review_case=admit_review_case_for,
             cover_considerations=cover_considerations,
+            cover_observation_ready=reviewer_access.cover_observation_ready,
             prepare_description=partial(
                 prepare_staged_description,
                 reviewer_access=reviewer_access,

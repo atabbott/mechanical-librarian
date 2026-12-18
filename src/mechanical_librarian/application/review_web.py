@@ -2171,12 +2171,21 @@ class InspectCurrentReviewCase:
         reasons = result["reasons"]
         assert type(reasons) is list
         # A decision a completed Resume took back decides nothing now; only
-        # its owner control keeps the recorded line (D3, ADR-0108).
+        # its owner control keeps the recorded line (D3, ADR-0108). Nor does
+        # the case's own cover choice the cover check asked again here, as a
+        # later comparison could not keep it: the owner chooses afresh, and
+        # the earlier answer reads in the field's asked-again line (#2289).
         recorded = decisions.get(destination)
         decision = (
             None
             if recorded is not None
-            and recorded.decision_id in snapshot.covered_decision_ids
+            and (
+                recorded.decision_id in snapshot.covered_decision_ids
+                or (
+                    destination == "cover"
+                    and destination in snapshot.asked_again_destinations
+                )
+            )
             else recorded
         )
         # A pin on the record and the value it keeps, as the current

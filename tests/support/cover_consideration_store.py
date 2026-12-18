@@ -15,6 +15,7 @@ class InMemoryCoverConsiderationStore:
     def __init__(self) -> None:
         self.current: dict[str, str] = {}
         self.events: list[dict[str, object]] = []
+        self.decided: set[str] = set()
 
     def current_cover_consideration(self, review_case_id: str, replay_digest: str):
         document = self.current.get(review_case_id)
@@ -43,6 +44,9 @@ class InMemoryCoverConsiderationStore:
             }
         )
         return document
+
+    def cover_consideration_decided(self, consideration_id: str) -> bool:
+        return consideration_id in self.decided
 
     def cover_consideration_history(self, review_case_id, limit=50):
         del review_case_id

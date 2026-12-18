@@ -1262,8 +1262,26 @@ def test_selected_original_reaches_verified_guarded_fake_service_application() -
         assert selected["artifact_id"] == target.read(operation.plan).value
         events = consideration_service.history(review_case_id)
         assert Counter(
-            {"selected": 2, "automatic_prepared": 2, "superseded": 1, "stale": 1}
+            {"selected": 3, "automatic_prepared": 2, "superseded": 1, "stale": 1}
         ) == Counter(event["kind"] for event in events)
+        # The first choice was never written, so the successor comparison on
+        # the same case carries it (#2289) before the owner chooses again.
+        (carried,) = (
+            event
+            for event in events
+            if event["kind"] == "selected"
+            and event["decision_id"]
+            not in {decision.decision_id, replacement.decision_id}
+        )
+        assert carried["consideration_id"] == successor["consideration_id"]
+        carried_document = repository._connection.execute(
+            "SELECT document FROM human_decisions WHERE decision_id=?",
+            (carried["decision_id"],),
+        ).fetchone()[0]
+        assert (
+            HumanDecision.from_json(carried_document).carried_from
+            == decision.decision_id
+        )
         occurred_at = [cast(int, event["occurred_at"]) for event in events]
         assert sorted(occurred_at, reverse=True) == occurred_at
         history = InspectCurrentReviewCase(repository, consideration_service).history(

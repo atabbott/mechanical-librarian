@@ -38,6 +38,7 @@ from mechanical_librarian.adapters.persistence.retained_covers import (
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _AUTOMATIC_SAFETY_ROW_SQL,
+    _OWNER_DECIDED_COVER_SQL,
     _OWNER_SELECTION_COPIES,
     _OWNER_SELECTION_COPY_JOIN_SQL,
 )
@@ -981,6 +982,20 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         return None if row is None else expand_cover_consideration(*row)
 
     @local_operation
+    def cover_consideration_decided(self, consideration_id: str) -> bool:
+        """Whether the owner kept, chose or left the cover on the comparison;
+        an automatic fill is no owner decision."""
+        return (
+            self._connection.execute(
+                "SELECT 1 FROM cover_considerations consideration "
+                "WHERE consideration.consideration_id=? AND "
+                + _OWNER_DECIDED_COVER_SQL,
+                (consideration_id,),
+            ).fetchone()
+            is not None
+        )
+
+    @local_operation
     def current_cover_consideration_level(self, review_case_id: str) -> str | None:
         """The Book matching level the case's current comparison was made at."""
         row = self._connection.execute(
@@ -1176,6 +1191,17 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             )
             if reviewer_asked:
                 count_reviewer_request(self._connection, "cover_observation")
+            # The owner's request to ask a failed answer again is met by a
+            # comparison that asked, or that holds no failed answer, so a
+            # projection that fails after it commits does not ask again under
+            # the same request; one that copied a failure keeps it for the
+            # next projection (#2289).
+            if reviewer_asked or value.get("reviewer_failure") is None:
+                self._connection.execute(
+                    "UPDATE review_preparation_work SET cover_reask=0 "
+                    "WHERE review_case_id=? AND cover_reask=1",
+                    (review_case_id,),
+                )
             self._connection.execute(
                 "DELETE FROM cover_automatic_held WHERE review_case_id=?",
                 (review_case_id,),

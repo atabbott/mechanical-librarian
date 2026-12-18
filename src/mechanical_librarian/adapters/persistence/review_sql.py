@@ -663,11 +663,14 @@ def asked_again_sql(answer: str, case: str, destination: str) -> str:
     carried at all (withdrawn, retired, superseded by Book matching, or a
     failed Resume closed over it). An answer the check has not yet reached,
     or left waiting, does not ask by itself (contract Q14). A cover asks only
-    by its outcome, which its own check writes (#2154, #2240)."""
+    by its outcome, which its own check writes (#2154, #2240), and so also
+    where the case reads the answer as its own: the check asks a cover chosen
+    on the case again when a later comparison there cannot keep it (#2289)."""
     return (
-        f"({answer}.pin_fingerprint IS NULL AND NOT "
+        f"({answer}.pin_fingerprint IS NULL AND ({answer}.destination='cover' "
+        "OR NOT "
         + _read_as_own_sql(answer, case, destination)
-        + f" AND (({answer}.carry_eligible=0 AND {answer}.destination<>'cover') OR "
+        + f") AND (({answer}.carry_eligible=0 AND {answer}.destination<>'cover') OR "
         + _carry_outcome_sql(
             answer,
             case,
@@ -951,8 +954,9 @@ _CARRY_WAITING_CLEAR_SQL = (
 # Automatic: none, or one with a Resume open that has not failed; and never
 # while the case's latest row withdrew the field beside it, unless a Resume
 # over the withdrawal completed or is open and has not failed
-# (`_withdrawn_automatic_sql`). A cover pointer settles its field unless the
-# cover check asked the record's cover answer again on the case (#2154). A
+# (`_withdrawn_automatic_sql`). A cover pointer, or the case's own cover
+# choice, settles its field unless the cover check asked the record's cover
+# answer again on the case (#2154, #2289). A
 # pin in force settles its field. A pin or
 # unpin row is never the latest decision, so an answer under a pin settles its
 # field as it would without one, including while its pin waits for the chosen
@@ -960,7 +964,7 @@ _CARRY_WAITING_CLEAR_SQL = (
 # an automatic, authored or cover decision a returning case still carries
 # (ADR-0085, Amendment 2). A suspension still wins.
 _REVIEW_FIELD_ATTENTION_CLEAR_SQL = (
-    " AND COALESCE((SELECT decision.outcome FROM human_decisions decision "
+    " AND (COALESCE((SELECT decision.outcome FROM human_decisions decision "
     "WHERE decision.review_case_id=rc.review_case_id "
     "AND decision.destination=result.destination "
     "AND decision.outcome NOT IN ('pin','unpin') AND "
@@ -968,6 +972,7 @@ _REVIEW_FIELD_ATTENTION_CLEAR_SQL = (
     + " AND NOT "
     + _resumed_decision_sql("c")
     + " ORDER BY decision.ordinal DESC LIMIT 1),'withdraw')='withdraw' "
+    "OR (result.destination='cover' AND " + _COVER_ASKED_AGAIN_SQL + ")) "
     "AND NOT ("
     + _record_case_answer_sql()
     + " AND "
@@ -1419,4 +1424,17 @@ _STOPPED_FOR_OWNER_SQL = (
     + ")) OR ("
     + _COVER_STOPPED_SQL
     + "))"
+)
+
+
+# Whether the comparison `consideration` carries a decision of the owner's:
+# a keep, a leave, or a selection that is no automatic fill, which a later
+# answer can replace (#2289). Shared by preparation and the cover store.
+_OWNER_DECIDED_COVER_SQL = (
+    "EXISTS (SELECT 1 FROM cover_consideration_events decided "
+    "WHERE decided.consideration_id=consideration.consideration_id "
+    "AND decided.kind IN ('selected','kept_incumbent','no_action') "
+    "AND (decided.kind<>'selected' OR NOT EXISTS ("
+    "SELECT 1 FROM automatic_cover_selections automatic "
+    "WHERE automatic.decision_id=decided.decision_id)))"
 )

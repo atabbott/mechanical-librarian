@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -82,6 +83,7 @@ from tests.integration.test_regenerate_derived_owner_state import (
     _run,
 )
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+from tests.support.cover_reviewer_results import _observer_result
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.ledger_partition import rewrite
 from tests.support.owner_field_record import assert_record_recomputes, request_resume
@@ -98,7 +100,11 @@ _CHOSEN_AT = 11
 
 
 def _choose(
-    prepared: _Prepared, kind: str = "candidate", *, at: int = _CHOSEN_AT
+    prepared: _Prepared,
+    kind: str = "candidate",
+    *,
+    at: int = _CHOSEN_AT,
+    key: str = "synthetic-owner-carried-cover-0001",
 ) -> tuple[HumanDecision, dict[str, Any]]:
     """The owner chooses the comparison's first selectable cover of `kind`
     over whatever the work's pointer names, through the real command."""
@@ -127,7 +133,7 @@ def _choose(
                 actor="owner",
                 outcome="accept",
                 selected_value={"kind": "cover", "value": chosen["artifact_id"]},
-                idempotency_key="synthetic-owner-carried-cover-0001",
+                idempotency_key=key,
                 occurred_at=at,
             ),
             cover_consideration_id=json.loads(document)["consideration_id"],
@@ -835,7 +841,8 @@ def test_a_projection_owing_no_cover_reads_no_comparison(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With no cover answer owed, the publish-time check reads only keyed
-    rows (`cover_answer_owed`) and never the comparison or report."""
+    rows (`cover_answer_owed`), the case's current comparison pointer among
+    them (#2289), and never the comparison or report."""
     monkeypatch.setattr(
         cover_qualification_policy,
         "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
@@ -857,7 +864,7 @@ def test_a_projection_owing_no_cover_reads_no_comparison(
         assert not [
             sql
             for sql in statements
-            if "cover_considerations" in sql
+            if re.search(r"\bcover_considerations\b", sql)
             or "metadata_reports" in sql
             or "human_decisions" in sql
         ], statements
@@ -1152,6 +1159,291 @@ def test_a_new_reading_within_a_release_keeps_the_chosen_cover_or_asks_again(
         assert selection["decision_id"] == carried
         assert selection["candidate_artifact_id"] == chosen["artifact_id"]
         assert _pending(repository) == [carried]
+
+
+def test_a_cover_compared_again_after_a_reviewer_change_keeps_the_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chosen, unwritten cover on a case compared again because the cover
+    reviewer changed is carried on that same case and episode: the new
+    comparison offers the same picture, so the choice stands, the write
+    plans under the carried decision and the owner is not asked again
+    (#2289). A further comparison carries it once more, as its own row.
+
+    Negative control: with `_OWED_SQL` skipping every answer given on the
+    case and episode (main before #2289), no outcome is recorded."""
+    with _chosen(tmp_path, monkeypatch, link=None) as prepared:
+        repository = prepared.repository
+        decision, chosen = _choose(prepared)
+        before = repository.current_cover_consideration_document(
+            prepared.review_case_id
+        )
+        assert before is not None
+        review = _pipeline_configuration().review
+        assert review is not None
+
+        def compare(model: str) -> Any:
+            service = composition._compose_cover_considerations(
+                repository,
+                prepared.root / "artifacts",
+                review,
+                _test_reviewer_access(repository, _observer_result, model),
+            )
+            _reprepare(service, prepared)
+            return service
+
+        service = compare("synthetic/cover-reviewer-1")
+        after = repository.current_cover_consideration_document(prepared.review_case_id)
+        assert after is not None
+        assert (
+            json.loads(after)["replay_reference"]
+            != (json.loads(before)["replay_reference"])
+        )
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome) == (
+            decision.decision_id,
+            prepared.review_case_id,
+            "carried",
+        )
+        assert "cover" not in [item["destination"] for item in _attention(repository)]
+        detail = InspectCurrentReviewCase(repository, service).run(case)
+        cover = next(
+            row
+            for row in cast("list[dict[str, Any]]", detail["fields"])
+            if row["destination"] == "cover"
+        )
+        assert cover["asked_again"] is None
+        (selection,) = _selections(repository)
+        assert selection["decision_id"] == carried
+        assert selection["candidate_artifact_id"] == chosen["artifact_id"]
+        assert _pending(repository) == [carried]
+
+        compare("synthetic/cover-reviewer-2")
+        first, (again, case_again, _, outcome_again, carried_again) = sorted(
+            _outcomes(repository), key=lambda row: row[0] != decision.decision_id
+        )
+        assert first[4] == carried
+        assert (again, case_again, outcome_again) == (
+            carried,
+            prepared.review_case_id,
+            "carried",
+        )
+        assert carried_again not in {carried, decision.decision_id}
+        assert _pending(repository) == [carried_again]
+        (document,) = repository._connection.execute(
+            "SELECT document FROM human_decisions WHERE decision_id=?",
+            (carried_again,),
+        ).fetchone()
+        assert _write(prepared, HumanDecision.from_json(document)).state == "verified"
+
+
+def test_a_larger_copy_chosen_on_the_case_is_asked_again_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A larger copy of the current cover, chosen on the case and not
+    written, names no transport digest, so when a reviewer change compares
+    the case again the check cannot keep it and asks it again there (#2289).
+    The case page and Attention ask it, though the answer was given on the
+    case itself.
+
+    Negative control: with the case's own choice settling the field, as
+    before, the outcome is recorded but nothing asks."""
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _cover_prepared(
+        tmp_path, duplicate_size=(1200, 1800), candidate_size=(250, 375), link=None
+    ) as prepared:
+        _service(prepared)
+        repository = prepared.repository
+        decision, _chosen_copy = _choose(prepared, "larger_copy")
+        review = _pipeline_configuration().review
+        assert review is not None
+        service = composition._compose_cover_considerations(
+            repository,
+            prepared.root / "artifacts",
+            review,
+            _test_reviewer_access(
+                repository, _observer_result, "synthetic/cover-reviewer-1"
+            ),
+        )
+        _reprepare(service, prepared)
+
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome, carried) == (
+            decision.decision_id,
+            prepared.review_case_id,
+            "asked_again",
+            None,
+        )
+        assert "cover" in [item["destination"] for item in _attention(repository)]
+        assert _cover_group(repository) == "choice"
+        detail = InspectCurrentReviewCase(repository, service).run(
+            prepared.review_case_id
+        )
+        cover = next(
+            row
+            for row in cast("list[dict[str, Any]]", detail["fields"])
+            if row["destination"] == "cover"
+        )
+        assert cover["needs_attention"] is True
+        assert cover["asked_again"]["reason"] == "other"
+        assert cover["asked_again"]["earlier"]["outcome"] == "accept"
+        # The earlier choice is not the field's decision, so the card selects
+        # nothing and the owner can choose the same picture again; the
+        # earlier answer reads only in the asked-again line.
+        assert cover["human_decision"] is None
+
+        again, _ = _choose(
+            prepared,
+            "larger_copy",
+            at=_CHOSEN_AT + 60,
+            key="synthetic-owner-carried-cover-0002",
+        )
+        detail = InspectCurrentReviewCase(repository, service).run(
+            prepared.review_case_id
+        )
+        cover = next(
+            row
+            for row in cast("list[dict[str, Any]]", detail["fields"])
+            if row["destination"] == "cover"
+        )
+        assert cover["human_decision"]["decision_id"] == again.decision_id
+        assert cover["needs_attention"] is False
+        assert "cover" not in [item["destination"] for item in _attention(repository)]
+
+
+def test_a_put_off_check_of_a_cover_chosen_on_the_case_is_retried_there(
+    tmp_path: Path,
+) -> None:
+    """A cover chosen on the case, checked there when a reviewer change
+    replaces its comparison (#2289), whose check is put off because the
+    carried row's evidence cannot be read, is retried by the schedule like
+    one from another case, and carries.
+
+    Negative control: with the retry leaving out answers given on the case
+    for every field, as before, nothing is retried and the check stays
+    deferred."""
+    with _cover_prepared(tmp_path) as prepared:
+        _service(prepared)
+        repository = prepared.repository
+        decision, _chosen = _choose(prepared)
+        review = _pipeline_configuration().review
+        assert review is not None
+        service = composition._compose_cover_considerations(
+            repository,
+            prepared.root / "artifacts",
+            review,
+            _test_reviewer_access(
+                repository, _observer_result, "synthetic/cover-reviewer-1"
+            ),
+        )
+        store = repository._cover_considerations
+        validate = store.require_owner_cover
+
+        def unreadable(_document: str, _artifact_id: str | None) -> None:
+            raise HumanDecisionError("unavailable")
+
+        store.require_owner_cover = unreadable
+        _reprepare(service, prepared)
+        ((answer, case, _, outcome, _),) = _outcomes(repository)
+        assert (answer, case, outcome) == (
+            decision.decision_id,
+            prepared.review_case_id,
+            "deferred",
+        )
+
+        store.require_owner_cover = validate
+        assert repository.retry_question_checks(None, 60, provisional_only=True) == 1
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome) == (
+            decision.decision_id,
+            prepared.review_case_id,
+            "carried",
+        )
+        (selection,) = _selections(repository)
+        assert (selection["kind"], selection["decision_id"]) == ("owner", carried)
+        assert repository.retry_question_checks(None, 90, provisional_only=True) == 0
+
+
+@pytest.mark.parametrize("outcome", ["keep_current", "reject"])
+@pytest.mark.parametrize("change", ["reviewer", "policy"])
+def test_a_kept_or_left_cover_stands_when_it_is_compared_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, change: str
+) -> None:
+    """A cover the owner kept, or chose to leave, is compared again after a
+    cover reviewer change (#2289), as after a Policy change, and the owner's
+    decision stands: it is not asked again, stays in Kept and plans
+    nothing."""
+    with _chosen(tmp_path, monkeypatch, link=None) as prepared:
+        repository = prepared.repository
+        case = ReviewCase.create_from_data(
+            json.loads(repository.get_review_case(prepared.review_case_id))["case"]
+        )
+        proposal = next(row for row in case.proposals if row["destination"] == "cover")
+        document = repository.current_cover_consideration_document(
+            prepared.review_case_id
+        )
+        assert document is not None
+        current = _selections(repository)
+        repository.record_human_decision(
+            HumanDecision.create(
+                case,
+                proposal_id=str(proposal["proposal_id"]),
+                target_fingerprint=case.target_fingerprint,
+                destination="cover",
+                actor="owner",
+                outcome=outcome,
+                selected_value=None,
+                idempotency_key="synthetic-owner-decides-cover-0001",
+                occurred_at=_CHOSEN_AT,
+            ),
+            cover_consideration_id=json.loads(document)["consideration_id"],
+            cover_confirmation={
+                "expected_selection_id": current[0]["selection_id"]
+                if current
+                else None,
+                "confirm_unverified_match": False,
+            },
+        )
+        review = _pipeline_configuration().review
+        assert review is not None
+        service = composition._compose_cover_considerations(
+            repository,
+            prepared.root / "artifacts",
+            dataclasses.replace(review, cover_current_protection="proposals_only")
+            if change == "policy"
+            else review,
+            _test_reviewer_access(repository, _observer_result, "synthetic/other")
+            if change == "reviewer"
+            else _test_reviewer_access(repository),
+        )
+        _reprepare(service, prepared)
+
+        assert repository._connection.execute(
+            "SELECT count(*) FROM cover_considerations WHERE review_case_id=?",
+            (prepared.review_case_id,),
+        ).fetchone() == (2,)
+        (selection,) = _selections(repository)
+        assert selection["kind"] == "owner"
+        assert (
+            HumanDecision.from_json(selection["decision_document"]).outcome == outcome
+        )
+        assert "cover" not in [item["destination"] for item in _attention(repository)]
+        detail = InspectCurrentReviewCase(repository, service).run(
+            prepared.review_case_id
+        )
+        cover = next(
+            row
+            for row in cast("list[dict[str, Any]]", detail["fields"])
+            if row["destination"] == "cover"
+        )
+        assert (cover["needs_attention"], cover["asked_again"]) == (False, None)
+        assert _cover_group(repository) == "kept"
+        assert _outcomes(repository) == []
+        assert _pending(repository) == []
 
 
 def test_a_cover_whose_change_is_waiting_is_checked_once_it_ends(

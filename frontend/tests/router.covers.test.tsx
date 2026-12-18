@@ -1181,7 +1181,10 @@ describe('Covers view (#1633)', () => {
     const { router } = renderRoute('/library?lens=all&view=covers&tab=kept', http)
     const box = await screen.findByRole('searchbox', { name: 'Search title or author' })
     await user.type(box, 'second{Enter}')
-    await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'second' }))
+    // A loaded full run can take over the default second to type and search (#2290).
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'second' }), {
+      timeout: 3_000,
+    })
     const next = screen.getByRole('button', { name: /Next/u })
     expect(next).toHaveAttribute('aria-disabled', 'true')
     // The cursor on screen is the last search's, so Next waits for the new one.
