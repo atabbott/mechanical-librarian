@@ -1444,9 +1444,10 @@ class CoverConsiderationService:
             return None
 
     def prepare_observation(
-        self, review_case_id: str, report_document: str
+        self, review_case_id: str, report_document: str, *, reask_failed: bool = False
     ) -> _ObservationRequest:
-        """Capture bounded observer inputs while mutable product state is serialized."""
+        """Capture bounded observer inputs while mutable product state is
+        serialized. With ``reask_failed`` a failed answer is not reused."""
         report = MetadataReport.from_json(report_document)
         packet = self._packet(report_document, report)
         if packet is None or report.file.format in AUDIO_FILE_FORMATS:
@@ -1461,6 +1462,7 @@ class CoverConsiderationService:
             packet.document,
             report,
             None if self._reviewer_identity is None else self._reviewer_identity(),
+            reuse_failure=not reask_failed,
         )
         if reused is not None:
             return _ObservationRequest(
@@ -1554,6 +1556,8 @@ class CoverConsiderationService:
         packet_document: str,
         report: MetadataReport,
         dynamic_identity: tuple[int, str, str, bytes] | None,
+        *,
+        reuse_failure: bool = True,
     ) -> _ReviewerEvidence | None:
         """The case's stored observer output, when only the level changed (#1355).
 
@@ -1563,7 +1567,8 @@ class CoverConsiderationService:
         observer contract, profile, reviewer identity and policy. Only identity
         and policy adjudication then run again, and no reviewer request is
         made, whatever the stored reviewer status was, unless providers were
-        still fetching when it was made.
+        still fetching when it was made, or its answer failed and preparation
+        asks a failed answer again (not ``reuse_failure``, #2289).
         """
         previous = self._store.latest_cover_consideration_document(review_case_id)
         if previous is None:
@@ -1586,6 +1591,7 @@ class CoverConsiderationService:
             or value["packet_document"] != packet_document
             or value["replay_reference"]
             != self._replay_reference(dynamic_identity, self._policy, saved_level)
+            or (not reuse_failure and value["reviewer_failure"] is not None)
         ):
             return None
         replay_reference = self._replay_reference(
@@ -1844,6 +1850,7 @@ class CoverConsiderationService:
             previous_id,
             reviewer_evidence,
             provider_fetching,
+            reask_failed,
         )
         persisted = self._store.record_cover_consideration(
             document,
@@ -1876,9 +1883,11 @@ class CoverConsiderationService:
         supersedes_id: str | None,
         reviewer_evidence: _ReviewerEvidence | None,
         provider_fetching: bool,
+        reask_failed: bool,
     ) -> tuple[str, bool]:
         """The consideration's document, and whether the reviewer was sent
-        its question live."""
+        its question live; with ``reask_failed`` a failed answer is not
+        reused."""
         packet = self._packet(report_document, report)
 
         evidence = reviewer_evidence
@@ -1904,6 +1913,7 @@ class CoverConsiderationService:
                     None
                     if self._reviewer_identity is None
                     else self._reviewer_identity(),
+                    reuse_failure=not reask_failed,
                 ) or self._observe_packet(replay_digest, packet)
             observation_document = evidence.observation_document
             reviewer_status = evidence.reviewer_status

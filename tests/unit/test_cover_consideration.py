@@ -284,6 +284,87 @@ def test_a_kept_answer_reused_at_a_new_level_is_bound_to_the_live_revision(
     assert dispatches == [1]
 
 
+@pytest.mark.parametrize("path", ["staged", "direct"])
+def test_a_failed_answer_asked_again_at_a_new_level_is_not_reused(
+    case: _Case, path: str
+) -> None:
+    """A Book matching level change reuses a failed answer only while it is
+    not to be asked again: when preparation asks it again (#2289), through
+    the staged path or the service's own, the reviewer is asked rather than
+    the failure copied with a new time. A completed answer is reused
+    either way.
+
+    Negative control: with failed answers reused whatever preparation
+    asks, the reviewer is not asked and the failure is copied."""
+    dispatches: list[int] = []
+    failing = [True]
+
+    def reviewer(*args: object) -> str:
+        dispatches.append(1)
+        if failing[0]:
+            raise RuntimeError("synthetic reviewer failure")
+        return _observer_result(
+            *cast(
+                "tuple[bytes, bytes, bytes, bytes, tuple[tuple[str, str, bytes], ...]]",
+                args,
+            )
+        )
+
+    revision = [7]
+    case_id = "review_case_" + "f" * 64
+    report = case.report.to_json()
+    levels = iter(
+        (
+            WorkIdentityLevel.TITLE_AND_CREATOR,
+            WorkIdentityLevel.TITLE_AND_CREATOR_EXACT,
+            WorkIdentityLevel.TITLE_AND_CREATOR,
+            WorkIdentityLevel.TITLE_AND_CREATOR_EXACT,
+        )
+    )
+
+    def compare(reask_failed: bool) -> dict[str, object]:
+        service = _revisioned_service(
+            case,
+            revision,
+            reviewer,
+            work_identity_level=next(levels),
+            provider_fetching=lambda _report: False,
+        )
+        if path == "direct":
+            return service.ensure(
+                case_id, report, case.proposal, reask_failed=reask_failed
+            )
+        evidence = service.observe(
+            service.prepare_observation(case_id, report, reask_failed=reask_failed)
+        )
+        return service.ensure(
+            case_id,
+            report,
+            case.proposal,
+            reviewer_evidence=evidence,
+            reask_failed=reask_failed,
+        )
+
+    _revisioned_service(
+        case, revision, reviewer, provider_fetching=lambda _report: False
+    ).ensure(case_id, report, case.proposal)
+    assert dispatches == [1]
+    assert json.loads(case.store.current[case_id])["reviewer_failure"] is not None
+
+    # Not due: the failure is reused at the new level, with no request.
+    compare(reask_failed=False)
+    assert dispatches == [1]
+    # Due or asked for: the reviewer is asked, and now answers.
+    failing[0] = False
+    compared = compare(reask_failed=True)
+    assert dispatches == [1, 1]
+    assert compared["reviewer_status"] == "completed"
+    # A completed answer is reused at a new level whatever preparation asks.
+    compare(reask_failed=True)
+    compare(reask_failed=False)
+    assert dispatches == [1, 1]
+
+
 def test_a_save_that_keeps_the_cover_observer_keeps_its_comparison_current(
     case: _Case,
 ) -> None:
