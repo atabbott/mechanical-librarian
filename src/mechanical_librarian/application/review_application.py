@@ -2714,7 +2714,10 @@ def prepare_cover_consideration(
             None
             if existing is not None
             else cover_considerations.prepare_observation(
-                review_case_id, report_document, reask_failed=reask_failed
+                # The owner's Retry asks a failed answer again too (#2289).
+                review_case_id,
+                report_document,
+                reask_failed=reask_failed or retry,
             )
         )
         return (

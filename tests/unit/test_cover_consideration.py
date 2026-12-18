@@ -365,6 +365,36 @@ def test_a_failed_answer_asked_again_at_a_new_level_is_not_reused(
     assert dispatches == [1, 1]
 
 
+def test_the_owners_retry_does_not_reuse_a_failed_answer(case: _Case) -> None:
+    """The owner's Retry asks a failed answer again rather than copy it to a
+    new Book matching level (#2289): its observation is prepared with
+    ``reask_failed``, which `_reused_evidence` honours (above).
+
+    Negative control: with Retry not passed through, the observation is
+    prepared without it and a failure is copied."""
+    from unittest.mock import ANY, Mock
+
+    from mechanical_librarian.application.review_application import (
+        prepare_cover_consideration,
+    )
+
+    cover = Mock(spec=CoverConsiderationService)
+    cover.current.return_value = None
+    cover.latest_id.return_value = None
+    cover.prepare_observation.side_effect = RuntimeError("captured")
+    report = case.report.to_json()
+    with pytest.raises(RuntimeError, match="captured"):
+        prepare_cover_consideration(
+            None,
+            cover,
+            "review_case_" + "t" * 64,
+            serialized=lambda call: call(),
+            retry=True,
+            snapshot=lambda: (report, "proposal", False),
+        )
+    cover.prepare_observation.assert_called_once_with(ANY, report, reask_failed=True)
+
+
 def test_a_save_that_keeps_the_cover_observer_keeps_its_comparison_current(
     case: _Case,
 ) -> None:
