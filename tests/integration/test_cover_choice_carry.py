@@ -100,7 +100,11 @@ _CHOSEN_AT = 11
 
 
 def _choose(
-    prepared: _Prepared, kind: str = "candidate", *, at: int = _CHOSEN_AT
+    prepared: _Prepared,
+    kind: str = "candidate",
+    *,
+    at: int = _CHOSEN_AT,
+    key: str = "synthetic-owner-carried-cover-0001",
 ) -> tuple[HumanDecision, dict[str, Any]]:
     """The owner chooses the comparison's first selectable cover of `kind`
     over whatever the work's pointer names, through the real command."""
@@ -129,7 +133,7 @@ def _choose(
                 actor="owner",
                 outcome="accept",
                 selected_value={"kind": "cover", "value": chosen["artifact_id"]},
-                idempotency_key="synthetic-owner-carried-cover-0001",
+                idempotency_key=key,
                 occurred_at=at,
             ),
             cover_consideration_id=json.loads(document)["consideration_id"],
@@ -1287,6 +1291,28 @@ def test_a_larger_copy_chosen_on_the_case_is_asked_again_there(
         assert cover["needs_attention"] is True
         assert cover["asked_again"]["reason"] == "other"
         assert cover["asked_again"]["earlier"]["outcome"] == "accept"
+        # The earlier choice is not the field's decision, so the card selects
+        # nothing and the owner can choose the same picture again; the
+        # earlier answer reads only in the asked-again line.
+        assert cover["human_decision"] is None
+
+        again, _ = _choose(
+            prepared,
+            "larger_copy",
+            at=_CHOSEN_AT + 60,
+            key="synthetic-owner-carried-cover-0002",
+        )
+        detail = InspectCurrentReviewCase(repository, service).run(
+            prepared.review_case_id
+        )
+        cover = next(
+            row
+            for row in cast("list[dict[str, Any]]", detail["fields"])
+            if row["destination"] == "cover"
+        )
+        assert cover["human_decision"]["decision_id"] == again.decision_id
+        assert cover["needs_attention"] is False
+        assert "cover" not in [item["destination"] for item in _attention(repository)]
 
 
 @pytest.mark.parametrize("outcome", ["keep_current", "reject"])
