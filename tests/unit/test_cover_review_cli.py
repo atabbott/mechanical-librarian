@@ -102,7 +102,9 @@ def test_activity_composition_does_not_change_installed_state() -> None:
         repository = open_repository(database)
         repository.close()
         configuration = SimpleNamespace(
-            libraries=(SimpleNamespace(connection="abs", name="books"),),
+            libraries=(
+                SimpleNamespace(connection="abs", name="books", library_id="lib-1"),
+            ),
             review=ReviewWebConfiguration(
                 canonical_origin="http://127.0.0.1:8080",
                 owner_password_hash_file=str(root / "owner.hash"),
