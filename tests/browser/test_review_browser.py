@@ -7447,7 +7447,7 @@ def test_a_companion_isbn_admission_is_explained_on_every_surface() -> None:
                 rows = page.get_by_role("button", name=re.compile("^Asserted Title"))
                 expect(rows).to_have_count(2)
                 # The report-only work, published as preparation leaves it.
-                rows.filter(has_not_text="needs attention").click()
+                rows.filter(has_not_text="needs you").click()
                 evidence = page.get_by_role("region", name="Recorded evidence")
                 expect(
                     evidence.get_by_role(
@@ -12305,7 +12305,7 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                         expect(select).to_have_attribute("aria-checked", "true")
                         expect(current).to_have_attribute("aria-checked", "false")
                         expect(select).to_contain_text(
-                            "Written and checked"
+                            "Written to your library and checked."
                             if state == "automatic"
                             else "No change needed"
                         )

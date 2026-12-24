@@ -12,6 +12,7 @@ so. Each is shown whole at 1440 and 390 pixels, with no sideways scroll.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from contextlib import ExitStack
 from typing import cast
@@ -251,7 +252,8 @@ def test_a_choice_sent_as_the_offer_changed_is_not_recorded_and_says_so(
         # One send, never repeated on its own.
         assert len(sent) == 1
         assert json.loads(sent[0])["offered_alternatives_digest"] == "d" * 64
-        expect(page.get_by_text("Your choice")).to_have_count(0)
+        # Case-sensitive: the field's reason says it "needs your choice".
+        expect(page.get_by_text(re.compile("Your choice"))).to_have_count(0)
         assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
 
 

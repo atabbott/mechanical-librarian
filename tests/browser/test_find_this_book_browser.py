@@ -935,7 +935,8 @@ def test_a_decision_refused_because_the_link_changed_says_so(
         }
         # One send, never repeated on its own.
         assert len(served.writes) == 1
-        expect(page.get_by_text("Your choice")).to_have_count(0)
+        # Case-sensitive: the field's reason says it "needs your choice".
+        expect(page.get_by_text(re.compile("Your choice"))).to_have_count(0)
         assert page.evaluate(_NO_SIDEWAYS_SCROLL)
     finally:
         page.close()
