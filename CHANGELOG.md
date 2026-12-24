@@ -1363,25 +1363,28 @@ brackets are GitHub issues.
 - A workspace link opened from another site, a local file or a chat opens
   signed in instead of asking for the password again; a change sent from
   another site is still refused (#2109).
-- A database under `/data` no longer stops the container start with a
-  traceback when the text it keeps describing its own tables is damaged into
-  unreadable bytes. The provider-response, reviewer-answer and cover-download
-  databases are left unused for that run, so requests are sent and covers are
-  downloaded again. The catalogue, provider-recovery and session databases are
-  refused as the same damage in readable text already was, and the application
-  database gets the start-up line that says it needs a clean rebuild (#2411).
+- A database under `/data` whose text describing its own tables is damaged
+  into unreadable bytes no longer stops the container start with a traceback.
+  The provider-response, reviewer-answer and cover-download databases are left
+  unused for that run, so requests are sent and covers downloaded again. The
+  catalogue, provider-recovery and session databases are refused, and the
+  application database gets the line saying it needs a clean rebuild (#2411).
 - Reading a kept original cover that is not in the cover store no longer
   leaves a file open each time, which could stop a long-running server opening
-  files. A named pipe where a cover file or kept original should be is refused
-  as not a regular file, instead of the read waiting for ever. A withdrawn
-  cover download is no longer served again after a later write to the same
-  address: it stays unused until it is removed or replaced by a newer
-  download (#2411).
+  files (#2411).
+- A named pipe where a cover file or kept original should be is now refused as
+  not a regular file. The read used to wait for ever (#2411).
+- A withdrawn cover download is no longer served again after a later write to
+  the same address that left it in place. It stays unused until it is removed
+  or replaced by a newer download (#2411).
 - Import identifiers no longer fails the whole preview on a row of thirteen
   digits with a matching check digit that do not start 978 or 979, such as
   `1234567890128`. That row alone is refused with "Needs an ISBN of 10 digits,
   or 13 starting 978 or 979, with a matching check digit", and the other rows
   preview (#2411).
+- In Import identifiers, an audiobook row of thirteen digits that are not an
+  ISBN now reads "Needs an ASIN of 10 letters and digits" instead of "This is
+  an ISBN, and an audiobook needs an ASIN" (#2411).
 - `config.json` and `review-bootstrap.json` no longer accept the numbers `1`,
   `1.0`, `0` or `0.0` where a field must be exactly `true` or exactly `false`,
   such as a mount's `read_only` or a disabled source's `enabled`. They were
