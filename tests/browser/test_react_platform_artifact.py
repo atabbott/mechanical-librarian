@@ -469,7 +469,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                         page.set_viewport_size({"width": width, "height": height})
                         if name == "activity-labels":
                             expect(
-                                page.get_by_role("region", name="Source recovery")
+                                page.get_by_role("region", name="Source retries")
                                 .get_by_text("Waiting to retry", exact=True)
                                 .locator("..")
                             ).to_contain_text(
@@ -847,7 +847,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             if path == "/activity":
                 stage[0] = "activity:compact-initial-geometry"
                 expect(page.locator(".cm-page-heading")).to_be_focused()
-                recovery = page.get_by_role("region", name="Source recovery")
+                recovery = page.get_by_role("region", name="Source retries")
                 expected_recovery = {
                     "Waiting to retry": "2 sources",
                     "Checking the source": "1 source",
@@ -1032,12 +1032,12 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     for connection_state in ("checking",):
                         page.reload()
                         page.get_by_role(
-                            "heading", name="Ledger", exact=True
+                            "heading", name="Events", exact=True
                         ).wait_for()
                         assert_compact_activity_priority(connection_state)
                     connection_state = "paused"
                     page.reload()
-                    page.get_by_role("heading", name="Ledger", exact=True).wait_for()
+                    page.get_by_role("heading", name="Events", exact=True).wait_for()
                     page.get_by_label("Library connection", exact=True).get_by_role(
                         "button", name="Check connection again"
                     ).click()
@@ -1049,9 +1049,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                     page.set_viewport_size(prior_viewport)
                 for work, label in (
                     ("Equal automatic title", "No change needed"),
-                    ("Synthetic completed cover advice", "Cover advice completed"),
-                    ("Synthetic unavailable cover advice", "Cover advice unavailable"),
-                    ("Synthetic failed cover advice", "Cover advice failed"),
+                    ("Synthetic completed cover advice", "Cover review completed"),
+                    ("Synthetic unavailable cover advice", "Cover review unavailable"),
+                    ("Synthetic failed cover advice", "Cover review failed"),
                     ("Synthetic stale cover advice", "Closed"),
                     ("Synthetic superseded cover advice", "Replaced"),
                 ):
@@ -1065,18 +1065,14 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 ).locator("xpath=ancestor::article")
                 automatic_row.get_by_role("button", name="Details").click()
                 expect(automatic_row.get_by_role("alert")).to_contain_text(
-                    "Recorded transitions could not be loaded."
+                    "The steps could not be loaded."
                 )
                 capture_visual_proof("activity-transition-error")
                 automatic_row.get_by_role("button", name="Try again").click()
-                automatic_row.get_by_role(
-                    "button", name="Load more transitions"
-                ).wait_for()
-                automatic_row.get_by_role(
-                    "button", name="Load more transitions"
-                ).click()
+                automatic_row.get_by_role("button", name="Load more steps").wait_for()
+                automatic_row.get_by_role("button", name="Load more steps").click()
                 expect(
-                    automatic_row.get_by_role("button", name="Load more transitions")
+                    automatic_row.get_by_role("button", name="Load more steps")
                 ).to_have_count(0)
                 capture_visual_proof("activity-transition-disclosure")
                 expect(
@@ -1331,14 +1327,14 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
                 ).wait_for()
                 page.locator(".activity-consent-library").filter(
                     has_text="Household ebooks"
-                ).get_by_text("6 prepared · Writes enabled").wait_for()
+                ).get_by_text("6 prepared · Writes on").wait_for()
                 spoken = (
                     page.locator(".activity-consent-library")
                     .filter(has_text="Spoken stories")
                     .get_by_role("checkbox")
                 )
                 spoken.check()
-                page.get_by_role("heading", name="Ledger", exact=True).wait_for()
+                page.get_by_role("heading", name="Events", exact=True).wait_for()
                 page.get_by_label("Search activity").wait_for()
                 for width, height in ((1440, 900), (390, 844)):
                     stage[0] = f"activity:escape-dropdown-focus:{width}"
@@ -2450,18 +2446,16 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         ).to_be_focused()
         assert return_automatic_requests == 0
         page.get_by_role("button", name="Resume automatic handling").click()
-        page.get_by_role("button", name="Resume after fresh checks").click()
+        page.get_by_role("button", name="Resume after a new check").click()
         page.get_by_text(
-            "Fresh checks requested.",
+            "New check requested.",
             exact=True,
         ).wait_for()
         assert return_automatic_requests == 1
         page.keyboard.press("Escape")
+        expect(page.get_by_role("button", name="New check requested")).to_be_focused()
         expect(
-            page.get_by_role("button", name="Fresh checks requested")
-        ).to_be_focused()
-        expect(
-            page.get_by_role("button", name="Fresh checks requested")
+            page.get_by_role("button", name="New check requested")
         ).to_have_attribute("aria-disabled", "true")
         assert return_automatic_requests == 1
 
@@ -2471,15 +2465,15 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         )
         # The held field's decision is from an earlier case, so its line
         # already names the button and the failure line says the state once.
-        page.get_by_text("The fresh checks ended with failures.", exact=True).wait_for()
-        assert page.get_by_text("to request them again").count() == 0
+        page.get_by_text("The new check ended with failures.", exact=True).wait_for()
+        assert page.get_by_text("to request it again").count() == 0
         expect(
             page.get_by_role("button", name="Resume automatic handling")
         ).not_to_have_attribute("aria-disabled", "true")
         page.get_by_role("button", name="Resume automatic handling").click()
-        page.get_by_role("button", name="Resume after fresh checks").click()
+        page.get_by_role("button", name="Resume after a new check").click()
         page.get_by_text(
-            "Fresh checks requested.",
+            "New check requested.",
             exact=True,
         ).wait_for()
         assert return_automatic_requests == 2
@@ -6850,7 +6844,7 @@ def test_library_handoff_arrives_with_the_works() -> None:
             heading = page.locator(".cm-library-handoff h2")
             expect(heading).to_be_visible()
             if hold_settings:
-                expect(heading).to_contain_text("Writes are enabled")
+                expect(heading).to_contain_text("Writes are on")
             expect(page.locator(".library-work-row").first).to_be_visible()
             page.wait_for_timeout(2_000)
             first = page.evaluate("() => window.__firstRow")

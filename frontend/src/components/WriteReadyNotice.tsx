@@ -89,10 +89,10 @@ export const WriteReadyNotice = () => {
     consent.state === 'off'
       ? `${inLibrary}${offFor}`
       : consent.state === 'enabling'
-        ? 'Enabling writes…'
+        ? 'Turning writes on…'
         : consent.state === 'applying'
-          ? 'Applying prepared changes.'
-          : `${inLibrary}Writes are enabled${enabledFor}.`
+          ? 'Writing prepared changes.'
+          : `${inLibrary}Writes are on${enabledFor}.`
   const copy =
     consent.state === 'off'
       ? `${lapse}Nothing${held.length ? ' else' : ''} is written until you give permission.${preparing ? ' Preparation continues meanwhile.' : ''}`
@@ -125,7 +125,7 @@ export const WriteReadyNotice = () => {
           </Link>
         ) : (
           <Button variant="primary" type="button" disabled>
-            {consent.state === 'applying' ? 'Applying changes…' : 'Writes enabled'}
+            {consent.state === 'applying' ? 'Writing changes…' : 'Writes on'}
           </Button>
         )}
         <Link to="/activity" search={{ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }}>

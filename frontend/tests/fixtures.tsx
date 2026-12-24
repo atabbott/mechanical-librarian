@@ -677,5 +677,5 @@ export const renderRoute = (entry: string, http = createHttp(), updates?: LiveUp
 }
 
 export const openActivityAuthority = async (user: ReturnType<typeof userEvent.setup>) => {
-  await user.click(await screen.findByText('Writes and recovery'))
+  await user.click(await screen.findByText('Write controls'))
 }

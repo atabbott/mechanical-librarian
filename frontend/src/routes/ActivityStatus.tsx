@@ -54,13 +54,13 @@ export function ActivityStatusCopy({
     <>
       <h2 id="activity-status-title">
         {recoveryCount
-          ? 'Recovery needs attention'
+          ? 'Some works are held'
           : ownerAction
             ? ownerAction === 1
               ? 'A stopped change needs you'
               : `${String(ownerAction)} stopped changes need you`
             : throttleRemedy
-              ? 'A source needs attention'
+              ? 'A source needs you'
               : throttled
                 ? 'A source is limiting lookups'
                 : paused
@@ -78,8 +78,8 @@ export function ActivityStatusCopy({
             ? 'Affected works are held until they can be checked again.'
             : ownerAction
               ? ownerAction === 1
-                ? `Its ledger entry, marked Closed, says why. Nothing retries it on its own: follow its advice, or choose the field again. If it isn’t listed, ${filtered ? 'widen the range or clear filters' : 'widen the range'}.`
-                : `Each one’s ledger entry, marked Closed, says why. Nothing retries them on their own: follow its advice, or choose the field again. If one isn’t listed, ${filtered ? 'widen the range or clear filters' : 'widen the range'}.`
+                ? `Its entry below, marked Closed, says why. Nothing retries it on its own: follow its advice, or choose the field again. If it is not listed, ${filtered ? 'widen the range or clear filters' : 'widen the range'}.`
+                : `Each one’s entry below, marked Closed, says why. Nothing retries them on their own: follow its advice, or choose the field again. If one is not listed, ${filtered ? 'widen the range or clear filters' : 'widen the range'}.`
               : throttled
                 ? throttleRemedy
                   ? 'A source needs its API key added or checked. Its lookups wait until then.'
@@ -107,8 +107,8 @@ export function ProviderRecoveryPanel({
 }) {
   if (!recovery.length) return null
   return (
-    <section className="activity-recovery" aria-label="Source recovery">
-      <h3>Source recovery</h3>
+    <section className="activity-recovery" aria-label="Source retries">
+      <h3>Source retries</h3>
       {recovery.map((item, index) => (
         <p key={`${item.state}:${String(index)}`}>
           <strong>

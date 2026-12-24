@@ -14385,7 +14385,7 @@ describe('Library route', () => {
     renderRoute('/library?lens=all', http)
 
     const heading = await screen.findByRole('heading', {
-      name: '5 works are in Library. Writes are enabled for Fiction Shelf. History Room needs permission. Writes to Research Shelf are held.',
+      name: '5 works are in Library. Writes are on for Fiction Shelf. History Room needs permission. Writes to Research Shelf are held.',
     })
     const notice = heading.closest('section')
     if (!notice) throw new Error('the handoff notice is a section')
@@ -14576,7 +14576,7 @@ describe('Library route', () => {
     })
     expect(
       await screen.findByRole('heading', {
-        name: '1 work is in Library. Writes are enabled.',
+        name: '1 work is in Library. Writes are on.',
       }),
     ).toBeVisible()
     expect(http.getActivityConsent).toHaveBeenCalledTimes(2)
@@ -18043,7 +18043,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
 
     // Writes are enabled only for the library that kept permission (#1370).
     const heading = await screen.findByRole('heading', {
-      name: '5 works are in Library. Writes are enabled for fiction.',
+      name: '5 works are in Library. Writes are on for fiction.',
     })
     expect(heading.closest('.cm-library-handoff')).toHaveTextContent(
       'Write permission for history lapsed because it was given under a policy that is no longer active.',
@@ -18096,7 +18096,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
       name: '5 works are in Library. Writes are off. Writes to fiction are held.',
     })
     const notice = heading.closest('.cm-library-handoff')
-    expect(notice).not.toHaveTextContent('Writes are enabled')
+    expect(notice).not.toHaveTextContent('Writes are on')
     expect(notice).toHaveTextContent(
       'Write permission for history lapsed because it was given under a policy that is no longer active.',
     )

@@ -111,13 +111,13 @@ _CHOOSER_LABELS = {
 # library rather than as an internal token.
 _FAILURE_REASONS = {
     "ambiguous": "The current value could not be read back clearly",
-    "authority": "A newer decision replaced the one behind this change",
-    "authority_superseded": "A newer decision replaced the one behind this change",
+    "authority": "A newer choice replaced the one behind this change",
+    "authority_superseded": "A newer choice replaced the one behind this change",
     "backup": "No backup of the current value could be made",
     "capability": "Audiobookshelf did not offer this field",
     "circuit_open": "Writing paused after repeated failures",
-    "connection": "Audiobookshelf could not be reached for this book",
-    "connection_exhausted": "Audiobookshelf could not be reached for this book, "
+    "connection": "Audiobookshelf could not be reached for this work",
+    "connection_exhausted": "Audiobookshelf could not be reached for this work, "
     "and this change "
     f"stopped after it was prepared again {CONNECTION_REPLAN_LIMIT} times",
     "consent": "Write permission was not given",
@@ -134,7 +134,7 @@ _FAILURE_REASONS = {
     "readback": "The change could not be confirmed after writing",
     "restart_readback": "The change could not be confirmed after a restart",
     "restore_unavailable": "This description has a link or formatting "
-    "Mechanical Librarian can't write. Restore it in Audiobookshelf",
+    "Mechanical Librarian cannot write. Restore it in Audiobookshelf",
     "retry_exhausted": "The change stopped after its last retry",
     "target_changed": "The current value changed after this was prepared",
     "target_failure": "Audiobookshelf refused the change",
@@ -203,7 +203,7 @@ def chooser_label(origin: str) -> str:
 # formatting Audiobookshelf can't take is never sent, so trying again cannot
 # help, while one not sent for any other reason is still retried (#2245).
 _STALE_FAILURE_REASONS = {
-    "not_sent": "Mechanical Librarian can't write this description's formatting. "
+    "not_sent": "Mechanical Librarian cannot write this description’s formatting. "
     "Choose the description again",
 }
 
@@ -214,7 +214,7 @@ _STALE_FAILURE_REASONS = {
 RETRY_WAITING = "retry_waiting"
 _RETRY_WAITING_REASONS = {
     "authority": "The policy did not allow this change on its latest try",
-    "connection_exhausted": "Audiobookshelf could not be reached for this book "
+    "connection_exhausted": "Audiobookshelf could not be reached for this work "
     "on its latest try",
     "retry_exhausted": "Audiobookshelf did not take the change on its latest try",
 }

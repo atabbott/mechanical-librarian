@@ -2117,7 +2117,7 @@ def test_a_write_waits_through_three_lost_connections_and_then_stops(
         assert row["change"] == "Prepared change waiting"
         assert "Why it stopped" not in _facts(row)
         assert _facts(row)["What happened"] == (
-            "Audiobookshelf could not be reached for this book"
+            "Audiobookshelf could not be reached for this work"
         )
         assert _facts(row)["What happens next"] == (
             "Mechanical Librarian prepares it again once Audiobookshelf can be "
@@ -2139,7 +2139,7 @@ def test_a_write_waits_through_three_lost_connections_and_then_stops(
     assert row["change"] == "Prepared change closed"
     assert "Why it stopped" not in _facts(row)
     assert _facts(row)["What happened"] == (
-        "Audiobookshelf could not be reached for this book, and this change "
+        "Audiobookshelf could not be reached for this work, and this change "
         "stopped after it was prepared again 3 times"
     )
     # Each recorded stale carries its own failure, so its history reads the
@@ -2184,7 +2184,7 @@ def test_a_write_waits_through_three_lost_connections_and_then_stops(
 @pytest.mark.parametrize(
     ("withdrawn", "reason"),
     (
-        ("authority", "A newer decision replaced the one behind this change"),
+        ("authority", "A newer choice replaced the one behind this change"),
         ("consent", "Write permission was removed"),
     ),
 )

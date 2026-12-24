@@ -509,7 +509,7 @@ it('labels Book matching’s Activity notes and gives only their sentences in De
   // A choice already written and verified stays in Audiobookshelf (#1355).
   expect(
     within(asked).getByText(
-      'Book matching changed what this field offers, so this choice no longer counts and the field is asking you again. Audiobookshelf keeps the value already written.',
+      'Book matching changed what this field offers, so this choice no longer counts. The field needs your choice again, and Audiobookshelf keeps the value already written.',
     ),
   ).toBeVisible()
   const unwritten = await row('Unwritten Work')
@@ -517,7 +517,7 @@ it('labels Book matching’s Activity notes and gives only their sentences in De
   await user.click(within(unwritten).getByRole('button', { name: /asked again/u }))
   expect(
     within(unwritten).getByText(
-      'Book matching changed what this field offers, so this choice no longer counts and the field is asking you again.',
+      'Book matching changed what this field offers, so this choice no longer counts. The field needs your choice again.',
     ),
   ).toBeVisible()
   expect(within(unwritten).queryByText(/Audiobookshelf keeps the value/u)).toBeNull()

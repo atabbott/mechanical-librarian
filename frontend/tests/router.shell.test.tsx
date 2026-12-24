@@ -884,7 +884,7 @@ describe('Application shell', () => {
       expect(screen.queryByRole('heading', { name: title })).toBeNull()
       expect(document.querySelector('.cm-activity-status h2')).toBeNull()
       expect(document.querySelector('.cm-activity-status p')).toBeNull()
-      expect(screen.getByText('Recovery needed').parentElement).toHaveTextContent('2')
+      expect(screen.getByText('Works held').parentElement).toHaveTextContent('2')
       expect(screen.queryByRole('heading', { name: 'No action needed' })).toBeNull()
       expect(screen.queryByText('No action needed')).toBeNull()
     },
@@ -1016,7 +1016,7 @@ describe('Application shell', () => {
     expect(await within(notice).findByText('Library connection failed')).toBeVisible()
     expect(screen.queryByRole('heading', { name: 'Library connection failed' })).toBeNull()
     expect(document.querySelector('.cm-activity-status h2')).toBeNull()
-    expect(screen.getByText('Recovery needed').parentElement).toHaveTextContent('5')
+    expect(screen.getByText('Works held').parentElement).toHaveTextContent('5')
   })
 
   it.each([

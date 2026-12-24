@@ -568,11 +568,11 @@ grants nothing and says so. Library and Activity state a lapsed
 permission, and neither says no action is needed while no library has permission
 ([ADR-0039](../architecture/decisions/0039-continuous-guarded-application.md)).
 
-### The ledger
+### Events
 
 The ledger shows one row per change: the work or setting, the field, the exact
 before and after, who chose it, and whether Audiobookshelf confirmed it.
-Categories are your choice, automatic choice, policy change and recovery.
+Categories are your choice, automatic choice, policy change, and hold or retry.
 Values come from the record made then. A write that stopped trying offers
 Try again in Details. Details on an answer asked again say why. A record that was no
 change, such as a paused preparation, says what happened. Automatic checks
