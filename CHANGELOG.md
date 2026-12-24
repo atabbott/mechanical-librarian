@@ -1020,12 +1020,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
-- A work's cover comparison now reads "Manual cover comparison" when no
-  reviewer was asked: no AI model is connected, or the covers are an
-  audiobook's. It read "Visual review is unavailable." A reviewer that was
-  asked and could not answer still shows that warning. Activity no longer
-  lists "Cover advice unavailable" for a comparison that asked no reviewer
-  (#2320).
+- A cover comparison that asked no reviewer (no AI model is connected, or the
+  cover is an audiobook's) now reads "Manual cover comparison" in plain text,
+  not "Visual review is unavailable." in a shaded box, and Activity no longer
+  lists "Cover advice unavailable" for it. A reviewer that could not answer
+  still shows the warning. An audiobook's cover no longer offers
+  "Retry visual review": audiobook covers are never reviewed visually (#2320).
 - A question whose sources disagree no longer also says "No value was chosen
   for you, and no more specific reason is known." The field's note "The
   sources disagree. Choose the value yourself" says it once. A current value

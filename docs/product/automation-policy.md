@@ -270,10 +270,10 @@ value, a current value no source confirms and an unreadable source. For ISBN
 the order is unreadable or incomplete evidence, conflicting ISBNs, a weak link
 to the recording, an unreadable source, then no ISBN. Library and Evidence
 show this recorded reason without working it out again. Where the sources
-disagree, the field's note says so and no separate reason is shown. Otherwise,
-when no specific reason was recorded, they say so. That never means evidence
-is missing or the sources conflict. A current suspension is said first, in its
-own sentence.
+disagree, neither shows a reason: the field's note in Library says so
+instead. Otherwise, when no specific reason was recorded, they say so. That
+never means evidence is missing or the sources conflict. A current suspension
+is said first, in its own sentence.
 
 ## Title
 

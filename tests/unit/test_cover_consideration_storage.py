@@ -28,7 +28,7 @@ from mechanical_librarian.domain.cover_automatic_decision import (
 from mechanical_librarian.domain.field_effect import FieldEffectError
 from mechanical_librarian.domain.human_decision import COVER_SELECTION_AUTHORITY_SCHEMA
 from mechanical_librarian.domain.reviewer_access import REVIEWER_ACCESS_SCHEMA
-from tests.support.cover_retention import retained_cover_case
+from tests.support.cover_retention import add_owner_retry_events, retained_cover_case
 from tests.support.metadata_report_schemas import (
     PRE_2038_COVER_SELECTION_AUTHORITIES_SQL,
     PRE_2038_SCHEMA,
@@ -388,6 +388,10 @@ def test_selected_read_and_activity_refuse_corrupt_canonical_report(
         retained_cover_case(tmp_path) as (repository, _service, case, report),
         ExitStack() as stack,
     ):
+        # The fixture's automatic preparation asked no reviewer, so Activity
+        # shows no row for it (#2320). The owner's retry of the same
+        # comparison has one, which reads the report this test corrupts.
+        add_owner_retry_events(repository._connection, 11)
         reader = repository
         if cached:
             reader = stack.enter_context(

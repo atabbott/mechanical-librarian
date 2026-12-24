@@ -5893,6 +5893,15 @@ describe('Library route', () => {
       })
       const comparison = await screen.findByLabelText('Choose a cover')
       expect(within(comparison).getByText(label, { exact: true })).toBeVisible()
+      // A manual comparison is plain text, not the notice box (#2320).
+      if (label === 'Manual cover comparison')
+        expect(within(comparison).getByText(label, { exact: true })).not.toHaveClass(
+          'reviewer-unavailable-detail',
+        )
+      else
+        expect(within(comparison).getByText(label, { exact: true })).toHaveClass(
+          'reviewer-unavailable-detail',
+        )
       for (const other of [
         'Manual cover comparison',
         'Visual review is unavailable.',
@@ -5901,6 +5910,53 @@ describe('Library route', () => {
         expect(within(comparison).queryByText(other, { exact: true })).toBeNull()
     },
   )
+
+  // An audiobook's covers are never reviewed visually, so no retry is offered
+  // even with a cover reviewer connected; an ebook's is (#2320).
+  it.each([
+    ['epub', true],
+    ['m4b', false],
+  ] as const)('offers Retry visual review on a %s cover: %s', async (mediaKind, offered) => {
+    const { consideration, coverField } = coverChecks()
+    const http = {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        target: { ...detail.target, mediaKind },
+        fields: [
+          {
+            ...coverField,
+            coverConsideration: {
+              ...consideration,
+              providerFetching: false,
+              ready: true,
+              reviewerStatus: 'unavailable',
+              reviewerEngine: null,
+              reviewerUnavailableReason: null,
+            },
+          },
+        ],
+      })),
+      getReviewerLabAccess: vi.fn<ReviewHttp['getReviewerLabAccess']>(async () => ({
+        ...(labsWire.body as ReviewerLabAccessView),
+        revision: 9,
+        keys_configured: { anthropic: true, openai: false, openrouter: false },
+        mappings: {
+          cover_observation: { engine: 'anthropic', family: 'claude_sonnet' },
+          description_rewrite: null,
+          cover_taste_build: null,
+          cover_taste_judge: null,
+        },
+      })),
+    }
+    renderRoute('/library?lens=all&preview=case-1&field=cover', http)
+    const comparison = await screen.findByLabelText('Choose a cover')
+    expect(within(comparison).getByText('Manual cover comparison', { exact: true })).toBeVisible()
+    await waitFor(() => expect(http.getReviewerLabAccess).toHaveBeenCalled())
+    if (offered)
+      expect(await screen.findByRole('button', { name: 'Retry visual review' })).toBeVisible()
+    else expect(screen.queryByRole('button', { name: 'Retry visual review' })).toBeNull()
+  })
 
   // A cover the owner took over from Automatic shows the existing Resume
   // panel once Automatic would switch it again, after the covers, so the

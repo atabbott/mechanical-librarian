@@ -1558,7 +1558,9 @@ def _cover_safeguard_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> st
     An automatic preparation that asked no reviewer (no AI model connected,
     or an audiobook's covers) has no row: no advice was asked for, so a
     "Cover advice unavailable" row on every work would read as a fault
-    (#2320). Activity is read-time, so no regeneration is needed.
+    (#2320). Activity is read-time, so no regeneration is needed. Only a row
+    that passes this arm's own validity test is left out; any other stays
+    and is refused as before.
     """
     return f"""
             SELECT event.event_id, {scalar["connection"]}, 'cover', {scalar["library"]},
@@ -1575,8 +1577,8 @@ def _cover_safeguard_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> st
              WHERE (event.kind<>'selected' OR NOT EXISTS (
                    SELECT 1 FROM automatic_cover_selections selection
                     WHERE selection.decision_id=event.decision_id))
-               AND NOT CASE WHEN event.kind='automatic_prepared' AND typeof(consideration.document)='text' AND length(CAST(consideration.document AS BLOB)) BETWEEN 2 AND 12582912 AND json_valid(consideration.document)
-                            THEN json_extract(consideration.document, '$.reviewer_status')='unavailable' AND json_extract(consideration.document, '$.reviewer_engine') IS NULL
+               AND NOT CASE WHEN event.kind='automatic_prepared' AND typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) AND typeof(consideration.document)='text' AND length(CAST(consideration.document AS BLOB)) BETWEEN 2 AND 12582912 AND json_valid(consideration.document) AND report.report_id=review.report_id AND report.document_digest=json_extract(consideration.document,'$.report_document_digest')
+                            THEN json_extract(consideration.document, '$.reviewer_status') IS 'unavailable' AND json_extract(consideration.document, '$.reviewer_engine') IS NULL
                             ELSE 0 END{scope("cover_safeguard", "event.event_id", "AND")}"""
 
 

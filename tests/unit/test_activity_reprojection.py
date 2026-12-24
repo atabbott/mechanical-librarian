@@ -551,7 +551,6 @@ def test_description_and_cover_candidates_project_exactly(tmp_path: Path) -> Non
         repository.close()
 
 
-
 @pytest.mark.parametrize(
     ("document", "rows"),
     (
@@ -622,6 +621,7 @@ def test_an_automatic_preparation_that_asked_no_reviewer_has_no_row(
     finally:
         reader.close()
         repository.close()
+
 
 def _duplicate_candidate(
     repository: SQLiteMetadataReportRepository, identifier: str, *, first: bool

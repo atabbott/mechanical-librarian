@@ -911,7 +911,14 @@ function CoverReviewStatus({
     : reviewerUnavailableDetail(consideration.reviewerUnavailableReason)
   return (
     <>
-      <p className="reviewer-unavailable-detail">{reviewerLabel}</p>
+      {/* A manual comparison is the plain state, not a notice (#2320). */}
+      <p
+        className={
+          reviewerLabel === 'Manual cover comparison' ? undefined : 'reviewer-unavailable-detail'
+        }
+      >
+        {reviewerLabel}
+      </p>
       {reviewerDetail ? (
         <p className="reviewer-unavailable-detail">
           <SettingsPathText text={reviewerDetail} />
@@ -1068,8 +1075,11 @@ function LibraryCoverChoicesContent({
       choose={choose}
     />
   )
+  // An audiobook's covers are never reviewed visually, so a retry could
+  // never run a review (#2320).
   const reviewerUnavailable =
-    consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable'
+    (consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable') &&
+    !(audioFileFormat(mediaKind) || mediaKind === 'audio')
   return (
     <section
       ref={trackSection}
