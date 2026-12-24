@@ -25,6 +25,13 @@ A failure sets the next attempt, on the first report and on every retry:
 | Temporary failure | After a 503's valid `Retry-After` of more than 1 minute, up to 24 hours (a longer one waits 24 hours), otherwise 2, 4, 8, 16 and 24 hours, then once a day. A `Retry-After` of 1 minute or less is retried within the request itself, and if that fails the same schedule applies |
 | Authentication, authorisation or configuration | Dormant until **Retry now** |
 
+A wait the source asks for replaces the step it falls in, shorter or longer,
+and the attempt that follows still uses one of the item's five tries.
+`Retry-After` may be a number of seconds or a date; a date is rounded up to
+the next whole second. A 503 counts only when it asks for more than a minute,
+and a rate-limit response from Google Books or Open Library never sets the
+wait this way: their burst and daily limits keep their own rows.
+
 Each item has five tries. An item that has used them steps aside so the next
 one is tried. While the source keeps failing, once none has a try left every
 item that stepped aside gets five new tries and the source is retried once a
@@ -45,8 +52,8 @@ Provider specifics:
   process for 100 seconds; later lookups record a rate limit for the remaining
   wait instead of sending a request. A daily-limit response waits until the
   next midnight Pacific time.
-- **Hardcover.** A depleted burst bucket waits at most 60 seconds; a depleted
-  daily bucket waits until the next midnight UTC.
+- **Hardcover.** A depleted burst bucket waits 60 seconds; a depleted daily
+  bucket waits until the next midnight UTC.
 - **iTunes Search.** The store throttles with an empty 403 that clears within
   seconds. It is a rate limit, retried after a short backoff and, for an
   ebook, then on the rate-limit schedule above, never a refused key: iTunes
