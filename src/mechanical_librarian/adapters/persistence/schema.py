@@ -1620,9 +1620,9 @@ _LINK_UNREAD_EFFECT_SQL = (
 def _reading_replaced_case_sql(case: str) -> str:
     """Whether case `case` is its work's current case and no longer stands on
     the work's current report (#2325): the work was read again, and
-    preparation has not yet admitted, kept or retired the case over the new
-    report. Admission ends it either way: the case returns on the new report,
-    or the work leaves it and the ordinary guards end its effects."""
+    preparation has not yet admitted the new report. Admission ends it: the
+    work leaves the case, and the ordinary guards end its effects. So does
+    the earlier report becoming current again."""
     return (
         "EXISTS (SELECT 1 FROM current_review_case_lineages replaced "
         "CROSS JOIN current_metadata_report_lineages reading "
