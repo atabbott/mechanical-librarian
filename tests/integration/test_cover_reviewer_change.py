@@ -93,13 +93,14 @@ class _Library(_Volume):
         def client(_key: str, model: str) -> _Reviewer:
             if self.unreachable:
                 raise ConnectionError("synthetic unreachable reviewer")
-            reviewer = _HookedReviewer(model, self.counts)
+            reviewer = _HookedReviewer(model, self.counts, refusal=self.refusal)
             reviewer.answering = self._answering
             return reviewer
 
         operations = ReviewerAccessOperations(
             repository.reviewer_access_store(),
             openrouter_factory=cast("OpenRouterFactory", client),
+            clock=lambda: self.now,
         )
         dispatch = operations.dispatch_cover_observation
 
@@ -1013,3 +1014,99 @@ def test_a_stored_proposal_that_fails_validation_ends_the_request_unchanged(
         assert connection.execute(
             "SELECT DISTINCT stage,state FROM review_preparation_work"
         ).fetchall() == [("complete", "complete")]
+
+
+def _held(library: _Library) -> list[tuple[str, str, int, int]]:
+    with sqlite3.connect(library.database) as connection:
+        return connection.execute(
+            "SELECT engine,reason,refusals,next_check_at FROM reviewer_service_holds"
+        ).fetchall()
+
+
+def _cover_failures(library: _Library) -> list[tuple[str, str | None]]:
+    """Each current comparison's status and stored failure code, by case."""
+    with sqlite3.connect(library.database) as connection:
+        return connection.execute(
+            "SELECT json_extract(c.document,'$.reviewer_status'),"
+            "json_extract(c.document,'$.reviewer_failure.code') "
+            "FROM current_cover_considerations pointer JOIN cover_considerations c "
+            "ON c.consideration_id=pointer.consideration_id "
+            "ORDER BY pointer.review_case_id"
+        ).fetchall()
+
+
+def _descriptions(library: _Library) -> list[tuple[str, str | None, str]]:
+    """Each current case's description attempt: state, failure and model."""
+    with sqlite3.connect(library.database) as connection:
+        return connection.execute(
+            "SELECT a.state,a.failure,a.model FROM current_description_advice p "
+            "JOIN description_advice_attempts a ON a.attempt_id=p.attempt_id "
+            "ORDER BY p.review_case_id"
+        ).fetchall()
+
+
+def test_a_reviewer_out_of_credit_is_asked_nothing_more_until_its_check_answers(
+    library: _Library,
+) -> None:
+    """#2279 criteria 2 and 4: the first credit refusal pauses the service,
+    so the other questions are never sent and the books still finish; no
+    question is sent before the check is due, and then only one; once the
+    check is answered, each refused cover and description is asked once.
+
+    Negative control: with the pause gate (`_admit`) disabled, every
+    question of the first read is sent and refused."""
+    for task in ("description_rewrite", "cover_observation"):
+        library.save(api_key=KEY, model=_OTHER_MODEL, task=task)
+    library.taken()
+    library.refusal[0] = "quota_exhausted"
+    library.read(saved=True)
+    asked = library.taken()
+    assert sum(asked.values()) == 1, asked
+    with sqlite3.connect(library.database) as connection:
+        assert connection.execute(
+            "SELECT DISTINCT stage,state FROM review_preparation_work"
+        ).fetchall() == [("complete", "complete")]
+    failures = _cover_failures(library)
+    assert {code for _status, code in failures} == {"quota_exhausted"}
+    assert sorted(status for status, _code in failures).count("unavailable") >= 1
+    assert {row[:2] for row in _descriptions(library)} == {("failed", "unavailable")}
+    [(engine, reason, refusals, check_at)] = _held(library)
+    assert (engine, reason, refusals) == ("openrouter", "quota_exhausted", 1)
+    refused_at = check_at - _HOUR
+
+    # Nothing is sent at the polls before the check is due.
+    library.now = refused_at + _HOUR - 60
+    library.read(scan_now=True)
+    assert sum(library.taken().values()) == 0
+    # At the check, one cover question goes through, and is refused again.
+    library.now = check_at
+    library.read()
+    assert library.taken() == {
+        "description_rewrite": 0,
+        "cover_observation": 1,
+        "cover_taste_judge": 0,
+    }
+    [(_engine, _reason, refusals, check_at)] = _held(library)
+    assert (refusals, check_at) == (2, library.now + 2 * _HOUR)
+
+    # Credit is back: the next check is answered, which ends the pause; the
+    # refused questions are then asked once each.
+    library.refusal[0] = None
+    library.now = check_at
+    library.read()
+    assert _held(library) == []
+    for _poll in range(2):
+        library.now += 900
+        library.read()
+    asked = library.taken()
+    assert asked["cover_observation"] == 2, asked
+    assert asked["description_rewrite"] == 2, asked
+    assert [row[2:] for row in library.comparisons()][0][:2] == (
+        _OTHER_MODEL,
+        "completed",
+    )
+    assert {row[2:4] for row in library.comparisons()} == {(_OTHER_MODEL, "completed")}
+    assert {row[0] for row in _descriptions(library)} == {"succeeded"}
+    library.now += 100 * _HOUR
+    library.read()
+    assert sum(library.taken().values()) == 0

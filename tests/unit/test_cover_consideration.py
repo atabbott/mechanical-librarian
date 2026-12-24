@@ -3332,3 +3332,99 @@ def test_a_cover_refused_unsent_while_its_service_is_paused_says_why(
     assert projected["reviewer_failure_code"] == exposed
     response = _CoverConsiderationResponse.model_validate(projected)
     assert response.reviewer_failure_code == exposed
+
+
+def test_no_provider_wording_from_a_credit_refusal_is_kept_shown_or_logged(
+    case: _Case, tmp_path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """#2279 criterion 5: the real Anthropic adapter, over recorded refusals
+    carrying a canary, through reviewer access over the real store. The
+    canary reaches no pause row, no preparation answer, no stored cover
+    failure, no cover detail and nothing written to stderr or stdout."""
+    import httpx
+
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+    from mechanical_librarian.adapters.reviewers.anthropic import AnthropicReviewer
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessOperations,
+    )
+    from mechanical_librarian.interfaces.web.app import (
+        _CoverConsiderationResponse,
+        _PreparationResponse,
+    )
+
+    canary = "private provider canary 2279 sk-ant-account-detail"
+    refusal = {
+        "type": "error",
+        "error": {
+            "type": "invalid_request_error",
+            "message": "Your credit balance is too low. " + canary,
+            "details": {"error_code": "credit_balance_too_low", "account": canary},
+        },
+        "request_id": canary,
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200, json={"type": "model", "id": request.url.path.rsplit("/", 1)[1]}
+            )
+        return httpx.Response(400, json=refusal, headers={"x-canary": canary})
+
+    repository = open_repository(tmp_path / "reports.sqlite")
+    operations = ReviewerAccessOperations(
+        repository.reviewer_access_store(),
+        openrouter_factory=lambda _key, _model: (_ for _ in ()).throw(AssertionError),
+        lab_factory=lambda _engine, key, model: AnthropicReviewer(
+            key, model, transport=httpx.MockTransport(handler)
+        ),
+        clock=lambda: case.now,
+    )
+    operations.configure_lab(
+        "anthropic", 1, "sk-ant-synthetic-key", "claude_sonnet", "cover_observation"
+    )
+    identity = operations.current_cover_observation_identity
+    service = CoverConsiderationService(
+        case.store,
+        read_preview=lambda artifact, _variant: case.payload_by_artifact[artifact],
+        read_preview_digest=lambda digest: case.payload_by_preview[digest],
+        clock=lambda: case.now,
+        reviewer_dispatch=operations.dispatch_cover_observation,
+        reviewer_identity=identity,
+        reviewer_revision_current=operations.revision_is_current,
+    )
+    texts: list[str] = []
+    for letter in "lm":
+        case_id = "review_case_" + letter * 64
+        projected = service.ensure(case_id, case.report.to_json(), case.proposal)
+        assert projected["reviewer_failure_code"] == "quota_exhausted"
+        texts.append(case.store.current[case_id])
+        texts.append(
+            _CoverConsiderationResponse.model_validate(projected).model_dump_json()
+        )
+    # The first was refused by the service, the second never sent.
+    assert [json.loads(text)["reviewer_status"] for text in texts[::2]] == [
+        "failed",
+        "unavailable",
+    ]
+    pauses = operations.paused_services()
+    assert pauses == (
+        {"service": "anthropic", "reason": "quota_exhausted", "next_check_at": 3_610},
+    )
+    texts.append(
+        _PreparationResponse.model_validate(
+            {"libraries": [], "reviewer_pauses": list(pauses)}
+        ).model_dump_json()
+    )
+    texts.extend(
+        repr(row)
+        for row in repository._connection.execute(
+            "SELECT * FROM reviewer_service_holds"
+        )
+    )
+    repository.close()
+    captured = capfd.readouterr()
+    texts.extend((captured.out, captured.err))
+    assert all(canary not in text and "credit balance" not in text for text in texts)
