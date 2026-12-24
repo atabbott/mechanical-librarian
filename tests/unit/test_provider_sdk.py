@@ -10,6 +10,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -230,6 +231,62 @@ def test_503_carries_its_bounded_retry_after_and_recovers() -> None:
     assert ["http_503", "none"] == [
         record.category for record in session.attempt_records
     ]
+
+
+def _retryable_429(facts: ProviderResponseFacts) -> ProviderFailure | None:
+    if facts.status_code != 429:
+        return None
+    return ProviderFailure(
+        ProviderStatus.RATE_LIMITED,
+        category="http_429",
+        retryable=True,
+        retry_after=retry_after_seconds(
+            facts.headers.get("retry-after"), now=facts.now
+        ),
+    )
+
+
+@pytest.mark.parametrize("deadline", (None, 1_000_000.0), ids=("none", "far"))
+@pytest.mark.parametrize(
+    ("status_code", "seconds", "held"),
+    ((429, "3600", 3_600), (503, "120", None)),
+    ids=("http_429", "http_503"),
+)
+def test_a_long_retry_after_stops_without_short_retries_and_is_recorded(
+    deadline: float | None, status_code: int, seconds: str, held: int | None
+) -> None:
+    # A source that asks to be left alone for longer than a minute is not
+    # asked again within seconds; the wait it named is recorded, and a 429's
+    # is held on the pacer for recovery to read (#2432).
+    dispatches = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal dispatches
+        dispatches += 1
+        return _json({"error": True}, status_code, **{"retry-after": seconds})
+
+    pacer = ProviderRequestPacer(
+        clock=lambda: 0.0, sleep=lambda _: pytest.fail("the pacer must not wait")
+    )
+    session = _session(
+        handler,
+        clocks=_quiet_clocks(
+            sleep=lambda _: pytest.fail("a long Retry-After must not be slept")
+        ),
+        pacer=pacer,
+    )
+
+    with pytest.raises(ProviderFailure):
+        _request(session, deadline=deadline, classify=_retryable_429)
+
+    assert 1 == dispatches
+    record = session.attempt_records[-1]
+    assert (f"http_{status_code}", float(seconds), "exhausted") == (
+        record.category,
+        record.delay_seconds,
+        record.outcome,
+    )
+    assert held == pacer.retry_after_remaining()
 
 
 def test_classifier_owns_every_other_status_and_unknowns_are_terminal() -> None:

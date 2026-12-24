@@ -148,7 +148,9 @@ CEILING = {
     # generations' provider recovery rows to status: one keyword each. 3390
     # since #2225 moved the description identity to application. 3391 since
     # #2289 passes the cover observer's readiness to the stages: one keyword.
-    "composition.py": 3391,
+    # 3393 since #2432 passes each source's Retry-After hold to the stages:
+    # one import and one keyword, no decision added.
+    "composition.py": 3393,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -213,8 +215,9 @@ RESIDUAL: dict[str, int | None] = {
     # closes the reviewer-answer store and passes it to three stages: wiring.
     # 271 since #2151 opens and closes the cover-download store the same way
     # and passes it to the report composer: wiring. 272 since #2289 passes
-    # the cover observer's readiness to the stages: one keyword.
-    _C + "create_review_pipeline": 272,
+    # the cover observer's readiness to the stages: one keyword. 273 since
+    # #2432 passes each source's Retry-After hold to the stages: one keyword.
+    _C + "create_review_pipeline": 273,
     # Wires recovery to the built pipeline; catches an adapter error type.
     # 96 since #1064 passes the response store to the retry constructor.
     _C + "_provider_recovery_wiring": 96,

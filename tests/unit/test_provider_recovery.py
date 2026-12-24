@@ -4817,6 +4817,41 @@ def test_expired_pacer_deferral_never_pulls_forward_an_earned_backoff() -> None:
         store.close()
 
 
+def test_a_later_retry_after_lengthens_a_waiting_scope_but_never_shortens_it() -> None:
+    """A source that asks for longer than the scope's wait is honoured (#2432)."""
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        identity = {
+            "connection": "inventaire",
+            "adapter": "inventaire",
+            "scope": "books",
+            "generation": 1,
+        }
+        store.observe_failure(**identity, failure="transient", now=0)
+        assert [("waiting", 1, 7_200)] == _health(store)
+        # A day's wait named later replaces the two-hour one, keeping the
+        # attempt the scope has earned.
+        store.observe_failure(
+            **identity, failure="rate_limited", now=100, retry_after=86_400
+        )
+        assert [("waiting", 1, 86_500)] == _health(store)
+        # A shorter one, or none, never brings the retry forward.
+        store.observe_failure(
+            **identity, failure="rate_limited", now=200, retry_after=3_600
+        )
+        store.observe_failure(**identity, failure="rate_limited", now=300)
+        store.observe_failure(**identity, failure="transient", now=400)
+        assert [("waiting", 1, 86_500)] == _health(store)
+        assert [(None, "transient"), (86_500, "rate_limited")] == [
+            (row[0] if row[1] == "rate_limited" else None, row[1])
+            for row in store._connection.execute(
+                "SELECT next_eligible_at,outcome FROM provider_recovery_events "
+                "ORDER BY sequence"
+            )
+        ]
+        store.close()
+
+
 def test_failed_canary_backoff_survives_a_carried_burst_deferral() -> None:
     """The production path: enqueue, canary failure, then the carried fold."""
     with tempfile.TemporaryDirectory() as directory:

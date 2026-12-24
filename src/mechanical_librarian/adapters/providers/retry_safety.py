@@ -8,6 +8,7 @@ import socket
 import ssl
 import threading
 import time
+from dataclasses import fields
 from datetime import datetime, timezone
 from email.utils import format_datetime
 from typing import Callable, TypeVar
@@ -37,6 +38,11 @@ _Result = TypeVar("_Result")
 
 
 _MAX_PACING_COST = 10
+
+IN_REQUEST_RETRY_AFTER_SECONDS = 60
+"""The longest `Retry-After` a request waits out before asking again."""
+
+_MAX_RETRY_AFTER_SECONDS = 86_400
 
 
 def _pacing_cost(cost: int) -> int:
@@ -71,7 +77,34 @@ class ProviderRequestPacer:
         self._sleep = sleep
         self._next_start: float | None = None
         self._burst_until: float | None = None
+        self._retry_after_until: float | None = None
         self._lock = threading.Lock()
+
+    def note_retry_after(self, seconds: float) -> None:
+        """Remember how long the source last asked to be left alone.
+
+        Only recovery reads this; it never holds a request start. Of two
+        deadlines the later one is kept, so a shorter answer never brings an
+        earlier one forward.
+        """
+        if (
+            type(seconds) not in {int, float}
+            or isinstance(seconds, bool)
+            or not 0 < seconds <= _MAX_RETRY_AFTER_SECONDS
+        ):
+            raise ValueError("provider retry-after hold is invalid")
+        with self._lock:
+            self._retry_after_until = max(
+                self._retry_after_until or 0.0, self._clock() + seconds
+            )
+
+    def retry_after_remaining(self) -> int | None:
+        """Return whole seconds left on the noted hold, or None when none is."""
+        with self._lock:
+            if self._retry_after_until is None:
+                return None
+            remaining = math.ceil(self._retry_after_until - self._clock())
+            return remaining if remaining >= 1 else None
 
     def hold_burst(self, seconds: float) -> None:
         """Extend an observed burst window; only an actual response may arm it."""
@@ -111,6 +144,25 @@ class ProviderRequestPacer:
                 return False
             self._next_start = now + self._minimum_interval_seconds * cost
             return True
+
+
+def pacer_retry_after(pacers: object) -> Callable[[str], int | None]:
+    """Read, by adapter name, the `Retry-After` hold on one set of pacers.
+
+    `pacers` is a dataclass with one optional pacer field per adapter. An
+    adapter with no such field, or no pacer, has no hold.
+    """
+    names = frozenset(field.name for field in fields(pacers))  # type: ignore[arg-type]
+
+    def remaining(adapter: str) -> int | None:
+        pacer = getattr(pacers, adapter) if adapter in names else None
+        return (
+            pacer.retry_after_remaining()
+            if isinstance(pacer, ProviderRequestPacer)
+            else None
+        )
+
+    return remaining
 
 
 class _DiscoveryRequestLedger:
@@ -342,8 +394,13 @@ def transient_transport_failure(error: BaseException) -> str | None:
     return category if any(_is_safe_cause(cause) for cause in causes) else None
 
 
-def bounded_retry_after(value: str | None, *, now: float) -> float | None:
-    """Return a valid Retry-After delay bounded to one minute."""
+def retry_after_seconds(value: str | None, *, now: float) -> float | None:
+    """Return a valid `Retry-After` delay of at most one day.
+
+    The value is up to five ASCII digits or a canonical HTTP-date; a date is
+    rounded up to whole seconds so the source is never asked early. Anything
+    longer, earlier than now or malformed names no delay.
+    """
 
     if value is None or type(value) is not str or len(value) > 64:
         return None
@@ -351,20 +408,23 @@ def bounded_retry_after(value: str | None, *, now: float) -> float | None:
     if not normalized:
         return None
     if normalized.isascii() and normalized.isdigit():
-        if len(normalized) > 2:
+        if len(normalized) > 5:
             return None
-        seconds: float = int(normalized)
-        return float(seconds) if seconds <= 60 else None
+        seconds = int(normalized)
+        return float(seconds) if seconds <= _MAX_RETRY_AFTER_SECONDS else None
     try:
         parsed = datetime.strptime(normalized, "%a, %d %b %Y %H:%M:%S GMT").replace(
             tzinfo=timezone.utc
         )
         if format_datetime(parsed, usegmt=True) != normalized:
             return None
-        seconds = parsed.timestamp() - now
+        remaining = parsed.timestamp() - now
     except (OverflowError, ValueError):
         return None
-    return seconds if 0.0 <= seconds <= 60.0 else None
+    if not math.isfinite(remaining) or remaining < 0.0:
+        return None
+    rounded = math.ceil(remaining)
+    return float(rounded) if rounded <= _MAX_RETRY_AFTER_SECONDS else None
 
 
 def bounded_attempt_elapsed(started: float, finished: float) -> float:
@@ -414,6 +474,8 @@ __all__ = [
     "_DiscoveryRequestLedger",
     "ProviderFailure",
     "bounded_attempt_elapsed",
-    "bounded_retry_after",
+    "pacer_retry_after",
+    "IN_REQUEST_RETRY_AFTER_SECONDS",
+    "retry_after_seconds",
     "transient_transport_failure",
 ]

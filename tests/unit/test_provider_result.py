@@ -199,7 +199,7 @@ def test_snapshot_preserves_callback_owner_without_copying_its_lock():
     (
         (37.0, 37),
         (37, 37),
-        (37.5, None),
+        (37.5, 38),  # rounded up, so an HTTP-date wait is kept (#2432)
         (True, None),
         (float("nan"), None),
         (float("inf"), None),

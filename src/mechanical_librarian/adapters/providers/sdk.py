@@ -31,11 +31,12 @@ from mechanical_librarian.adapters.providers.response_reuse import (
     stored_access_time,
 )
 from mechanical_librarian.adapters.providers.retry_safety import (
+    IN_REQUEST_RETRY_AFTER_SECONDS,
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
     bounded_attempt_elapsed,
-    bounded_retry_after,
+    retry_after_seconds,
     transient_transport_failure,
 )
 from mechanical_librarian.application.metadata_report import (
@@ -385,7 +386,10 @@ class BoundedProviderSession:
                 if (
                     can_retry
                     and delay is not None
-                    and not self._delay_fits(delay, deadline=deadline)
+                    and (
+                        delay > IN_REQUEST_RETRY_AFTER_SECONDS
+                        or not self._delay_fits(delay, deadline=deadline)
+                    )
                 ):
                     can_retry = False
                 if not can_retry or delay is None:
@@ -395,6 +399,16 @@ class BoundedProviderSession:
                         delay=delay,
                         outcome=("exhausted" if error.retryable else "terminal"),
                     )
+                    # A source that asks to be left alone for a while is not
+                    # asked again within this request; recovery reads the hold
+                    # to schedule its next try.
+                    if (
+                        self._pacer is not None
+                        and error.category == "http_429"
+                        and error.retry_after is not None
+                        and error.retry_after >= 1
+                    ):
+                        self._pacer.note_retry_after(error.retry_after)
                     raise
                 try:
                     self._clocks.sleep(delay)
@@ -637,7 +651,7 @@ class BoundedProviderSession:
                 ProviderStatus.UNAVAILABLE,
                 category="http_503",
                 retryable=True,
-                retry_after=bounded_retry_after(
+                retry_after=retry_after_seconds(
                     response.headers.get("retry-after"),
                     now=now,
                 ),

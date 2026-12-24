@@ -683,6 +683,43 @@ def test_initial_report_keeps_specific_plus_generic_rate_limit_evidence_ambiguou
     ] == observer.calls
 
 
+def test_initial_report_carries_retry_after_into_health() -> None:
+    # The first report's generic rate limit waits as long as the source asked,
+    # read by adapter from the process-local hold (#2432).
+    observer = _Observer()
+    asked: list[str] = []
+
+    def remaining(adapter: str) -> int | None:
+        asked.append(adapter)
+        return 3_600 if adapter == "inventaire" else None
+
+    observation = ProviderObservation(
+        "catalogue-a",
+        ProviderStatus.RATE_LIMITED,
+        authority="inventaire",
+        diagnostics=(
+            FailureDiagnostic(
+                FailureCategory.QUOTA_RATE_LIMIT,
+                FailureComponent.PROVIDER,
+                FailureStage.RESPONSE,
+            ),
+        ),
+    )
+    record_provider_recovery_observations(
+        observer,
+        _report(observation),
+        adapters={"catalogue-a": "inventaire"},
+        scope="books",
+        generation=4,
+        now=7,
+        retry_after_remaining=remaining,
+    )
+    assert ["inventaire"] == asked
+    assert [
+        ("catalogue-a", "inventaire", "books", 4, "rate_limited", 7, 3_600)
+    ] == observer.calls
+
+
 def test_non_terminal_providers_are_never_observed() -> None:
     observer = _Observer()
     record_provider_recovery_observations(

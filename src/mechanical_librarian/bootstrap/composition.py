@@ -131,6 +131,7 @@ from mechanical_librarian.adapters.providers.response_reuse import (
     provider_response_reuse,
     retaining_provider,
 )
+from mechanical_librarian.adapters.providers.retry_safety import pacer_retry_after
 from mechanical_librarian.adapters.retained_covers import (
     ContentAddressedOriginals,
     RetainedCoverStore,
@@ -1769,6 +1770,7 @@ def create_review_pipeline(
                 if pacers.google_books is not None
                 else None
             ),
+            retry_after_remaining=pacer_retry_after(pacers),
             drain_outbox=drain_outbox,
             discovery_lock=discovery_lock,
             clock=lambda: int(time.time()),

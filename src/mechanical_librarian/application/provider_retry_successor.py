@@ -896,11 +896,12 @@ class GenerateProviderRetrySuccessor:
             return None
         if delay is None or type(delay) not in {int, float} or isinstance(delay, bool):
             return None
+        # A fractional delay is rounded up, so the source is never asked early.
         try:
-            integer = int(delay)
+            integer = math.ceil(delay)
         except (OverflowError, ValueError):
             return None
-        if float(integer) != float(delay) or not 1 <= integer <= 86_400:
+        if not 1 <= integer <= 86_400:
             return None
         return integer
 
