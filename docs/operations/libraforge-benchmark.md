@@ -140,10 +140,10 @@ refuses staging and library folders that overlap. Give it the same
 contacts the sources only for new books, so this paces the whole run. In a
 50-book proof each book cost 4.3 source requests on average, retries
 included. So 150 books an hour is about 11 requests a minute across all
-sources, and the full list takes about 27 hours. It prints its progress and
-can be stopped and started again; it skips the books already in the
-library. Run it again once it has stopped for good, even with every book
-moved: it then asks for one more scan, in case the last one never went out.
+sources, and the full list takes about 27 hours. It prints its progress. If it
+stops early, run it again: it skips the books already in the library, and
+when every book has moved it asks for one more scan, in case the last one
+never went out.
 
 ## 6. Copy and score
 
