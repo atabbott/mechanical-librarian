@@ -155,8 +155,7 @@ function CoverObservationEvidence({
   if (observation === null)
     return reviewCompleted ? (
       <section className="cover-observation is-unavailable" aria-label={`Cover review of ${label}`}>
-        <strong>Cover review unavailable</strong>
-        <small>The cover review has no result for this cover.</small>
+        <strong>No result for this cover</strong>
       </section>
     ) : null
   const expectedBranding = audioFileFormat(mediaKind)

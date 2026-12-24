@@ -7197,7 +7197,7 @@ describe('Library route', () => {
         currentCover.closest('.cover-choice'),
       )
       // The review did not run, so the header says so once and no card repeats it (#1765).
-      expect(screen.queryByText('Cover review unavailable')).toBeNull()
+      expect(screen.queryByText('No result for this cover')).toBeNull()
       expect(screen.queryByText('No issues flagged')).not.toBeInTheDocument()
       if (reviewerUnavailableReason === null) {
         expect(screen.queryByRole('button', { name: 'Retry cover review' })).toBeNull()
@@ -8096,16 +8096,10 @@ describe('Library route', () => {
       await within(comparison).findByRole('radio', { name: /Open Library cover/u })
       if (reviewerStatus === 'completed') {
         expect(within(comparison).getByText('Cover review complete')).toBeVisible()
-        expect(within(comparison).getByText('Cover review unavailable')).toBeVisible()
-        expect(
-          within(comparison).getByText('The cover review has no result for this cover.'),
-        ).toBeVisible()
+        expect(within(comparison).getByText('No result for this cover')).toBeVisible()
       } else {
         expect(within(comparison).getByText('Cover review is unavailable.')).toBeVisible()
-        expect(within(comparison).queryByText('Cover review unavailable')).toBeNull()
-        expect(
-          within(comparison).queryByText('The cover review has no result for this cover.'),
-        ).toBeNull()
+        expect(within(comparison).queryByText('No result for this cover')).toBeNull()
       }
     },
   )

@@ -197,7 +197,7 @@ Finished runs show [Library progress](library-progress.md).
 ### Counts and lenses
 
 Every library-wide count comes from one summary and names its unit. The
-Attention button counts works that need a decision. Under a search the status
+Attention button counts works that need you. Under a search the status
 reads `Found m
 of n works` and the lens. A search narrows the list and Attention, never the
 totals.
@@ -209,7 +209,7 @@ matched and Could not finish, in one row that scrolls sideways. Lens, search,
 page, selected work and field live in the URL. An empty list says so; with
 no library connected it links to Settings.
 
-Works that need a decision come first, under "Every lookup finished" and then
+Works that need you come first, under "Every lookup finished" and then
 "Some lookups gave no usable answer". Then come Could not finish, Not
 matched and the rest. The other
 lenses, except Looks wrong, are alphabetical.
