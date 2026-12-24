@@ -75,9 +75,8 @@ them. Each mount needs two things in `compose.yaml`:
      MECHANICAL_LIBRARIAN_MOUNT_BOOKS: /library/books:/media/books
    ```
 
-   Audiobookshelf lists each library's folders in its library settings. When
-   Audiobookshelf runs in Docker, that path is the one inside its own
-   container, not the folder's path on the host.
+   When Audiobookshelf runs in Docker, the path it reports is the one inside
+   its own container, not the folder's path on the host.
 
    The mount is named after the end of the variable's name, in lower case:
    here, `books`. On a new install the name is yours to choose. When you move
