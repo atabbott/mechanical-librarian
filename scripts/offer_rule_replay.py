@@ -10,8 +10,10 @@ into a temporary copy, works on that copy and deletes it. It prints one
 
 Attention before is the store's persisted attention facts as main left them.
 The replay first proves they are main's own derivation: it refreshes every
-current package through the attention trigger the store itself holds, which
-is main's SQL, and refuses unless nothing changes. It then gives the copy
+current package through the attention trigger the store holds, and refuses
+unless nothing changes. That trigger is main's: before anything is read, every
+object #2252 changes must hold main's SQL by its pinned digest, and no other
+object may differ from this build's. It then gives the copy
 this build's derived state with the product's own code: every object whose
 SQL differs from this build's is replaced by this build's (only the field
 facts table may be a changed table, and no object may be added or removed),
@@ -49,6 +51,7 @@ directory by default); the copy is as large as the store.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sqlite3
@@ -70,6 +73,27 @@ REPLAY_SCHEMA: Final = "offer-rule-replay-v1"
 PREDECESSOR_DERIVED_VERSION: Final = 18
 # The one table #2252 changes; every other changed object is a trigger.
 _CHANGED_TABLE: Final = "review_case_field_facts"
+# Main's SQL, by sha256, for each object #2252 changes, at the predecessor
+# derived version. A store whose objects differ from this build's anywhere
+# else, or whose changed objects are not main's, is refused before its
+# Attention is read. Recompute when PREDECESSOR_DERIVED_VERSION moves.
+PREDECESSOR_OBJECTS: Final[Mapping[tuple[str, str], str]] = {
+    ("table", "review_case_field_facts"): (
+        "17577f4982f74785e48da894f67f60c588c89fe004638aeacb41352a4de475eb"
+    ),
+    ("trigger", "review_attention_refresh_apply"): (
+        "ccdab89642e1dd857bd0a325c1a3039430ba452edc07fa1e02bc7da4b7a14b99"
+    ),
+    ("trigger", "review_case_field_facts_refresh_attention_update"): (
+        "465276b009f9014fe82e29d7f66bf68266a65543249df043fb887aec204fdd03"
+    ),
+    ("trigger", "review_cases_project_field_facts"): (
+        "7840badff46dc3591f684f3bd3fd87858dc833e447c5fd3a791726e8108ad378"
+    ),
+    ("trigger", "shadow_outcome_field_facts_refresh_attention_update"): (
+        "b25ce39e142f0094967bd50417acccbcc6b0b0e8cbd9b3e00fae51d7172c97d2"
+    ),
+}
 # What keeps a rule's field in Attention, as the attention reason reads it.
 KEPT_BY: Final = (
     "policy_ask",
@@ -171,14 +195,11 @@ def admit(connection: sqlite3.Connection) -> int:
     if len(rows) != 1:
         raise Refusal("no ledger record: ledger_meta is not one row")
     ledger_format, derived = rows[0]
-    if ledger_format != schema.LEDGER_FORMAT_VERSION:
-        raise Refusal(
-            f"ledger format {ledger_format}, expected {schema.LEDGER_FORMAT_VERSION}"
-        )
-    if derived != PREDECESSOR_DERIVED_VERSION:
-        raise Refusal(
-            f"derived version {derived}, expected {PREDECESSOR_DERIVED_VERSION}"
-        )
+    # The stored values are never echoed: a refusal names only what it expected.
+    if type(ledger_format) is not int or ledger_format != schema.LEDGER_FORMAT_VERSION:
+        raise Refusal(f"ledger format is not {schema.LEDGER_FORMAT_VERSION}")
+    if type(derived) is not int or derived != PREDECESSOR_DERIVED_VERSION:
+        raise Refusal(f"derived version is not {PREDECESSOR_DERIVED_VERSION}")
     columns = {
         row[1] for row in connection.execute(f"PRAGMA table_info({_CHANGED_TABLE})")
     }
@@ -194,9 +215,34 @@ def attention_rows(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
     )
 
 
+def require_main_objects(connection: sqlite3.Connection) -> None:
+    """Every object this build changes holds main's SQL, and no other differs."""
+    stored = {
+        (kind, name): sql
+        for kind, name, sql in connection.execute(
+            "SELECT type,name,sql FROM sqlite_master"
+        )
+    }
+    expected = {
+        (kind, name): sql for kind, name, sql in schema._expected_schema_objects()
+    }
+    differing = {
+        key
+        for key in stored.keys() | expected.keys()
+        if stored.get(key) != expected.get(key)
+    }
+    if differing != set(PREDECESSOR_OBJECTS) or any(
+        type(stored[key]) is not str
+        or hashlib.sha256(stored[key].encode()).hexdigest() != digest
+        for key, digest in PREDECESSOR_OBJECTS.items()
+    ):
+        raise Refusal("the store's objects are not main's before #2252")
+
+
 def require_own_derivation(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
     """The stored attention facts, once refreshing every package through the
-    store's own trigger changes none of them."""
+    store's trigger, which ``require_main_objects`` showed is main's SQL,
+    changes none of them."""
     stored = attention_rows(connection)
     connection.execute(_REFRESH_EVERY_PACKAGE)
     if attention_rows(connection) != stored:
@@ -410,6 +456,7 @@ def replay(connection: sqlite3.Connection) -> dict[str, object]:
     """Replay #2252 on a copy, in one transaction rolled back at the end."""
     regeneration._prepare(connection)
     ledger_format = admit(connection)
+    require_main_objects(connection)
     connection.execute("BEGIN")
     try:
         before_rows = require_own_derivation(connection)

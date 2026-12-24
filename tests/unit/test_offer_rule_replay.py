@@ -193,8 +193,46 @@ def test_a_store_of_this_build_is_refused(tmp_path: Path) -> None:
     with closing(open_repository(database)) as repository:
         _publish(repository, _isbn_report(2))
     assert _refusal(database) == (
-        f"offer-rule-replay: derived version {schema.DERIVED_VERSION}, "
-        f"expected {schema.DERIVED_VERSION - 1}\n"
+        f"offer-rule-replay: derived version is not {schema.DERIVED_VERSION - 1}\n"
+    )
+
+
+@pytest.mark.parametrize("column", ["ledger_format_version", "derived_version"])
+def test_a_malformed_version_is_refused_without_its_value(
+    tmp_path: Path, column: str
+) -> None:
+    """A version column holding text past its CHECK is refused, and the
+    refusal never repeats what the store holds."""
+    database = _main_store(tmp_path, _isbn_report(2))
+    with closing(sqlite3.connect(database)) as connection:
+        connection.execute("PRAGMA ignore_check_constraints=ON")
+        connection.execute(f"UPDATE ledger_meta SET {column}='Private Title'")
+        connection.commit()
+    message = _refusal(database)
+    assert "Private Title" not in message
+    assert message in {
+        f"offer-rule-replay: ledger format is not {schema.LEDGER_FORMAT_VERSION}\n",
+        "offer-rule-replay: derived version is not "
+        f"{offer_rule_replay.PREDECESSOR_DERIVED_VERSION}\n",
+    }
+
+
+def test_a_store_whose_changed_trigger_is_not_mains_is_refused(
+    tmp_path: Path,
+) -> None:
+    """The before is read through the store's own attention trigger, so a
+    trigger that is not main's SQL is refused before anything is counted."""
+    database = _main_store(tmp_path, _isbn_report(2))
+    with closing(sqlite3.connect(database)) as connection:
+        (sql,) = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' "
+            "AND name='review_attention_refresh_apply'"
+        ).fetchone()
+        connection.execute("DROP TRIGGER review_attention_refresh_apply")
+        connection.execute(sql.replace(" BEGIN ", " BEGIN SELECT 1; ", 1))
+        connection.commit()
+    assert _refusal(database) == (
+        "offer-rule-replay: the store's objects are not main's before #2252\n"
     )
 
 
