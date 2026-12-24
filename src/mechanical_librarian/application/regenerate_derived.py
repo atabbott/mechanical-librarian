@@ -48,6 +48,7 @@ from mechanical_librarian.application.failure_diagnostics import (
     emit_upgrade_waiting,
 )
 from mechanical_librarian.application.metadata_report import (
+    LedgerAltered,
     LedgerFromNewerBuild,
     MetadataReportError,
     PersistedStateRefusal,
@@ -388,14 +389,13 @@ class Waiting(StrEnum):
 
 
 # Admission refusals by what the start does with them. A missing database is
-# created and an altered ledger object refused by today's path; any refusal
-# not listed is a failure.
+# created by today's path; an altered ledger object stops the start here
+# (`_refused_at_admission`); any refusal not listed is a failure.
 _ADMISSION: dict[Refusal, Waiting | None] = {
     Refusal.IN_USE: Waiting.IN_USE,
     Refusal.INTEGRITY: Waiting.INTEGRITY,
     Refusal.BACKUP_UNSAFE: Waiting.BACKUP_UNSAFE,
     Refusal.NO_DATABASE: None,
-    Refusal.LEDGER_ALTERED: None,
 }
 
 
@@ -462,8 +462,12 @@ def upgrade_on_start(
 
 def _refused_at_admission(error: MetadataReportError | OSError) -> Waiting | None:
     """Matched by exact type: a startup refusal other than a newer build's
-    ledger refuses as today, so its message stays the one shown."""
+    ledger refuses as today, so its message stays the one shown. An altered
+    ledger object ends the start here, before the start moves any companion
+    store aside, so its one line can say nothing was changed (#2379)."""
     if type(error) is RegenerationRefusal:
+        if error.refusal is Refusal.LEDGER_ALTERED:
+            raise LedgerAltered from None
         return _ADMISSION.get(error.refusal, Waiting.STOPPED)
     if type(error) is LedgerFromNewerBuild:
         return Waiting.NEWER_BUILD

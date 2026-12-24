@@ -81,6 +81,7 @@ from mechanical_librarian.interfaces.web.upgrade_waiting import Waiting
 from tests.support.ledger_partition import rewrite
 from tests.support.store_set_aside import BUILDERS as SET_ASIDE_BUILDERS
 from tests.support.store_set_aside import PATHS as SET_ASIDE_PATHS
+from tests.support.store_set_aside import _catalogue_earlier
 from tests.unit.test_identity_refused_retention import (
     PROVIDER,
     _candidate,
@@ -561,7 +562,8 @@ def test_container_start_on_an_altered_ledger_prints_one_line_and_changes_nothin
     tmp_path: Path, change: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A start on a database whose ledger was altered by hand stops with the
-    line regenerate-derived prints for it, not a traceback (#2379)."""
+    line regenerate-derived prints for it, not a traceback (#2379), before
+    a companion store of another schema is moved aside."""
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
     database = root / "application.sqlite3"
@@ -571,7 +573,9 @@ def test_container_start_on_an_altered_ledger_prints_one_line_and_changes_nothin
         connection.executescript(change)
     finally:
         connection.close()
-    before = sorted(os.listdir(root)), database.read_bytes()
+    catalogue = root / "catalogue.sqlite3"
+    _catalogue_earlier(catalogue)
+    before = sorted(os.listdir(root)), database.read_bytes(), catalogue.read_bytes()
     with (
         _patched_volume(root),
         patch.object(container.signal, "signal"),
@@ -584,7 +588,8 @@ def test_container_start_on_an_altered_ledger_prints_one_line_and_changes_nothin
     assert raised.value.__suppress_context__
     serve.assert_not_called()
     page.assert_not_called()
-    assert (sorted(os.listdir(root)), database.read_bytes()) == before
+    after = sorted(os.listdir(root)), database.read_bytes(), catalogue.read_bytes()
+    assert after == before
 
 
 def test_container_start_on_an_unreadable_configuration_file_prints_one_line(

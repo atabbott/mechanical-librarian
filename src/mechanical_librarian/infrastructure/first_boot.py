@@ -76,8 +76,9 @@ def _reviewer_setup_entries(data_path: Path) -> bool:
 def _private_file(path: Path) -> bool:
     try:
         information = path.lstat()
-    except OSError:
-        return False
+    except OSError as error:
+        # Unreadable is not unrecognised: keep the cause (#2379).
+        raise FirstBootError("first boot state is unavailable") from error
     return (
         stat.S_ISREG(information.st_mode)
         and stat.S_IMODE(information.st_mode) == 0o600
@@ -96,8 +97,9 @@ _SET_ASIDE = "set-aside"
 def _private_directory(path: Path) -> bool:
     try:
         information = path.lstat()
-    except OSError:
-        return False
+    except OSError as error:
+        # Unreadable is not unrecognised: keep the cause (#2379).
+        raise FirstBootError("first boot state is unavailable") from error
     return (
         stat.S_ISDIR(information.st_mode)
         and stat.S_IMODE(information.st_mode) == 0o700
@@ -120,8 +122,9 @@ def _kept_set_aside(path: Path) -> bool:
         return False
     try:
         return all(_KEPT_SET_ASIDE.fullmatch(entry.name) for entry in path.iterdir())
-    except OSError:
-        return False
+    except OSError as error:
+        # Unreadable is not unrecognised: keep the cause (#2379).
+        raise FirstBootError("first boot state is unavailable") from error
 
 
 # The stores an owner may carry across a clean rebuild: the providers' answers
@@ -157,8 +160,9 @@ def _only_kept_stores(private: Path, *, emptied: bool = False) -> bool:
     try:
         information = private.lstat()
         names = {entry.name for entry in private.iterdir()}
-    except OSError:
-        return False
+    except OSError as error:
+        # Unreadable is not unrecognised: keep the cause (#2379).
+        raise FirstBootError("first boot state is unavailable") from error
     return (
         stat.S_ISDIR(information.st_mode)
         and stat.S_IMODE(information.st_mode) == 0o700
