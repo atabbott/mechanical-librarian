@@ -1504,8 +1504,9 @@ def test_a_finished_work_restarted_while_a_run_prepares_keeps_the_store(
     try:
         library.read(saved=True)
     except review_pipeline.ReviewPipelineError as error:
-        # Activation also restarts the work being prepared, whose answer
-        # then cannot be stored: preparation stops until the next read.
+        # Activation also restarts the work being prepared. This fixture's
+        # proposer ignores the active policy, so publishing that work's
+        # proposal is refused and preparation stops until the next read.
         assert (site, error.code) == ("policy", "persistence")
     assert calls == 2
     assert failures == []
@@ -1522,3 +1523,57 @@ def test_a_finished_work_restarted_while_a_run_prepares_keeps_the_store(
             assert connection.execute(
                 "SELECT state FROM review_preparation_work"
             ).fetchall() == [("complete",), ("complete",)]
+
+
+def test_a_policy_retry_while_a_run_prepares_keeps_the_store(
+    library: _Library, tmp_path: Path
+) -> None:
+    """Retrying a Policy activation's failed works restarts them under the
+    run that is still open; the run keeps each work's recovery high water,
+    so a stop then leaves a store the next start opens (#2445).
+
+    Negative control: with `_follow_transition_works` dropped from
+    `retry_metadata_policy_transition`, the copy is refused as "database is
+    unavailable or incompatible"."""
+    calls = 0
+
+    def during() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            library.during = during
+            return
+        library.now += 60
+        assert library._live is not None
+        _activate_asking_policy(library._live, library.now)
+
+    library.covers_fail = True
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    library.during = during
+    with pytest.raises(review_pipeline.ReviewPipelineError):
+        library.read(saved=True)
+    library.covers_fail = False
+    library.read()
+    with sqlite3.connect(library.database) as connection:
+        # The run is still open, and the activation's works failed.
+        assert connection.execute(
+            "SELECT state FROM review_preparation_presentation WHERE row_id='run'"
+        ).fetchone() not in {("completed",), ("completed_with_failures",)}
+        (transition_id,) = connection.execute(
+            "SELECT transition_id FROM metadata_policy_transitions "
+            "ORDER BY generation DESC LIMIT 1"
+        ).fetchone()
+        assert connection.execute(
+            "SELECT state FROM metadata_policy_transition_items WHERE transition_id=?",
+            (transition_id,),
+        ).fetchall() == [("failed",), ("failed",)]
+    library.now += 60
+    repository = open_repository(library.database)
+    try:
+        repository.retry_metadata_policy_transition(transition_id, library.now)
+    finally:
+        repository.close()
+    copy = tmp_path / "copy" / library.database.name
+    copy.parent.mkdir(mode=0o700)
+    _copied_store(library, copy)
+    open_repository(copy).close()
