@@ -32,6 +32,7 @@ from mechanical_librarian.domain.metadata_report import (
     echoed_target_values,
 )
 from mechanical_librarian.domain.proposal_set import (
+    CONTRIBUTOR_NAME_TURNED_ROUND_REASON,
     DECORATION_TIDY_TITLE_REASONS,
     EVIDENCE_LED_TITLE_REASON,
     MAX_BIBLIOGRAPHIC_COMBINATIONS,
@@ -694,6 +695,7 @@ class _ReasonRoutedProposals:
     provider_consensus_title: frozenset[str]
     decoration_tidy_title: frozenset[str]
     provider_consensus_contributor_display: frozenset[str]
+    contributor_turned_round: frozenset[str]
 
 
 def _reason_routed_proposals(case: ReviewCase) -> _ReasonRoutedProposals:
@@ -702,6 +704,7 @@ def _reason_routed_proposals(case: ReviewCase) -> _ReasonRoutedProposals:
     provider_consensus_title_proposals: set[str] = set()
     decoration_tidy_title_proposals: set[str] = set()
     independent_title_proposals: set[str] = set()
+    contributor_turned_round_proposals: set[str] = set()
     for value in case.proposals:
         result = cast("dict[str, object]", value["result"])
         reasons = result["reasons"]
@@ -729,6 +732,10 @@ def _reason_routed_proposals(case: ReviewCase) -> _ReasonRoutedProposals:
             provider_consensus_contributor_display_proposals.add(
                 cast("str", value["proposal_id"])
             )
+        if value["destination"] == "authors" and reasons == [
+            CONTRIBUTOR_NAME_TURNED_ROUND_REASON
+        ]:
+            contributor_turned_round_proposals.add(cast("str", value["proposal_id"]))
     return _ReasonRoutedProposals(
         independent_title=frozenset(independent_title_proposals),
         provider_consensus_title=frozenset(provider_consensus_title_proposals),
@@ -736,6 +743,7 @@ def _reason_routed_proposals(case: ReviewCase) -> _ReasonRoutedProposals:
         provider_consensus_contributor_display=frozenset(
             provider_consensus_contributor_display_proposals
         ),
+        contributor_turned_round=frozenset(contributor_turned_round_proposals),
     )
 
 
@@ -961,6 +969,13 @@ def _decision_policy_route(
             policy_option = F38_CONTRIBUTOR_DISPLAY_POLICY_OPTION
         else:
             policy_destination = "ask"
+    elif decision.proposal_id in routed.contributor_turned_round:
+        # A turned-round name writes under the owner's own contributor option;
+        # Preserve keeps every name as it is written, so it asks (#2250).
+        policy_option = options["contributor_names"]
+        policy_destination = (
+            destinations["contributor_names"] if policy_option == "canonical" else "ask"
+        )
     else:
         policy_destination = (
             "unsupported" if category is None else destinations[category]

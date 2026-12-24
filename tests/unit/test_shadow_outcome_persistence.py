@@ -10291,8 +10291,9 @@ def test_supported_current_title_conflict_stays_manual_without_suspension(
     from tests.support.evidence_led_titles import isbn_title_report, publish_title_case
     from tests.support.proposal_evidence import _report as title_report
 
+    # One source each: two stating the current title would keep it (#2250).
     report = isbn_title_report(
-        current="Example Title", titles=("Example Title", "Example Title", "Other Work")
+        current="Example Title", titles=("Example Title", "Other Work")
     )
     publisher = LocalClaim.create(
         kind=ClaimKind.PUBLISHER,

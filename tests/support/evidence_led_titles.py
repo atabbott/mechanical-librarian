@@ -43,11 +43,14 @@ def publish_title_case(
     mode: str = "automatic",
     safety=None,
     successor_of: MetadataReport | None = None,
+    destinations_override: dict[str, str] | None = None,
+    options_override: dict[str, str] | None = None,
 ):
     """Publish through real policy, report, proposal, case and decision consumers.
 
     `successor_of` reads the work back over that report under the policy
-    already active, as a later scan does."""
+    already active, as a later scan does. The overrides set other categories'
+    destinations and options."""
     from mechanical_librarian.domain.metadata_policy import (
         MetadataPolicyProfile,
         resolve_policy,
@@ -60,8 +63,11 @@ def publish_title_case(
     }
     destinations["title_layout"] = mode
     destinations["publisher_preference"] = "automatic"
+    destinations.update(destinations_override or {})
     profile = MetadataPolicyProfile.create(
-        "Title qualification", dict(base.options), destinations
+        "Title qualification",
+        {**dict(base.options), **(options_override or {})},
+        destinations,
     )
     policy = resolve_policy(profile, report.target.library)
     if successor_of is None:
@@ -115,6 +121,7 @@ def isbn_title_report(
     local_language: str | None = None,
     title_state: FieldState = FieldState.VALID,
     target_series: str | None = None,
+    each_provider_authors: tuple[tuple[str, ...], ...] | None = None,
 ) -> MetadataReport:
     local = [
         consensus_local_title(current),
@@ -268,7 +275,9 @@ def isbn_title_report(
                             order=1 + author_index,
                         )
                         for author_index, author_name in enumerate(
-                            provider_authors
+                            each_provider_authors[i]
+                            if each_provider_authors is not None
+                            else provider_authors
                             if provider_authors is not None
                             else (author,)
                         )

@@ -72,7 +72,8 @@ def title_key(value: str) -> str:
     return _comparison_text(text if folded is None else folded)
 
 
-def _name_key(value: str) -> str:
+def name_key(value: str) -> str:
+    """The written-form key of one creator name, in display order."""
     return _initials_fold(title_key(comma_inverted_name(value) or value))
 
 
@@ -84,7 +85,7 @@ def names_written_alike(left: str, right: str) -> bool:
     lack one single-letter middle initial the other carries, with the given
     and family names equal. Two different initials never match.
     """
-    left_key, right_key = _name_key(left), _name_key(right)
+    left_key, right_key = name_key(left), name_key(right)
     return left_key == right_key or _creator_display_pair_possible(left_key, right_key)
 
 
@@ -273,6 +274,7 @@ __all__ = [
     "TitleDecoration",
     "edition_named",
     "lists_written_alike",
+    "name_key",
     "names_written_alike",
     "title_appears_whole",
     "title_decorations",

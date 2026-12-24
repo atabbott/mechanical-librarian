@@ -94,6 +94,7 @@ from mechanical_librarian.domain.metadata_report import (
     canonical_asin,
     canonical_json,
     carried_record_identity,
+    comma_inverted_name,
     complete_creator_identity_bindings,
     creator_comparison_key,
     creator_list_relation,
@@ -147,6 +148,8 @@ from mechanical_librarian.domain.written_form import (
     STRAIGHT_QUOTES,
     DecorationFamily,
     edition_named,
+    lists_written_alike,
+    name_key,
     title_appears_whole,
     title_decorations,
     title_key,
@@ -1704,6 +1707,9 @@ def evaluate_report(
             or result.outcome is ProposalOutcome.KEEP
         ):
             result = _provider_consensus_contributor_display_election(
+                report, targets, destination, result
+            )
+            result = _written_form_contributor_election(
                 report, targets, destination, result
             )
         if destination is TargetDestination.NARRATORS and result.outcome in {
@@ -3667,6 +3673,117 @@ def _provider_consensus_contributor_display_election(
         (elected,),
         elected.alternative_id,
         (PROVIDER_CONSENSUS_CONTRIBUTOR_DISPLAY_REASON,),
+        _dependencies(destination),
+    )
+
+
+def _written_form_contributor_election(
+    report: MetadataReport,
+    targets: Mapping[TargetDestination, TargetField],
+    destination: TargetDestination,
+    result: ProposalResult,
+) -> ProposalResult:
+    """Decide authors that ask only because of how names are written (#2250).
+
+    Rule 6, for both media, only where provider-consensus display (F38) left
+    the authors unresolved. The current list stays when every source states
+    it written differently, or when at least two independent sources state it
+    and outnumber every other list. A current `Family, Given` name is turned
+    round as a source writes that same name.
+    """
+    target = targets[destination]
+    if (
+        destination is not TargetDestination.AUTHORS
+        or result.outcome is not ProposalOutcome.UNRESOLVED_CHOICE
+        or result.reasons != ("competing_evidence",)
+        or target.state is not TargetFieldState.VALUE
+        or type(target.value) is not tuple
+        or not all(type(value) is str for value in target.value)
+    ):
+        return result
+    current = cast("tuple[str, ...]", target.value)
+    observations = _list_observations(report, destination)
+    displays = tuple(
+        display
+        for display in _provider_contributor_displays(report, destination, observations)
+        if display[0].authority is not None
+    )
+    stating: dict[tuple[str, ...], set[str]] = {}
+    for provider, _, value in displays:
+        stating.setdefault(
+            next((key for key in stating if lists_written_alike(key, value)), value),
+            set(),
+        ).add(_provider_correlation(provider))
+    alike = next((key for key in stating if lists_written_alike(key, current)), None)
+    if alike is None:
+        return result
+    width = len(stating[alike])
+    if len(stating) > 1 and (
+        width < 2
+        or any(len(value) >= width for key, value in stating.items() if key != alike)
+    ):
+        return result
+    turned = list(current)
+    for index, name in enumerate(current):
+        if comma_inverted_name(name) is None:
+            continue
+        spellings = {
+            value[index]
+            for _, _, value in displays
+            if len(value) == len(current)
+            and comma_inverted_name(value[index]) is None
+            and name_key(value[index]) == name_key(name)
+        }
+        if len(spellings) == 1:
+            turned[index] = next(iter(spellings))
+    if tuple(turned) == current or len(stating) > 1:
+        preserving = tuple(
+            alternative
+            for alternative in result.alternatives
+            if alternative.assessment is ProposalAssessment.PRESERVES_TARGET
+        )
+        if len(preserving) != 1:
+            return result
+        return ProposalResult(
+            destination,
+            ProposalOutcome.KEEP,
+            preserving,
+            None,
+            (CONTRIBUTOR_NAMES_WRITTEN_ALIKE_REASON,),
+            _dependencies(destination),
+        )
+    local = tuple(
+        claims
+        for claims in _local_contributor_displays(report, destination, observations)
+        if tuple(cast("str", claim.canonical) for claim in claims) == current
+    )
+    elected = ProposalAlternative.create(
+        _value(destination, tuple(turned)),
+        ProposalAssessment.REPLACES_TARGET,
+        tuple(
+            sorted(
+                {
+                    *(claim.reference for _, claims, _ in displays for claim in claims),
+                    *(claim.reference for claims in local for claim in claims),
+                }
+            )
+        ),
+        tuple(
+            sorted(
+                {
+                    *(_provider_correlation(provider) for provider, _, _ in displays),
+                    *((_local_correlation(report),) if local else ()),
+                }
+            )
+        ),
+        _contributor_scope(destination),
+    )
+    return ProposalResult(
+        destination,
+        ProposalOutcome.PROPOSE_CHANGE,
+        (elected,),
+        elected.alternative_id,
+        (CONTRIBUTOR_NAME_TURNED_ROUND_REASON,),
         _dependencies(destination),
     )
 
