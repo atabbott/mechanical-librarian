@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Literal
 
 import pytest
 
 from mechanical_librarian.domain.validation import (
     boolean,
+    boolean_constants_hold_booleans,
     bounded_integer,
     bounded_utf8_text,
     closed_document,
@@ -355,3 +357,44 @@ def test_optional_accepts_none_or_whatever_its_check_accepts() -> None:
     assert maybe_text("value")
     assert not maybe_text(_Text("value"))
     assert not maybe_text(0)
+
+
+_CONSTANTS: dict[str, object] = {
+    "on": Literal[True],
+    "off": Literal[False],
+    "level": Literal[1],
+    "mixed": Literal[True, 1],
+    "unhashable": Literal[[1]],
+    "plain": bool,
+}
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ({"on": True, "off": False}, True),
+        ({}, True),
+        ({"level": 1, "mixed": 1, "unhashable": 1, "plain": 1}, True),
+        ({"on": 1}, False),
+        ({"off": 0.0}, False),
+        ({"off": None}, False),
+        (["on", 1], True),
+        ("text", True),
+    ],
+    ids=[
+        "booleans",
+        "absent",
+        "other_annotations",
+        "one",
+        "zero_point_zero",
+        "none",
+        "not_a_mapping",
+        "text",
+    ],
+)
+def test_boolean_constants_hold_booleans_only_where_the_annotation_is_one(
+    value: object, expected: bool
+) -> None:
+    """Only a single-boolean ``Literal`` is checked, by exact type; any other
+    annotation, absent field or non-mapping is left to the model."""
+    assert boolean_constants_hold_booleans(_CONSTANTS, value) is expected

@@ -29,7 +29,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from ipaddress import ip_address
 from re import Pattern, fullmatch, search
-from typing import Literal, cast
+from typing import Literal, cast, get_args, get_origin
 from unicodedata import category, normalize
 from urllib.parse import urlsplit
 
@@ -140,7 +140,10 @@ def literal(expected: object) -> FieldCheck:
     return lambda value: type(value) is type(expected) and value == expected
 
 
-_BOOLEAN_CONSTANTS: tuple[object, ...] = (Literal[True], Literal[False])
+def _boolean_constant(annotation: object) -> bool:
+    """Whether an annotation is ``Literal[True]`` or ``Literal[False]``."""
+    arguments = get_args(annotation) if get_origin(annotation) is Literal else ()
+    return len(arguments) == 1 and type(arguments[0]) is bool
 
 
 def boolean_constants_hold_booleans(
@@ -153,11 +156,10 @@ def boolean_constants_hold_booleans(
     so 1, 0 and 0.0 pass it; a schema's ``const`` admits the boolean alone.
     Anything but a mapping is left to the model's own checks.
     """
-    return not isinstance(value, Mapping) or all(
-        type(value[name]) is bool
-        for name, annotation in annotations.items()
-        if annotation in _BOOLEAN_CONSTANTS and name in value
-    )
+    if not isinstance(value, Mapping):
+        return True
+    constants = {name for name, kind in annotations.items() if _boolean_constant(kind)}
+    return all(type(item) is bool for name, item in value.items() if name in constants)
 
 
 def one_of(*values: str) -> FieldCheck:
