@@ -326,6 +326,10 @@ class SQLiteCatalogueRepository:
                 self._chain.close()
             if isinstance(error, sqlite3.Error):
                 raise _storage_failure(error) from error
+            if isinstance(error, UnicodeError):
+                # SQLite's complaint about a damaged schema quotes it, and the
+                # quoted bytes need not be UTF-8.
+                raise CatalogueError("catalogue database is unavailable") from error
             raise
         finally:
             if descriptor >= 0:

@@ -3643,7 +3643,10 @@ def _validate_ledger_meta(connection: sqlite3.Connection) -> None:
             "SELECT ledger_format_version,derived_version,derived_schema_digest "
             "FROM ledger_meta"
         ).fetchall()
-    except sqlite3.Error as error:
+    except (sqlite3.Error, UnicodeError) as error:
+        # The first read parses the schema. UnicodeError: SQLite's complaint
+        # about a damaged schema quotes it, and the quoted bytes need not be
+        # UTF-8; it refuses as the same damage in readable bytes does.
         raise LedgerRebuildRequired from error
     if len(rows) != 1:
         raise LedgerRebuildRequired
