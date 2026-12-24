@@ -3597,7 +3597,12 @@ def run_review_activity(
     try:
         recovery_path = database_path.parent / "private" / "provider-recovery.sqlite"
         if recovery_path.is_file():
-            provider_recovery = SQLiteProviderRecoveryStore.open(recovery_path)
+            # Read-only: this command composes no recovery-writer authority
+            # (ADR-0050), and a read-write open would make the store's
+            # tables in a file that holds none (#2380).
+            provider_recovery = SQLiteProviderRecoveryStore.open(
+                recovery_path, read_only=True
+            )
             projection = compose_field_effect_activity_projection(
                 configuration, repository, provider_recovery
             )
