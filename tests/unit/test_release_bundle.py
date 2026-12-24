@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
+import stat
 import tarfile
 import zipfile
 from pathlib import Path
@@ -418,6 +420,34 @@ def test_install_commands_run_in_a_project_of_their_own() -> None:
             "/data/private/setup-claim-token",
         ],
     ]
+
+
+def test_the_generated_book_is_readable_by_the_container_whatever_the_umask(
+    tmp_path: Path,
+) -> None:
+    previous = os.umask(0o077)
+    try:
+        check.write_media(tmp_path / "media")
+    finally:
+        os.umask(previous)
+    (book,) = (tmp_path / "media").rglob("*.epub")
+    assert stat.S_IMODE(book.stat().st_mode) == 0o644
+    folder = book.parent
+    while folder != tmp_path:
+        assert stat.S_IMODE(folder.stat().st_mode) == 0o755
+        folder = folder.parent
+
+
+def test_the_notes_address_for_another_machine_matches_its_binding() -> None:
+    notes = (ROOT / bundle.INSTALL_SOURCE).read_text(encoding="utf-8")
+    (block,) = [
+        block
+        for block in re.findall(r"```yaml\n(.*?)```", notes, flags=re.DOTALL)
+        if "ports:" in block
+    ]
+    (binding,) = re.findall(r'- "([0-9.]+):([0-9]+):8443"', block)
+    (origin,) = re.findall(r"ML_ORIGIN: (\S+)", block)
+    assert origin == f"http://{binding[0]}:{binding[1]}"
 
 
 def test_the_generated_book_is_an_epub_with_its_title_and_author(

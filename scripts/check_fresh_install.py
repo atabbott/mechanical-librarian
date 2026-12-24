@@ -299,9 +299,14 @@ def epub(title: str, author: str) -> bytes:
 
 
 def write_media(media: Path) -> None:
+    """The one book, readable by the container's UID 65532 whatever the umask."""
     folder = media / BOOK_AUTHOR / BOOK_TITLE
     folder.mkdir(parents=True)
-    (folder / "book.epub").write_bytes(epub(BOOK_TITLE, BOOK_AUTHOR))
+    book = folder / "book.epub"
+    book.write_bytes(epub(BOOK_TITLE, BOOK_AUTHOR))
+    book.chmod(0o644)
+    for directory in (media, media / BOOK_AUTHOR, folder):
+        directory.chmod(0o755)
 
 
 def replace_line(text: str, stripped: str, replacement: str, step: str) -> str:
