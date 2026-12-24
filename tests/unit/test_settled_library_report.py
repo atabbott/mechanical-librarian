@@ -1,0 +1,1213 @@
+"""The settled-library report says whether a copied install is quiet (#1238).
+
+The report's reads run against real stores, whose rows the tests write
+directly where no product path is cheap to drive. The recovery job rules are
+also checked against the store's own consumers: a claim queues again the
+spent members the report says will run, and leaves the ones it says were
+given up; the scheduled lookup finds the jobs the report schedules.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import re
+import shutil
+import sqlite3
+from dataclasses import replace
+from pathlib import Path
+from typing import cast
+
+import pytest
+import scripts.cold_start_report as cold_start
+import scripts.settled_library_report as settled
+
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+    open_repository,
+)
+from mechanical_librarian.adapters.persistence.provider_recovery import (
+    SQLiteProviderRecoveryStore,
+)
+from mechanical_librarian.adapters.persistence.schema import _pin_fingerprint
+from mechanical_librarian.application.configuration import (
+    ApplicationConfiguration,
+    LibraryConfiguration,
+    ReviewWebConfiguration,
+)
+from mechanical_librarian.domain.metadata_report import (
+    MetadataReport,
+    ProviderStatus,
+    TargetDestination,
+    TargetField,
+    TargetFieldState,
+)
+from mechanical_librarian.domain.proposal_set import evaluate_report
+from tests.support.review_cases import _report as _plain_report
+from tests.unit.test_bibliographic_bundles import _bibliographic_report
+from tests.unit.test_bibliographic_bundles import _source as _bibliographic_source
+from tests.unit.test_cold_start_report import (
+    _STORE_SECRETS,
+    _configuration,
+    _for_item,
+    _publish_current_cover_consideration,
+    _refusal_arguments,
+    _seed_store_with_one_work,
+    _write_bootstrap,
+)
+
+_GENERATED_AT = 10_000
+_ACCESSED = "1970-01-01T00:16:40.000000Z"  # 1000 in epoch seconds
+
+
+def _hex(label: str) -> str:
+    return hashlib.sha256(label.encode()).hexdigest()
+
+
+def _publish(
+    repository: SQLiteMetadataReportRepository, report: MetadataReport
+) -> None:
+    repository.publish(report, lambda: True)
+    proposal = evaluate_report(report)
+    repository.publish_proposal(proposal)
+    repository.admit_review_case(proposal)
+
+
+def _store(database: Path) -> None:
+    """One ebook asking for its series and one quiet copy, both current."""
+    repository = open_repository(database)
+    _publish(
+        repository,
+        _bibliographic_report(
+            current_title="Mistborn Secret History",
+            providers=(
+                _bibliographic_source(
+                    "catalogue", "edition-1", titles=(), series="Mistborn"
+                ),
+            ),
+        ),
+    )
+    quiet = _plain_report("Quiet copy", "9", "1", actionable=False)
+    _publish(repository, _for_item(quiet, "copy-one", "2"))
+    accessed = _plain_report("Accessed copy", "8", "3")
+    _publish(
+        repository,
+        MetadataReport.create(
+            target=replace(accessed.target, item="copy-two"),
+            file=accessed.file,
+            local_claims=accessed.local_claims,
+            local_reasons=accessed.local_reasons,
+            providers=tuple(
+                replace(provider, accessed_at=_ACCESSED)
+                for provider in accessed.providers
+            ),
+        ),
+    )
+    repository.close()
+
+
+def _scan(
+    connection: sqlite3.Connection,
+    state: str,
+    *,
+    library: str = "ebooks",
+    requested: int = 100,
+    updated: int = 200,
+    first: bool = False,
+) -> str:
+    scan_id = "review_scan_" + _hex(f"{library}{first}")
+    connection.execute(
+        "INSERT INTO review_preparation_scans(scan_id,connection_name,library_name,"
+        "library_id,producer_fingerprint,state,requested_at,updated_at,"
+        "catalogue_generation,catalogue_fingerprint) "
+        "VALUES(?,'primary',?,'library-a',?,?,?,?,1,?)",
+        (scan_id, library, _hex("producer"), state, requested, updated, _hex("c")),
+    )
+    return scan_id
+
+
+def _work(
+    connection: sqlite3.Connection,
+    scan_id: str,
+    item: str,
+    state: str,
+    *,
+    stage: str = "extraction",
+    library: str = "ebooks",
+    code: str | None = None,
+    root: str | None = None,
+    retry_at: int | None = 0,
+    count: int = 0,
+    research: int | None = None,
+) -> None:
+    complete = state == "complete"
+    connection.execute(
+        "INSERT INTO review_preparation_work(work_id,scan_id,ordinal,connection_name,"
+        "library_name,library_id,item_id,file_identity,source_revision,"
+        "source_fingerprint,producer_fingerprint,catalogue_generation,"
+        "catalogue_fingerprint,stage,state,report_id,outcome,failure_code,"
+        "failure_root,research_not_before,failure_count,failed_retry_at,updated_at) "
+        "VALUES(?,?,0,'primary',?,'library-a',?,?,0,?,?,1,?,?,?,?,?,?,?,?,?,?,50)",
+        (
+            "review_work_" + _hex(item),
+            scan_id,
+            library,
+            item,
+            _hex(item + "file"),
+            _hex("source"),
+            _hex("producer"),
+            _hex("c"),
+            "complete" if complete else stage,
+            state,
+            "report_" + _hex(item) if complete else None,
+            "evidence_only" if complete else None,
+            code,
+            root,
+            research,
+            count,
+            retry_at,
+        ),
+    )
+
+
+def _read(
+    database: Path, generated_at: int = _GENERATED_AT
+) -> tuple[dict[str, object], dict[str, object]]:
+    connection = cold_start._open_read_only(database)
+    try:
+        snapshot = cold_start.cold_start_snapshot(connection)
+        reads = settled.settled_snapshot(connection, generated_at)
+    finally:
+        connection.close()
+    return snapshot, reads
+
+
+def _assemble(
+    database: Path,
+    recovery: Path | None = None,
+    configuration: ApplicationConfiguration | None = None,
+    generated_at: int = _GENERATED_AT,
+) -> dict[str, object]:
+    configuration = configuration or _configuration()
+    snapshot, reads = _read(database, generated_at)
+    events = None if recovery is None else cold_start._read_recovery(recovery)
+    cold = cold_start.assemble_cold_start_report(
+        configuration, snapshot, None, {}, generated_at, None, events
+    )
+    settlement = (
+        None
+        if recovery is None
+        else settled._read_settlement(
+            recovery, configuration.provider_recovery_generation
+        )
+    )
+    return settled.assemble_settled_library_report(
+        configuration, cold, snapshot, reads, settlement, generated_at
+    )
+
+
+def _recovery(
+    path: Path,
+    jobs: tuple[tuple[object, ...], ...] = (),
+    health: tuple[tuple[object, ...], ...] = (),
+    events: tuple[tuple[object, ...], ...] = (),
+) -> Path:
+    """A recovery store with members, health rows, jobs and attempt events.
+
+    A job is (provider, scope, generation, state, attempt) and a health row
+    (provider, scope, generation, state, attempt, next eligible); a job's
+    scope without one is recovered in generation 1. Every provider uses the
+    hardcover adapter.
+    """
+    SQLiteProviderRecoveryStore.open(path).close()
+    connection = sqlite3.connect(path)
+    # The store holds one health row for every member scope.
+    held = {(row[0], row[1]) for row in health}
+    health = (
+        *health,
+        *{
+            (provider, scope, 1, "recovered", 0, None)
+            for provider, scope, *_ in jobs
+            if (provider, scope) not in held
+        },
+    )
+    with connection:
+        scopes = {(row[0], row[1]) for row in health}
+        for provider, scope in sorted(scopes):
+            connection.execute(
+                "INSERT INTO provider_recovery_members VALUES(?,'hardcover',?)",
+                (provider, scope),
+            )
+        for row in health:
+            connection.execute(
+                "INSERT INTO provider_recovery_health(connection,adapter,scope,"
+                "generation,state,attempt,next_eligible_at) "
+                "VALUES(?,'hardcover',?,?,?,?,?)",
+                row,
+            )
+        for index, (provider, scope, generation, state, attempt) in enumerate(jobs):
+            member = f"report-{provider}-{scope}-{index}"
+            connection.execute(
+                "INSERT INTO provider_recovery_jobs(connection,adapter,scope,"
+                "generation,member_id,target_connection,library,item,"
+                "file_identity,source_report_id,package_report_id,"
+                "package_outcome,lane_ids,state,attempt,dispatch_reason,"
+                "dispatch_rank,enrollment_ordinal) VALUES(?,'hardcover',?,?,?,"
+                "'primary','ebooks',?,'file',?,?,'report_only','[]',?,?,"
+                "'blanket_scan',3,?)",
+                (
+                    provider,
+                    scope,
+                    generation,
+                    member,
+                    f"item-{index}",
+                    member,
+                    member,
+                    state,
+                    attempt,
+                    index + 1,
+                ),
+            )
+        for occurred in events:
+            connection.execute(
+                "INSERT INTO provider_recovery_events(connection,adapter,scope,"
+                "generation,state,attempt,next_eligible_at,occurred_at,outcome,"
+                "job_attempt,physical_requests,request_count_status) "
+                "VALUES('p1','hardcover','ebooks',1,'checking',0,NULL,?,"
+                "'completed',1,1,'observed')",
+                occurred,
+            )
+    connection.close()
+    return path
+
+
+def _quiet_store(tmp_path: Path) -> Path:
+    database = tmp_path / "application.sqlite3"
+    _store(database)
+    connection = sqlite3.connect(database)
+    with connection:
+        scan = _scan(connection, "completed", requested=100, updated=200)
+        # Each finished work's scheduled search: one due, one not yet.
+        _work(connection, scan, "item-due", "complete", research=_GENERATED_AT)
+        _work(connection, scan, "item-later", "complete", research=20_000)
+        _scan(connection, "completed", requested=40, updated=60, first=True)
+    connection.close()
+    return database
+
+
+def test_a_quiet_store_is_quiescent_and_settled_despite_due_searches(
+    tmp_path: Path,
+) -> None:
+    database = _quiet_store(tmp_path)
+    recovery = _recovery(
+        tmp_path / "provider-recovery.sqlite",
+        jobs=(("p1", "ebooks", 1, "complete", 0),),
+        events=((1500,), (900,)),
+    )
+
+    report = _assemble(database, recovery)
+
+    quiescence = cast("dict[str, object]", report["quiescence"])
+    assert quiescence["quiescent"] is True
+    assert quiescence["quiescent_apart_from_daily_retries"] is True
+    assert quiescence["settled"] is True
+    assert quiescence["unavailable_reason"] is None
+    assert quiescence["scheduled"] == {
+        "research_marked": 2,
+        "research_due": 1,
+        "next_research_at": 20_000,
+        # No review settings, so no poll interval to add.
+        "next_library_poll_at": None,
+    }
+    # The earliest recorded request is the first-boot scan's; the last
+    # provider activity the later of the job attempt and the report access.
+    assert quiescence["timing"] == {
+        "earliest_request_at": 40,
+        "last_provider_activity_at": 1500,
+        "quiet_for_seconds": _GENERATED_AT - 1500,
+        "elapsed_to_quiescence_seconds": 1500 - 40,
+        "elapsed_upper_bound_seconds": _GENERATED_AT - 40,
+    }
+    assert all(
+        not value
+        for value in cast("dict[str, object]", quiescence["will_run"]).values()
+    )
+    assert report["interaction_latency"] is None
+    assert report["interaction_latency_unavailable_reason"] == "live_host_measurement"
+
+    # Without the job attempt the report's own access time is the latest.
+    report = _assemble(
+        database, _recovery(tmp_path / "other.sqlite"), generated_at=_GENERATED_AT
+    )
+    timing = cast("dict[str, dict[str, object]]", report["quiescence"])["timing"]
+    assert timing["last_provider_activity_at"] == 1000
+
+    polled = ApplicationConfiguration(
+        connections=_configuration().connections,
+        libraries=_configuration().libraries,
+        mounts=_configuration().mounts,
+        providers=_configuration().providers,
+        review=ReviewWebConfiguration(
+            "http://review.invalid",
+            "/synthetic/hash",
+            library_polling_interval_seconds=900,
+        ),
+    )
+    report = _assemble(database, recovery, polled)
+    scheduled = cast("dict[str, dict[str, object]]", report["quiescence"])["scheduled"]
+    # The latest scan is the poll's basis: updated at 200, polled every 900.
+    assert scheduled["next_library_poll_at"] == 1100
+
+
+def test_without_a_recovery_copy_quiescence_is_unknown(tmp_path: Path) -> None:
+    report = _assemble(_quiet_store(tmp_path))
+
+    quiescence = cast("dict[str, dict[str, object]]", report["quiescence"])
+    assert quiescence["quiescent"] is None
+    assert quiescence["quiescent_apart_from_daily_retries"] is None
+    assert quiescence["settled"] is None
+    assert quiescence["unavailable_reason"] == "no_recovery_database"
+    assert quiescence["will_run"]["recovery_jobs"] is None
+    assert quiescence["waiting_for_owner"]["recovery_jobs"] is None
+    assert quiescence["timing"]["elapsed_to_quiescence_seconds"] is None
+    assert report["settlement"] is None
+    assert report["settlement_unavailable_reason"] == "no_recovery_database"
+
+
+def _busy(tmp_path: Path, name: str) -> Path:
+    """A quiet store with one more thing left to do, by its name."""
+    database = _quiet_store(tmp_path)
+    connection = sqlite3.connect(database)
+    with connection:
+        scan = "review_scan_" + _hex("ebooksFalse")
+        if name == "scan":
+            connection.execute(
+                "UPDATE review_preparation_scans SET state='processing' "
+                "WHERE scan_id=?",
+                (scan,),
+            )
+        elif name in {"queued", "delayed", "running", "stale"}:
+            _work(connection, scan, "item-busy", name)
+        elif name == "retrying":
+            _work(connection, scan, "item-busy", "failed", code="transient", count=2)
+        elif name == "daily":
+            _work(connection, scan, "item-busy", "failed", code="transient", count=5)
+        elif name == "owner":
+            _work(
+                connection,
+                scan,
+                "item-busy",
+                "failed",
+                code="authentication",
+                retry_at=None,
+                count=1,
+            )
+        elif name == "outbox":
+            connection.execute(
+                "INSERT INTO provider_recovery_outbox(outbox_id,connection_name,"
+                "library_name,item_id,report_id,outcome,created_at) "
+                "VALUES(?,'primary','ebooks','item-busy','report_x','report_only',1)",
+                ("recovery_outbox_" + _hex("outbox"),),
+            )
+        elif name == "reviewer":
+            connection.execute(
+                "INSERT INTO description_advice_attempts VALUES('attempt-1',?,'{}',"
+                "'anthropic','model','running',NULL,1,1)",
+                (_hex("request"),),
+            )
+        elif name == "description":
+            (case_id,) = connection.execute(
+                "SELECT review_case_id FROM current_review_case_lineages "
+                "WHERE review_case_id IS NOT NULL LIMIT 1"
+            ).fetchone()
+            connection.execute(
+                "INSERT INTO description_preparation_pending VALUES(?,0,1)", (case_id,)
+            )
+        elif name == "paused":
+            connection.execute("UPDATE review_preparation_owner_control SET paused=1")
+        else:
+            code = name.removeprefix("condition-")
+            connection.execute(
+                "INSERT INTO review_preparation_connection_conditions "
+                "VALUES('primary',?,'paused',1,1,1)",
+                (code,),
+            )
+    connection.close()
+    return database
+
+
+@pytest.mark.parametrize(
+    ("name", "key", "quiescent", "relaxed"),
+    (
+        ("scan", "scans_in_flight", False, False),
+        ("queued", "works_in_flight", False, False),
+        ("delayed", "works_in_flight", False, False),
+        ("running", "works_in_flight", False, False),
+        ("stale", "works_stale", False, False),
+        ("retrying", "failed_retrying", False, False),
+        ("daily", "failed_retrying", False, True),
+        ("outbox", "outbox_undelivered", False, False),
+        ("reviewer", "reviewer_requests_in_flight", False, False),
+        ("description", "description_requests", False, False),
+        ("condition-unavailable", "connections_unavailable", False, False),
+        ("owner", "failed_works", True, True),
+        ("paused", "preparation_paused", True, True),
+        ("condition-tls", "connections_refused", True, True),
+        ("condition-authentication", "connections_refused", True, True),
+        ("condition-authorization", "connections_refused", True, True),
+    ),
+)
+def test_each_thing_left_to_do_or_held_for_the_owner_is_named(
+    tmp_path: Path, name: str, key: str, quiescent: bool, relaxed: bool
+) -> None:
+    recovery = _recovery(tmp_path / "provider-recovery.sqlite")
+
+    report = _assemble(_busy(tmp_path, name), recovery)
+
+    flags = cast("dict[str, object]", report["quiescence"])
+    assert flags["quiescent"] is quiescent
+    assert flags["quiescent_apart_from_daily_retries"] is relaxed
+    assert flags["settled"] is False
+    quiescence = cast("dict[str, dict[str, object]]", flags)
+    block = "will_run" if key in quiescence["will_run"] else "waiting_for_owner"
+    assert quiescence[block][key] in {1}
+    assert quiescence["will_run"]["failed_retrying_daily"] == int(name == "daily")
+    assert (
+        quiescence["timing"]["elapsed_to_quiescence_seconds"] is not None
+    ) is quiescent
+
+
+def _rule_store(path: Path) -> Path:
+    """One job for each recovery rule, under settings generation 2.
+
+    Each provider stands alone, because a dormant scope or a checking owner
+    holds every scope of its provider.
+    """
+    return _recovery(
+        path,
+        jobs=(
+            ("p1", "ebooks", 2, "complete", 0),
+            ("p2", "ebooks", 1, "queued", 0),
+            ("p2b", "ebooks", 3, "queued", 0),
+            ("p3", "ebooks", 2, "queued", 0),
+            ("p3", "audio", 2, "failed", 5),
+            ("p4", "ebooks", 2, "queued", 0),
+            ("p4b", "ebooks", 2, "queued", 0),
+            ("p5", "ebooks", 2, "stale", 0),
+            ("p6", "ebooks", 2, "failed", 4),
+            ("p7", "ebooks", 2, "failed", 5),
+            ("p8", "ebooks", 2, "failed", 5),
+            ("p9", "ebooks", 2, "failed", 5),
+            ("p10", "ebooks", 2, "queued", 0),
+        ),
+        health=(
+            ("p3", "ebooks", 2, "dormant", 0, None),
+            ("p3", "audio", 2, "exhausted", 5, None),
+            ("p4", "ebooks", 2, "waiting", 1, 100),
+            ("p4b", "ebooks", 2, "waiting", 5, 100),
+            ("p5", "ebooks", 2, "waiting", 0, 100),
+            ("p7", "ebooks", 2, "waiting", 5, 100),
+            ("p8", "ebooks", 2, "exhausted", 3, None),
+            ("p9", "ebooks", 2, "waiting", 2, 100),
+            ("p10", "ebooks", 2, "exhausted", 0, None),
+        ),
+    )
+
+
+def _job_state(path: Path, provider: str, scope: str = "ebooks") -> tuple[object, ...]:
+    connection = sqlite3.connect(path)
+    try:
+        return cast(
+            "tuple[object, ...]",
+            connection.execute(
+                "SELECT state,attempt FROM provider_recovery_jobs "
+                "WHERE connection=? AND scope=?",
+                (provider, scope),
+            ).fetchone(),
+        )
+    finally:
+        connection.close()
+
+
+def test_every_recovery_job_is_classed_by_the_first_rule_it_meets(
+    tmp_path: Path,
+) -> None:
+    path = _rule_store(tmp_path / "provider-recovery.sqlite")
+
+    settlement = settled._settlement(settled._read_settlement(path, 2))
+
+    rules = {
+        (group["provider"], group["rule"], group["daily"])
+        for group in cast("list[dict[str, object]]", settlement["groups"])
+    }
+    assert rules == {
+        ("p1", "completed", False),
+        ("p2", "pending_generation", False),
+        ("p2b", "inconsistent", False),
+        ("p3", "dormant", False),
+        ("p4", "scheduled", False),
+        ("p4b", "scheduled", True),
+        ("p5", "stale", False),
+        ("p6", "ended_early", False),
+        ("p7", "spent_requeued", True),
+        ("p8", "spent_given_up", False),
+        ("p9", "spent_pending", False),
+        ("p10", "inconsistent", False),
+    }
+    assert settlement["by_rule"] == {
+        "completed": 1,
+        "pending_generation": 1,
+        "dormant": 2,
+        "scheduled": 2,
+        "stale": 1,
+        "ended_early": 1,
+        "spent_requeued": 1,
+        "spent_given_up": 1,
+        "spent_pending": 1,
+        "inconsistent": 2,
+    }
+    assert settlement["jobs"] == {
+        "total": 13,
+        "completed": 1,
+        "terminal": 3,
+        "will_run": 5,
+        "waiting_for_owner": 2,
+        "inconsistent": 2,
+        "will_run_daily": 2,
+    }
+
+    store = SQLiteProviderRecoveryStore.open(path, read_only=True)
+    try:
+        assert settlement["activity"] == list(store.activity_snapshot())
+        assert settlement["throttling"] == list(store.throttling_snapshot())
+        # The store's own scheduled lookup finds the scheduled jobs and not
+        # the one a dormant scope holds.
+        identities = frozenset(
+            ("primary", "ebooks", f"item-{index}", f"report-{provider}-ebooks-{index}")
+            for index, provider in ((3, "p3"), (5, "p4"), (6, "p4b"))
+        )
+        assert {item for _, _, item, _ in store.scheduled_recoveries(identities)} == {
+            "item-5",
+            "item-6",
+        }
+    finally:
+        store.close()
+
+    # A claim queues again the spent member the report says will run, and
+    # leaves the given-up, the pending and the dormant-held ones failed.
+    claimed = tmp_path / "claimed.sqlite"
+    shutil.copyfile(path, claimed)
+    writer = SQLiteProviderRecoveryStore.open(claimed)
+    try:
+        writer.claim_one(generation=2, now=200, token="token-1")
+    finally:
+        writer.close()
+    assert _job_state(claimed, "p7") == ("queued", 0)
+    assert _job_state(claimed, "p8") == ("failed", 5)
+    assert _job_state(claimed, "p9") == ("failed", 5)
+    assert _job_state(claimed, "p3", "audio") == ("failed", 5)
+
+
+def test_daily_recovery_retries_leave_only_the_relaxed_flag_true(
+    tmp_path: Path,
+) -> None:
+    database = _quiet_store(tmp_path)
+    daily = _recovery(
+        tmp_path / "daily.sqlite",
+        jobs=(("p7", "ebooks", 1, "failed", 5),),
+        health=(("p7", "ebooks", 1, "waiting", 5, 100),),
+    )
+    weekly = _recovery(
+        tmp_path / "pending.sqlite",
+        jobs=(("p9", "ebooks", 1, "failed", 5),),
+        health=(("p9", "ebooks", 1, "waiting", 2, 100),),
+    )
+    held = _recovery(
+        tmp_path / "held.sqlite",
+        jobs=(("p3", "ebooks", 1, "queued", 0),),
+        health=(("p3", "ebooks", 1, "dormant", 0, None),),
+    )
+
+    flags = {
+        name: tuple(
+            cast("dict[str, object]", _assemble(database, path)["quiescence"])[key]
+            for key in ("quiescent", "quiescent_apart_from_daily_retries", "settled")
+        )
+        for name, path in (("daily", daily), ("pending", weekly), ("held", held))
+    }
+
+    assert flags == {
+        "daily": (False, True, False),
+        "pending": (False, False, False),
+        "held": (True, True, False),
+    }
+
+
+def test_an_unreadable_recovery_copy_is_refused(tmp_path: Path) -> None:
+    other = tmp_path / "other.sqlite"
+    other.write_bytes(b"")
+    with pytest.raises(SystemExit, match="^--recovery-database is unreadable$"):
+        settled._read_settlement(other, 1)
+
+
+def test_media_reconcile_with_the_cold_start_stored_basis(tmp_path: Path) -> None:
+    database = tmp_path / "application.sqlite3"
+    _store(database)
+
+    report = _assemble(database)
+
+    cold = cast("dict[str, object]", report["cold_start"])
+    (cold_library,) = cast("list[dict[str, object]]", cold["libraries"])
+    (library,) = cast("list[dict[str, object]]", report["libraries"])
+    media = cast("dict[str, dict[str, object]]", library["media"])
+    ebook = media["ebook"]
+    stored_basis = cast("dict[str, object]", cold_library["attention_stored_basis"])
+    per_case = cast("dict[str, dict[str, dict[str, object]]]", stored_basis["per_case"])
+    stored = cast("dict[str, object]", ebook["attention_stored"])
+    assert {key: stored[key] for key in ("cases", "fields", "fields_per_case")} == (
+        per_case["ebook"]["with_covers"]
+    )
+    # Both cases ask: the series of one and the competing title of the other.
+    assert stored["works"] == stored_basis["works"] == 2
+    assert stored["rate"] == round(2 / 3, 4)
+    assert ebook["items"] == {
+        "report_only": 0,
+        "evidence_only": 0,
+        "admitted": 2,
+        "superseded": 0,
+        "no_case": 1,
+        "retired": 0,
+    }
+    assert ebook["works"] == cast("dict[str, int]", cold["totals"])["works"] == 3
+    assert (ebook["eligible"], ebook["cases"]) == (3, 2)
+    assert ebook["attention_live"] == {**stored}
+    assert media["audiobook"]["works"] == 0
+    headline = cast("dict[str, object]", report["headline"])
+    assert headline["basis"] == "stored_cover_authority_with_covers"
+    assert (headline["works"], headline["questions"], headline["books_asking"]) == (
+        3,
+        stored["fields"],
+        stored["cases"],
+    )
+    assert headline["questions_per_100_books"] == round(
+        100 * cast("int", stored["fields"]) / 3, 2
+    )
+    assert (
+        cast("dict[str, dict[str, object]]", headline["by_medium"])["audiobook"][
+            "questions_per_100_books"
+        ]
+        is None
+    )
+    assert cast("dict[str, object]", headline["live"])["unavailable_reason"] is None
+
+
+def test_live_attention_is_unavailable_beside_a_current_cover(tmp_path: Path) -> None:
+    database = tmp_path / "application.sqlite3"
+    repository = open_repository(database)
+    _publish_current_cover_consideration(
+        repository,
+        root=tmp_path,
+        connection="primary",
+        library="ebooks",
+        item="covered",
+        identity="4",
+    )
+    repository.close()
+
+    report = _assemble(database)
+
+    (library,) = cast("list[dict[str, object]]", report["libraries"])
+    media = cast("dict[str, dict[str, object]]", library["media"])
+    assert media["ebook"]["attention_live"] is None
+    assert library["attention_live_unavailable_reason"] == (
+        "current_cover_authority_unavailable"
+    )
+    (cold_library,) = cast(
+        "list[dict[str, object]]",
+        cast("dict[str, object]", report["cold_start"])["libraries"],
+    )
+    # The stored basis still answers, as cold-start's does.
+    assert (
+        cast("dict[str, object]", media["ebook"]["attention_stored"])["works"]
+        == (cast("dict[str, object]", cold_library["attention_stored_basis"])["works"])
+    )
+    live = cast(
+        "dict[str, object]", cast("dict[str, object]", report["headline"])["live"]
+    )
+    assert live == {
+        "works": None,
+        "questions": None,
+        "questions_per_100_books": None,
+        "books_asking": None,
+        "books_asking_per_100_books": None,
+        "unavailable_reason": "current_cover_authority_unavailable",
+    }
+
+
+def _library(works: int, fields: int, cases: int) -> dict[str, object]:
+    block = {
+        "works": works,
+        "attention_stored": {"fields": fields, "cases": cases},
+        "attention_live": None,
+    }
+    empty = {**block, "works": 0, "attention_stored": {"fields": 0, "cases": 0}}
+    return {"media": {"audiobook": block, "ebook": empty}}
+
+
+def test_the_headline_rounds_per_100_books_and_is_null_without_books() -> None:
+    headline = settled._headline([_library(3, 1, 1), _library(4, 2, 1)], True)
+
+    assert headline["works"] == 7
+    assert headline["questions"] == 3
+    assert headline["questions_per_100_books"] == 42.86
+    assert headline["books_asking_per_100_books"] == 28.57
+    by_medium = cast("dict[str, dict[str, object]]", headline["by_medium"])
+    assert by_medium["ebook"]["works"] == 0
+    assert by_medium["ebook"]["questions_per_100_books"] is None
+    assert settled._headline([], False)["questions_per_100_books"] is None
+
+
+def test_every_provider_status_lands_in_one_lane_outcome() -> None:
+    statuses = {status.value: 1 for status in ProviderStatus}
+    rows = settled._lane_outcomes(
+        [
+            {"provider": "zeta", "lanes": {**statuses, "future_status": 2}},
+            {"provider": "alpha", "lanes": {}},
+        ]
+    )
+
+    assert rows == [
+        {"provider": "alpha", **{outcome: 0 for outcome in settled._LANE_OUTCOMES}},
+        {
+            "provider": "zeta",
+            "answered": 1,
+            "no_match": 1,
+            "throttled": 1,
+            "source_failure": 4,
+            "refused": 4,
+            "not_asked": 3,
+            "unknown": 2,
+        },
+    ]
+    assert set(settled._LANE_CLASS) == set(statuses)
+
+
+def test_extraction_failures_count_by_medium_code_and_owner_hold(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "application.sqlite3"
+    open_repository(database).close()
+    connection = sqlite3.connect(database)
+    with connection:
+        scan = _scan(connection, "completed")
+        _work(connection, scan, "a", "failed", code="unreadable_media", root="track_2")
+        _work(connection, scan, "b", "failed", code="unreadable_media")
+        _work(connection, scan, "c", "failed", code="item_no_media", retry_at=None)
+        _work(connection, scan, "d", "failed", stage="provider", code="provider")
+        other = _scan(connection, "completed", library="elsewhere")
+        _work(connection, other, "e", "failed", library="elsewhere", code="unknown")
+    connection.close()
+    configuration = replace(
+        _configuration(),
+        libraries=(replace(_configuration().libraries[0], media_kind="book"),),
+    )
+
+    report = _assemble(database, configuration=configuration)
+
+    (library,) = cast("list[dict[str, object]]", report["libraries"])
+    # No report names the medium and the library says only "book".
+    assert library["extraction_failures"] == {
+        "total": 3,
+        "retrying": 2,
+        "waiting_for_owner": 1,
+        "with_track_root": 1,
+        "by_medium": {
+            "audiobook": {},
+            "ebook": {},
+            "unknown": {"item_no_media": 1, "unreadable_media": 2},
+        },
+    }
+    assert library["failures_by_stage"] == {"extraction": 3, "provider": 1}
+    quiescence = cast("dict[str, dict[str, object]]", report["quiescence"])
+    # The unconfigured library's failure is not counted.
+    assert quiescence["will_run"]["failed_retrying"] == 3
+    assert quiescence["waiting_for_owner"]["failed_works"] == 1
+
+    ebooks = _assemble(database)
+    (library,) = cast("list[dict[str, object]]", ebooks["libraries"])
+    failures = cast("dict[str, dict[str, object]]", library["extraction_failures"])
+    assert failures["by_medium"]["ebook"] == {"item_no_media": 1, "unreadable_media": 2}
+
+
+def _decision_store(database: Path) -> dict[str, object]:
+    """One title candidate decided, plus a copy recorded a generation earlier."""
+    from tests.support.evidence_led_titles import isbn_title_report, publish_title_case
+
+    repository = open_repository(database)
+    titled = MetadataReport.from_json(
+        isbn_title_report(
+            titles=("Example Title", "Example Title"),
+            provider_languages=("English", "en"),
+            local_language="UND",
+        ).to_json()
+    )
+    publish_title_case(repository, titled)
+    # The store's own connection carries the functions its triggers call.
+    connection = repository._connection
+    with connection:
+        row = connection.execute(
+            "SELECT decision_id,review_case_id,destination,idempotency_digest,"
+            "occurred_at,document,policy_generation FROM automatic_decisions"
+        ).fetchone()
+        document = json.loads(row[5])
+        document["policy_generation"] = row[6] - 1
+        connection.execute(
+            "INSERT INTO automatic_decisions VALUES(?,?,?,?,?,?,?)",
+            (
+                "automatic_decision_" + _hex("earlier"),
+                row[1],
+                row[2],
+                _hex("earlier-digest"),
+                row[4],
+                json.dumps(document),
+                row[6] - 1,
+            ),
+        )
+    repository.close()
+    return cast("dict[str, object]", json.loads(row[5]))
+
+
+def test_automatic_decisions_count_the_latest_generation_by_effect(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "application.sqlite3"
+    _decision_store(database)
+    configuration = replace(
+        _configuration(),
+        libraries=(
+            LibraryConfiguration(
+                "audiobooks", "primary", "library-b", "audiobook", None, ()
+            ),
+            *_configuration().libraries,
+        ),
+    )
+
+    report = _assemble(database, configuration=configuration)
+
+    libraries = {
+        library["library"]: library
+        for library in cast("list[dict[str, object]]", report["libraries"])
+    }
+    decisions = cast("dict[str, object]", libraries["ebooks"]["automatic_decisions"])
+    # The fixture's report holds a title, which the candidate replaces.
+    assert cast("dict[str, object]", decisions["by_destination"]) == {
+        "title": {
+            "keep": 0,
+            "ignore": 0,
+            "fill": 0,
+            "replace": 1,
+            "same_as_current": 0,
+            "unclassified": 0,
+        }
+    }
+    assert decisions["excluded_earlier_generations"] == 1
+    # Cold-start counts both generations of the one field (#1238 Q6).
+    cold = cast("dict[str, object]", report["cold_start"])
+    cold_libraries = {
+        library["library"]: library
+        for library in cast("list[dict[str, object]]", cold["libraries"])
+    }
+    assert cold_libraries["ebooks"]["automatic_decisions"] == [
+        {"destination": "title", "outcome": "candidate", "count": 2}
+    ]
+    assert libraries["audiobooks"]["automatic_decisions"] == {
+        "by_destination": {},
+        "excluded_earlier_generations": 0,
+    }
+
+
+def test_a_decision_is_named_by_what_it_does_to_the_field() -> None:
+    report = _plain_report("Runner work", "5", "6", actionable=False)
+    document = report.to_json()
+    empty = MetadataReport.create(
+        target=replace(
+            report.target,
+            fields=tuple(
+                TargetField(field.destination, TargetFieldState.MISSING, None)
+                if field.destination is TargetDestination.TITLE
+                else field
+                for field in report.target.fields
+            ),
+        ),
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+    ).to_json()
+    proposal = json.dumps(
+        {
+            "results": [
+                {
+                    "alternatives": [
+                        {"alternative_id": "same", "assessment": "preserves_target"},
+                        {"alternative_id": "other", "assessment": "replaces_target"},
+                    ]
+                }
+            ]
+        }
+    )
+    kind = settled._decision_kind
+
+    assert kind("title", "keep_current", None, None, None) == "keep"
+    assert kind("title", "ignore", None, None, None) == "ignore"
+    assert kind("title", "candidate", "other", document, proposal) == "replace"
+    assert kind("title", "candidate", "same", document, proposal) == "same_as_current"
+    assert kind("not_a_field", "candidate", "other", document, proposal) == (
+        "unclassified"
+    )
+    assert kind("title", "candidate", "other", empty, proposal) == "fill"
+    assert kind("title", "candidate", "same", empty, None) == "fill"
+
+
+def _shadow_copy(
+    connection: sqlite3.Connection,
+    label: str,
+    extras: tuple[tuple[str, str], ...],
+    *,
+    evaluated_at: int,
+    report_id: str | None = None,
+) -> list[dict[str, object]]:
+    """A copy of the case's first outcome set with abstentions added.
+
+    Each extra is (policy destination, reason) on a field of its own.
+    """
+    row = connection.execute(
+        "SELECT review_case_id,report_id,proposal_set_id,resolved_policy_id,"
+        "source_decision_set_id,document FROM shadow_decision_outcomes "
+        "ORDER BY rowid LIMIT 1"
+    ).fetchone()
+    document = json.loads(row[5])
+    for index, (policy_destination, reason) in enumerate(extras):
+        extra = dict(document["outcomes"][0])
+        extra.update(
+            disposition="abstention",
+            destination=f"{label}_{index}",
+            policy_destination=policy_destination,
+            reason_code=reason,
+        )
+        document["outcomes"].append(extra)
+    connection.execute(
+        "INSERT INTO shadow_decision_outcomes VALUES(?,?,?,?,?,?,?,?)",
+        (
+            "shadow_outcome_set_" + _hex(label),
+            row[0],
+            report_id or row[1],
+            row[2],
+            row[3],
+            row[4],
+            evaluated_at,
+            json.dumps(document),
+        ),
+    )
+    return cast("list[dict[str, object]]", document["outcomes"])
+
+
+def test_abstentions_count_only_each_case_s_current_shadow_set(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "application.sqlite3"
+    _decision_store(database)
+    connection = sqlite3.connect(database)
+    connection.create_function(
+        "ml_pin_fingerprint", 2, _pin_fingerprint, deterministic=True
+    )
+    with connection:
+        # The newest set for the case's own report and proposal set is
+        # current; an older one and a newer one for another report are not.
+        outcomes = _shadow_copy(
+            connection,
+            "current",
+            (
+                ("automatic", "insufficient_support"),
+                ("automatic", "insufficient_support"),
+                ("automatic", "no_eligible_action"),
+                ("ask", "insufficient_support"),
+            ),
+            evaluated_at=10**8,
+        )
+        _shadow_copy(connection, "older", (("automatic", "old"),), evaluated_at=0)
+        _shadow_copy(
+            connection,
+            "other_report",
+            (("automatic", "other"),),
+            evaluated_at=10**9,
+            report_id="report_other",
+        )
+    connection.close()
+    automatic = sorted(
+        (value["destination"], value["reason_code"])
+        for value in outcomes
+        if value["disposition"] == "abstention"
+        and value["policy_destination"] == "automatic"
+    )
+    others = sum(
+        1
+        for value in outcomes
+        if value["disposition"] == "abstention"
+        and value["policy_destination"] != "automatic"
+    )
+
+    report = _assemble(database)
+
+    (library,) = cast("list[dict[str, object]]", report["libraries"])
+    abstentions = cast("dict[str, dict[str, object]]", library["abstentions"])
+    medium = "ebook"
+    counted = cast("list[dict[str, object]]", abstentions[medium]["automatic"])
+    assert sorted((row["destination"], row["reason_code"]) for row in counted) == (
+        sorted(set(automatic))
+    )
+    assert sum(cast("int", row["count"]) for row in counted) == len(automatic)
+    assert abstentions[medium]["other_total"] == others
+    assert abstentions["audiobook"] == {"automatic": [], "other_total": 0}
+    assert len(automatic) >= 3 and others >= 1
+
+
+def test_audiobook_discovery_repeats_the_cold_start_figures() -> None:
+    library: dict[str, dict[str, object]] = {
+        "audiobook_outcomes": {
+            "reports": 4,
+            "evidence_only": {"total": 3},
+            "not_recording_admitted": {"no_retained_recording_candidate": 2},
+        },
+        "dispatches": {"mean_per_item": 2.5, "never_dispatched": {"items": 1}},
+        "attention_stored_basis": {
+            "per_case": {"audiobook": {"with_covers": {"fields": 7}}}
+        },
+    }
+
+    assert settled._audiobook_discovery(cast("dict[str, object]", library)) == {
+        "reports": 4,
+        "without_retained_recording_candidate": 2,
+        "evidence_only": 3,
+        "evidence_only_share": 0.75,
+        "dispatches_per_item": 2.5,
+        "items_with_provider_never_dispatched": 1,
+        "attention_fields_on_cases": 7,
+    }
+    empty = {
+        **library,
+        "audiobook_outcomes": {**library["audiobook_outcomes"], "reports": 0},
+    }
+    assert (
+        settled._audiobook_discovery(cast("dict[str, object]", empty))[
+            "evidence_only_share"
+        ]
+        is None
+    )
+
+
+def test_main_embeds_the_cold_start_report_and_redacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = tmp_path / "application.sqlite3"
+    _seed_store_with_one_work(database)
+    bootstrap = _write_bootstrap(tmp_path / "review-bootstrap.json")
+    recovery = _rule_store(tmp_path / "provider-recovery.sqlite")
+    copies = {path: path.read_bytes() for path in (database, bootstrap, recovery)}
+    arguments = [
+        "--bootstrap",
+        str(bootstrap),
+        "--database",
+        str(database),
+        "--catalogue",
+        str(tmp_path / "catalogue.sqlite3"),
+        "--recovery-database",
+        str(recovery),
+    ]
+    monkeypatch.setattr(cold_start.time, "time", lambda: 12_345.6)
+    cold_output = io.StringIO()
+    assert cold_start.main(arguments, stdout=cold_output) == 0
+    output = io.StringIO()
+
+    assert settled.main(arguments, stdout=output) == 0
+
+    report = json.loads(output.getvalue())
+    assert report["schema_version"] == settled.SETTLED_LIBRARY_REPORT_SCHEMA
+    assert report["generated_at"] == 12_345
+    assert report["cold_start"] == json.loads(cold_output.getvalue())
+    assert report["cold_start"]["schema_version"] == cold_start.COLD_START_REPORT_SCHEMA
+    assert (
+        output.getvalue()
+        == json.dumps(report, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+    )
+    assert {path: path.read_bytes() for path in copies} == copies
+    assert report["settlement"]["jobs"]["total"] == 13
+    text = output.getvalue()
+    for leaked in (
+        "Runner work",
+        "item-1",
+        "report-p",
+        "review_case_",
+        "alternative_",
+        "member",
+        _ACCESSED,
+        *_STORE_SECRETS,
+    ):
+        assert leaked not in text, leaked
+    assert re.search(r"report_[0-9a-f]{64}", text) is None
+    again = io.StringIO()
+    settled.main(arguments, stdout=again)
+    assert again.getvalue() == text
+
+
+def test_the_document_is_deterministic_and_holds_no_identity_of_the_store(
+    tmp_path: Path,
+) -> None:
+    database = _busy(tmp_path, "owner")
+    recovery = _rule_store(tmp_path / "provider-recovery.sqlite")
+    report = _assemble(database, recovery)
+    text = json.dumps(report, ensure_ascii=False)
+
+    for leaked in (
+        "Mistborn",
+        "Quiet copy",
+        "Accessed copy",
+        "copy-one",
+        "copy-two",
+        "item-",
+        "edition-1",
+        "report-p",
+        "review_work_",
+        "review_case_",
+        _ACCESSED,
+    ):
+        assert leaked not in text, leaked
+    assert report == _assemble(database, recovery)
+
+
+@pytest.mark.parametrize("case", ("C1", "C3", "C8"))
+def test_main_refuses_what_the_cold_start_report_refuses(
+    tmp_path: Path, case: str
+) -> None:
+    arguments = _refusal_arguments(case, tmp_path)
+    with pytest.raises(SystemExit) as expected:
+        cold_start.main(arguments, stdout=io.StringIO())
+    output = io.StringIO()
+
+    with pytest.raises(SystemExit) as raised:
+        settled.main(arguments, stdout=output)
+
+    assert raised.value.code == expected.value.code
+    assert output.getvalue() == ""
+
+
+def test_the_parser_is_the_cold_start_parser() -> None:
+    def options(parser: argparse.ArgumentParser) -> list[tuple[str, ...]]:
+        return sorted(tuple(action.option_strings) for action in parser._actions)
+
+    assert options(cold_start.build_parser()) == options(
+        cold_start.build_parser(settled.__doc__)
+    )
+    assert cold_start.build_parser().description == cold_start.__doc__

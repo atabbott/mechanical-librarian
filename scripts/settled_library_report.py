@@ -1,0 +1,993 @@
+"""Aggregate-only settled-library report over copies of persisted state (#1238).
+
+A workbench instrument, deliberately not part of the installed product: run it
+from a checkout against COPIES of the stores an always-on install left once it
+went quiet. It takes the cold-start report's arguments, writes nothing, and
+prints one ``settled-library-report-v1`` JSON document to stdout. The
+cold-start report it builds from the same reads is embedded unchanged under
+``cold_start``, with the same ``generated_at``.
+
+Beside it the report says whether the install is quiet and settled. Quiet
+means nothing would run again by itself: no scan, work, retry, delivery,
+reviewer request or provider recovery job is due, apart from a finished
+work's scheduled search and the library poll. A failed work or a recovery job
+whose source failed its last checks is tried again every day for ever, so
+``quiescent_apart_from_daily_retries`` leaves those out. Settled also needs
+every recovery job finished or given up and nothing waiting for the owner.
+Without ``--recovery-database`` neither can be known and both are null.
+
+It also counts, per library and medium, the books, the questions the owner is
+asked, the automatic decisions by what they did, the automatic abstentions by
+reason, the extraction failures, and how each provider lane ended.
+
+The report holds configured connection, library and provider names, closed
+codes, counts and epoch seconds only: never a title, author, path, file name,
+item, report, case or member identifier, failure detail or provider access
+time.
+
+Usage:
+    uv run python scripts/settled_library_report.py \
+        (--config /copy/config.json | --bootstrap /copy/review-bootstrap.json) \
+        --database /copy/application.sqlite3 \
+        --catalogue /copy/catalogue.sqlite3 \
+        [--mount-root books=/host/path/to/mount ...] \
+        [--stage-timings /copy/stage-timings.json] \
+        [--recovery-database /copy/provider-recovery.sqlite]
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+import time
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+from typing import TextIO, cast
+
+from mechanical_librarian.adapters.persistence.provider_recovery import (
+    ProviderRecoveryStoreError,
+    SQLiteProviderRecoveryStore,
+)
+from mechanical_librarian.adapters.persistence.review_sql import (
+    _CURRENT_COVER_ATTENTION_AUTHORITY_SQL,
+    _CURRENT_LIBRARY_FROM_SQL,
+    _REVIEW_ATTENTION_SQL,
+    _STORED_COVER_ATTENTION_AUTHORITY_SQL,
+)
+from mechanical_librarian.application.configuration import ApplicationConfiguration
+from mechanical_librarian.domain.metadata_report import (
+    MetadataReport,
+    ProviderStatus,
+    TargetDestination,
+    TargetFieldState,
+)
+from mechanical_librarian.domain.proposal_set import canonical_target_fields
+from mechanical_librarian.domain.provider_recovery import MAX_RECOVERY_ATTEMPT
+
+# Direct execution puts scripts/ on sys.path; the test import resolves the
+# report as the scripts namespace package.
+try:
+    from scripts import cold_start_report as cold_start
+except ImportError:  # pragma: no cover - direct `python scripts/...` execution
+    import cold_start_report as cold_start  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
+
+SETTLED_LIBRARY_REPORT_SCHEMA = "settled-library-report-v1"
+
+_MEDIA = ("audiobook", "ebook")
+_PACKAGE_OUTCOMES = (
+    "report_only",
+    "evidence_only",
+    "admitted",
+    "superseded",
+    "no_case",
+    "retired",
+)
+_ELIGIBLE_OUTCOMES = ("admitted", "superseded", "no_case", "retired")
+_DECISION_KINDS = (
+    "keep",
+    "ignore",
+    "fill",
+    "replace",
+    "same_as_current",
+    "unclassified",
+)
+_LANE_OUTCOMES = (
+    "answered",
+    "no_match",
+    "throttled",
+    "source_failure",
+    "refused",
+    "not_asked",
+    "unknown",
+)
+_LANE_CLASS = {
+    ProviderStatus.CANDIDATES.value: "answered",
+    ProviderStatus.NO_MATCH.value: "no_match",
+    ProviderStatus.RATE_LIMITED.value: "throttled",
+    **{
+        status.value: "source_failure"
+        for status in (
+            ProviderStatus.AUTHENTICATION,
+            ProviderStatus.AUTHORIZATION,
+            ProviderStatus.UNAVAILABLE,
+            ProviderStatus.INCOMPLETE,
+        )
+    },
+    **{
+        status.value: "refused"
+        for status in (
+            ProviderStatus.MALFORMED,
+            ProviderStatus.OVERSIZED,
+            ProviderStatus.CANDIDATE_LIMIT_EXCEEDED,
+            ProviderStatus.QUERY_LIMIT_EXCEEDED,
+        )
+    },
+    **{
+        status.value: "not_asked"
+        for status in (
+            ProviderStatus.DISABLED,
+            ProviderStatus.INSUFFICIENT_INPUT,
+            ProviderStatus.NOT_NEEDED,
+        )
+    },
+}
+# Recovery job rules, first match wins (#1238 contract S4), with the class
+# each counts toward.
+_RULE_CLASS = {
+    "completed": "completed",
+    "pending_generation": "will_run",
+    "dormant": "waiting_for_owner",
+    "scheduled": "will_run",
+    "stale": "terminal",
+    "ended_early": "terminal",
+    "spent_requeued": "will_run",
+    "spent_given_up": "terminal",
+    "spent_pending": "will_run",
+    "inconsistent": "inconsistent",
+}
+_REFUSED_CONDITIONS = ("tls", "authentication", "authorization")
+_NO_RECOVERY = "no_recovery_database"
+
+# A package's medium, outcome and attention on the stored and live cover
+# authority, as cold-start counts its works.
+_MEDIA_SQL = (
+    "SELECT ml.connection_name,ml.library_name,"
+    + cold_start._MEDIUM_SQL
+    + ",ml.outcome,count(*),"
+    "SUM(CASE WHEN c.review_case_id IS NOT NULL AND "
+    + _REVIEW_ATTENTION_SQL.replace(
+        _CURRENT_COVER_ATTENTION_AUTHORITY_SQL, _STORED_COVER_ATTENTION_AUTHORITY_SQL
+    )
+    + " THEN 1 ELSE 0 END),"
+    "SUM(CASE WHEN c.review_case_id IS NOT NULL AND "
+    + _REVIEW_ATTENTION_SQL
+    + " THEN 1 ELSE 0 END) "
+    + _CURRENT_LIBRARY_FROM_SQL
+    + " GROUP BY 1,2,3,4"
+)
+_SCANS_SQL = (
+    "SELECT connection_name,library_name,state,count(*),MIN(requested_at) "
+    "FROM review_preparation_scans GROUP BY 1,2,3"
+)
+_WORK_STATES_SQL = (
+    "SELECT connection_name,library_name,state,count(*) "
+    "FROM review_preparation_work GROUP BY 1,2,3"
+)
+# A failed work's medium is its report's, when it has one; the library's
+# configured medium otherwise.
+_FAILED_WORKS_SQL = (
+    "SELECT work.connection_name,work.library_name,work.stage,"
+    "CASE WHEN mr.report_id IS NULL THEN NULL ELSE "
+    + cold_start._MEDIUM_SQL
+    + "END,work.failure_code,work.failed_retry_at IS NULL,"
+    "work.failure_count>=5,work.failure_root GLOB 'track_*',count(*) "
+    "FROM review_preparation_work work "
+    "LEFT JOIN metadata_reports mr ON mr.report_id=work.report_id "
+    "WHERE work.state='failed' GROUP BY 1,2,3,4,5,6,7,8"
+)
+_RESEARCH_SQL = (
+    "SELECT connection_name,library_name,count(*),"
+    "SUM(research_not_before<=?),MIN(CASE WHEN research_not_before>? "
+    "THEN research_not_before END) FROM review_preparation_work "
+    "WHERE state='complete' AND research_not_before IS NOT NULL GROUP BY 1,2"
+)
+_OUTBOX_SQL = (
+    "SELECT connection_name,library_name,count(*) FROM provider_recovery_outbox "
+    "WHERE delivered_at IS NULL GROUP BY 1,2"
+)
+# Pending description work maps to its library as the runtime's own read does.
+_DESCRIPTION_REQUESTS_SQL = (
+    "SELECT c.connection_name,c.library_name,count(*) "
+    "FROM description_preparation_pending p JOIN current_review_case_lineages c "
+    "ON c.review_case_id=p.review_case_id GROUP BY 1,2"
+)
+_REVIEWER_REQUESTS_SQL = (
+    "SELECT count(*) FROM description_advice_attempts "
+    "WHERE state IN ('requested','running')"
+)
+_CONDITIONS_SQL = (
+    "SELECT connection_name,code,state FROM review_preparation_connection_conditions "
+    "WHERE state IN ('paused','checking')"
+)
+_PAUSED_SQL = "SELECT paused FROM review_preparation_owner_control WHERE singleton=1"
+_LAST_ACCESS_SQL = (
+    "SELECT ml.connection_name,ml.library_name,"
+    "MAX(json_extract(provider.value,'$.accessed_at')) "
+    "FROM current_review_packages ml "
+    "JOIN metadata_reports mr ON mr.report_id=ml.report_id,"
+    "json_each(mr.document,'$.providers') provider GROUP BY 1,2"
+)
+# Every decision on a current case, marked latest when no later policy
+# generation decided the same field; a latest candidate carries its case's
+# report and proposal set so its effect can be named.
+_DECISIONS_SQL = (
+    "SELECT ml.connection_name,ml.library_name,decision.destination,"
+    "json_extract(decision.document,'$.outcome'),"
+    "json_extract(decision.document,'$.candidate_id'),"
+    "decision.policy_generation=(SELECT MAX(later.policy_generation) "
+    "FROM automatic_decisions later "
+    "WHERE later.review_case_id=decision.review_case_id "
+    "AND later.destination=decision.destination) AS latest,"
+    "CASE WHEN json_extract(decision.document,'$.outcome')='candidate' "
+    "THEN mr.document END,"
+    "CASE WHEN json_extract(decision.document,'$.outcome')='candidate' "
+    "THEN ps.document END "
+    "FROM automatic_decisions decision "
+    "JOIN current_review_packages ml ON ml.review_case_id=decision.review_case_id "
+    "JOIN review_cases rc ON rc.review_case_id=ml.review_case_id "
+    "JOIN metadata_reports mr ON mr.report_id=rc.report_id "
+    "JOIN proposal_sets ps ON ps.proposal_set_id=rc.proposal_set_id"
+)
+# Each current case's latest shadow outcome set for its own report and
+# proposal set, and that set's abstentions.
+_ABSTENTIONS_SQL = (
+    "SELECT ml.connection_name,ml.library_name,"
+    + cold_start._MEDIUM_SQL
+    + ",json_extract(outcome.value,'$.destination'),"
+    "json_extract(outcome.value,'$.reason_code'),"
+    "json_extract(outcome.value,'$.policy_destination')='automatic',count(*) "
+    "FROM current_review_packages ml "
+    "JOIN review_cases rc ON rc.review_case_id=ml.review_case_id "
+    "JOIN metadata_reports mr ON mr.report_id=rc.report_id "
+    "JOIN shadow_decision_outcomes shadow ON shadow.outcome_set_id=("
+    "SELECT latest.outcome_set_id FROM shadow_decision_outcomes latest "
+    "WHERE latest.review_case_id=rc.review_case_id "
+    "AND latest.report_id=rc.report_id "
+    "AND latest.proposal_set_id=rc.proposal_set_id "
+    "ORDER BY latest.evaluated_at DESC,latest.outcome_set_id DESC LIMIT 1),"
+    "json_each(shadow.document,'$.outcomes') outcome "
+    "WHERE json_extract(outcome.value,'$.disposition')='abstention' "
+    "GROUP BY 1,2,3,4,5,6"
+)
+# The recovery job rules (#1238 contract S4), first match wins. `h` is the
+# job's own scope health in the job's generation.
+_RECOVERY_RULES_SQL = (
+    "SELECT j.connection,j.adapter,j.target_connection,j.library,CASE "
+    "WHEN j.state='complete' THEN 'completed' "
+    "WHEN j.generation<? THEN 'pending_generation' "
+    # A store holding a newer generation than the settings is refused.
+    "WHEN j.generation>? THEN 'inconsistent' "
+    "WHEN h.state='dormant' OR (j.state='failed' AND j.attempt>=5 AND EXISTS ("
+    "SELECT 1 FROM provider_recovery_health dormant "
+    "WHERE dormant.connection=j.connection AND dormant.adapter=j.adapter "
+    "AND dormant.generation=j.generation AND dormant.state='dormant')) "
+    "THEN 'dormant' "
+    "WHEN j.state IN ('queued','running') "
+    "AND h.state IN ('waiting','checking','fanout') THEN 'scheduled' "
+    "WHEN j.state='stale' THEN 'stale' "
+    "WHEN j.state='failed' AND j.attempt<5 THEN 'ended_early' "
+    # The scope `_terminalize_exhausted_jobs` queues spent members again for.
+    "WHEN j.state='failed' AND (h.state='recovered' OR "
+    "(h.state IN ('waiting','exhausted') AND h.attempt=?)) AND NOT EXISTS ("
+    "SELECT 1 FROM provider_recovery_jobs active "
+    "WHERE active.connection=j.connection AND active.adapter=j.adapter "
+    "AND active.scope=j.scope AND active.generation=j.generation "
+    "AND active.state IN ('queued','running')) AND NOT EXISTS ("
+    "SELECT 1 FROM provider_recovery_health owner "
+    "WHERE owner.connection=j.connection AND owner.adapter=j.adapter "
+    "AND owner.generation=j.generation "
+    "AND owner.state IN ('checking','fanout','dormant')) THEN 'spent_requeued' "
+    "WHEN j.state='failed' AND h.state='exhausted' AND h.attempt<? "
+    "THEN 'spent_given_up' "
+    "WHEN j.state='failed' THEN 'spent_pending' "
+    "ELSE 'inconsistent' END,"
+    "COALESCE(h.attempt=?,0),count(*) "
+    "FROM provider_recovery_jobs j LEFT JOIN provider_recovery_health h "
+    "ON h.connection=j.connection AND h.adapter=j.adapter AND h.scope=j.scope "
+    "AND h.generation=j.generation GROUP BY 1,2,3,4,5,6 ORDER BY 1,2,3,4,5,6"
+)
+_DAILY_RULES = frozenset({"scheduled", "spent_requeued", "spent_pending"})
+
+
+def _decision_kind(
+    destination: str,
+    outcome: object,
+    candidate_id: object,
+    report_document: object,
+    proposal_document: object,
+) -> str:
+    """Name what one latest automatic decision does to its field.
+
+    A candidate fills a field its case's report holds no value in and replaces
+    one it does, unless the proposal assessed the candidate as the value the
+    field already holds.
+    """
+    if outcome == "keep_current":
+        return "keep"
+    if outcome == "ignore":
+        return "ignore"
+    try:
+        target = TargetDestination(destination)
+    except ValueError:
+        return "unclassified"
+    if outcome != "candidate" or type(report_document) is not str:
+        return "unclassified"
+    if type(proposal_document) is str:
+        for result in cast(
+            "list[dict[str, object]]", json.loads(proposal_document)["results"]
+        ):
+            for alternative in cast(
+                "list[dict[str, object]]", result.get("alternatives", [])
+            ):
+                if (
+                    alternative.get("alternative_id") == candidate_id
+                    and alternative.get("assessment") == "preserves_target"
+                ):
+                    return "same_as_current"
+    report = MetadataReport.from_json(report_document)
+    field = canonical_target_fields(report.target.fields)[target]
+    return "replace" if field.state is TargetFieldState.VALUE else "fill"
+
+
+def _decision_rows(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
+    """(connection, library, destination, kind, count) per decision kind.
+
+    A decision an earlier policy generation recorded on the same field is
+    counted as `earlier`.
+    """
+    counts: Counter[tuple[object, object, str, str]] = Counter()
+    for row in connection.execute(_DECISIONS_SQL).fetchall():
+        destination = cast("str", row[2])
+        kind = (
+            _decision_kind(destination, row[3], row[4], row[6], row[7])
+            if row[5]
+            else "earlier"
+        )
+        counts[(row[0], row[1], destination, kind)] += 1
+    return [(*key, count) for key, count in sorted(counts.items(), key=str)]
+
+
+def settled_snapshot(
+    connection: sqlite3.Connection, generated_at: int
+) -> dict[str, object]:
+    """Read every aggregate the cold-start report lacks in one read transaction."""
+    rows = cold_start._rows
+    connection.execute("BEGIN")
+    try:
+        return {
+            "media": rows(connection, _MEDIA_SQL, (None, None)),
+            "scans": rows(connection, _SCANS_SQL),
+            "work_states": rows(connection, _WORK_STATES_SQL),
+            "failed_works": rows(connection, _FAILED_WORKS_SQL),
+            "research": rows(connection, _RESEARCH_SQL, (generated_at, generated_at)),
+            "outbox": rows(connection, _OUTBOX_SQL),
+            "description_requests": rows(connection, _DESCRIPTION_REQUESTS_SQL),
+            "reviewer_requests": rows(connection, _REVIEWER_REQUESTS_SQL),
+            "conditions": rows(connection, _CONDITIONS_SQL),
+            "paused": rows(connection, _PAUSED_SQL),
+            "last_access": rows(connection, _LAST_ACCESS_SQL),
+            "decisions": _decision_rows(connection),
+            "abstentions": rows(connection, _ABSTENTIONS_SQL),
+        }
+    finally:
+        connection.execute("COMMIT")
+
+
+def _read_settlement(path: Path, generation: int) -> dict[str, object]:
+    """Classify every recovery job and read the store's own activity reads."""
+    try:
+        store = SQLiteProviderRecoveryStore.open(path, read_only=True)
+    except ProviderRecoveryStoreError as error:
+        raise SystemExit("--recovery-database is unreadable") from error
+    try:
+        activity = store.activity_snapshot()
+        throttling = store.throttling_snapshot()
+    except ProviderRecoveryStoreError as error:
+        raise SystemExit("--recovery-database is unreadable") from error
+    finally:
+        store.close()
+    connection = cold_start._open_read_only(path)
+    try:
+        connection.execute("BEGIN")
+        try:
+            rules = cold_start._rows(
+                connection,
+                _RECOVERY_RULES_SQL,
+                (
+                    generation,
+                    generation,
+                    MAX_RECOVERY_ATTEMPT,
+                    MAX_RECOVERY_ATTEMPT,
+                    MAX_RECOVERY_ATTEMPT,
+                ),
+            )
+        finally:
+            connection.execute("COMMIT")
+    except sqlite3.Error as error:
+        raise SystemExit("--recovery-database is unreadable") from error
+    finally:
+        connection.close()
+    return {
+        "generation": generation,
+        "rules": rules,
+        "activity": list(activity),
+        "throttling": list(throttling),
+    }
+
+
+def _settlement(settlement: dict[str, object]) -> dict[str, object]:
+    """Count recovery jobs by rule and class, with the store's own reads."""
+    rules = cast("list[tuple[object, ...]]", settlement["rules"])
+    by_rule: Counter[str] = Counter()
+    daily = 0
+    for *_, rule, is_daily, count in rules:
+        by_rule[cast("str", rule)] += cast("int", count)
+        daily += cast("int", count) if is_daily and rule in _DAILY_RULES else 0
+    jobs = Counter[str]()
+    for rule, count in by_rule.items():
+        jobs[_RULE_CLASS[rule]] += count
+    return {
+        "generation": settlement["generation"],
+        "jobs": {
+            "total": by_rule.total(),
+            **{
+                name: jobs[name]
+                for name in (
+                    "completed",
+                    "terminal",
+                    "will_run",
+                    "waiting_for_owner",
+                    "inconsistent",
+                )
+            },
+            "will_run_daily": daily,
+        },
+        "by_rule": {rule: by_rule[rule] for rule in _RULE_CLASS},
+        "groups": [
+            {
+                "provider": provider,
+                "adapter": adapter,
+                "connection": target,
+                "library": library,
+                "rule": rule,
+                "daily": bool(is_daily) and rule in _DAILY_RULES,
+                "count": count,
+            }
+            for provider, adapter, target, library, rule, is_daily, count in rules
+        ],
+        "activity": settlement["activity"],
+        "throttling": settlement["throttling"],
+    }
+
+
+def _accessed_epoch(value: object) -> int | None:
+    """A persisted provider access time (fixed-format UTC) as epoch seconds."""
+    if type(value) is not str or not value.endswith("Z"):
+        return None
+    try:
+        return int(datetime.fromisoformat(value[:-1] + "+00:00").timestamp())
+    except ValueError:
+        return None
+
+
+def _quiescence(
+    configuration: ApplicationConfiguration,
+    recovery_events: dict[str, object] | None,
+    latest_scans: list[tuple[object, ...]],
+    settled: dict[str, object],
+    settlement: dict[str, object] | None,
+    generated_at: int,
+) -> dict[str, object]:
+    """Say whether anything would run again by itself, and since when not."""
+    libraries = {(value.connection, value.name) for value in configuration.libraries}
+    connections = {value.connection for value in configuration.libraries}
+
+    def configured(name: str) -> list[tuple[object, ...]]:
+        return [
+            row
+            for row in cast("list[tuple[object, ...]]", settled[name])
+            if (row[0], row[1]) in libraries
+        ]
+
+    def total(name: str, column: int, *, where: object = None) -> int:
+        return sum(
+            cast("int", row[column] or 0)
+            for row in configured(name)
+            if where is None or row[2] in cast("tuple[str, ...]", where)
+        )
+
+    failed = configured("failed_works")
+    conditions = [
+        row
+        for row in cast("list[tuple[object, ...]]", settled["conditions"])
+        if row[0] in connections
+    ]
+    paused = cast("list[tuple[object, ...]]", settled["paused"])
+    jobs = None if settlement is None else cast("dict[str, int]", settlement["jobs"])
+    will_run = {
+        "scans_in_flight": total(
+            "scans", 3, where=("queued", "discovering", "processing")
+        ),
+        "works_in_flight": total(
+            "work_states", 3, where=("queued", "delayed", "running")
+        ),
+        "works_stale": total("work_states", 3, where=("stale",)),
+        "failed_retrying": sum(cast("int", row[8]) for row in failed if not row[5]),
+        "failed_retrying_daily": sum(
+            cast("int", row[8]) for row in failed if not row[5] and row[6]
+        ),
+        "outbox_undelivered": total("outbox", 2),
+        "description_requests": total("description_requests", 2),
+        "reviewer_requests_in_flight": cast(
+            "int", cast("list[tuple[object, ...]]", settled["reviewer_requests"])[0][0]
+        ),
+        "connections_unavailable": sum(
+            1 for row in conditions if row[1] not in _REFUSED_CONDITIONS
+        ),
+        "recovery_jobs": None if jobs is None else jobs["will_run"],
+        "recovery_jobs_daily": None if jobs is None else jobs["will_run_daily"],
+    }
+    waiting = {
+        "failed_works": sum(cast("int", row[8]) for row in failed if row[5]),
+        "connections_refused": sum(
+            1 for row in conditions if row[1] in _REFUSED_CONDITIONS
+        ),
+        "preparation_paused": bool(paused and paused[0][0]),
+        "recovery_jobs": None if jobs is None else jobs["waiting_for_owner"],
+    }
+    research = configured("research")
+    due = [cast("int", row[4]) for row in research if row[4] is not None]
+    review = configuration.review
+    # The poll's next scan, known only while every library's latest scan
+    # completed: one that ended with failures waits on an in-memory backoff.
+    scans = [row for row in latest_scans if (row[1], row[2]) in libraries]
+    poll = (
+        None
+        if review is None
+        or {(row[1], row[2]) for row in scans} != libraries
+        or any(row[3] != "completed" for row in scans)
+        else min(
+            cast("int", row[6]) + review.library_polling_interval_seconds
+            for row in scans
+        )
+    )
+    scheduled = {
+        "research_marked": total("research", 2),
+        "research_due": total("research", 3),
+        "next_research_at": min(due, default=None),
+        "next_library_poll_at": poll,
+    }
+    requested = [
+        cast("int", row[4]) for row in configured("scans") if row[4] is not None
+    ]
+    earliest = min(requested, default=None)
+    activity = [
+        value
+        for value in (
+            None
+            if recovery_events is None
+            else cast("int | None", recovery_events["last_job_attempt_at"]),
+            *(_accessed_epoch(row[2]) for row in configured("last_access")),
+        )
+        if value is not None
+    ]
+    last = max(activity, default=None)
+    if jobs is None:
+        quiescent = relaxed = settled_flag = None
+    else:
+        counted = {
+            key: cast("int", value)
+            for key, value in will_run.items()
+            if key not in {"failed_retrying_daily", "recovery_jobs_daily"}
+        }
+        quiescent = not any(counted.values())
+        relaxed = (
+            counted["failed_retrying"] == will_run["failed_retrying_daily"]
+            and counted["recovery_jobs"] == will_run["recovery_jobs_daily"]
+            and not any(
+                value
+                for key, value in counted.items()
+                if key not in {"failed_retrying", "recovery_jobs"}
+            )
+        )
+        settled_flag = (
+            quiescent and not any(waiting.values()) and jobs["inconsistent"] == 0
+        )
+    return {
+        "quiescent": quiescent,
+        "quiescent_apart_from_daily_retries": relaxed,
+        "settled": settled_flag,
+        "unavailable_reason": _NO_RECOVERY if jobs is None else None,
+        "will_run": will_run,
+        "waiting_for_owner": waiting,
+        "scheduled": scheduled,
+        "timing": {
+            "earliest_request_at": earliest,
+            "last_provider_activity_at": last,
+            "quiet_for_seconds": None if last is None else generated_at - last,
+            "elapsed_to_quiescence_seconds": (
+                last - earliest
+                if quiescent and last is not None and earliest is not None
+                else None
+            ),
+            "elapsed_upper_bound_seconds": (
+                None if earliest is None else generated_at - earliest
+            ),
+        },
+    }
+
+
+def _per_100(count: int, works: int) -> float | None:
+    return round(100 * count / works, 2) if works else None
+
+
+def _medium_attention(
+    rows: list[tuple[object, ...]], medium: str, works: int, attention: int
+) -> dict[str, object]:
+    """One medium's attention: works asking, fields per case and composition."""
+    chosen = [row for row in rows if row[7] == medium]
+    per_case = cold_start._attention_per_case(chosen)
+    with_covers = cast(
+        "dict[str, dict[str, object]]",
+        next(iter(per_case.values()), cold_start._NO_CASES)[medium],
+    )["with_covers"]
+    return {
+        "works": attention,
+        "rate": round(attention / works, 4) if works else None,
+        **with_covers,
+        "composition": next(
+            iter(cold_start._attention_counts(chosen).values()),
+            cold_start._NO_ATTENTION,
+        ),
+    }
+
+
+def _media(
+    key: tuple[object, object],
+    snapshot: dict[str, object],
+    settled: dict[str, object],
+    live_available: bool,
+) -> dict[str, object]:
+    """Per medium: items by package outcome, works, cases and attention."""
+    items: dict[str, Counter[str]] = {medium: Counter() for medium in _MEDIA}
+    stored: Counter[str] = Counter()
+    live: Counter[str] = Counter()
+    for row in cast("list[tuple[object, ...]]", settled["media"]):
+        if (row[0], row[1]) != key:
+            continue
+        medium = cast("str", row[2])
+        items[medium][cast("str", row[3])] += cast("int", row[4])
+        stored[medium] += cast("int", row[5] or 0)
+        live[medium] += cast("int", row[6] or 0)
+    stored_rows = [
+        row
+        for row in cast("list[tuple[object, ...]]", snapshot["stored_attention_fields"])
+        if (row[0], row[1]) == key
+    ]
+    live_rows = [
+        row
+        for row in cast("list[tuple[object, ...]]", snapshot["attention_fields"])
+        if (row[0], row[1]) == key
+    ]
+    media: dict[str, object] = {}
+    for medium, counts in items.items():
+        works = counts.total() - counts["report_only"]
+        media[medium] = {
+            "items": {outcome: counts[outcome] for outcome in _PACKAGE_OUTCOMES},
+            "works": works,
+            "eligible": sum(counts[outcome] for outcome in _ELIGIBLE_OUTCOMES),
+            "cases": counts["admitted"] + counts["superseded"],
+            "attention_stored": _medium_attention(
+                stored_rows, medium, works, stored[medium]
+            ),
+            "attention_live": (
+                _medium_attention(live_rows, medium, works, live[medium])
+                if live_available
+                else None
+            ),
+        }
+    return media
+
+
+def _headline(
+    libraries: list[dict[str, object]], live_unavailable: bool
+) -> dict[str, object]:
+    """Questions and asking books per 100 books, stored basis with covers."""
+
+    def figures(basis: str, media: tuple[str, ...]) -> dict[str, object]:
+        works = questions = asking = 0
+        for library in libraries:
+            for medium in media:
+                block = cast(
+                    "dict[str, dict[str, object]]",
+                    cast("dict[str, object]", library["media"])[medium],
+                )
+                works += cast("int", block["works"])
+                attention = block[basis]
+                if attention is not None:
+                    questions += cast("int", attention["fields"])
+                    asking += cast("int", attention["cases"])
+        return {
+            "works": works,
+            "questions": questions,
+            "questions_per_100_books": _per_100(questions, works),
+            "books_asking": asking,
+            "books_asking_per_100_books": _per_100(asking, works),
+        }
+
+    live = (
+        {
+            "works": None,
+            "questions": None,
+            "questions_per_100_books": None,
+            "books_asking": None,
+            "books_asking_per_100_books": None,
+            "unavailable_reason": "current_cover_authority_unavailable",
+        }
+        if live_unavailable
+        else {**figures("attention_live", _MEDIA), "unavailable_reason": None}
+    )
+    return {
+        "basis": "stored_cover_authority_with_covers",
+        **figures("attention_stored", _MEDIA),
+        "by_medium": {
+            medium: figures("attention_stored", (medium,)) for medium in _MEDIA
+        },
+        "live": live,
+    }
+
+
+def _lane_outcomes(providers: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Each provider's lane end states in closed outcome classes."""
+    rows = []
+    for provider in sorted(providers, key=lambda value: str(value["provider"])):
+        counts: Counter[str] = Counter()
+        for status, count in cast("dict[str, int]", provider["lanes"]).items():
+            counts[_LANE_CLASS.get(status, "unknown")] += count
+        rows.append(
+            {
+                "provider": provider["provider"],
+                **{outcome: counts[outcome] for outcome in _LANE_OUTCOMES},
+            }
+        )
+    return rows
+
+
+def _failures(
+    rows: list[tuple[object, ...]], media_kind: str
+) -> tuple[dict[str, object], dict[str, int]]:
+    """One library's extraction failures by medium and code, and every failure
+    by stage."""
+    configured_medium = media_kind if media_kind in _MEDIA else "unknown"
+    codes: dict[str, Counter[str]] = {
+        medium: Counter() for medium in (*_MEDIA, "unknown")
+    }
+    stages: Counter[str] = Counter()
+    retrying = waiting = track_root = 0
+    for _, _, stage, medium, code, held, _, rooted, count in rows:
+        number = cast("int", count)
+        stages[cast("str", stage)] += number
+        if stage != "extraction":
+            continue
+        codes[cast("str", medium or configured_medium)][
+            cast("str", code or "unknown")
+        ] += number
+        if held:
+            waiting += number
+        else:
+            retrying += number
+        track_root += number if rooted else 0
+    return (
+        {
+            "total": retrying + waiting,
+            "retrying": retrying,
+            "waiting_for_owner": waiting,
+            "with_track_root": track_root,
+            "by_medium": {
+                medium: dict(sorted(counts.items())) for medium, counts in codes.items()
+            },
+        },
+        dict(sorted(stages.items())),
+    )
+
+
+def _decisions(rows: list[tuple[object, ...]]) -> dict[str, object]:
+    """One library's latest automatic decisions by field and what they do."""
+    by_destination: dict[str, Counter[str]] = {}
+    earlier = 0
+    for _, _, destination, kind, count in rows:
+        if kind == "earlier":
+            earlier += cast("int", count)
+            continue
+        by_destination.setdefault(cast("str", destination), Counter())[
+            cast("str", kind)
+        ] += cast("int", count)
+    return {
+        "by_destination": {
+            destination: {kind: counts[kind] for kind in _DECISION_KINDS}
+            for destination, counts in sorted(by_destination.items())
+        },
+        "excluded_earlier_generations": earlier,
+    }
+
+
+def _abstentions(rows: list[tuple[object, ...]]) -> dict[str, object]:
+    """One library's automatic abstentions by field and reason, per medium."""
+    automatic: dict[str, Counter[tuple[str, str]]] = {
+        medium: Counter() for medium in _MEDIA
+    }
+    other: Counter[str] = Counter()
+    for _, _, medium, destination, reason, is_automatic, count in rows:
+        if is_automatic:
+            automatic[cast("str", medium)][
+                (cast("str", destination), cast("str", reason))
+            ] += cast("int", count)
+        else:
+            other[cast("str", medium)] += cast("int", count)
+    return {
+        medium: {
+            "automatic": [
+                {"destination": destination, "reason_code": reason, "count": count}
+                for (destination, reason), count in sorted(automatic[medium].items())
+            ],
+            "other_total": other[medium],
+        }
+        for medium in _MEDIA
+    }
+
+
+def _audiobook_discovery(library: dict[str, object]) -> dict[str, object]:
+    """The audiobook discovery figures cold-start already counts, side by side."""
+    outcomes = cast("dict[str, object]", library["audiobook_outcomes"])
+    dispatches = cast("dict[str, object]", library["dispatches"])
+    stored = cast("dict[str, object]", library["attention_stored_basis"])
+    per_case = cast("dict[str, dict[str, dict[str, int]]]", stored["per_case"])
+    reports = cast("int", outcomes["reports"])
+    evidence_only = cast("dict[str, int]", outcomes["evidence_only"])["total"]
+    return {
+        "reports": reports,
+        "without_retained_recording_candidate": cast(
+            "dict[str, int]", outcomes["not_recording_admitted"]
+        )["no_retained_recording_candidate"],
+        "evidence_only": evidence_only,
+        "evidence_only_share": round(evidence_only / reports, 4) if reports else None,
+        "dispatches_per_item": dispatches["mean_per_item"],
+        "items_with_provider_never_dispatched": cast(
+            "dict[str, int]", dispatches["never_dispatched"]
+        )["items"],
+        "attention_fields_on_cases": per_case["audiobook"]["with_covers"]["fields"],
+    }
+
+
+def assemble_settled_library_report(
+    configuration: ApplicationConfiguration,
+    cold: dict[str, object],
+    snapshot: dict[str, object],
+    settled: dict[str, object],
+    settlement: dict[str, object] | None,
+    generated_at: int,
+) -> dict[str, object]:
+    """Build the settled-library report from the cold-start document and reads.
+
+    Pure assembly: every input is injected, so the document is deterministic
+    for identical inputs.
+    """
+    by_library = {
+        (library["connection"], library["library"]): library
+        for library in cast("list[dict[str, object]]", cold["libraries"])
+    }
+
+    def rows(name: str, key: tuple[object, object]) -> list[tuple[object, ...]]:
+        return [
+            row
+            for row in cast("list[tuple[object, ...]]", settled[name])
+            if (row[0], row[1]) == key
+        ]
+
+    libraries: list[dict[str, object]] = []
+    for library in configuration.libraries:
+        key = (library.connection, library.name)
+        cold_library = by_library[key]
+        live_available = cold_library["attention_unavailable_reason"] is None
+        failures, stages = _failures(rows("failed_works", key), library.media_kind)
+        libraries.append(
+            {
+                "connection": library.connection,
+                "library": library.name,
+                "media": _media(key, snapshot, settled, live_available),
+                "attention_live_unavailable_reason": cold_library[
+                    "attention_unavailable_reason"
+                ],
+                "lane_outcomes": _lane_outcomes(
+                    cast("list[dict[str, object]]", cold_library["providers"])
+                ),
+                "extraction_failures": failures,
+                "failures_by_stage": stages,
+                "automatic_decisions": _decisions(rows("decisions", key)),
+                "abstentions": _abstentions(rows("abstentions", key)),
+                "audiobook_discovery": _audiobook_discovery(cold_library),
+            }
+        )
+    settlement_block = None if settlement is None else _settlement(settlement)
+    live_unavailable = any(
+        library["attention_live_unavailable_reason"] is not None
+        for library in libraries
+    )
+    return {
+        "schema_version": SETTLED_LIBRARY_REPORT_SCHEMA,
+        "generated_at": generated_at,
+        "cold_start": cold,
+        "headline": _headline(libraries, live_unavailable),
+        "quiescence": _quiescence(
+            configuration,
+            cast("dict[str, object] | None", cold["recovery_events"]),
+            cast("list[tuple[object, ...]]", snapshot["scans"]),
+            settled,
+            settlement_block,
+            generated_at,
+        ),
+        "settlement": settlement_block,
+        "settlement_unavailable_reason": None
+        if settlement is not None
+        else _NO_RECOVERY,
+        "libraries": libraries,
+        "interaction_latency": None,
+        "interaction_latency_unavailable_reason": "live_host_measurement",
+    }
+
+
+def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
+    arguments = cold_start.build_parser(__doc__).parse_args(argv)
+    output = sys.stdout if stdout is None else stdout
+    inputs = cold_start.read_inputs(arguments)
+    generated_at = int(time.time())
+    connection = cold_start._open_read_only(arguments.database)
+    try:
+        settled = settled_snapshot(connection, generated_at)
+    finally:
+        connection.close()
+    settlement = (
+        None
+        if arguments.recovery_database is None
+        else _read_settlement(
+            arguments.recovery_database,
+            inputs.configuration.provider_recovery_generation,
+        )
+    )
+    cold = cold_start.assemble_cold_start_report(
+        inputs.configuration,
+        inputs.snapshot,
+        inputs.catalogue_counts,
+        inputs.mount_files,
+        generated_at,
+        inputs.stage_timings,
+        inputs.recovery,
+    )
+    report = assemble_settled_library_report(
+        inputs.configuration,
+        cold,
+        inputs.snapshot,
+        settled,
+        settlement,
+        generated_at,
+    )
+    output.write(
+        json.dumps(report, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

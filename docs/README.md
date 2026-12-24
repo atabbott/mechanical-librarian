@@ -91,6 +91,7 @@ How the pipeline prepares each work, stage by stage:
   - [Rebuild checks](operations/rebuild-checks.md)
   - [Recoverability qualification](development/recoverability-qualification.md)
   - [Reviewer cost measurement](development/reviewer-cost-measurement.md)
+  - [Settled-library report](operations/settled-library-report.md)
   - [Work-route measurement](operations/work-route-measurement.md)
 
 ## Research

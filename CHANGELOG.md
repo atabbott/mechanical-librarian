@@ -1020,6 +1020,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Tooling: a read-only workbench script says whether a copied install has
+  finished its work and whether anything waits for you. It also counts, per
+  library and medium, the questions asked per 100 books, the automatic
+  decisions by what they did, the abstentions, the extraction failures and how
+  each provider's lookups ended. Rebuild checks saves it as
+  `settled-library-report.json` (#TRACKING).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a

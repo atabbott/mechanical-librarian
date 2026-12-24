@@ -1,0 +1,127 @@
+# Settled-library report
+
+`scripts/settled_library_report.py` says whether an always-on install has
+finished its work on a library and, once it has, what that library asks of
+the owner. It is a workbench tool, not part of the installed product. Run it
+from the checkout the install was built from, against copies of the install's
+files, with the [cold-start report](cold-start-report.md)'s arguments:
+
+```
+uv run python scripts/settled_library_report.py \
+    --bootstrap /copy/review-bootstrap.json \
+    --database /copy/application.sqlite3 \
+    --catalogue /copy/catalogue.sqlite3 \
+    --recovery-database /copy/provider-recovery.sqlite
+```
+
+Give `--config /copy/config.json` instead of `--bootstrap` when the install
+has one. It refuses what the cold-start report refuses, changes none of the
+copies, and prints one `settled-library-report-v1` JSON document. The
+cold-start report built from the same reads is under `cold_start`, unchanged,
+with the same `generated_at`. [Rebuild checks](rebuild-checks.md) saves it as
+`settled-library-report.json`. Take the copies with the app stopped, as
+rebuild checks describes.
+
+## What it answers
+
+| Question | Key |
+| --- | --- |
+| Has the install finished, and does anything wait for the owner? | `quiescence.quiescent`, `quiescence.settled`, `quiescence.waiting_for_owner` |
+| How long did it take to go quiet? | `quiescence.timing` |
+| How many questions per 100 books, per medium? | `headline`, `libraries[].media` |
+| What did automatic decisions do? | `libraries[].automatic_decisions` |
+| Why did automatic decisions abstain? | `libraries[].abstentions` |
+| How many works failed at extraction, and why? | `libraries[].extraction_failures` |
+| How often were providers throttled, failing or without a match? | `libraries[].lane_outcomes`, `cold_start.recovery_events` |
+| How did audiobook discovery go? | `libraries[].audiobook_discovery` |
+| How fast is the owner's screen? | `interaction_latency`, always `null` |
+
+## Quiet and settled
+
+`quiescence.quiescent` is true when nothing would run again by itself: every
+count under `will_run` is zero. Those are scans and works in flight, stale
+works, failed works waiting on their backoff, undelivered recovery handoffs,
+description and reviewer requests, connections waiting to be checked, and
+provider recovery jobs still to run. A finished work's scheduled search and
+the library poll are left out; `scheduled` gives when the next of each is due.
+
+A failed work, and a recovery job whose source failed its last checks, is
+tried again once a day for as long as it keeps failing.
+`quiescent_apart_from_daily_retries` is true when only those are left; the
+counts are `failed_retrying_daily` and `recovery_jobs_daily`.
+
+`settled` is true when the install is quiet, every recovery job is finished
+or given up, and nothing waits for the owner: no failed work waiting for Scan
+now or Retry, no refused connection, preparation not paused and no recovery
+job held by a dormant provider (`waiting_for_owner`). A given-up job stays
+given up until the owner's Retry now.
+
+Without `--recovery-database` neither can be known: the three flags,
+`settlement` and the recovery counts are `null`, with
+`unavailable_reason: no_recovery_database`.
+
+## Elapsed time
+
+`quiescence.timing` holds epoch seconds. The report cannot see when the
+install went quiet, only bounds on it:
+
+- `earliest_request_at` is the earliest scan request still recorded. Scan now
+  overwrites it, so it can be later than the first scan.
+- `last_provider_activity_at` is the later of the last recovery job attempt
+  and the last provider access any current report records.
+- `elapsed_to_quiescence_seconds` is the time between the two, a lower bound,
+  given only when the install is quiet.
+- `elapsed_upper_bound_seconds` runs from the earliest request to
+  `generated_at`, which is at or after the copy.
+
+## Keys
+
+| Key | Contents |
+| --- | --- |
+| `headline` | Questions (attention fields) and books asking per 100 books, on the stored cover authority with covers, for every configured library, by medium, and on the live cover authority under `live`. `null` per 100 with no books. |
+| `quiescence` | The flags above, `will_run`, `waiting_for_owner`, `scheduled` and `timing`. |
+| `settlement` | Recovery jobs by class (`completed`, `terminal`, `will_run`, `waiting_for_owner`, `inconsistent`) and by rule, per provider and library in `groups`, with the store's own `activity` and `throttling` reads. |
+| `libraries[].media` | Per medium: items by package outcome, `works` (all but report-only), `eligible` (with proposals), `cases`, and `attention_stored` and `attention_live` (works asking and their share, cases, fields, fields per case and the cold-start composition by destination, cause and class). |
+| `libraries[].lane_outcomes` | Each provider's lane end states as `answered`, `no_match`, `throttled`, `source_failure`, `refused`, `not_asked` or `unknown`. |
+| `libraries[].extraction_failures` | Failed works at extraction by medium and failure code, `retrying` or `waiting_for_owner`, and how many name a track. `failures_by_stage` counts every failed work. |
+| `libraries[].automatic_decisions` | The latest policy generation's decision on each field of each current case, as `keep`, `ignore`, `fill`, `replace` or `same_as_current`, with `excluded_earlier_generations`. |
+| `libraries[].abstentions` | Per medium, the automatic abstentions of each case's current shadow outcome set by field and reason, and `other_total`. |
+| `libraries[].audiobook_discovery` | Cold-start's audiobook figures side by side: reports, without a retained recording candidate, evidence only and its share, dispatches per item, items a provider never dispatched for, and attention fields on cases. |
+| `interaction_latency` | Always `null`, with `interaction_latency_unavailable_reason: live_host_measurement`. |
+
+A recovery job is classed by the first rule it meets, under the settings'
+`provider_recovery_generation`: `completed`; `pending_generation` (written
+under an earlier generation, queued again when the settings take effect);
+`dormant`; `scheduled` (queued under a waiting or checking scope); `stale`;
+`ended_early` (failed before its fifth try, or given up after it);
+`spent_requeued` (spent, and the next claim queues it again);
+`spent_given_up` (spent under a scope that gave up); `spent_pending`
+(spent, waiting for its scope); otherwise `inconsistent`, which includes a
+job from a newer generation than the settings.
+
+Throttling, source failures and no-match answers are counted three ways, and
+they do not add up to each other: requests in `cold_start.libraries[].dispatches`,
+recovery attempts in `cold_start.recovery_events.providers[].classes`, and
+lane end states in `lane_outcomes`. Recovery attempts are global, because the
+recovery store records no work for them.
+
+## Limits
+
+- It measures no interaction latency; that needs the live host.
+- Live attention is `null` for a library with a current cover consideration,
+  as in the [cold-start report](cold-start-report.md); use the stored basis.
+- Cold-start's own `automatic_decisions` counts every policy generation on a
+  current case; this report's counts only the latest.
+- Reviewer requests in flight are counted for the whole install, since they
+  name no library.
+- `next_library_poll_at` is `null` when a library's latest scan did not
+  complete or the settings have no review section: a scan that ended with
+  failures waits on a backoff the install keeps in memory.
+
+## Privacy
+
+The report holds configured connection, library and provider names, closed
+codes, counts and epoch seconds. It never holds a title, author, path, file
+name, item, report, case or member identifier, failure detail or provider
+access time. The copies hold the library's records and, with settings saved
+in the app, its keys: keep them owner-only and delete them after the run.
