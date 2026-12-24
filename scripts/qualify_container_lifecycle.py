@@ -109,6 +109,64 @@ class QualificationError(RuntimeError):
     pass
 
 
+# Run by the image's interpreter with the modules to import as its arguments.
+# The container cannot write bytecode (an unprivileged user on a read-only
+# root), so a module without current bytecode in the image is compiled from
+# source by every process that imports it: the server at each start, the
+# health check every 30 seconds and each reader child (#2324). This imports
+# what those processes load and names every loaded source module whose cache
+# file is absent, is another interpreter's, or does not match its source by
+# hash or by time and size.
+BYTECODE_MODULES = (
+    "mechanical_librarian.bootstrap.container",
+    "mechanical_librarian.bootstrap.container_health",
+    "mechanical_librarian.bootstrap.epub_child",
+    "mechanical_librarian.bootstrap.audio_child",
+    "mechanical_librarian.bootstrap.cover_child",
+)
+BYTECODE_CHECK = """
+import importlib
+import importlib.util
+import json
+import os
+import sys
+
+for name in sys.argv[1:]:
+    importlib.import_module(name)
+
+
+def current(source):
+    try:
+        with open(importlib.util.cache_from_source(source), "rb") as cache:
+            header = cache.read(16)
+        with open(source, "rb") as file:
+            text = file.read()
+        information = os.stat(source)
+    except OSError:
+        return False
+    if len(header) != 16 or header[:4] != importlib.util.MAGIC_NUMBER:
+        return False
+    if header[4] & 1:
+        return header[8:] == importlib.util.source_hash(text)
+    return header[8:] == (int(information.st_mtime) & 0xFFFFFFFF).to_bytes(
+        4, "little"
+    ) + (information.st_size & 0xFFFFFFFF).to_bytes(4, "little")
+
+
+sources = {
+    name: origin
+    for name, origin in (
+        (name, getattr(getattr(module, "__spec__", None), "origin", None))
+        for name, module in list(sys.modules.items())
+    )
+    if isinstance(origin, str) and origin.endswith(".py")
+}
+uncompiled = sorted(name for name, origin in sources.items() if not current(origin))
+print(json.dumps({"checked": len(sources), "uncompiled": uncompiled}))
+raise SystemExit(1 if uncompiled or not sources else 0)
+"""
+
+
 def _run(arguments: list[str], *, capture: bool = True) -> str:
     result = subprocess.run(
         arguments,
@@ -1082,6 +1140,31 @@ def main() -> None:
                 "value.entry == 'index.html' and any(a.kind == 'script' for a in value.assets) "
                 "and any(a.kind == 'style' for a in value.assets) else 1)",
             ]
+        )
+        # Not captured, so a failure's list of modules reaches the job log.
+        _run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--user",
+                "65532:65532",
+                "--read-only",
+                "--network",
+                "none",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges:true",
+                "--entrypoint",
+                "/opt/mechanical-librarian/bin/python",
+                image,
+                "-I",
+                "-c",
+                BYTECODE_CHECK,
+                *BYTECODE_MODULES,
+            ],
+            capture=False,
         )
         _run(
             [

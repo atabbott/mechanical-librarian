@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import py_compile
 import re
 import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -100,3 +103,71 @@ def test_runtime_python_pin_requires_one_final_stage(count: int) -> None:
         qualifier.QualificationError, match="runtime_python_pin_unsupported"
     ):
         qualifier._runtime_python(dockerfile)
+
+
+def _bytecode_check(root: Path, *modules: str) -> tuple[int, set[str]]:
+    """Run the qualifier's bytecode check on ``modules`` found under ``root``,
+    with this interpreter writing none; its exit status and the modules it
+    names."""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", _qualifier().BYTECODE_CHECK, *modules],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    return result.returncode, set(json.loads(result.stdout)["uncompiled"])
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        py_compile.PycInvalidationMode.UNCHECKED_HASH,
+        py_compile.PycInvalidationMode.TIMESTAMP,
+    ],
+    ids=["unchecked_hash", "timestamp"],
+)
+def test_bytecode_check_names_each_loaded_module_without_current_bytecode(
+    tmp_path: Path, mode: py_compile.PycInvalidationMode
+) -> None:
+    """The image check passes a module whose bytecode matches its source and
+    names one whose bytecode is absent, was compiled from other source, or is
+    another interpreter's, so the gate fails when the image would compile a
+    module at every start (#2324).
+
+    Negative control: with the comparison to the source dropped, the changed
+    module is not named."""
+    for name in ("current", "absent", "changed", "foreign"):
+        (tmp_path / f"{name}.py").write_text(f"VALUE = '{name}'\n", encoding="utf-8")
+    for name in ("current", "changed", "foreign"):
+        py_compile.compile(
+            str(tmp_path / f"{name}.py"), doraise=True, invalidation_mode=mode
+        )
+    # The same size a second later: neither its hash nor its time matches.
+    changed = tmp_path / "changed.py"
+    changed.write_text("VALUE = 'altered'\n", encoding="utf-8")
+    later = changed.stat().st_mtime + 10
+    os.utime(changed, (later, later))
+    foreign = Path(importlib.util.cache_from_source(str(tmp_path / "foreign.py")))
+    foreign.write_bytes(b"\0\0\0\0" + foreign.read_bytes()[4:])
+
+    status, named = _bytecode_check(tmp_path, "current", "absent", "changed", "foreign")
+
+    assert status == 1
+    assert {"absent", "changed", "foreign"} <= named
+    assert "current" not in named
+
+
+def test_bytecode_check_imports_what_the_container_processes_load() -> None:
+    """The check covers the server, the health check and the three reader
+    children, each of which the container starts as its own process."""
+    qualifier = _qualifier()
+    assert set(qualifier.BYTECODE_MODULES) == {
+        "mechanical_librarian.bootstrap.container",
+        "mechanical_librarian.bootstrap.container_health",
+        "mechanical_librarian.bootstrap.epub_child",
+        "mechanical_librarian.bootstrap.audio_child",
+        "mechanical_librarian.bootstrap.cover_child",
+    }
+    for name in qualifier.BYTECODE_MODULES:
+        assert importlib.util.find_spec(name) is not None
