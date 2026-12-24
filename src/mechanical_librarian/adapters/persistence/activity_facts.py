@@ -824,6 +824,7 @@ def _stored_fact(row: Sequence[object]) -> ActivityFact:
     document, digest, search, occurred_at, event_id, event_type = row
     if (
         type(document) is not bytes
+        or type(search) is not bytes
         or hashlib.sha256(document).digest() != digest
         or type(occurred_at) is not int
         or type(event_type) is not str
@@ -842,12 +843,14 @@ _FACT_COLUMNS = (
     f"CASE WHEN length(d.document)<={_DOCUMENT_LIMIT} THEN d.document END,"
     "d.digest,s.search,o.occurred_at,o.event_id,o.event_type"
 )
-# CROSS JOIN keeps this order: a document is read only for a row that has
-# passed the search, so a rare word does not read every stored document.
+# A LEFT JOIN keeps this order, so a document is read only for a row that has
+# passed the search and a rare word does not read every stored document; and
+# an order row missing its search or document row is still read, and refused.
+_SEARCH_JOIN = " LEFT JOIN fact_search s ON s.kind=o.kind AND s.identity=o.identity"
 _FACT_JOIN = (
-    " FROM facts_order o CROSS JOIN fact_search s ON s.kind=o.kind AND "
-    "s.identity=o.identity CROSS JOIN fact_documents d ON d.kind=o.kind AND "
-    "d.identity=o.identity"
+    " FROM facts_order o"
+    + _SEARCH_JOIN
+    + " LEFT JOIN fact_documents d ON d.kind=o.kind AND d.identity=o.identity"
 )
 _ORDER = " ORDER BY o.occurred_at DESC,o.event_id DESC,o.kind,o.identity"
 
@@ -876,7 +879,10 @@ class _Check:
     index: int = 0
     # The last row read: its rowid, or a WITHOUT ROWID table's primary key.
     after: tuple[object, ...] | None = None
+    # The table's stored digests its rows matched, and the witnesses earlier
+    # shares of this check wrote for its rows that had none.
     matched: int = 0
+    inserted: int = 0
     seen: int = 0
     last: int = 0
     marks: dict[str, tuple[int, int]] = field(default_factory=dict)
@@ -1184,6 +1190,9 @@ class ActivityFactStore:
         """
         changes: Changes = {}
         budget = _CHECK_ROWS
+        # Witnesses this share writes for the unfinished table's new keys,
+        # counted towards ``check.inserted`` once they are published.
+        fresh = 0
         while budget and check.index < len(_TABLES):
             table = _TABLES[check.index]
             shape = _shape(connection, table)
@@ -1226,6 +1235,7 @@ class ActivityFactStore:
                 if old == new.value and self._witnessed(key) == new:
                     continue
                 changes[key] = new
+                fresh += old is None
                 if table == "review_cases":
                     check.cases.add(key)
             check.seen += len(rows)
@@ -1244,9 +1254,10 @@ class ActivityFactStore:
                     "SELECT count(*) FROM witnesses WHERE source=?", (table,)
                 ).fetchone()
             # A removed case is found, and its outcomes bound again, there too.
-            if count == check.matched and table in check.append_only:
+            if count == check.matched + check.inserted and table in check.append_only:
                 check.marks[table] = (check.last, check.seen)
-            check.after, check.seen, check.matched, check.last = None, 0, 0, 0
+            check.after, check.seen, check.last = None, 0, 0
+            check.matched, check.inserted, fresh = 0, 0, 0
             check.index += 1
         if changes:
 
@@ -1260,6 +1271,7 @@ class ActivityFactStore:
                 _write_witnesses(db, changes)
 
             self._publish(version, write)
+            check.inserted += fresh
         if check.index == len(_TABLES):
             with self._held() as db:
                 (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
@@ -1638,8 +1650,9 @@ class ActivityFactStore:
             parameters.append(event_type)
         if search is not None:
             # A UTF-8 byte substring is a code point substring, lone
-            # surrogates included, so this is Python's ``in`` on the text.
-            where += " AND instr(s.search,?)>0"
+            # surrogates included, so this is Python's ``in`` on the text. A
+            # missing search row is counted and read, so that it is refused.
+            where += " AND (s.search IS NULL OR instr(s.search,?)>0)"
             parameters.append(_blob(search))
         try:
             with self._held() as db:
@@ -1665,12 +1678,7 @@ class ActivityFactStore:
                 else:
                     (total,) = db.execute(
                         "SELECT count(*) FROM facts_order o"
-                        + (
-                            " JOIN fact_search s ON s.kind=o.kind "
-                            "AND s.identity=o.identity"
-                            if search is not None
-                            else ""
-                        )
+                        + (_SEARCH_JOIN if search is not None else "")
                         + where,
                         parameters,
                     ).fetchone()

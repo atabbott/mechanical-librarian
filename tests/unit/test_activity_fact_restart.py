@@ -440,3 +440,45 @@ def test_the_start_up_check_pages_a_table_without_rowid_by_its_key(
     finally:
         reader.close()
         store.close()
+
+
+def test_a_first_build_keeps_the_marks_of_tables_it_witnessed_in_shares(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Witnesses an earlier share wrote are its own, not stale ones: a new
+    file's append-only tables keep their marks, so the final step reads only
+    rows above them, not each table whole."""
+    monkeypatch.setattr(activity_facts, "_CHECK_ROWS", 2)
+    reader, store = _generation(ledger.root, ledger.path, _facts_path(ledger.path))
+    try:
+        activity = reader._field_effect_activity
+        activity._activity_fact_step()
+        while (check := store._check) is not None and check.phase == "rows":
+            activity._activity_fact_step()
+        assert check is not None
+        raw = _raw(ledger.path)
+        try:
+            larger = {
+                table
+                for table in check.append_only
+                if raw.execute(f"SELECT count(*) FROM {table}").fetchone()[0] > 2
+            }
+        finally:
+            raw.close()
+        assert "field_effect_events" in larger
+        assert larger <= set(check.marks)
+        whole: list[str] = []
+        digests = store._digests
+
+        def recorded(table: str) -> dict[bytes, bytes]:
+            whole.append(table)
+            return digests(table)
+
+        monkeypatch.setattr(store, "_digests", recorded)
+        reader.initialize_activity_facts()
+        assert set(whole).isdisjoint(check.append_only)
+        _assert_served_exactly(ledger.root, ledger.path, reader, store)
+    finally:
+        reader.close()
+        store.close()

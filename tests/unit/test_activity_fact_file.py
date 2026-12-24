@@ -318,6 +318,25 @@ def test_a_malformed_read_while_serving_is_built_again(
     ledger.assert_exact()
 
 
+@pytest.mark.parametrize("table", ["fact_documents", "fact_search"])
+def test_an_order_row_missing_its_document_or_search_is_damage(
+    ledger: _Ledger,  # noqa: F811
+    table: str,
+) -> None:
+    """A page shorter than one page takes its rows as the total, so a fact
+    whose document or search text is gone is read, and refused, rather than
+    silently left out of the page and its count."""
+    facts = ledger.store._path
+    with _raw(facts) as raw:
+        raw.execute(f"DELETE FROM {table} WHERE kind=? AND identity=?", _newest(facts))
+    assert _pages(ledger.reader) == _pages(ledger.canonical)
+    assert ledger.store._rebuilt and not ledger.store._disabled
+    ledger.reader.initialize_activity_facts()
+    head = ledger.store.status(_borrower(ledger.reader))
+    assert head is not None and head.serving
+    ledger.assert_exact()
+
+
 @pytest.mark.parametrize(
     "change",
     [

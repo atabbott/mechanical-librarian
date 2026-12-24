@@ -5894,7 +5894,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         finally:
             transaction.rollback()
 
-    @local_operation
     def _activity_fact_request_steps(self) -> None:
         """Before a request serves the canonical page, take bounded steps of
         this generation's unfinished facts for about
@@ -5921,6 +5920,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         self._activity_fact_step()
                     except FieldEffectError:
                         return
+                    except AdmissionClosedError:
+                        # Shutting down: the request fails as any other would.
+                        raise
                     except Exception as error:
                         # As in the projector, an unexpected failure is logged
                         # without its values; this reader then serves the
@@ -5940,6 +5942,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             finally:
                 self._readiness_window.release()
 
+    @local_operation
     def _activity_fact_step(self) -> None:
         """Take the next bounded step in its own read: one share of the
         start-up check, or of the pending candidates."""
