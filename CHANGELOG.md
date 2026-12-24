@@ -1040,12 +1040,13 @@ brackets are GitHub issues.
   some answers failed once, the retry an hour later no longer leaves the app
   reporting its database as unavailable or incompatible at the next start;
   it opens normally (#2350).
-- Scan now pressed while a library finishes books queued again, as by
-  Resume, now scans that library instead of being dropped. Scan now on one
-  library while another is still preparing no longer leaves the app
-  reporting its database as unavailable or incompatible at the next start,
-  and neither does a scan that finishes again within the second it reopened
-  (#2350).
+- Scan now pressed while some of a library's books are being prepared again,
+  for example after Resume, is no longer silently dropped when that library
+  was scanned three times in an earlier run. The app also no longer reports
+  its database as unavailable or incompatible at its next start after Scan
+  now on a finished library with a failed book while another library is
+  still being prepared, or after a library's preparation finishes or is
+  queued again by Resume in the same second as its previous finish (#2417).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
