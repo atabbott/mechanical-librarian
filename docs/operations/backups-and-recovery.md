@@ -174,9 +174,10 @@ step names, counts and digests, never a title, value, path or password. The
 command exits 0 when every case passed and 1 otherwise. A failure is named by
 a short code such as `ledger_rows_lost_after_rollback`. On a small 4-core
 cloud machine, with the two product images already built, both cases together
-took 125 seconds. Building a product image from scratch takes longer. The
-drill builds the images itself unless `--image` and `--previous-image` name
-images already built from those commits and labelled with the commit.
+took a little over two minutes in each of three runs (125 to 135 seconds).
+Building a product image from scratch takes longer. The drill builds the
+images itself unless `--image` and `--previous-image` name images already
+built from those commits and labelled with the commit.
 
 The drill does not replace checking your own backups as
 [Taking a backup](#taking-a-backup) says.

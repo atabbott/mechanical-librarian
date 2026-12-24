@@ -136,7 +136,10 @@ brackets are GitHub issues.
   users on the host (mode `0644`), unlike every other file under `/data`.
   It is now created owner-only (`0600`), as
   [backups](docs/operations/backups-and-recovery.md) asks, and a start makes
-  an existing one owner-only too. Nothing else about it changes (#2302).
+  an existing one owner-only too. The database is now also opened without
+  following a symbolic link, so a `provider-recovery.sqlite` that is a
+  symbolic link is refused at start, where earlier builds followed it to the
+  file it pointed at (#2302).
 
 ## 0.39.0 — Owner trust (in progress)
 
