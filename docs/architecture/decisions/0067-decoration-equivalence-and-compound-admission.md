@@ -556,16 +556,15 @@ and with existing automatic decisions, and from the owner reading the
 private list of every changed value before merge. This exception covers
 these rules only; every other relaxation still meets decision 5.
 
-**Evidence**, measured before the guard, series and spelling corrections
-above. `scripts/written_form_replay.py` over the owner's store
+**Evidence.** `scripts/written_form_replay.py` over the owner's store
 (1,620 reports, current report schema; the rules switched off reproduced
 every stored title, author and cover result): ebook titles asking fell from
-469 to 345, authors from 93 to 33 and covers from 80 to 38; 12 titles now ask
+469 to 359, authors from 93 to 33 and covers from 80 to 46; 15 titles now ask
 with one of the refusals above. Audiobook fields barely moved (titles 44 to
 44, authors 6 to 5). Run on the 870 titles Automatic had already decided,
-the title rules answered 719 and agreed with 718. One settled title differs
-from an owner answer and one from an automatic decision; both are in the
-private list the owner reads before merge.
+the title rules answered 701 and agreed with all 701. One settled title
+differs from an owner answer; it is in the private list the owner reads
+before merge.
 
 **Versions.** The proposal policy moves to `fixed-conservative-v53` and the
 decision policy to `deterministic-shadow-decision-policy-v30`. **Derived
