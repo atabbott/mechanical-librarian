@@ -52,7 +52,7 @@ class Server:
             "default_generation_settings": {"n_ctx": 65536},
         }
         self.posts: list[httpx.Request] = []
-        self.reply: Callable[[dict[str, Any], str], dict[str, Any]] = self.answer
+        self.reply: Callable[[dict[str, Any], str], Any] = self.answer
         self.on_post: Callable[[int], None] | None = None
 
     def answer(self, body: dict[str, Any], content: str) -> dict[str, Any]:
@@ -77,7 +77,12 @@ class Server:
             self.on_post(len(self.posts))
         body = json.loads(request.content)
         name = body["response_format"]["json_schema"]["name"]
-        return httpx.Response(200, json=self.reply(body, _DEFAULT_REPLIES[name](body)))
+        reply = self.reply(body, _DEFAULT_REPLIES[name](body))
+        return (
+            reply
+            if isinstance(reply, httpx.Response)
+            else httpx.Response(200, json=reply)
+        )
 
     def bodies(self) -> list[dict[str, Any]]:
         return [json.loads(request.content) for request in self.posts]
@@ -89,9 +94,11 @@ class Both:
     def __init__(self, server: Server, fake: Fake) -> None:
         self.server = server
         self.fake = fake
+        self.requests: list[httpx.Request] = []
 
     def __call__(self) -> httpx.BaseTransport:
         def respond(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
             if request.url.host == "openrouter.ai":
                 return self.fake.respond(request)
             assert (request.url.host, request.url.port) == ("127.0.0.1", 8080)
@@ -406,19 +413,42 @@ def test_an_unusable_reply_is_a_malformed_response(
     assert result["tasks"]["description"]["failures"] == {"malformed_response": 2}
 
 
-def test_a_lost_taste_reply_is_a_timeout_not_an_unknown_charge(
+def _disconnect(_body: dict[str, Any], _content: str) -> Any:
+    raise httpx.RemoteProtocolError("synthetic")
+
+
+def _not_json(_body: dict[str, Any], _content: str) -> Any:
+    return httpx.Response(200, content=b"not json")
+
+
+def _server_error(_body: dict[str, Any], _content: str) -> Any:
+    return httpx.Response(500, content=b"synthetic")
+
+
+@pytest.mark.parametrize(
+    ("lose", "code"),
+    [
+        (_disconnect, "unreachable"),
+        (_not_json, "malformed_response"),
+        (_server_error, "transport"),
+    ],
+    ids=["disconnect", "not_json", "server_error"],
+)
+def test_a_lost_taste_reply_is_its_own_failure_never_an_unknown_charge(
     sealed: Path,
     key_file: Path,
     files: tuple[Path, Path],
     server: Server,
     tmp_path: Path,
+    lose: Callable[[dict[str, Any], str], Any],
+    code: str,
 ) -> None:
-    def lose(body: dict[str, Any], content: str) -> dict[str, Any]:
+    def reply(body: dict[str, Any], content: str) -> Any:
         if body["response_format"]["json_schema"]["name"] == "cover_taste_profile":
-            raise httpx.ReadTimeout("synthetic")
+            return lose(body, content)
         return _good(body, content)
 
-    server.reply = lose
+    server.reply = reply
     _code_, _text, result, _preflight = _run(
         _options(sealed, files[1], key_file=key_file, tasks="taste-profile"),
         tmp_path / "run",
@@ -426,7 +456,7 @@ def test_a_lost_taste_reply_is_a_timeout_not_an_unknown_charge(
     )
     assert result["stopped"] is None
     assert result["unknown_charges"] == 0
-    assert result["tasks"]["taste-profile"]["failures"] == {"timed_out": 3}
+    assert result["tasks"]["taste-profile"]["failures"] == {code: 3}
 
 
 # --------------------------------------------------------------- refusals
@@ -459,6 +489,9 @@ def test_a_loopback_origin_is_accepted(value: str, origin: str) -> None:
         "http://127.0.0.1:8080#x",
         "file:///tmp/socket",
         "127.0.0.1:8080",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:99999",
+        "http://xn--localhost:8080",
     ],
     ids=[
         "https",
@@ -470,15 +503,23 @@ def test_a_loopback_origin_is_accepted(value: str, origin: str) -> None:
         "fragment",
         "file",
         "no_scheme",
+        "port_zero",
+        "port_too_large",
+        "bad_idna",
     ],
 )
 def test_any_other_origin_is_refused_before_a_request(
-    sealed: Path, files: tuple[Path, Path], server: Server, value: str
+    sealed: Path,
+    files: tuple[Path, Path],
+    server: Server,
+    key_file: Path,
+    value: str,
 ) -> None:
     both = Both(server, Fake())
-    options = _options(sealed, files[1], "--local-server", value)
-    _refused(["preflight", *options], both)
-    assert server.posts == [] and both.fake.exchanges == []
+    options = _options(sealed, files[1], "--local-server", value, key_file=key_file)
+    refusal = _refused(["preflight", *options], both)
+    assert refusal.startswith(f"{value} is not ")
+    assert both.requests == []
 
 
 @pytest.mark.parametrize(
@@ -509,6 +550,31 @@ def test_the_deadline_is_recorded(
     )
     _status, text = _main(["preflight", *options], Both(server, Fake()))
     assert "up to 1,800 seconds" in text
+
+
+@pytest.mark.parametrize("seconds", [30, 1800], ids=["shortest", "long"])
+def test_the_deadline_bounds_every_request_to_the_server(
+    sealed: Path,
+    files: tuple[Path, Path],
+    server: Server,
+    key_file: Path,
+    tmp_path: Path,
+    seconds: int,
+) -> None:
+    options = _options(
+        sealed,
+        files[1],
+        "--local-deadline-seconds",
+        str(seconds),
+        key_file=key_file,
+        tasks="description,taste-profile",
+    )
+    _run(options, tmp_path / "run", Both(server, Fake()))
+    names = {body["response_format"]["json_schema"]["name"] for body in server.bodies()}
+    assert {"description_rewrite", "cover_taste_profile"} <= names
+    for request in server.posts:
+        timeout = request.extensions["timeout"]
+        assert seconds - 5 < timeout["read"] <= seconds
 
 
 def test_the_preflight_refuses_a_server_it_cannot_use(

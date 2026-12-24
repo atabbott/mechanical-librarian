@@ -223,15 +223,12 @@ class Engine:
     ``adapter(key, model, *, transport)`` returns an object with the product
     adapter's four calls (``run``, ``run_description``, ``run_taste_build``,
     ``run_taste_judge``), ``close`` and the price check ``prices`` reads.
-    ``charged`` is false for an engine whose requests cost nothing, so a lost
-    taste reply is a timeout there, not an unknown charge.
     """
 
     adapter: Callable[..., Any]
     profiles: Mapping[str, Callable[[str], bytes]]
     prices: Callable[[Any, str], Prices]
     meter: Callable[[httpx.BaseTransport, bool, float], Any]
-    charged: bool = True
 
 
 def _openrouter_prices(adapter: Any, kind: str) -> Prices:
@@ -280,7 +277,6 @@ def local_engine(server: local.LocalServer) -> Engine:
         lambda delegate, paid, _deadline: local.LocalMeter(
             delegate, server.origin, paid=paid
         ),
-        charged=False,
     )
 
 
@@ -1233,7 +1229,7 @@ def send(
     except OpenRouterReviewerError as error:
         failure = error.code
     except TasteChargeUnknownError:
-        failure = "unknown_charge" if engine.charged else "timed_out"
+        failure = "unknown_charge"
     except (ValueError, ContainedReviewerError):
         # Admission refused what came back; before anything was posted it is
         # the request the product refused.

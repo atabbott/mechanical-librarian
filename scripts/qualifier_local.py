@@ -84,18 +84,20 @@ def parse_origin(value: str) -> str:
     )
     try:
         url = httpx.URL(value)
-    except (httpx.InvalidURL, TypeError) as error:
+        # Reading the host decodes it; ValueError covers a name IDNA refuses.
+        host = url.host
+    except (httpx.InvalidURL, TypeError, ValueError) as error:
         raise refused from error
     if (
         url.scheme != "http"
+        or (url.port is not None and not 1 <= url.port <= 65_535)
         or url.userinfo
         or url.query
         or url.fragment
         or url.path not in ("", "/")
-        or not url.host
+        or not host
     ):
         raise refused
-    host = url.host
     try:
         loopback = ipaddress.ip_address(host).is_loopback
     except ValueError:
@@ -455,20 +457,24 @@ class LlamaCppReviewer(LabReviewer):
         output_schema: str,
     ) -> tuple[str | None, bool]:
         """The lab's taste completion with the server's own deadline as its
-        phase bound: a local model may need longer than a lab's 300 s."""
+        phase bound: a local model may need longer than a lab's 300 s.
+
+        Nothing a local server answers is charged, so a lost or unreadable
+        reply is the transport failure it is, never an unknown charge."""
         seconds = float(self._server.deadline_seconds)
-        response = self._http.charged_request(
+        response = self._http.json_request(
+            "POST",
             self.completion_path,
             1_048_576,
             time.monotonic() + seconds,
-            self._request(
+            json_body=self._request(
                 instruction + "\nSealed packet:\n" + packet_document,
                 images,
                 task,
                 schema_name,
                 output_schema,
             ),
-            seconds,
+            phase_seconds=seconds,
         )
         return self._usable(response), type(response.get("usage")) is dict
 

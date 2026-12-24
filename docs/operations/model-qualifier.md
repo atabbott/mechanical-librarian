@@ -285,13 +285,13 @@ The failures line uses these codes:
 | `quota_exhausted` | The account is out of credit. Add credit to your OpenRouter account. |
 | `rate_limited` | OpenRouter is limiting requests. Wait a minute, then run the preflight again. |
 | `model_unavailable`, `data_policy_refused` | The model is not listed, or your OpenRouter privacy settings do not allow it. Check the model id, or allow the model in those settings. |
-| `model_text_only`, `image_limit_exceeded` | The model cannot read images, or takes fewer than the request holds. Leave cover, taste-profile and suggestions out of `--tasks`. For a local server, start it with `--mmproj`. |
+| `model_text_only`, `image_limit_exceeded` | The model cannot read images, or takes fewer than the request holds. Leave cover, taste-profile and suggestions out of `--tasks`. |
 | `transport`, `unreachable`, `timed_out` | For an OpenRouter request: the connection failed, OpenRouter refused the request for a reason it did not explain (such as a 400), or the answer did not arrive in time. Try again later. |
 | `transport` from a local server | The server did not accept the request. A request longer than the server's context fails this way. Start the server with a larger `-c`. |
 | `unreachable` from a local server | The server did not answer. Start it again. |
 | `timed_out` from a local server | The answer did not arrive within `--local-deadline-seconds`. Pass a larger value. |
 | `server_changed` | The local server, its settings or one of its model files changed, so the run stopped. Start the server as it was, or run the preflight again to qualify what it serves now. |
-| `unknown_charge` | A taste request was sent to OpenRouter, but its outcome and charge are unknown. Check the charge in your OpenRouter activity. A local taste request with no answer is `timed_out`. |
+| `unknown_charge` | A taste request was sent to OpenRouter, but its outcome and charge are unknown. Check the charge in your OpenRouter activity. |
 | `key_in_reply` | A reply held your key. It was not saved. Make a new key. |
 
 ## 7. Run a local model
@@ -328,19 +328,24 @@ curl -L -o ~/models/mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf \
 ```
 llama-server -m ~/models/Qwen3VL-8B-Instruct-Q8_0.gguf \
     --mmproj ~/models/mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf \
-    --alias qwen3-vl-8b --host 127.0.0.1 --port 8080 -c 65536 -np 1
+    --alias qwen3-vl-8b --host 127.0.0.1 --port 8080 -c 81920 -np 1
 ```
 
 `-c` is the context size in tokens. `-np 1` gives the one request the whole
-context: requests go one at a time. Leave the server running in its own
+context: requests go one at a time. With this model, a context of 81,920
+tokens needs about 12 GB of memory for the server's cache, on top of the
+9.5 GB of model and projector files. That is about 22 GB in all, an estimate
+that is not measured on a Mac, so use a Mac with 32 GB of memory or more. On
+a Mac with less, use a smaller model. Leave the server running in its own
 Terminal window until the run ends.
 
 ### Options
 
 - `--local-server URL`: the server's address, `http://127.0.0.1:8080` unless
   you say. Only `http` on `127.0.0.1`, `::1` or `localhost`, with no path.
-- `--local-projector-file PATH`: the file you gave the server's `--mmproj`.
-  Needed when cover, taste-profile or suggestions is in `--tasks`.
+- `--local-projector-file PATH`: the projector file you started the server
+  with, the one after `--mmproj`. The preflight reads it to record its size
+  and SHA-256. Needed when cover, taste-profile or suggestions is in `--tasks`.
 - `--local-deadline-seconds N`: how long one request to the server may take,
   600 unless you say, from 30 to 3600.
 
@@ -406,6 +411,11 @@ example model and a pack with cover and taste cases. Add `description` to a
        --local-projector-file ~/models/mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf \
        --openrouter-key-file ~/.openrouter-key
    ```
+
+   Check the number of images in the largest request it printed. Multiply it
+   by 620 and add 8,000. If the result is more than the `-c` you started the
+   server with, stop the server and start it again with a larger `-c`. Then
+   run this preflight again before you run anything.
 
 5. Run the command it printed, with another new folder.
 6. Read each run's result lines as [Read the result](#6-read-the-result)
