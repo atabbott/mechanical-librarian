@@ -115,7 +115,7 @@ def test_install_notes_are_rendered_for_the_release(tmp_path: Path) -> None:
     assert "{{" not in notes
     assert notes.startswith("# Install Mechanical Librarian 1.0.0-rc.1\n")
     assert f"`{REF}@{DIGEST}`" in notes
-    assert "tar -xzf mechanical-librarian-1.0.0-rc.1-bundle.tar.gz" in notes
+    assert "folder that holds\n`mechanical-librarian-1.0.0-rc.1-bundle.tar.gz`" in notes
     for link in re.findall(r"https://github\.com/[^)\s]+", notes):
         assert "/blob/v1.0.0-rc.1/docs/" in link
         path = link.split("/blob/v1.0.0-rc.1/", 1)[1].split("#", 1)[0]
@@ -233,17 +233,40 @@ def test_the_check_uses_the_oldest_supported_audiobookshelf_by_digest() -> None:
     )
 
 
-def test_unpacking_refuses_an_archive_its_checksum_does_not_name(
+def test_the_checksum_command_refuses_an_archive_its_checksums_do_not_name(
     tmp_path: Path,
 ) -> None:
     built = _assemble(tmp_path / "download")
-    install = check.verify_and_unpack(built.archive, built.checksums, tmp_path / "a")
+    command = check.install_command(check.INSTALL_COMMANDS[0], "p")
+    assert command == ["sha256sum", "-c", "SHA256SUMS"]
+    check.run(*command, cwd=built.archive.parent, step="checksum_mismatch")
+    install = check.unpack(built.archive, tmp_path / "install")
     assert install.name == "mechanical-librarian-1.0.0-rc.1"
     assert (install / "compose.yaml").is_file()
-    built.checksums.write_text("0" * 64 + f"  {built.archive.name}\n")
+    built.archive.write_bytes(built.archive.read_bytes() + b"\0")
     with pytest.raises(check.CheckError, match="checksum_mismatch"):
-        check.verify_and_unpack(built.archive, built.checksums, tmp_path / "b")
-    assert not (tmp_path / "b").exists()
+        check.run(*command, cwd=built.archive.parent, step="checksum_mismatch")
+
+
+def test_install_commands_run_as_root_in_a_project_of_their_own() -> None:
+    commands = [check.install_command(c, "p") for c in check.INSTALL_COMMANDS]
+    assert commands == [
+        ["sha256sum", "-c", "SHA256SUMS"],
+        ["chown", "65532:65532", "review-bootstrap.json"],
+        ["chmod", "600", "review-bootstrap.json"],
+        ["docker", "compose", "--project-name", "p", "up", "-d"],
+        [
+            "docker",
+            "compose",
+            "--project-name",
+            "p",
+            "exec",
+            "-T",
+            "mechanical-librarian",
+            "cat",
+            "/data/private/setup-claim-token",
+        ],
+    ]
 
 
 def test_the_generated_book_is_an_epub_with_its_title_and_author(

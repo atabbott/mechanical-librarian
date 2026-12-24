@@ -3,12 +3,13 @@
 
 The check knows nothing about any owner's setup. It tags an image this host
 already holds under the release name, assembles the bundle for that digest,
-verifies and unpacks it into an empty folder, and follows `INSTALL.md` there:
-a media mount, the owner-only bootstrap, `docker compose up -d` and the claim
-token. A throwaway Audiobookshelf at the oldest supported version, pinned by
-digest, serves one generated EPUB. Setup is completed through the same JSON
-endpoints the setup pages call, with no metadata source and no reviewer, so
-nothing leaves the host. It then checks that the book was prepared and nothing
+checks and unpacks it in an empty folder, and follows `INSTALL.md` there,
+running its commands as written: the checksum, a media mount, the owner-only
+bootstrap, `docker compose up -d` and the claim token. A throwaway
+Audiobookshelf at the oldest supported version, pinned by digest, serves one
+generated EPUB. Setup is completed through the same JSON endpoints the setup
+pages call, with no metadata source and no reviewer, so nothing is sent to a
+source or an AI service. It then checks that the book was prepared and nothing
 was written to Audiobookshelf, that health answers, that the container runs
 with the hardening Compose gives it, and that the image carries the licences
 the bundle ships. Everything it creates is removed afterwards unless `--keep`.
@@ -27,6 +28,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -46,9 +48,10 @@ from typing import Final
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.assemble_release_bundle import assemble
+from scripts.assemble_release_bundle import LICENCE_SOURCES, assemble
 from scripts.qualify_audiobookshelf_field_effect import IMAGES
 
+ROOT: Final = Path(__file__).resolve().parents[1]
 CHECK_SCHEMA: Final = "fresh-install-check-v1"
 RELEASE_IMAGE_REF: Final = "ghcr.io/atabbott/mechanical-librarian"
 # The oldest Audiobookshelf the compatibility page supports, at the digest the
@@ -190,12 +193,25 @@ def release_digest(image: str) -> str:
 # --- the install, as INSTALL.md describes it -------------------------------
 
 
-def verify_and_unpack(archive: Path, checksums: Path, target: Path) -> Path:
-    """Check the archive against `SHA256SUMS`, then unpack it into `target`."""
-    expected = checksums.read_text(encoding="utf-8").split()
-    actual = hashlib.sha256(archive.read_bytes()).hexdigest()
-    if expected != [actual, archive.name]:
-        raise CheckError("checksum_mismatch")
+def install_command(command: str, project: str) -> list[str]:
+    """One command of INSTALL.md as this check runs it.
+
+    The check already runs as root, so `sudo` is dropped, and Compose gets a
+    project of its own so nothing on the host shares its containers or volumes.
+    `exec` gets `-T` because no terminal is attached.
+    """
+    words = shlex.split(command)
+    if words[0] == "sudo":
+        words = words[1:]
+    if words[:2] == ["docker", "compose"]:
+        words[2:2] = ["--project-name", project]
+        if words[4] == "exec":
+            words.insert(5, "-T")
+    return words
+
+
+def unpack(archive: Path, target: Path) -> Path:
+    """Unpack the bundle into `target` and return its one folder."""
     with tarfile.open(archive, "r:gz") as contents:
         names = contents.getnames()
         contents.extractall(target, filter="data")
@@ -331,9 +347,6 @@ class Http:
         except (json.JSONDecodeError, UnicodeDecodeError):
             return status, raw.decode("utf-8", "replace")
 
-    def cookie(self, name: str) -> str | None:
-        return next((c.value for c in self.cookies if c.name == name), None)
-
 
 def wait_until(
     probe: Callable[[], object], seconds: float, step: str, interval: float = 2
@@ -451,7 +464,7 @@ def library_name(display: str) -> str:
 def complete_setup(ml: Http, claim_token: str, library: Library) -> int:
     """Claim, connect, choose the library, skip sources and AI, then start.
 
-    Returns the number of steps taken.
+    Returns the number of steps taken, the start included.
     """
     origin = {"Origin": ORIGIN}
     status, body = ml.call("GET", "/api/setup/claim", headers=origin)
@@ -470,16 +483,17 @@ def complete_setup(ml: Http, claim_token: str, library: Library) -> int:
     )
     if status != 200:
         raise CheckError("setup_claim_refused")
-    steps = 0
+    taken: list[str] = []
     name = ""
     while True:
         status, body = ml.call("GET", "/api/setup/state", headers=origin)
         state = mapping(body if status == 200 else None, "setup_state_unreadable")
         revision, step = state["revision"], state["next_step"]
         write = {**origin, "x-csrf-token": str(state["csrf_token"])}
-        steps += 1
-        if steps > 10:
-            raise CheckError("setup_did_not_finish")
+        # A step offered again was not accepted; asking again cannot help.
+        if step in taken:
+            raise CheckError(f"setup_{step}_not_accepted")
+        taken.append(str(step))
         if step == "connect":
             payload: dict[str, object] = {
                 "name": "audiobookshelf",
@@ -509,7 +523,7 @@ def complete_setup(ml: Http, claim_token: str, library: Library) -> int:
         elif step == "mounts":
             payload = {"service_paths": {name: MEDIA_MOUNT["service_path"]}}
         elif step == "providers":
-            # No metadata source: the check sends nothing off this host.
+            # No metadata source, so nothing is looked up off this host.
             payload = {"providers": []}
         elif step == "reviewer":
             payload = {"outcome": "skipped"}
@@ -522,7 +536,7 @@ def complete_setup(ml: Http, claim_token: str, library: Library) -> int:
             )
             if status != 202:
                 raise CheckError("setup_start_refused")
-            return steps
+            return len(taken)
         else:
             raise CheckError("setup_step_unknown")
         path = {
@@ -557,7 +571,12 @@ def check_prepared(ml: Http, report: Report) -> None:
 
     totals = mapping(wait_until(prepared, 300, "book_not_prepared", 5), "progress")
     report.facts["library_counts"] = totals
-    report.record("book_prepared", True, "one work, preparation idle")
+    # `all` also counts a work whose preparation failed for good.
+    report.record(
+        "book_prepared",
+        totals.get("preparation_failed") == 0,
+        f"{totals.get('preparation_failed')} of 1 failed, preparation idle",
+    )
 
 
 def check_report_only(ml: Http, report: Report, before: str, after: str) -> None:
@@ -566,22 +585,27 @@ def check_report_only(ml: Http, report: Report, before: str, after: str) -> None
         before == after,
         "item digest before setup and after preparation",
     )
-    _, activity = ml.call("GET", "/api/v1/activity")
-    consented = mapping(activity, "activity").get("consented_libraries")
+    status, activity = ml.call("GET", "/api/v1/activity")
+    consented = mapping(activity if status == 200 else None, "activity_unreadable").get(
+        "consented_libraries"
+    )
     report.record(
         "no_library_consented",
         consented == [],
         "Activity lists no library with writes turned on",
     )
-    _, consent = ml.call("GET", "/api/v1/activity/consent-state")
+    status, consent = ml.call("GET", "/api/v1/activity/consent-state")
     destinations = [
         destination.get("consented")
-        for capability in mapping(consent, "consent").get("capabilities") or []
+        for capability in mapping(
+            consent if status == 200 else None, "consent_state_unreadable"
+        ).get("capabilities")
+        or []
         for destination in capability.get("destinations") or []
     ]
     report.record(
         "no_field_consented",
-        not any(destinations),
+        bool(destinations) and not any(destinations),
         f"{len(destinations)} destinations, none consented",
     )
 
@@ -653,7 +677,7 @@ def check_licences(compose: list[str], install: Path, report: Report) -> None:
     )
     shipped = {
         name: hashlib.sha256((install / name).read_bytes()).hexdigest()
-        for name in ("LICENSE", "LICENSES/Inter-OFL-1.1.txt")
+        for name in (licence.as_posix() for licence in LICENCE_SOURCES)
     }
     report.record(
         "image_carries_bundle_licences",
@@ -689,29 +713,46 @@ def preflight(report: Report) -> None:
 def install_and_check(
     image: str, version: str, work: Path, report: Report, keep: bool
 ) -> None:
-    digest = release_digest(image)
-    report.facts["image"] = f"{RELEASE_IMAGE_REF}@{digest}"
-    bundle = assemble(
-        version=version,
-        image_ref=RELEASE_IMAGE_REF,
-        image_digest=digest,
-        output=work / "download",
-    )
-    report.facts["bundle_sha256"] = bundle.sha256
-    install = verify_and_unpack(bundle.archive, bundle.checksums, work / "install")
-    report.record("bundle_verified_and_unpacked", True, install.name)
-    media = work / "media"
-    write_media(media)
-    add_media_mount(install / "review-bootstrap.json")
-    (install / "compose.override.yaml").write_text(
-        json.dumps(override(media), indent=2) + "\n", encoding="utf-8"
-    )
-    make_owner_only(install / "review-bootstrap.json")
+    checksum, chown, chmod, start, claim = INSTALL_COMMANDS
     project = f"ml-fresh-install-{uuid.uuid4().hex[:8]}"
     compose = ["docker", "compose", "--project-name", project]
+    install: Path | None = None
     try:
-        run(*compose, "up", "-d", cwd=install, timeout=600, step="compose_up_failed")
-        report.record("compose_up", True, "docker compose up -d")
+        digest = release_digest(image)
+        report.facts["image"] = f"{RELEASE_IMAGE_REF}@{digest}"
+        bundle = assemble(
+            version=version,
+            image_ref=RELEASE_IMAGE_REF,
+            image_digest=digest,
+            output=work / "download",
+        )
+        report.facts["bundle_sha256"] = bundle.sha256
+        run(
+            *install_command(checksum, project),
+            cwd=bundle.archive.parent,
+            step="checksum_mismatch",
+        )
+        install = unpack(bundle.archive, work / "install")
+        report.record("bundle_checked_and_unpacked", True, install.name)
+        media = work / "media"
+        write_media(media)
+        add_media_mount(install / "review-bootstrap.json")
+        (install / "compose.override.yaml").write_text(
+            json.dumps(override(media), indent=2) + "\n", encoding="utf-8"
+        )
+        for command in (chown, chmod):
+            run(
+                *install_command(command, project),
+                cwd=install,
+                step="bootstrap_not_owner_only",
+            )
+        run(
+            *install_command(start, project),
+            cwd=install,
+            timeout=600,
+            step="compose_up_failed",
+        )
+        report.record("compose_up", True, start)
         abs_port = run(
             *compose,
             "port",
@@ -729,14 +770,7 @@ def install_and_check(
             lambda: ml.call("GET", "/health/ready")[0] == 200, 180, "setup_unready"
         )
         claim_token = run(
-            *compose,
-            "exec",
-            "-T",
-            SERVICE,
-            "cat",
-            "/data/private/setup-claim-token",
-            cwd=install,
-            step="claim_token_unreadable",
+            *install_command(claim, project), cwd=install, step="claim_token_unreadable"
         )
         report.record("claim_token_readable", bool(claim_token))
         steps = complete_setup(ml, claim_token, library)
@@ -751,18 +785,41 @@ def install_and_check(
         check_licences(compose, install, report)
     finally:
         if not keep:
-            subprocess.run(
-                [*compose, "down", "-v", "--remove-orphans"],
-                cwd=install,
-                check=False,
-                capture_output=True,
-                timeout=900,
-            )
+            if install is not None:
+                subprocess.run(
+                    [*compose, "down", "-v", "--remove-orphans"],
+                    cwd=install,
+                    check=False,
+                    capture_output=True,
+                    timeout=900,
+                )
             subprocess.run(
                 ("docker", "image", "rm", f"{RELEASE_IMAGE_REF}:fresh-install-check"),
                 check=False,
                 capture_output=True,
             )
+
+
+def source_revision() -> dict[str, object]:
+    """Tie the verdict to the checkout the check and the bundle came from."""
+    head = subprocess.run(
+        ("git", "rev-parse", "HEAD"),
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    status = subprocess.run(
+        ("git", "status", "--porcelain"),
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return {
+        "source_sha": head.stdout.strip() if head.returncode == 0 else None,
+        "source_dirty": bool(status.stdout.strip()) if status.returncode == 0 else None,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -780,7 +837,7 @@ def main(argv: list[str] | None = None) -> int:
         help="leave the containers, volumes and files in place",
     )
     arguments = parser.parse_args(argv)
-    report = Report()
+    report = Report(facts=source_revision())
     work = Path(tempfile.mkdtemp(prefix="ml-fresh-install-"))
     started = time.monotonic()
     try:
@@ -790,6 +847,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     except CheckError as error:
         report.record("stopped", False, str(error))
+    except Exception as error:
+        # Anything else still ends in a verdict, named by its type only.
+        report.record("stopped", False, type(error).__name__)
     finally:
         report.facts["seconds"] = round(time.monotonic() - started)
         if not arguments.keep:

@@ -1,7 +1,6 @@
 # Install Mechanical Librarian {{version}}
 
-This folder runs the published image `{{image}}` with Docker Compose. The full
-guide is [Deployment](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/deployment.md).
+This folder runs the published image `{{image}}` with Docker Compose.
 
 ## Requirements
 
@@ -9,19 +8,25 @@ guide is [Deployment](https://github.com/atabbott/mechanical-librarian/blob/v{{v
 - An Audiobookshelf server, 2.26.0 or later, and an API key for it.
 - Your ebook and audiobook folders, readable on the Docker host.
 
+## Check the download
+
+Run this in the folder that holds
+`mechanical-librarian-{{version}}-bundle.tar.gz` and `SHA256SUMS`:
+
+```text
+sha256sum -c SHA256SUMS
+```
+
+It prints `mechanical-librarian-{{version}}-bundle.tar.gz: OK` when the
+download matches the release. On any other result, delete this folder and
+download both files again.
+
 ## Install
 
-1. Before unpacking, check the download in the folder that holds it and
-   `SHA256SUMS`:
+Run every command below in this folder.
 
-   ```text
-   sha256sum -c SHA256SUMS
-   tar -xzf mechanical-librarian-{{version}}-bundle.tar.gz
-   cd mechanical-librarian-{{version}}
-   ```
-
-2. Add each media folder in two places. First as a read-only mount in
-   `compose.override.yaml` beside `compose.yaml`:
+1. Add each media folder in two places. First as a read-only mount in a new
+   file, `compose.override.yaml`, beside `compose.yaml`:
 
    ```yaml
    services:
@@ -30,8 +35,9 @@ guide is [Deployment](https://github.com/atabbott/mechanical-librarian/blob/v{{v
          - /srv/media/books:/media/books:ro
    ```
 
-   Then in the `mounts` list of `review-bootstrap.json`, mapping the folder
-   Audiobookshelf reports to the path inside the container:
+   Then in the `mounts` list of `review-bootstrap.json`, which starts empty.
+   `service_path` is the folder as Audiobookshelf reports it.
+   `container_path` is where the mount above puts it:
 
    ```json
    "mounts": [
@@ -44,34 +50,46 @@ guide is [Deployment](https://github.com/atabbott/mechanical-librarian/blob/v{{v
    ]
    ```
 
-3. To reach the service from another machine or over HTTPS, set
-   `canonical_origin` in `review-bootstrap.json` and the port first, as
-   [Network access](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/deployment.md#network-access)
-   describes. Otherwise it answers only at `http://localhost:8080`.
+   Setup checks each library's folders against this list.
+   [Media mounts](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/deployment.md#media-mounts)
+   has the rules.
 
-4. Make `review-bootstrap.json` owner-only for the container user:
+2. As supplied, the service answers only at `http://localhost:8080` on the
+   Docker host. To reach it from another machine or over HTTPS, change the
+   port and `canonical_origin` in `review-bootstrap.json` now.
+   [Network access](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/deployment.md#network-access)
+   gives the values for each case.
+
+3. Make `review-bootstrap.json` owner-only for the container user, UID 65532.
+   Finish steps 1 and 2 first: after this, editing the file needs `sudo`.
 
    ```text
    sudo chown 65532:65532 review-bootstrap.json
    sudo chmod 600 review-bootstrap.json
    ```
 
-5. Start it:
+4. Start it:
 
    ```text
    docker compose up -d
    ```
 
-6. Read the setup claim token, open `http://localhost:8080` and follow setup:
+5. Print the setup claim token:
 
    ```text
    docker compose exec mechanical-librarian cat /data/private/setup-claim-token
    ```
 
-Nothing is written to Audiobookshelf until you turn writes on for a library in
-Activity.
+6. Open `http://localhost:8080`, or the origin you set in step 2. Setup asks
+   for the token first.
+   [First-run setup](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/deployment.md#first-run-setup)
+   lists its steps.
+
+Mechanical Librarian writes nothing to Audiobookshelf until you allow writes
+for a library in Activity.
 
 Stop it with `docker compose down`. Adding `-v` deletes everything it has
-stored. [Upgrades](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/upgrades.md)
-and [backups](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/backups-and-recovery.md)
-have their own pages.
+stored. Before you install a later release, read
+[Upgrades](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/upgrades.md)
+and
+[Backups and recovery](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/backups-and-recovery.md).

@@ -189,6 +189,7 @@ from it for a manual one, so the table can be checked against the workflow.
 | The built container image's lifecycle: an image built from an archive of the exact revision starts, restarts, recovers and completes first-run setup | gate | `scripts/qualify_container_lifecycle.py` in `container-lifecycle` |
 | Audiobookshelf field-effect qualification | maintainer-manual | `scripts/qualify_audiobookshelf_field_effect.py` |
 | Recoverability envelope | maintainer-manual | `scripts/recoverability_evaluator.py` |
+| The release bundle installs on a clean Docker host | maintainer-manual | `scripts/check_fresh_install.py` |
 | Closing reference to an open issue, and the `tracking-exempt` exception | maintainer-manual | the trusted delivery controller, at preflight and again immediately before merge |
 | Documentation, changelog, ADR and security-review requirements | maintainer-manual | review |
 
@@ -211,6 +212,9 @@ The remaining maintainer-manual checks stay out of the gate for these reasons:
   continuous run uses a private batch of rights-verified EPUBs.
 - The recoverability envelope is measured on a private 50-book corpus. The
   evaluator and its public synthetic input are tested in the fast tier.
+- The fresh-install check needs root, a free `127.0.0.1:8080`, Docker's
+  containerd image store and a pull of the pinned Audiobookshelf image. The
+  bundle and the check's own logic are tested in the fast tier.
 
 ## Fixtures and privacy
 
