@@ -7644,7 +7644,11 @@ _SONNET = {"engine": "anthropic", "family": "claude_sonnet"}
 def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
     outcome: str,
 ) -> None:
-    """The key box's result stays in view beside Check key on a phone (#2056)."""
+    """The key box's result stays in view beside Check key on a phone (#2056).
+
+    A saved key is the step's outcome: its line, Replace key and a focused
+    Continue, with no empty key box until Replace key is pressed (#2142).
+    """
 
     class State:
         def read(self, _verifier: str) -> SetupStateDocument:
@@ -7741,10 +7745,30 @@ def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
                     "Anthropic key saved. All four tasks use Claude Sonnet."
                 )
                 proceed = page.get_by_role("button", name="Continue")
+                replace = page.get_by_role("button", name="Replace key")
                 expect(proceed).to_be_focused()
-                expect(key_field).to_have_value("")
                 expect(result).to_be_in_viewport()
                 expect(proceed).to_be_in_viewport()
+                expect(replace).to_be_visible()
+                # No empty key box invites another key (#2142).
+                expect(key_field).to_be_hidden()
+                expect(save).to_be_hidden()
+                # Replace key opens the box empty and focused; a second key
+                # saves the same way and Continue is next again.
+                replace.click()
+                expect(key_field).to_be_focused()
+                expect(key_field).to_have_value("")
+                expect(
+                    page.get_by_role("button", name="Keep current key")
+                ).to_be_visible()
+                key_field.fill("sk-ant-second")
+                save.click()
+                expect(proceed).to_be_focused()
+                expect(result).to_be_in_viewport()
+                expect(key_field).to_be_hidden()
+                assert sent[1] == {"expected_revision": 3, "api_key": "sk-ant-second"}
+                # The overflow check below runs with the key box open.
+                replace.click()
             else:
                 alert = page.get_by_role("alert")
                 expect(alert).to_have_text(
@@ -15866,6 +15890,9 @@ def test_packaged_description_cost_in_settings_and_none_in_setup(width: int) -> 
                     _setup_asset_server(certificate, key, port) as origin,
                 ):
                     page.goto(origin)
+                    # The saved choice shows first; the key box opens on
+                    # Replace key (#2142). Neither shows a cost.
+                    page.get_by_role("button", name="Replace key").click()
                     expect(
                         page.get_by_label(
                             "API key from Anthropic, OpenAI or OpenRouter"

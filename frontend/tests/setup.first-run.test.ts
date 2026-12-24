@@ -2668,6 +2668,21 @@ const typeKey = async (value = 'sk-or-synthetic') => {
   fireEvent.input(keyBox(), { target: { value } })
   return check
 }
+// A saved key shows its line first and Replace key, with the key box and its
+// controls hidden until Replace key is pressed (#2142).
+const expectKeySaved = () => {
+  const saved = document.querySelector('[data-reviewer-configured]')
+  expect(saved).toBeVisible()
+  expect(saved?.parentElement?.firstElementChild).toBe(saved)
+  const replace = screen.getByRole('button', { name: 'Replace key' })
+  expect(saved?.nextElementSibling).toBe(replace)
+  expect(replace).not.toHaveClass('primary')
+  expect(keyBox()).not.toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Check key' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Keep current key' })).toBeNull()
+  expect(screen.queryByText('Get a key')).not.toBeVisible()
+  expect(screen.queryByText("Paste a key to see which service it's for.")).not.toBeVisible()
+}
 const scrolled = (element: Element) =>
   vi.mocked(Element.prototype.scrollIntoView).mock.contexts.includes(element)
 
@@ -2798,7 +2813,8 @@ it.each([
     ).getByText(line)
     expect(configured).toHaveAttribute('role', 'status')
     expect(screen.getByRole('button', { name: 'Continue' })).toHaveClass('primary')
-    expect(screen.getByRole('button', { name: 'Check key' })).not.toHaveClass('primary')
+    // The saved key is the step's outcome: no empty key box asks for another (#2142).
+    expectKeySaved()
     expect(keyBox()).toHaveValue('')
     expect(document.querySelector('#setup-status')?.textContent).toBe(line)
     expect(scrolled(configured)).toBe(true)
@@ -2837,7 +2853,126 @@ it.each([
   await reviewerReady()
   expect(document.querySelector('[data-reviewer-configured]')).toHaveTextContent(line)
   expect(screen.getByRole('button', { name: 'Continue' })).toHaveClass('primary')
-  expect(screen.getByRole('button', { name: 'Check key' })).not.toHaveClass('primary')
+  expectKeySaved()
+})
+
+// The saved step's reads before and after a key check that answers with `after`.
+const savedKeyFetch = (after: () => Response) => {
+  let checked = false
+  return vi.fn<typeof globalThis.fetch>(async (request) => {
+    const url = requestUrl(request)
+    if (url === '/api/setup/reviewer/key') {
+      const answer = after()
+      checked = answer.ok
+      return answer
+    }
+    return (
+      reviewerRead(url, labAccess(checked ? lunaEverywhere : sonnetEverywhere)) ??
+      response(setupState('reviewer'))
+    )
+  })
+}
+const openReplace = async () => {
+  await reviewerReady()
+  await reviewerStepSettled()
+  fireEvent.click(screen.getByRole('button', { name: 'Replace key' }))
+  return screen.getByRole('button', { name: 'Check key' })
+}
+
+it('opens the key box from Replace key and closes it with Keep current key (#2142)', async () => {
+  const fetch = savedKeyFetch(() => response(labAccess(lunaEverywhere)))
+  vi.stubGlobal('fetch', fetch)
+  runSetup()
+  const check = await openReplace()
+  // The key box opens empty and focused; Check key leads while it is open.
+  expect(keyBox()).toBeVisible()
+  expect(keyBox()).toHaveValue('')
+  expect(keyBox()).toHaveFocus()
+  expect(screen.getByText("Paste a key to see which service it's for.")).toBeVisible()
+  expect(check).toHaveClass('primary')
+  expect(screen.getByRole('button', { name: 'Continue' })).not.toHaveClass('primary')
+  expect(screen.queryByRole('button', { name: 'Replace key' })).toBeNull()
+  const keep = screen.getByRole('button', { name: 'Keep current key' })
+  expect(check.nextElementSibling).toBe(keep)
+  // The current key's line stays above the box.
+  expect(screen.getByText('Anthropic key saved. All four tasks use Claude Sonnet.')).toBeVisible()
+
+  // Keep current key drops what was typed and hands focus back to Replace key.
+  fireEvent.input(keyBox(), { target: { value: 'sk-ant-other' } })
+  fireEvent.click(keep)
+  expectKeySaved()
+  expect(screen.getByRole('button', { name: 'Replace key' })).toHaveFocus()
+  expect(screen.getByRole('button', { name: 'Continue' })).toHaveClass('primary')
+  fireEvent.click(screen.getByRole('button', { name: 'Replace key' }))
+  expect(keyBox()).toHaveValue('')
+
+  // A new key checked from the open box is saved and Continue is next again.
+  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Check key' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus())
+  expect(
+    within(document.querySelector<HTMLElement>('#setup-main') ?? document.body).getByText(
+      'OpenAI key saved. All four tasks use GPT Luna.',
+    ),
+  ).toBeVisible()
+  expectKeySaved()
+  expect(
+    fetch.mock.calls
+      .filter(([request]) => requestUrl(request) === '/api/setup/reviewer/key')
+      .map(([, init]) => jsonBody(init?.body)),
+  ).toEqual([{ expected_revision: 3, api_key: 'sk-proj-synthetic' }])
+})
+
+it('keeps a refused replacement key in its box until Keep current key (#2142)', async () => {
+  vi.stubGlobal(
+    'fetch',
+    savedKeyFetch(() => response({ detail: { error: 'invalid_key' } }, 422)),
+  )
+  runSetup()
+  const check = await openReplace()
+  fireEvent.input(keyBox(), { target: { value: 'sk-ant-other' } })
+  fireEvent.click(check)
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent('Anthropic rejected this key. Replace it and check it again.')
+  expect(keyBox()).toBeVisible()
+  expect(keyBox()).toHaveValue('sk-ant-other')
+  expect(keyBox()).toHaveAttribute('aria-invalid', 'true')
+  await waitFor(() => expect(keyBox()).toHaveFocus())
+
+  fireEvent.click(screen.getByRole('button', { name: 'Keep current key' }))
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(keyBox()).not.toHaveAttribute('aria-invalid')
+  expectKeySaved()
+  expect(screen.getByRole('button', { name: 'Replace key' })).toHaveFocus()
+})
+
+it('keeps the open key box and its key when the form token rotated on a replacement (#2142)', async () => {
+  let reads = 0
+  const fetch = vi.fn<typeof globalThis.fetch>(async (request) => {
+    const url = requestUrl(request)
+    if (url === '/api/setup/reviewer/key') return response({ detail: { error: 'csrf' } }, 403)
+    if (url === '/api/setup/state') reads += 1
+    return (
+      reviewerRead(url, labAccess(sonnetEverywhere)) ??
+      response(setupState('reviewer', { csrf_token: `token-${String(reads)}` }))
+    )
+  })
+  vi.stubGlobal('fetch', fetch)
+  runSetup()
+  const pressed = await openReplace()
+  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.click(pressed)
+
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent('Your session was refreshed. Press again.')
+  expect(reads).toBe(2)
+  const save = screen.getByRole('button', { name: 'Check key' })
+  expect(save).not.toBe(pressed)
+  expect(alert.previousElementSibling).toBe(save)
+  expect(keyBox()).toBeVisible()
+  expect(keyBox()).toHaveValue('sk-proj-synthetic')
+  expect(save).toHaveClass('primary')
+  await waitFor(() => expect(save).toHaveFocus())
 })
 
 it.each([
@@ -3070,7 +3205,7 @@ it.each([
     '/api/setup/reviewer',
     409,
     'reviewer_unconfigured',
-    'Check key',
+    'Replace key',
   ],
   ['Start', 'kick_off', 'Start', '/api/setup/kick-off', 503, 'activation_failed', null],
 ] as const)(

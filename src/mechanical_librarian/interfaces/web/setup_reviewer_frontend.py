@@ -27,6 +27,9 @@ const reviewerPreset=(access,labs)=>{
   return routed.some(Boolean)||tasks.some(task=>labs.mappings[task])?'other':null
 };
 const presetLines={anthropic:'Anthropic key saved. All four tasks use Claude Sonnet.',openai:'OpenAI key saved. All four tasks use GPT Luna.',openrouter:'OpenRouter key saved. Every task uses GPT-6 Luna, except Taste profile, which uses Claude Sonnet 5.5.',other:'AI advice is set up. Change it in Settings after you start.'};
+// With a key saved the step shows it, and the key box opens only after
+// Replace key. Kept across a redraw (a rotated form token) while replacing.
+let reviewerReplacing=false;
 const renderReviewer=async()=>{
   const section=card('AI advice (optional)','An AI model can look at covers and descriptions and advise you. You still choose. You can set this up later in Settings.');
   const form=document.createElement('form');
@@ -100,8 +103,8 @@ const renderReviewer=async()=>{
   };
   key.addEventListener('input',showHint);
   showHint();
-  // Check key leads until a key is saved; then Continue does.
-  const check=button('Check key',!preset);
+  // Check key leads until a key is saved, and while one is replaced; otherwise Continue does.
+  const check=button('Check key');
   check.type='button';
   check.addEventListener('click',async()=>{
     if(check.getAttribute('aria-disabled')==='true')return;
@@ -114,6 +117,7 @@ const renderReviewer=async()=>{
     try{
       await api('/api/setup/reviewer/key',{method:'POST',body:JSON.stringify({expected_revision:labs.revision,api_key:value}),mutation:true});
       key.value='';
+      reviewerReplacing=false;
       await render();
       // The saved line says what the four tasks use; Continue is next.
       const saved=main.querySelector('[data-reviewer-configured]');
@@ -151,19 +155,62 @@ const renderReviewer=async()=>{
   links.append(linksSummary,list);
   const checkRow=document.createElement('div');
   checkRow.className='reviewer-check';
-  checkRow.append(check,links);
-  form.append(keyField,hint,caveat,checkRow);
+  checkRow.append(check);
+  // The key box, its hint and its button, shown until a key is saved.
+  const entry=document.createElement('div');
+  entry.className='reviewer-entry';
+  form.append(entry);
+  const next=button('Continue');
+  // Which of Check key and Continue leads, and whether the key box shows.
+  let show=()=>{};
   if(preset){
+    // The saved key is the step's outcome; replacing it is a separate press.
     const saved=document.createElement('p');
     saved.dataset.reviewerConfigured='';
     saved.setAttribute('role','status');
+    saved.className='confirmation';
     saved.textContent=presetLines[preset];
-    form.append(saved)
+    const replace=button('Replace key');
+    replace.type='button';
+    replace.className='reviewer-replace';
+    const keep=button('Keep current key');
+    keep.type='button';
+    checkRow.append(keep);
+    show=replacing=>{
+      reviewerReplacing=replacing;
+      entry.hidden=!replacing;
+      replace.hidden=replacing;
+      check.classList.toggle('primary',replacing);
+      next.classList.toggle('primary',!replacing)
+    };
+    replace.addEventListener('click',()=>{
+      show(true);
+      key.focus()
+    });
+    keep.addEventListener('click',()=>{
+      // What was typed, and any refusal of it, go with the replacement.
+      key.value='';
+      key.dispatchEvent(new Event('input'));
+      form.querySelector('.error')?.remove();
+      show(false);
+      replace.focus()
+    });
+    form.prepend(saved,replace)
+  }else{
+    reviewerReplacing=false;
+    show=()=>check.classList.add('primary')
   }
+  checkRow.append(links);
+  entry.append(keyField,hint,caveat,checkRow);
+  show(reviewerReplacing);
   const actions=document.createElement('div');
   actions.className='actions';
-  const next=button('Continue',Boolean(preset));
   next.type='button';
+  // Leaving the step ends a replacement; a refused press keeps the step as it was.
+  const kept=code=>{
+    show(!entry.hidden||code==='reviewer_unconfigured');
+    return null
+  };
   next.addEventListener('click',()=>{
     if(mutating)return;
     if(!preset){
@@ -173,11 +220,17 @@ const renderReviewer=async()=>{
       node.scrollIntoView?.({block:'nearest'});
       return
     }
-    mutate('/api/setup/reviewer',{expected_revision:state.revision,outcome:'configured'},form,{submitted:next})
+    reviewerReplacing=false;
+    // A key that went away elsewhere opens the key box for another check.
+    mutate('/api/setup/reviewer',{expected_revision:state.revision,outcome:'configured'},form,{submitted:next,control:kept})
   });
   const skip=button('Skip for now');
   skip.type='button';
-  skip.addEventListener('click',()=>mutate('/api/setup/reviewer',{expected_revision:state.revision,outcome:'skipped'},form,{submitted:skip}));
+  skip.addEventListener('click',()=>{
+    if(mutating)return;
+    reviewerReplacing=false;
+    mutate('/api/setup/reviewer',{expected_revision:state.revision,outcome:'skipped'},form,{submitted:skip,control:kept})
+  });
   actions.append(next,skip);
   form.append(actions)
 };

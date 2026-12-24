@@ -81,7 +81,10 @@ SETUP_CSS += (
     ".reviewer-check button{max-width:100%;overflow-wrap:break-word}"
     ".reviewer-detail ul{display:grid;margin:0;padding-left:1.15rem}"
     ".reviewer-detail a{min-height:44px;display:inline-flex;align-items:center}"
-    "[data-reviewer-configured]{margin:0;font-weight:700}"
+    # With a key saved, its line leads and Replace key opens the key box.
+    "[data-reviewer-configured]{margin:0}"
+    ".reviewer-entry{display:grid;gap:1rem;min-width:0}.reviewer-entry[hidden]{display:none}"
+    ".reviewer-replace{justify-self:start;max-width:100%;overflow-wrap:break-word}"
     # A pending or unavailable button mixes its own colours toward the sheet
     # rather than fading, so a focused one keeps an unmixed outline (#1698).
     "button:is(:disabled,[aria-disabled=true]){cursor:not-allowed;"
