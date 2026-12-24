@@ -10,6 +10,7 @@ them.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -29,6 +31,9 @@ from mechanical_librarian.adapters.persistence import (
 )
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
+)
+from mechanical_librarian.adapters.persistence.ledger_migrations import (
+    LedgerMigration,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.regeneration import (
@@ -50,15 +55,20 @@ from mechanical_librarian.application.regenerate_derived import (
     Reason,
     Refusal,
     RegenerationRefusal,
+    ResetPending,
     Waiting,
     upgrade_on_start,
+    wait_for_upgrade,
 )
 from mechanical_librarian.domain.field_effect import FieldEffectOperation
 from tests.support import consent_upgrade
 from tests.support.genre_reports import genre_report
 from tests.support.ledger_chain import chain
+from tests.support.ledger_fixture import ledger_dump
 from tests.support.ledger_partition import opens, rewrite
 from tests.support.owner_values import OwnerStore
+from tests.support.set_aside import _with_earlier_choices
+from tests.unit.test_ledger_fixture import _WRITTEN_BY_A_RUN, _copy
 from tests.unit.test_regenerate_derived import (
     _PLAIN_ONLY,
     GENRES,
@@ -109,11 +119,30 @@ def _store_mode() -> ApplicationConfiguration:
     raise FileNotFoundError
 
 
-def _start(path: Path, grace_seconds: float = 0) -> Waiting | None:
+def _start(
+    path: Path, grace_seconds: float = 0, confirmation: str | None = None
+) -> Waiting | ResetPending | None:
     return upgrade_on_start(
         SQLiteRegenerationStore(path, lambda: 1_700_000_000),
         configuration=_store_mode,
         grace_seconds=grace_seconds,
+        confirmation=confirmation,
+    )
+
+
+# This build's format, read before any test registers a synthetic one.
+_FORMAT = schema.LEDGER_FORMAT_VERSION
+
+
+def _resetting(
+    tables: tuple[str, ...], words: tuple[str, ...] = ("Reviewer task requests",)
+) -> LedgerMigration:
+    """A synthetic step from this build's format that resets `tables`."""
+    return LedgerMigration(
+        _FORMAT,
+        lambda _connection: None,
+        resets=tables,
+        reset_words=words,
     )
 
 
@@ -151,12 +180,13 @@ class _Session:
         updated: int | None = 1,
         fail: str | None = None,
         error: BaseException | None = None,
+        reset: ResetPending | None = None,
     ) -> None:
         self.current = current
         self.free = free
         self.plain_only = plain_only
         self.updated = updated
-        self.inspection = Inspection((_RESUME,), (), False)
+        self.inspection = Inspection((_RESUME,), (), False, reset)
         self.fail = fail
         self.error = error
         self.calls: list[str] = []
@@ -217,7 +247,7 @@ class _Store:
         return self.session
 
 
-def _upgrade(store: _Store, **keywords: Any) -> Waiting | None:
+def _upgrade(store: _Store, **keywords: Any) -> Waiting | ResetPending | None:
     return upgrade_on_start(store, configuration=_store_mode, **keywords)
 
 
@@ -304,7 +334,7 @@ def test_the_run_is_the_commands_own_with_the_flag(
     monkeypatch.setattr(regenerate_derived, "_run", run)
     session = _Session()
     assert _upgrade(_Store(session), grace_seconds=0) is None
-    assert seen == [(session, True, _store_mode)]
+    assert seen == [(session, True, _store_mode, None)]
 
 
 @pytest.mark.parametrize(
@@ -666,6 +696,15 @@ def _stopped(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def _reset_pending(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        _resetting(("reviewer_task_requests",)),
+        current=_FORMAT + 1,
+    )
+
+
 @pytest.mark.parametrize(
     ("change", "expected", "copies"),
     [
@@ -674,6 +713,7 @@ def _stopped(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (_backup_unsafe, Waiting.BACKUP_UNSAFE, []),
         (_newer_build, Waiting.NEWER_BUILD, None),
         (_stopped, Waiting.STOPPED, []),
+        (_reset_pending, Waiting.RESET, None),
     ],
     ids=[
         "no_space",
@@ -681,6 +721,7 @@ def _stopped(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "backup_unsafe",
         "newer_build",
         "stopped",
+        "reset",
     ],
 )
 def test_each_reason_waits_and_changes_nothing(
@@ -698,7 +739,12 @@ def test_each_reason_waits_and_changes_nothing(
     change(path, monkeypatch)
     before = _volume(path)
     capsys.readouterr()
-    assert _start(path) is expected
+    waiting = _start(path)
+    if expected is Waiting.RESET:
+        # A reset waits with what it resets, for the owner to confirm (#2156).
+        assert type(waiting) is ResetPending
+    else:
+        assert waiting is expected
     assert _volume(path) == before
     assert _events(capsys)[-1] == _waiting(expected)
     backup = path.parent / _BACKUP
@@ -1097,3 +1143,300 @@ def test_a_start_that_cannot_carry_a_consent_waits_and_changes_nothing(
     before = path.read_bytes()
     assert _start(path) == Waiting.STOPPED
     assert path.read_bytes() == before
+
+
+# --- A reset the owner confirms (#2156) ----------------------------------------
+
+_PENDING = ResetPending(("Reviewer task requests",), "d" * 64)
+
+
+@pytest.mark.parametrize(
+    ("confirmation", "expected", "calls", "events"),
+    [
+        (
+            None,
+            _PENDING,
+            [*_READ, "indexes_only"],
+            [_waiting("reset")],
+        ),
+        (
+            "0" * 64,
+            dataclasses.replace(_PENDING, out_of_date=True),
+            [*_READ, "indexes_only"],
+            [_waiting("reset")],
+        ),
+        (
+            "d" * 64,
+            None,
+            [*_READ, "indexes_only", "back_up keep_earlier=False", "regenerate"],
+            _REGENERATED,
+        ),
+    ],
+    ids=["unconfirmed", "out_of_date", "confirmed"],
+)
+def test_a_pending_reset_runs_only_for_its_digest(
+    capsys: pytest.CaptureFixture[str],
+    confirmation: str | None,
+    expected: ResetPending | None,
+    calls: list[str],
+    events: list[dict[str, object]],
+) -> None:
+    """After the free-space gate and before the report: no confirmation
+    waits with what it resets, another digest waits as out of date, and
+    the page's digest runs the command's steps with the flag."""
+    session = _Session(plain_only=False, reset=_PENDING)
+    assert _upgrade(_Store(session), grace_seconds=0, confirmation=confirmation) == (
+        expected
+    )
+    assert session.calls == [*calls, "close"]
+    assert _events(capsys) == events
+
+
+def test_a_short_volume_waits_before_a_reset_is_offered() -> None:
+    session = _Session(free=0, reset=_PENDING)
+    assert _upgrade(_Store(session), grace_seconds=0) is Waiting.NO_SPACE
+
+
+def test_a_reset_that_cannot_release_the_database_stops() -> None:
+    session = _Session(
+        plain_only=False, reset=_PENDING, fail="close", error=OSError("unreadable")
+    )
+    assert _upgrade(_Store(session), grace_seconds=0) is Waiting.STOPPED
+
+
+class _Attempts:
+    """`wait_for_upgrade`'s two callables: each attempt's result in turn,
+    and each page's answer in turn."""
+
+    def __init__(self, results: list[object], answers: list[object]) -> None:
+        self.results = results
+        self.answers = answers
+        self.confirmations: list[str | None] = []
+        self.pages: list[object] = []
+
+    def attempt(self, confirmation: str | None) -> Any:
+        self.confirmations.append(confirmation)
+        return self.results.pop(0)
+
+    def page(self, waiting: object) -> object:
+        self.pages.append(waiting)
+        return self.answers.pop(0)
+
+
+_OUT_OF_DATE = dataclasses.replace(_PENDING, digest="e" * 64, out_of_date=True)
+
+
+@pytest.mark.parametrize(
+    ("results", "answers", "served", "confirmations"),
+    [
+        ([None], [], True, [None]),
+        ([Waiting.NO_SPACE], [None], False, [None]),
+        # Only a reset's page buys another attempt, whatever another returns.
+        ([Waiting.STOPPED], ["d" * 64], False, [None]),
+        ([_PENDING, None], ["d" * 64], True, [None, "d" * 64]),
+        ([_PENDING], [None], False, [None]),
+        # The container's tests stand in a mock for the page: not a str.
+        ([_PENDING], [Mock()], False, [None]),
+        ([_PENDING, Waiting.STOPPED], ["d" * 64, None], False, [None, "d" * 64]),
+        (
+            [_PENDING, _OUT_OF_DATE, None],
+            ["d" * 64, "e" * 64],
+            True,
+            [None, "d" * 64, "e" * 64],
+        ),
+    ],
+    ids=[
+        "serves",
+        "waits",
+        "other_page_returns_a_str",
+        "confirmed",
+        "stopped_on_the_page",
+        "not_a_str",
+        "confirmed_then_stopped",
+        "out_of_date_then_confirmed",
+    ],
+)
+def test_wait_for_upgrade_gives_a_confirmation_one_more_attempt(
+    results: list[object],
+    answers: list[object],
+    served: bool,
+    confirmations: list[str | None],
+) -> None:
+    attempts = _Attempts(list(results), list(answers))
+    assert wait_for_upgrade(attempts.attempt, attempts.page) is served
+    assert attempts.confirmations == confirmations
+    assert attempts.pages == [result for result in results if result is not None]
+    assert attempts.answers == []
+
+
+def _reset_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tables: tuple[str, ...]
+) -> Path:
+    """The frozen fixture of this format, with a step to a synthetic next
+    format that resets `tables`."""
+    path = _copy(tmp_path / "data")
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        _resetting(tables),
+        current=_FORMAT + 1,
+    )
+    return path
+
+
+_COVER_TASTE = ("cover_taste_profile_versions", "cover_taste_builds")
+
+
+def test_a_confirmed_reset_runs_once_and_its_replay_has_nothing_to_do(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The first start waits with what the step resets, changing nothing,
+    and brings the store's owner password verifier; the start with its
+    digest empties exactly those tables and migrates; the same digest again
+    finds the database current."""
+    path = _reset_fixture(tmp_path, monkeypatch, _COVER_TASTE)
+    before = ledger_dump(path)
+    volume = _volume(path)
+    capsys.readouterr()
+    pending = _start(path)
+    assert type(pending) is ResetPending
+    assert (pending.words, pending.out_of_date) == (("Reviewer task requests",), False)
+    assert len(pending.digest) == 64 and set(pending.digest) <= set("0123456789abcdef")
+    (verifier,) = _rows(
+        path,
+        "SELECT value FROM owner_setting_secrets WHERE field_id='owner.password.verifier'",
+    )
+    assert pending.owner_verifier == verifier[0]
+    assert _volume(path) == volume
+    assert not (path.parent / _BACKUP).exists()
+    assert _events(capsys) == [_waiting("reset")]
+    assert _start(path, confirmation=pending.digest) is None
+    assert _events(capsys) == _REGENERATED
+    after = ledger_dump(path)
+    assert all(after[table] == [] for table in _COVER_TASTE)
+    assert all(before[table] for table in _COVER_TASTE)
+    unchanged = set(before) - {*_COVER_TASTE, *_WRITTEN_BY_A_RUN}
+    assert {table: after[table] for table in unchanged} == {
+        table: before[table] for table in unchanged
+    }
+    assert _rows(path, "SELECT ledger_format_version FROM ledger_meta") == [
+        (_FORMAT + 1,)
+    ]
+    assert opens(path)
+    replayed = _sha(path)
+    assert _start(path, confirmation=pending.digest) is None
+    assert _sha(path) == replayed
+    assert _events(capsys) == []
+
+
+def test_another_digest_is_out_of_date_and_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _reset_fixture(tmp_path, monkeypatch, _COVER_TASTE)
+    pending = _start(path)
+    assert type(pending) is ResetPending
+    rewrite(path, "UPDATE field_effect_hold_steps SET updated_at=updated_at+1")
+    volume = _volume(path)
+    stale = _start(path, confirmation=pending.digest)
+    assert type(stale) is ResetPending
+    assert stale.out_of_date and stale.digest != pending.digest
+    assert stale.words == pending.words
+    assert _volume(path) == volume
+    assert not (path.parent / _BACKUP).exists()
+
+
+def _digest(path: Path) -> str:
+    pending = _start(path)
+    assert type(pending) is ResetPending
+    return pending.digest
+
+
+def test_the_digest_binds_the_rows_the_formats_and_the_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each part the confirmation names moves the digest, and nothing else
+    does: another admission of the same ledger and steps gives the same."""
+    path = _reset_fixture(tmp_path, monkeypatch, _COVER_TASTE)
+    base = _digest(path)
+    assert _digest(path) == base
+    current = _FORMAT
+    moved = {}
+    for name, steps, target in (
+        ("words", [_resetting(_COVER_TASTE, ("Cover taste",))], current + 1),
+        ("tables", [_resetting(("carry_outcomes",))], current + 1),
+        (
+            "formats",
+            [_resetting(_COVER_TASTE), LedgerMigration(current + 1, lambda _c: None)],
+            current + 2,
+        ),
+    ):
+        chain(monkeypatch, *_PRODUCTION, *steps, current=target)
+        moved[name] = _digest(path)
+    chain(monkeypatch, *_PRODUCTION, _resetting(_COVER_TASTE), current=current + 1)
+    assert _digest(path) == base
+    rewrite(path, "UPDATE field_effect_hold_steps SET updated_at=updated_at+1")
+    moved["rows"] = _digest(path)
+    assert len({base, *moved.values()}) == 5, moved
+
+
+_PRODUCTION = ledger_migrations.LEDGER_MIGRATIONS
+
+
+@pytest.mark.parametrize("retire_pending", [False, True], ids=["plain", "flag"])
+def test_a_pending_reset_stops_the_command_before_its_report(
+    retire_pending: bool,
+) -> None:
+    """S5: with an open Resume request waiting, the command still stops at
+    the reset, with or without the flag, and takes no restore point."""
+    session = _Session(plain_only=False, reset=_PENDING)
+    outcome = regenerate_derived.regenerate_derived(
+        _Store(session), retire_pending=retire_pending, configuration=_store_mode
+    )
+    assert outcome == Outcome("reset", reset=_PENDING)
+    assert session.calls == [*_READ, "indexes_only", "close"]
+
+
+@pytest.mark.parametrize(
+    ("tables", "listed"),
+    [
+        (("owner_field_answers",), []),
+        (("reviewer_task_requests",), ["description_asked", "cover_asked"]),
+    ],
+    ids=["record_reset", "control"],
+)
+def test_a_reset_of_the_record_sets_no_answer_aside_to_ask_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tables: tuple[str, ...],
+    listed: list[str],
+) -> None:
+    """Lists 3 and 4 name answers asked again; once the record is reset
+    there is none, so the run lists none (#2156). The inspection reports
+    one of each, as the set-aside proofs do, since only an earlier ledger
+    holds them; a reset of another table lists both."""
+    path = _fresh(tmp_path / "data")
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        _resetting(tables),
+        current=_FORMAT + 1,
+    )
+    reports = regeneration.SQLiteRegenerationSession._reports
+    monkeypatch.setattr(
+        regeneration.SQLiteRegenerationSession,
+        "_reports",
+        lambda session: _with_earlier_choices(
+            reports(session), ("home", "Books", "item-1")
+        ),
+    )
+    pending = _start(path)
+    assert type(pending) is ResetPending
+    assert _start(path, confirmation=pending.digest) is None
+    assert [
+        kind
+        for (kind,) in _rows(
+            path, "SELECT kind FROM regeneration_set_aside ORDER BY position"
+        )
+    ] == listed

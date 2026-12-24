@@ -47,6 +47,7 @@ from mechanical_librarian.adapters.persistence.crash_recovery import (
     _cleanup_scratch,
     recover_private_bindings,
 )
+from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.field_effect_activity import (
     _OWNER_ACTION_FAILURES,
     FIELD_EFFECT_CONSENT_ENVELOPE_SCHEMA,
@@ -109,6 +110,7 @@ from mechanical_librarian.application.regenerate_derived import (
     Reason,
     Refusal,
     RegenerationRefusal,
+    ResetPending,
     WorkField,
 )
 from mechanical_librarian.domain.field_effect import (
@@ -758,6 +760,36 @@ _STOPPED_SQL = (
 )
 
 
+def _reset_pending(connection: sqlite3.Connection) -> ResetPending | None:
+    """What the pending migrations reset, or None when no step resets
+    (#2156). The digest binds the confirmation to the ledger's rows as they
+    stand, both formats and each step's tables and words; in store mode the
+    stored owner password verifier comes with it, for the page to check."""
+    version = _ledger_format(connection)
+    steps = ledger_migrations.steps_from(version, LEDGER_FORMAT_VERSION) or ()
+    if not any(step.resets for step in steps):
+        return None
+    bound = {
+        "ledger": _ledger_digests(connection, _ledger_objects(connection)),
+        "source": version,
+        "target": LEDGER_FORMAT_VERSION,
+        "steps": [
+            [step.source, list(step.resets), list(step.reset_words)] for step in steps
+        ],
+    }
+    verifier = connection.execute(
+        "SELECT value FROM owner_setting_secrets "
+        "WHERE field_id='owner.password.verifier'"
+    ).fetchone()
+    return ResetPending(
+        tuple(word for step in steps for word in step.reset_words),
+        hashlib.sha256(_canonical_json(bound).encode()).hexdigest(),
+        owner_verifier=(
+            verifier[0] if verifier is not None and type(verifier[0]) is str else None
+        ),
+    )
+
+
 def _ledger_owners(connection: sqlite3.Connection) -> str:
     """The owner answers' carry chains as the stored ledger holds them.
     Admission reads the ledger at its own format, before the chain migrates
@@ -921,6 +953,7 @@ class SQLiteRegenerationSession:
             tuple(retirable),
             self._reports(),
             backup_held(self._binding.parent_descriptor),
+            _reset_pending(connection),
         )
 
     def _reports(self) -> tuple[LibraryReport, ...]:
@@ -1335,12 +1368,19 @@ class SQLiteRegenerationSession:
                 json.dumps(counts, sort_keys=True, separators=(",", ":")),
             ),
         )
+        # A reset of the record leaves no answer to ask again (#2156).
+        resets = {
+            table
+            for step in ledger_migrations.steps_from(before[0], LEDGER_FORMAT_VERSION)
+            or ()
+            for table in step.resets
+        }
         _record_set_aside(
             connection,
             int(audit.lastrowid or 0),
             closed,
             counts["policy_transitions_settled"] > 0,
-            inspection.reports,
+            () if "owner_field_answers" in resets else inspection.reports,
         )
         _validate_schema(connection)
 

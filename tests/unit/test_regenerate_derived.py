@@ -26,7 +26,14 @@ from typing import Any
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import regeneration, schema
+from mechanical_librarian.adapters.persistence import (
+    ledger_migrations,
+    regeneration,
+    schema,
+)
+from mechanical_librarian.adapters.persistence.ledger_migrations import (
+    LedgerMigration,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
@@ -46,6 +53,7 @@ from mechanical_librarian.application.regenerate_derived import (
     LibraryReport,
     Outcome,
     Reason,
+    ResetPending,
     regenerate_derived,
 )
 from mechanical_librarian.application.review_pipeline import (
@@ -69,6 +77,7 @@ from tests.support.owner_values import OwnerStore
 from tests.support.prepared_library import accept, prepared, regenerate
 from tests.support.set_aside import SET_ASIDE_ORDER, set_aside_of_each_kind
 from tests.unit.test_field_effects import audiobook_pair  # noqa: F401  # reason: a fixture, used by name.
+from tests.unit.test_ledger_fixture import _copy
 
 GENRES = {"kind": "list", "value": ["Fantasy"]}
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "derived" / "pre-cutover-mutated.sql"
@@ -3094,3 +3103,53 @@ def test_a_report_whose_release_fails_prints_failed_and_shows_again(
     assert _command() == 1
     assert capsys.readouterr().out.endswith(cli.GO_AHEAD + "\n")
     assert _aliases(path) == []
+
+
+# --- A pending reset (#2156) ----------------------------------------------------
+
+
+_RESET_WORDS = ("Cover taste profiles", "Their builds")
+
+
+def test_the_reset_outcome_names_what_it_resets_and_where_to_finish() -> None:
+    out = io.StringIO()
+    outcome = Outcome("reset", reset=ResetPending(_RESET_WORDS, "d" * 64))
+    assert cli.render(outcome, out.write) == 1
+    assert out.getvalue().splitlines() == [
+        cli.RESETS,
+        "  Cover taste profiles",
+        "  Their builds",
+        cli.RESET_KEEPS,
+        cli.RESET_FINISH,
+    ]
+
+
+@pytest.mark.parametrize("retire_pending", [False, True], ids=["plain", "flag"])
+def test_a_pending_reset_stops_the_command_with_nothing_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retire_pending: bool
+) -> None:
+    """The command never resets, with or without the flag: it names what
+    the upgrade resets and exits 1, with no restore point and the database
+    unchanged; the waiting page is where the owner confirms it."""
+    path = _copy(tmp_path / "data")
+    current = schema.LEDGER_FORMAT_VERSION
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        LedgerMigration(
+            current,
+            lambda _connection: None,
+            resets=("cover_taste_profile_versions", "cover_taste_builds"),
+            reset_words=_RESET_WORDS,
+        ),
+        current=current + 1,
+    )
+    status, lines, outcome = _refuses_unchanged(path, retire_pending=retire_pending)
+    assert (status, outcome.kind) == (1, "reset")
+    assert lines == [
+        cli.RESETS,
+        *(f"  {word}" for word in _RESET_WORDS),
+        cli.RESET_KEEPS,
+        cli.RESET_FINISH,
+    ]
+    assert not (path.parent / "regeneration-backup").exists()

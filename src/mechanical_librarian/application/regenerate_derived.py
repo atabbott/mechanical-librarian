@@ -28,6 +28,12 @@ plain indexes, regenerates or migrates exactly as `regenerate-derived
 so the entry point shows the waiting page. It waits for the lock only, makes
 one attempt per start, and prints no report: the notice lists what the run
 set aside.
+
+A pending migration that resets what it cannot keep (#2156) stops both: the
+command names what it resets, and a start waits for the owner to read the
+same words on the page and confirm with the owner password. The page hands
+back the digest it showed; one more attempt runs with it, and goes ahead
+only while the ledger and the steps still match it (`wait_for_upgrade`).
 """
 
 from __future__ import annotations
@@ -170,16 +176,32 @@ class LibraryReport:
 
 
 @dataclass(frozen=True, slots=True)
+class ResetPending:
+    """What the pending migrations reset, which a run does only once the
+    owner confirmed it (#2156): each step's words in order, and the digest
+    of the ledger's rows and the steps that the confirmation names.
+    `out_of_date` when a confirmation named another digest. In store mode
+    `owner_verifier` is the stored owner password verifier, never shown."""
+
+    words: tuple[str, ...]
+    digest: str
+    out_of_date: bool = False
+    owner_verifier: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class Inspection:
     """What admission found, from ledger rows only.
 
     `retirable` refuses without the flag and is what the flag would close:
-    open Resume requests and a processing policy transition.
+    open Resume requests and a processing policy transition. `reset` is what
+    the pending migrations reset, if any.
     """
 
     retirable: tuple[BlockingItem, ...]
     reports: tuple[LibraryReport, ...]
     backup_held: bool
+    reset: ResetPending | None = None
 
 
 class RegenerationSession(Protocol):
@@ -232,8 +254,9 @@ class Outcome:
     `startup` carries a startup refusal's own guidance as `message`; a
     `failed` run carries no text, as nothing internal is shown. `report`
     stops for the owner to read the report, with `items` the waiting things
-    the flag would close. `closed` is False when a saved run could not
-    release the database afterwards (#2180).
+    the flag would close. `reset` stops for the owner to confirm what the
+    pending migrations reset (#2156). `closed` is False when a saved run
+    could not release the database afterwards (#2180).
     """
 
     kind: Literal[
@@ -243,6 +266,7 @@ class Outcome:
         "nothing_to_do",
         "no_space",
         "report",
+        "reset",
         "indexes_updated",
         "regenerated",
     ]
@@ -253,6 +277,7 @@ class Outcome:
     backup_held: bool = False
     items: tuple[BlockingItem, ...] = ()
     reports: tuple[LibraryReport, ...] = field(default=())
+    reset: ResetPending | None = None
     closed: bool = True
 
 
@@ -328,6 +353,7 @@ def _run(
     session: RegenerationSession,
     retire_pending: bool,
     configuration: Callable[[], ApplicationConfiguration],
+    confirmation: str | None = None,
 ) -> Outcome:
     if session.up_to_date():
         return Outcome("nothing_to_do")
@@ -340,6 +366,13 @@ def _run(
     indexes_only = session.indexes_only()
     if indexes_only and _update_in_place(session):
         return Outcome("indexes_updated")
+    # A reset goes ahead only for the digest the owner confirmed, compared in
+    # the session that holds the database, so nothing changes in between.
+    pending = inspection.reset
+    if pending is not None and confirmation != pending.digest:
+        return Outcome(
+            "reset", reset=replace(pending, out_of_date=confirmation is not None)
+        )
     if inspection.retirable and not retire_pending:
         return Outcome(
             "report",
@@ -385,6 +418,8 @@ class Waiting(StrEnum):
     NEWER_BUILD = "newer_build"
     STOPPED = "stopped"
     SET_ASIDE_UNFINISHED = "set_aside_unfinished"
+    # The upgrade resets what it cannot keep and waits for the owner (#2156).
+    RESET = "reset"
 
 
 # Admission refusals by what the start does with them. A missing database is
@@ -417,15 +452,18 @@ def upgrade_on_start(
     grace_seconds: float,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
-) -> Waiting | None:
+    confirmation: str | None = None,
+) -> Waiting | ResetPending | None:
     """Bring the database up to this build before the server opens it.
 
     None means go on to today's path: the database is absent or current, it
     was updated, regenerated or migrated, or it is refused there as before.
     Otherwise the reason the start waits, logged as one `upgrade_waiting`
-    event. Only taking the lock is retried, once a second until
-    `grace_seconds` pass; once held, the start admits once and runs the
-    command's own steps with `--retire-pending` at most once.
+    event: a pending reset the owner has not confirmed with
+    `confirmation` is its `ResetPending`. Only taking the lock is retried,
+    once a second until `grace_seconds` pass; once held, the start admits
+    once and runs the command's own steps with `--retire-pending` at most
+    once.
     """
     deadline = clock() + grace_seconds
     while True:
@@ -441,10 +479,15 @@ def upgrade_on_start(
             return _waiting(_refused_at_admission(error))
         break
     saved = False
+    reason: Waiting | ResetPending | None
     try:
-        outcome = _run(session, True, configuration)
+        outcome = _run(session, True, configuration, confirmation)
         saved = outcome.kind in _SAVED
-        reason = _OUTCOMES.get(outcome.kind, Waiting.STOPPED)
+        reason = (
+            outcome.reset
+            if outcome.kind == "reset"
+            else _OUTCOMES.get(outcome.kind, Waiting.STOPPED)
+        )
     except (MetadataReportError, OSError) as error:
         reason = _failed(error)
     finally:
@@ -482,10 +525,29 @@ def _failed(error: MetadataReportError | OSError) -> Waiting:
     return Waiting.STOPPED
 
 
-def _waiting(reason: Waiting | None) -> Waiting | None:
-    if reason is not None:
+def _waiting(reason: Waiting | ResetPending | None) -> Waiting | ResetPending | None:
+    if isinstance(reason, ResetPending):
+        emit_upgrade_waiting(Waiting.RESET.value)
+    elif reason is not None:
         emit_upgrade_waiting(reason.value)
     return reason
+
+
+def wait_for_upgrade(
+    attempt: Callable[[str | None], Waiting | ResetPending | None],
+    page: Callable[[Waiting | ResetPending], object],
+) -> bool:
+    """Run the start's upgrade, serving the waiting page while it cannot go
+    ahead; True when the server may start. A reset's page hands back the
+    digest the owner confirmed, as a plain `str`, and buys exactly one more
+    attempt with it (#2156); any other page ends the start."""
+    confirmation = None
+    while (waiting := attempt(confirmation)) is not None:
+        confirmed = page(waiting)
+        if type(waiting) is not ResetPending or type(confirmed) is not str:
+            return False
+        confirmation = confirmed
+    return True
 
 
 __all__ = [
@@ -500,9 +562,11 @@ __all__ = [
     "RegenerationRefusal",
     "RegenerationSession",
     "RegenerationStore",
+    "ResetPending",
     "Waiting",
     "WorkField",
     "configured_libraries",
     "regenerate_derived",
     "upgrade_on_start",
+    "wait_for_upgrade",
 ]

@@ -4,7 +4,9 @@ Each reason's page is served the way the container serves it: the waiting app
 behind the runtime dispatcher on a TLS uvicorn. The page must read at 320,
 390 and 1440 px, in light and dark from the system or a saved choice, and
 with text at 200%, without sideways scrolling, console errors or a refused
-style or script.
+style or script. A reset's page (#2156) also takes the owner password in
+keyboard order, refuses a wrong one and finishes with the right one, its
+form sending the page's Origin.
 """
 
 from __future__ import annotations
@@ -36,6 +38,8 @@ from mechanical_librarian.interfaces.web.runtime_dispatch import (
 )
 from mechanical_librarian.interfaces.web.upgrade_waiting import (
     COPY,
+    FinishUpdate,
+    ResetPending,
     Waiting,
     create_upgrade_waiting_app,
 )
@@ -58,7 +62,8 @@ _GUIDE = (
 # The paper and night `--page` tokens of the sign-in stylesheet.
 _PAPER = "rgb(244, 242, 236)"
 _NIGHT = "rgb(15, 21, 18)"
-_REASONS = list(Waiting)
+# The reasons with one fixed page; a reset's page takes a confirmation.
+_REASONS = [reason for reason in Waiting if reason is not Waiting.RESET]
 # The system's scheme, a saved choice, and the colour the page must show.
 _THEMES: tuple[tuple[Literal["light", "dark"], str | None, str], ...] = (
     ("light", None, _PAPER),
@@ -80,7 +85,7 @@ def _verified_playwright_browser() -> None:
 
 
 @contextmanager
-def _served(reason: Waiting) -> Iterator[str]:
+def _served(reason: Waiting | FinishUpdate) -> Iterator[str]:
     """Serve the reason's waiting app as the container does and yield its
     origin."""
     with tempfile.TemporaryDirectory() as directory:
@@ -219,3 +224,77 @@ def test_the_waiting_page_reads_at_every_width_theme_and_text_size(
         finally:
             ready.close()
     assert errors == []
+
+
+_PASSWORD = "correct horse battery"
+
+
+def test_the_reset_page_reads_and_finishes_with_the_owner_password(
+    browser: Browser,
+) -> None:
+    """At every width, theme and text size the reset's page lists what it
+    resets without sideways scrolling; the password field then the button
+    take focus in order; a wrong password shows its status, and the owner
+    password shows the finishing page and confirms the page's digest."""
+    stopped: list[None] = []
+    finish = FinishUpdate(
+        ResetPending(
+            ("Cover taste profiles", "Links to sources in /data/regeneration-backup"),
+            "d" * 64,
+        ),
+        lambda password: password == _PASSWORD,
+        None,
+        stop=lambda: stopped.append(None),
+    )
+    errors: list[str] = []
+    with _served(finish) as origin:
+        for width in (320, 390, 1440):
+            for scheme, saved, colour in _THEMES:
+                page = _open(
+                    browser,
+                    origin,
+                    width=width,
+                    scheme=scheme,
+                    saved=saved,
+                    errors=errors,
+                )
+                try:
+                    expect(page.get_by_role("heading", level=1)).to_have_text(
+                        COPY["heading"]
+                    )
+                    expect(page.locator("main li")).to_have_count(2)
+                    expect(page.get_by_label(COPY["password"])).to_be_visible()
+                    assert page.evaluate(_PAGE_COLOUR) == colour
+                    for size in ("", "200%"):
+                        set_root_text(page, size)
+                        assert page.evaluate(_NO_SIDEWAYS_SCROLL), (width, size)
+                        assert page.evaluate(_BRAND_CONTAINED), (width, size)
+                        expect(
+                            page.get_by_role("button", name=COPY["finish"])
+                        ).to_be_visible()
+                finally:
+                    page.context.close()
+        page = _open(browser, origin, width=390, scheme="light", saved=None, errors=[])
+        try:
+            page.keyboard.press("Tab")
+            expect(page.get_by_label(COPY["password"])).to_be_focused()
+            page.keyboard.press("Tab")
+            expect(page.get_by_role("button", name=COPY["finish"])).to_be_focused()
+            page.get_by_label(COPY["password"]).fill("wrong")
+            with page.expect_response(origin + "/finish-update") as refused:
+                page.get_by_role("button", name=COPY["finish"]).click()
+            assert refused.value.status == 401
+            expect(page.get_by_role("alert")).to_have_text(COPY["wrong_password"])
+            expect(page.get_by_label(COPY["password"])).to_have_attribute(
+                "aria-invalid", "true"
+            )
+            page.get_by_label(COPY["password"]).fill(_PASSWORD)
+            with page.expect_response(origin + "/finish-update") as finished:
+                page.get_by_role("button", name=COPY["finish"]).click()
+            assert finished.value.status == 200
+            expect(page).to_have_title(COPY["finishing_title"])
+            expect(page.locator("main p")).to_have_text(COPY["finishing"])
+        finally:
+            page.context.close()
+    assert errors == []
+    assert (finish.confirmed, stopped) == ("d" * 64, [None])
