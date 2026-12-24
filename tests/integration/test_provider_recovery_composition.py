@@ -132,6 +132,9 @@ class _ReviewerAccess:
     def cover_observation_ready(self) -> int | None:
         return None
 
+    def paused_services(self) -> tuple[dict[str, object], ...]:
+        return ()
+
 
 def _reviewer_access(
     _database: Path, _configuration: ApplicationConfiguration

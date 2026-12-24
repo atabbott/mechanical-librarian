@@ -445,6 +445,8 @@ class PreparationView:
     schema_version: str = REVIEW_PREPARATION_SCHEMA
     recovery_required: bool = False
     provider_throttling: dict[str, object] | None = None
+    # Each reviewer service paused after a credit refusal (#2279).
+    reviewer_pauses: tuple[dict[str, object], ...] = ()
 
     def to_data(self) -> dict[str, object]:
         return {
@@ -461,6 +463,7 @@ class PreparationView:
             if self.presentation is None
             else dict(self.presentation),
             "provider_throttling": self.provider_throttling,
+            "reviewer_pauses": [dict(item) for item in self.reviewer_pauses],
             "schema_version": self.schema_version,
         }
 
@@ -2296,6 +2299,11 @@ class ReviewApplication:
         throttling = (
             None if self._provider_throttling is None else self._provider_throttling()
         )
+        pauses = (
+            ()
+            if self._reviewer_access is None
+            else self._reviewer_access.paused_services()
+        )
         if self._preparation is None:
             return PreparationView(
                 (),
@@ -2304,6 +2312,7 @@ class ReviewApplication:
                 False,
                 presentation=None if presentation is None else presentation.to_data(),
                 provider_throttling=throttling,
+                reviewer_pauses=pauses,
             )
         progress_values, paused = self._preparation.status()
         if len(progress_values) != len(self._preparation.libraries):
@@ -2421,6 +2430,7 @@ class ReviewApplication:
             None if presentation is None else {**presentation.to_data(), "now": now},
             recovery_required=recovery_required,
             provider_throttling=throttling,
+            reviewer_pauses=pauses,
         )
 
     def dismiss_preparation(self, run_id: str) -> PreparationView:

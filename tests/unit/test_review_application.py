@@ -1223,6 +1223,57 @@ def test_preparation_view_says_when_a_connection_is_checked_again(
     assert next_checks() == [None] * 4
 
 
+def test_preparation_view_names_each_paused_reviewer_service(
+    repository: FakeReviewRepository,
+) -> None:
+    """S9: the shell-wide preparation answer carries each paused service,
+    its reason and its next check, and nothing else of the service (#2279)."""
+    from pydantic import ValidationError
+
+    from mechanical_librarian.application.reviewer_access import (
+        ReviewerAccessOperations,
+    )
+
+    pauses = (
+        {"service": "anthropic", "reason": "quota_exhausted", "next_check_at": 4_600},
+        {"service": "openai", "reason": "spend_limit_reached", "next_check_at": None},
+    )
+
+    class Access:
+        def attach_serialization(self, _serialized: object) -> None:
+            return None
+
+        def attach_changes(self, _changed: object) -> None:
+            return None
+
+        def paused_services(self) -> tuple[dict[str, object], ...]:
+            return pauses
+
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda value: value == "correct horse",
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        reviewer_access=cast("ReviewerAccessOperations", Access()),
+    )
+    data = application.preparation().to_data()
+    assert data["reviewer_pauses"] == list(pauses)
+    response = _PreparationResponse.model_validate(data)
+    assert response.model_dump()["reviewer_pauses"] == list(pauses)
+    with pytest.raises(ValidationError):
+        _PreparationResponse.model_validate(
+            {**data, "reviewer_pauses": [{**pauses[0], "reason": "rate_limited"}]}
+        )
+
+
 def test_preparation_view_says_when_a_library_is_scanned_again(
     repository: FakeReviewRepository,
 ) -> None:
@@ -1612,6 +1663,9 @@ def test_reviewer_change_compares_covers_again_before_the_scans(
 
         def cover_observation_ready(self) -> int | None:
             return 7
+
+        def paused_services(self) -> tuple[dict[str, object], ...]:
+            return ()
 
     class Preparation:
         recovery_required = False
