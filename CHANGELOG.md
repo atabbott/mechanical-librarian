@@ -1023,7 +1023,8 @@ brackets are GitHub issues.
 - With Automatically apply ready description advice on, the adviser's text is
   now written only where your policy sets Description to Automatic, the
   default. With Description set to Ask me or Ignore, nothing is written
-  without you, and you can still choose the adviser's text in Library.
+  without you. Under Ask me you can still choose the adviser's text in
+  Library.
   Before, the text was also written under Ask me. A description offers Resume
   automatic handling only while the switch is on and Description is set to
   Automatic. No rebuild or regeneration is needed (#2354).

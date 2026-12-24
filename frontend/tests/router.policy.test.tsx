@@ -2505,10 +2505,11 @@ it('saves description preferences independently next to Cover guidance and keeps
     'aria-pressed',
     'true',
   )
-  // The switch writes whichever adviser the owner chose (ADR-0115).
+  // The switch writes whichever adviser the owner chose (ADR-0115), where
+  // Description is set to Automatic (the #2354 amendment).
   expect(
     within(region).getByText(
-      'With automatic application on, the adviser’s text is written without asking and can replace a description you have. If its descriptions are wrong or poor, turn it off before you choose another adviser.',
+      'With automatic application on, the adviser’s text is written without asking where Description is set to Automatic, and can replace a description you have. If its descriptions are wrong or poor, turn it off before you choose another adviser.',
     ),
   ).toBeVisible()
   expect(within(region).queryByText(/written with your write permission/)).toBeNull()

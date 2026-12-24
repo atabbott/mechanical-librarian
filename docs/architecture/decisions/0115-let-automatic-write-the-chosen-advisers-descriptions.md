@@ -151,8 +151,7 @@ explicit Ask me or Ignore setting always applies.
 1. **A new condition.** Decision 2 gains one condition: the policy for the
    book's library sets Description to Automatic, which is the default. With
    Description set to Ask me or Ignore, the adviser's text is neither admitted
-   nor written. The advice is still prepared, and the owner can still choose
-   it in Library.
+   nor written. Under Ask me the owner can still choose it in Library.
 2. **Checked twice.** The condition is checked at admission and again at the
    write, as Decision 2's other conditions are.
 3. **Resume.** A description offers Resume automatic handling only while the
@@ -166,9 +165,10 @@ has the adviser's text written automatically; the owner chooses it in
 Library, or sets Description to Automatic. Advice admitted while Description
 was Automatic is not written once the setting moves to Ask me or Ignore.
 
-`tests/unit/test_automatic_description_adviser.py` proves that ready advice
-is only suggested with Description set to Ask me or Ignore, and that admitted
-advice is not written after the setting leaves Automatic.
+`tests/unit/test_automatic_description_adviser.py` proves, with a real
+policy, that ready advice is neither admitted nor given write authority with
+Description set to Ask me or Ignore, and that the owner can still choose it
+under Ask me.
 `tests/unit/test_automatic_safety_sites.py` proves the condition at admission,
 at the write and on the Resume offer.
 

@@ -881,12 +881,16 @@ def test_a_matching_check_reuses_description_advice_and_makes_no_model_request(
 
 def test_an_owner_answer_without_an_authored_description_holds_later_advice(
     tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     """ADR-0085 Amendment 1: an owner's answer on the description holds the
     field even where the case has no automatic or authored description, so a
     later reading's automatic advice is recorded but never written until
     Resume. Before the amendment the answer set no hold, and the later
     reading's advice was admitted and written over the owner's choice."""
+    from tests.support.description_advice import description_set_to_automatic
+
+    description_set_to_automatic(monkeypatch)
     from mechanical_librarian.adapters.field_effect_authority import (
         PersistedFieldEffectAuthority,
     )

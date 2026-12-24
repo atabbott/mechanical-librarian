@@ -152,6 +152,25 @@ def _preserved_description_report():
     )
 
 
+def description_set_to_automatic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read Description as set to Automatic for every case.
+
+    Automatic's advised description needs it (the #2354 amendment of
+    ADR-0115). This is for tests whose policy keeps Description on Ask me so
+    that Automatic records no field decision for it: their automatic
+    description stands for one admitted while an earlier policy set
+    Description to Automatic, which can outlive that policy.
+    """
+    from mechanical_librarian.adapters.persistence import description_advice, schema
+
+    monkeypatch.setattr(
+        description_advice.SQLiteDescriptionAdviceRepository,
+        "_description_field_automatic",
+        lambda *_: True,
+    )
+    monkeypatch.setattr(schema, "_description_field_automatic_sql", lambda _case: "1")
+
+
 def _prepared(
     tmp_path: Path,
     *,

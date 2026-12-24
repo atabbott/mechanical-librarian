@@ -589,10 +589,15 @@ def test_a_written_description_carries_settled(tmp_path: Path) -> None:
         assert_record_recomputes(library.root._connection)
 
 
-def test_resume_over_a_carried_description_hands_it_back(tmp_path: Path) -> None:
+def test_resume_over_a_carried_description_hands_it_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Resume takes the carried description back as it takes any answer:
     the record leaves the field to Automatic and the carried row never
     plans."""
+    from tests.support.description_advice import description_set_to_automatic
+
+    description_set_to_automatic(monkeypatch)
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         _store(library)
         _, chosen = _choose(library, _book())

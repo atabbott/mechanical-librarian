@@ -1249,11 +1249,17 @@ def test_an_automatic_description_plan_from_before_leaving_automatic_is_stale(
 
 @pytest.mark.parametrize("ask_only_policy", [False, True])
 def test_leaving_automatic_reconciles_a_store_whose_only_automatic_record_is_a_description(
-    tmp_path: Path, ask_only_policy: bool
+    tmp_path: Path,
+    ask_only_policy: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An automatic description alone reactivates the unchanged policy on
     leaving Automatic, even under a policy with no automatic destination,
-    since its admission does not depend on one (#1574)."""
+    since one admitted while an earlier policy set Description to Automatic
+    can outlive that policy (#1574; the #2354 amendment of ADR-0115)."""
+    from tests.support.description_advice import description_set_to_automatic
+
+    description_set_to_automatic(monkeypatch)
     repository, store, binding, candidate, _ = _prepared(
         tmp_path,
         automatic_policy=("cover_order", "fixed_source_order"),
@@ -3209,7 +3215,9 @@ def test_an_automatic_no_change_reopens_after_leaving_automatic(
 
 @pytest.mark.parametrize("descriptions_only", [False, True])
 def test_confirming_automatic_decides_a_description_again_in_the_new_generation(
-    tmp_path: Path, descriptions_only: bool
+    tmp_path: Path,
+    descriptions_only: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An earlier generation's automatic description never waits again (#1573).
 
@@ -3238,7 +3246,9 @@ def test_confirming_automatic_decides_a_description_again_in_the_new_generation(
     )
     from mechanical_librarian.domain.proposal_set import ProposalSet, evaluate_report
     from tests.support.automatic_no_change import _automatic_no_change_inputs
+    from tests.support.description_advice import description_set_to_automatic
 
+    description_set_to_automatic(monkeypatch)
     captured = {}
 
     def probe(repository, report, deterministic, access, calls):
