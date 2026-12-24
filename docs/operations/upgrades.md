@@ -83,7 +83,9 @@ The command exits 0 when it regenerated, updated in place or found nothing to
 do, 1 when it
 refused, stopped at its report or could not continue, and 2 when given anything but
 `regenerate-derived` with or without `--retire-pending`. Whenever it exits 1
-or 2, nothing was changed. A run that is interrupted rolls back; run it again.
+or 2, the database is as it was. A run that exits 1 may already have taken a
+new [restore point](#the-restore-point) and deleted any earlier copy; an exit
+2 changes nothing at all. A run that is interrupted rolls back; run it again.
 If it saved its change but could not finish closing the database, it says so
 and still exits 0. Starting the server finishes closing it.
 
@@ -459,12 +461,12 @@ it, unless that folder is there.
 
 When a start cannot go ahead, the container keeps running, leaves the
 database as it was and shows one page at its usual address that says why and
-what to do. A start that stopped during an index update or a regeneration may already have
-taken the [restore point](#the-restore-point), replacing a copy of the same
-database, or removed that copy to make room for it. It
-needs no sign-in and shows nothing from your library. `/health/ready` answers
-`503 upgrade_waiting`, so Docker reports the container unhealthy,
-`/health/owner` answers `503 needs_owner`, and the log has one
+what to do. A start that stopped during an index update or a regeneration may
+already have taken a new [restore point](#the-restore-point) and deleted any
+earlier copy, or removed the copy an interrupted run left to make room for
+one. The page needs no sign-in and shows nothing from your library.
+`/health/ready` answers `503 upgrade_waiting`, so Docker reports the container
+unhealthy, `/health/owner` answers `503 needs_owner`, and the log has one
 `upgrade_waiting` line naming the reason
 ([Observability](observability.md)). Each start makes one attempt; if another
 container holds `/data`, it waits up to 10 minutes first, and up to 10 more
