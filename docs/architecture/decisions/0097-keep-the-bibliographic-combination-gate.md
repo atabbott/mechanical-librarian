@@ -240,9 +240,10 @@ confirms, and that offer repeats words the current title already holds.
 That subtitle row alone leaves Attention. It keeps its offer, and the owner
 can still choose and write it on the work's page. The title and series rows
 keep their manual review. "Repeats" is read by the gate's own duplicate
-check, so the rule and the veto cannot disagree. The row asks again when the
-owner set Subtitle or the title layout to Ask me, when a second source or the
-file confirms the subtitle, and when Automatic abstains for another reason.
+check, so the rule and the veto cannot disagree. The rule no longer applies,
+and the row reads as it did before this amendment, when the owner sets
+Subtitle or the title layout to Ask me, when a second source or the file
+confirms the subtitle, and when Automatic abstains for another reason.
 
 This is not a relaxation under Decision 4: nothing is admitted and no value
 is written. The gate, the overwrite, the reason code and every veto are

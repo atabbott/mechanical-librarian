@@ -132,8 +132,10 @@ AI.
     `no_safe_bibliographic_combination`. The second is any other one under
     `unique_typed_candidate`, including one that restates the series.
 
-  An explicit Ask for the field queues every rule but the ASIN's; a subtitle
-  asks when Subtitle or Title and subtitle is on Ask me. Only
+  An explicit Ask for the field queues every rule but the ASIN's. Subtitle or
+  Title and subtitle on Ask me turns the subtitle rules off, and the subtitle
+  then reads as it would without them: it asks only when neither control is
+  Automatic. Only
   `subtitle_repeats_title` lifts the combination's manual review, and only
   from the subtitle row. A safety pause still queues, and so does
   Automatic abstaining for a reason the rule does not answer, such as a link
