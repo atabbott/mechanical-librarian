@@ -393,8 +393,15 @@ def test_material_conflict_cannot_gain_title_authority(options):
     assert len(result.alternatives) >= 2
     if "titles" in options:
         assert result.outcome.value == "unresolved_choice"
-        # A written-form refusal (#2250) may name why the title still asks.
-        assert "isbn_title_material_conflict" in result.reasons
+        # The default current title is the records' title with a series
+        # prefix; the third record names another title, so the written-form
+        # tidy asks and names that dissent (#2250).
+        assert result.reasons == (
+            ("decoration_equivalence_provider_dissent", "isbn_title_material_conflict")
+            if options["titles"] == ("Example Title", "Example Title", "Other Work")
+            and "current" not in options
+            else ("isbn_title_material_conflict",)
+        )
         assert set(options["titles"]) <= {a.value.value for a in result.alternatives}
     packet = ShadowReviewPacket.create(
         ReviewCase.create(proposal, report), proposal, report

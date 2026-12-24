@@ -9,7 +9,7 @@ from mechanical_librarian.domain.written_form import (
     edition_named,
     lists_written_alike,
     names_written_alike,
-    title_appears_whole,
+    reads_as_series,
     title_decorations,
     title_key,
     titles_written_alike,
@@ -223,13 +223,6 @@ def test_the_closed_edition_vocabulary(text, named) -> None:
     assert edition_named(text) is named
 
 
-def test_a_title_appears_whole_by_word() -> None:
-    assert title_appears_whole("Example Title", "Saga 05 - Example Title")
-    assert title_appears_whole("EXAMPLE TITLE", "Example Title: A Novel")
-    assert not title_appears_whole("Example Titles", "Example Title: A Novel")
-    assert not title_appears_whole("Title Example", "Example Title")
-
-
 def test_a_title_differing_by_one_decoration_is_written_alike() -> None:
     assert titles_written_alike("Example Title", "Example Title (A Saga Novel)")
     assert titles_written_alike("Example Title (A Saga Novel)", "EXAMPLE TITLE")
@@ -239,3 +232,23 @@ def test_a_title_differing_by_one_decoration_is_written_alike() -> None:
         "Example Title", "Example Title (Illustrated Edition)"
     )
     assert not titles_written_alike("Example Title", "Example Title: A History")
+
+
+@pytest.mark.parametrize(
+    ("segment", "series"),
+    (
+        ("Saga Book 5", True),
+        ("Saga, #2", True),
+        ("Book 5", True),
+        ("The Sequence", False),
+        ("Unabridged", False),
+        ("Movie Tie-In", False),
+        ("Penguin Classics", False),
+    ),
+)
+def test_a_bracket_reads_as_series_by_label_alone(segment, series) -> None:
+    assert reads_as_series(segment, lambda _: False) is series
+
+
+def test_a_bracket_reads_as_series_when_the_book_names_it() -> None:
+    assert reads_as_series("The Sequence", lambda text: text == "The Sequence")

@@ -113,6 +113,72 @@ def test_rule_3_writes_the_current_letters_where_every_source_writes_capitals() 
     )
 
 
+def test_rule_3_writes_a_spelling_a_source_states_over_the_books_own() -> None:
+    # The opening page writes the title as the current one does; the sources
+    # write it with the accent, and only a source's spelling is written.
+    result = _title(
+        current="Saga 05 - Example Cafe",
+        titles=("Example Caf\u00e9", "Example Caf\u00e9"),
+        content_title="Example Cafe",
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.PROPOSE_CHANGE,
+        ("sources_agree_title",),
+    )
+    assert _selected(result) == "Example Caf\u00e9"
+    (alternative,) = result.alternatives
+    assert all(
+        reference.startswith("provider_")
+        for reference in alternative.evidence_references
+    )
+
+
+def test_capitals_with_no_run_of_the_current_title_ask() -> None:
+    result = _title(
+        current="Other Wording", titles=("EXAMPLE CAF\u00c9", "EXAMPLE CAFE")
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.UNRESOLVED_CHOICE,
+        ("isbn_title_material_conflict",),
+    )
+    assert result.selected_alternative_id is None
+
+
+def test_a_title_no_safe_combination_carries_keeps_every_option() -> None:
+    # Rule 2 would keep the title, but the subtitle the records state is the
+    # title itself, so no combination is safe: the title asks as it did
+    # before the written-form rules, with both titles offered.
+    proposal = evaluate_report(
+        isbn_title_report(
+            current="Example Title",
+            titles=("Example Title", "Example Title", "Other Book"),
+            subtitle="Example Title",
+        )
+    )
+    results = {r.destination.value: r for r in proposal.results}
+    title, subtitle = results["title"], results["subtitle"]
+
+    assert (title.outcome, title.reasons) == (
+        ProposalOutcome.UNRESOLVED_CHOICE,
+        ("isbn_title_material_conflict",),
+    )
+    assert [a.value.value for a in title.alternatives] == [
+        "Other Book",
+        "Example Title",
+    ]
+    assert (subtitle.outcome, subtitle.reasons) == (
+        ProposalOutcome.PROPOSE_CHANGE,
+        ("unique_typed_candidate",),
+    )
+    (combination,) = proposal.bibliographic_combinations
+    assert combination.combination_id == (
+        "bibliographic_combination_"
+        "943f96131b79488e996744311f382b9df9c4b412c1593da89f5be32661b21f7b"
+    )
+
+
 def test_rule_3_needs_records_carrying_the_books_authors() -> None:
     result = _title(
         current="Saga 05 - Example Cafe",
@@ -151,13 +217,8 @@ def test_rule_3_needs_two_independent_sources() -> None:
             ("Example Title", "Example Title", "Example Title: A Novel"),
             "decoration_tidy_generic_tail",
         ),
-        (
-            "Example Title (Saga Book 5)",
-            ("Example Title", "Example Title", "Example Title (Saga Book 5)"),
-            "decoration_tidy_parenthesized_series_name",
-        ),
     ),
-    ids=("series_prefix", "sales_blurb", "generic_tail", "trailing_series"),
+    ids=("series_prefix", "sales_blurb", "generic_tail"),
 )
 def test_rule_4_takes_the_clean_title(current, titles, reason) -> None:
     result = _title(current=current, titles=titles)
@@ -167,6 +228,60 @@ def test_rule_4_takes_the_clean_title(current, titles, reason) -> None:
         (reason,),
     )
     assert _selected(result) == "Example Title"
+
+
+@pytest.mark.parametrize(
+    ("bracket", "series"),
+    (
+        ("(Saga Book 5)", "Saga"),
+        ("(Saga, #2)", "Saga"),
+        ("(The Sequence)", "The Sequence"),
+    ),
+    ids=("series_label", "series_number", "series_name"),
+)
+def test_rule_4_takes_off_a_bracketed_series_the_book_keeps(bracket, series) -> None:
+    current = f"Example Title {bracket}"
+    result = _title(
+        current=current,
+        titles=("Example Title", "Example Title", current),
+        target_series=series,
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.PROPOSE_CHANGE,
+        ("decoration_tidy_parenthesized_series_name",),
+    )
+    assert _selected(result) == "Example Title"
+
+
+@pytest.mark.parametrize(
+    "bracket", ("(Saga Book 5)", "(Saga, #2)", "(Book 5)"), ids=str
+)
+def test_rule_4_asks_when_the_bracketed_series_is_not_kept(bracket) -> None:
+    current = f"Example Title {bracket}"
+    result = _title(current=current, titles=("Example Title", "Example Title", current))
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.UNRESOLVED_CHOICE,
+        ("decoration_tidy_series_unpreserved", "isbn_title_material_conflict"),
+    )
+    assert result.selected_alternative_id is None
+
+
+@pytest.mark.parametrize(
+    "bracket",
+    ("(Unabridged)", "(Movie Tie-In)", "(Penguin Classics)", "(The Sequence)"),
+    ids=str,
+)
+def test_a_bracket_that_is_not_series_text_is_no_decoration(bracket) -> None:
+    current = f"Example Title {bracket}"
+    result = _title(current=current, titles=("Example Title", "Example Title", current))
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.UNRESOLVED_CHOICE,
+        ("isbn_title_material_conflict",),
+    )
+    assert {a.value.value for a in result.alternatives} == {current, "Example Title"}
 
 
 def test_rule_4_takes_a_colon_series_name_the_book_states() -> None:

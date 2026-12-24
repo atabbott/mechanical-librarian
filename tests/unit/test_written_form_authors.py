@@ -157,3 +157,115 @@ def test_an_author_only_the_book_states_still_asks() -> None:
         ("competing_evidence",),
     )
     assert ("Other Author",) in [a.value.value for a in result.alternatives]
+
+
+def _recording_with_author(credit: str):
+    """A recording whose stored author is `credit`; both audiobook sources
+    credit the author as "Corin Halloway"."""
+    from mechanical_librarian.application.metadata_report import (
+        MetadataLookup,
+        qualify_provider_observation,
+    )
+    from mechanical_librarian.domain.metadata_report import (
+        FileFacts,
+        MetadataReport,
+        ProviderObservation,
+        ProviderQueryKind,
+        ProviderStatus,
+        TargetDestination,
+        TargetFacts,
+        TargetField,
+        TargetFieldState,
+        WorkDispatchLineage,
+        target_performance_claims,
+    )
+    from mechanical_librarian.domain.work_identity import work_query_ladder
+    from tests.support import audiobook_reports as ar
+    from tests.support.metadata_report_doubles import single_track_audio_facts
+
+    title = "Ember Tide Protocol"
+    fields = tuple(
+        TargetField(TargetDestination.AUTHORS, TargetFieldState.VALUE, (credit,))
+        if field.destination is TargetDestination.AUTHORS
+        else field
+        for field in ar.audio_target_fields()
+    )
+    claims = (*target_performance_claims(fields), *ar.audio_local_claims())
+    providers = tuple(
+        qualify_provider_observation(
+            ProviderObservation(
+                provider,
+                ProviderStatus.CANDIDATES,
+                (),
+                (ar.audiobook_candidate(claims, provider=provider),),
+                ProviderQueryKind.WORK,
+                authority,
+                dispatch_lineage=WorkDispatchLineage.from_query(
+                    work_query_ladder(title, (credit,))[0]
+                ),
+            ),
+            MetadataLookup(ProviderQueryKind.WORK, claims, title, (credit,)),
+        )
+        for provider, authority in (
+            ("catalogue", "audible_catalog"),
+            ("registry", "audnexus"),
+        )
+    )
+    return MetadataReport.create(
+        target=TargetFacts("primary", "audio", "item-1", fields),
+        file=FileFacts(0, "a" * 64, "b" * 64, "m4b"),
+        local_claims=claims,
+        local_reasons=("embedded_tag_duration",),
+        providers=providers,
+        audio=single_track_audio_facts("b" * 64),
+    )
+
+
+@pytest.mark.parametrize("option", ("canonical", "preserve"))
+def test_a_recordings_turned_round_author_is_not_admitted(tmp_path, option) -> None:
+    # What routing does today: the sources' recording rules do not admit a
+    # recording whose stored author is turned round, so rule 6 never sees it
+    # and no review case is opened, under either option.
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+    from tests.support.evidence_led_titles import publish_title_case
+
+    report = _recording_with_author("Halloway, Corin")
+    authors = next(
+        r for r in evaluate_report(report).results if r.destination.value == "authors"
+    )
+    assert (authors.outcome, authors.reasons) == (
+        ProposalOutcome.INELIGIBLE,
+        ("no_supported_evidence",),
+    )
+    repository = open_repository(tmp_path / "state.sqlite3")
+    try:
+        case_id, _ = publish_title_case(
+            repository,
+            report,
+            destinations_override={"contributor_names": "automatic"},
+            options_override={"contributor_names": option},
+        )
+        assert case_id is None
+        assert (
+            repository._connection.execute(
+                "SELECT count(*) FROM automatic_decisions"
+            ).fetchone()[0]
+            == 0
+        )
+    finally:
+        repository.close()
+
+
+def test_a_recording_crediting_the_author_as_the_sources_do_keeps_it() -> None:
+    authors = next(
+        r
+        for r in evaluate_report(_recording_with_author("Corin Halloway")).results
+        if r.destination.value == "authors"
+    )
+
+    assert (authors.outcome, authors.reasons) == (
+        ProposalOutcome.KEEP,
+        ("positive_preservation_evidence",),
+    )

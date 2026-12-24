@@ -28,7 +28,6 @@ from mechanical_librarian.domain.work_identity import (
     _ampersand_fold,
     _clean,
     _comparison_text,
-    _contains_tokens,
     _creator_display_pair_possible,
     _initials_fold,
     _latin_combining_marks_fold,
@@ -121,14 +120,6 @@ def lists_written_alike(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
     )
 
 
-def title_appears_whole(inner: str, outer: str) -> bool:
-    """Whether one title's words run whole, in order, inside another's."""
-    return _contains_tokens(
-        tuple(re.findall(r"\w+", title_key(outer))),
-        tuple(re.findall(r"\w+", title_key(inner))),
-    )
-
-
 def written_span(text: str, other: str) -> str | None:
     """The run of words in `text` written alike with `other`, in `text`'s own
     letters: "Example Title" from "Saga 05 - Example Title" for "EXAMPLE
@@ -179,6 +170,13 @@ class TitleDecoration:
     removed: str
     # The series name the removed text carries, when its grammar reads one.
     series_name: str | None
+
+
+def reads_as_series(segment: str, names_series: Callable[[str], bool]) -> bool:
+    """Whether a removed segment reads as series text: a series label such as
+    "Saga Book 5", "Saga, #2" or "Book 5", or a name `names_series` reads as
+    the book's own series. "Unabridged" or "Penguin Classics" does not."""
+    return series_label_segment(segment) or names_series(segment)
 
 
 def _segment_decoration(
@@ -303,7 +301,7 @@ __all__ = [
     "lists_written_alike",
     "name_key",
     "names_written_alike",
-    "title_appears_whole",
+    "reads_as_series",
     "title_decorations",
     "title_key",
     "titles_written_alike",

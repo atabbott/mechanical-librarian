@@ -736,7 +736,12 @@ def direct_title_verdict(
     current_key = title_key(target.value)
     if proposal_set._current_title_kept(current_key, titles, names_series):
         return proposal_set.CURRENT_TITLE_MOST_STATED_REASON, current_key
-    choice = proposal_set._written_title_choice(target.value, titles, names_series)
+    choice = proposal_set._written_title_choice(
+        target.value,
+        titles,
+        names_series,
+        lambda name: proposal_set._series_component_is_preserved(name, report, targets),
+    )
     if choice is None:
         return "silent", None
     key, reason = choice

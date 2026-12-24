@@ -147,10 +147,11 @@ from mechanical_librarian.domain.written_form import (
     GENERIC_SUBTITLES,
     STRAIGHT_QUOTES,
     DecorationFamily,
+    TitleDecoration,
     edition_named,
     lists_written_alike,
     name_key,
-    title_appears_whole,
+    reads_as_series,
     title_decorations,
     title_key,
     written_span,
@@ -411,6 +412,7 @@ _OUTCOME_REASON_SETS: dict[ProposalOutcome, frozenset[tuple[str, ...]]] = {
                     TITLE_EDITION_NAMED_REASON,
                     TITLE_IS_SERIES_NAME_REASON,
                     DECORATION_EQUIVALENCE_PROVIDER_DISSENT_REASON,
+                    DECORATION_TIDY_SERIES_UNPRESERVED_REASON,
                 )
             ),
             ("date_refinement_requires_corroboration", "unique_typed_candidate"),
@@ -1657,6 +1659,7 @@ def evaluate_report(
     results: dict[TargetDestination, ProposalResult] = {}
     observed_by_destination: dict[TargetDestination, tuple[_Observed, ...]] = {}
     title_associations: dict[str, str] = {}
+    title_before: ProposalResult | None = None
     work_only = report.audio is not None and not admitted_audiobook_identity(report)
     for destination in TargetDestination:
         if destination in {
@@ -1696,7 +1699,7 @@ def evaluate_report(
                 report, targets[destination], observations, result
             )
         if destination is TargetDestination.TITLE:
-            result, title_associations = _title_result(
+            result, title_associations, title_before = _title_result(
                 report, targets, result, observations
             )
         if destination in {TargetDestination.AUTHORS, TargetDestination.NARRATORS} and (
@@ -1785,6 +1788,21 @@ def evaluate_report(
         title_associations,
         title_kept,
     )
+    if title_before is not None and TargetDestination.TITLE in unresolved:
+        # A written-form title no safe combination can carry is not decided:
+        # the title goes back to what the elections before it left, with every
+        # option, and the combinations are worked out from that (#2250).
+        results[TargetDestination.TITLE] = _apply_policy_destination(
+            title_before, ignored
+        )
+        combinations, unresolved = _bibliographic_combinations(
+            targets,
+            results,
+            observed_by_destination,
+            {},
+            results[TargetDestination.TITLE].outcome is ProposalOutcome.KEEP
+            or TargetDestination.TITLE in ignored,
+        )
     for destination in unresolved:
         result = results[destination]
         if result.alternatives and result.reasons != (EVIDENCE_LED_TITLE_REASON,):
@@ -1826,12 +1844,13 @@ def _title_result(
     targets: Mapping[TargetDestination, TargetField],
     result: ProposalResult,
     observations: tuple[_Observed, ...],
-) -> tuple[ProposalResult, dict[str, str]]:
+) -> tuple[ProposalResult, dict[str, str], ProposalResult | None]:
     """The title elections in order, each only on what the last left open.
 
     The ISBN-led election, provider consensus and decoration equivalence run
     as before; the written-form rules (#2250) only on what they leave
-    unresolved. Returns the result and its title associations.
+    unresolved. Returns the result, its title associations, and the result
+    before the written-form rules when they changed it.
     """
     result = _evidence_led_title_election(report, result)
     if result.outcome is ProposalOutcome.UNRESOLVED_CHOICE and result.reasons == (
@@ -1845,8 +1864,11 @@ def _title_result(
             report, targets, result, observations
         )
         if associations:
-            return result, associations
-    return _written_form_title_election(report, targets, result, observations)
+            return result, associations, None
+    elected, associations = _written_form_title_election(
+        report, targets, result, observations
+    )
+    return elected, associations, None if elected is result else result
 
 
 def _isbn_result(
@@ -3439,31 +3461,70 @@ def _current_title_kept(
     )
 
 
+def _closed_decorations(
+    title: str, names_series: Callable[[str], bool]
+) -> tuple[TitleDecoration, ...]:
+    """The one-step decorations rules 3 and 4 may remove from a title.
+
+    A bracketed segment counts only when it reads as series text, or names an
+    edition so the edition refusal can name it: "(Unabridged)" or "(Penguin
+    Classics)" is part of the title as far as these rules know.
+    """
+    return tuple(
+        decoration
+        for decoration in title_decorations(title, names_series)
+        if decoration.family is not DecorationFamily.PARENTHESIZED_SERIES_NAME
+        or reads_as_series(decoration.removed, names_series)
+        or edition_named(decoration.removed)
+    )
+
+
 def _written_title_choice(
-    current: str, titles: _WrittenTitles, names_series: Callable[[str], bool]
+    current: str,
+    titles: _WrittenTitles,
+    names_series: Callable[[str], bool],
+    series_kept: Callable[[str | None], bool],
 ) -> tuple[str, str] | None:
     """The key and reason rules 3 and 4 elect, or the reason they refuse with
-    and an empty key; None when neither applies."""
+    and an empty key; None when neither applies.
+
+    Rule 3 takes whatever title two records from the book's own ISBN agree
+    on, as ADR-0075's election does. Records found any other way agree only
+    on the current title written differently, less one closed decoration.
+    """
     current_key = title_key(current)
+    decorations = _closed_decorations(current, names_series)
     if len(titles.stated) == 1:
         (key,) = titles.stated
         spellings = titles.spellings[key]
+        removed = next(
+            (
+                decoration
+                for decoration in decorations
+                if title_key(decoration.clean_title) == key
+            ),
+            None,
+        )
+        isbn_backed = len(titles.isbn_backed.get(key, ())) >= 2
         if (
             key != current_key
             and len(titles.supported.get(key, ())) >= 2
-            and (
-                any(title_appears_whole(value, current) for value in spellings)
-                or len(titles.isbn_backed.get(key, ())) >= 2
-            )
+            and (isbn_backed or removed is not None)
         ):
             if edition_named(current) and not any(map(edition_named, spellings)):
                 return "", TITLE_EDITION_NAMED_REASON
             if any(map(names_series, spellings)):
                 return "", TITLE_IS_SERIES_NAME_REASON
+            if (
+                not isbn_backed
+                and removed is not None
+                and not _decoration_series_kept(removed, series_kept)
+            ):
+                return "", DECORATION_TIDY_SERIES_UNPRESERVED_REASON
             return key, SOURCES_AGREE_TITLE_REASON
     current_width = len(titles.stated.get(current_key, ()))
     clean = []
-    for decoration in title_decorations(current, names_series):
+    for decoration in decorations:
         key = title_key(decoration.clean_title)
         support = len(titles.supported.get(key, ()))
         series = decoration.series_name is not None and names_series(
@@ -3478,16 +3539,32 @@ def _written_title_choice(
         return "", TITLE_EDITION_NAMED_REASON
     if names_series(decoration.clean_title):
         return "", TITLE_IS_SERIES_NAME_REASON
+    if not _decoration_series_kept(decoration, series_kept):
+        return "", DECORATION_TIDY_SERIES_UNPRESERVED_REASON
     if set(titles.stated) - {current_key, key}:
         return "", DECORATION_EQUIVALENCE_PROVIDER_DISSENT_REASON
     return key, f"decoration_tidy_{decoration.family.value}"
+
+
+def _decoration_series_kept(
+    decoration: TitleDecoration, series_kept: Callable[[str | None], bool]
+) -> bool:
+    """Whether removing a bracketed series keeps that series, as ADR-0067's
+    tidy requires; any other decoration needs no series."""
+    return decoration.family is not DecorationFamily.PARENTHESIZED_SERIES_NAME or (
+        series_kept(decoration.series_name)
+    )
 
 
 def _written_title_alternative(
     result: ProposalResult, key: str, titles: _WrittenTitles, current: str
 ) -> ProposalAlternative | None:
     """The elected title as a source writes it, citing every source that
-    writes it alike; the current title's letters where all write capitals."""
+    writes it alike; the current title's letters where all write capitals.
+
+    Only a spelling some source states is written: a spelling only the book's
+    own pages state is never chosen over the sources'.
+    """
     alike = tuple(
         alternative
         for alternative in result.alternatives
@@ -3495,7 +3572,7 @@ def _written_title_alternative(
         and type(alternative.value.value) is str
         and alternative.assessment is ProposalAssessment.REPLACES_TARGET
         and alternative.scope is ProposalScope.WORK
-        and title_key(alternative.value.value) == key
+        and alternative.value.value in titles.spellings[key]
     )
     if not alike:
         return None
@@ -3523,6 +3600,17 @@ def _written_title_alternative(
     )
 
 
+# Reasons an earlier election asks with because writing the clean title would
+# lose a subtitle or a series. The written-form rules never decide over them.
+_WRITTEN_FORM_TITLE_GUARDS = frozenset(
+    {
+        "provider_consensus_title_colon_unused",
+        "provider_consensus_title_series_unpreserved",
+        DECORATION_TIDY_SERIES_UNPRESERVED_REASON,
+    }
+)
+
+
 def _written_form_title_election(
     report: MetadataReport,
     targets: Mapping[TargetDestination, TargetField],
@@ -3541,6 +3629,7 @@ def _written_form_title_election(
         or not {"competing_evidence", "isbn_title_material_conflict"}.intersection(
             result.reasons
         )
+        or _WRITTEN_FORM_TITLE_GUARDS.intersection(result.reasons)
     ):
         return result, {}
     target = targets[TargetDestination.TITLE]
@@ -3571,7 +3660,12 @@ def _written_form_title_election(
         kept, keys = preserving[0], {current_key}
         outcome, reason = ProposalOutcome.KEEP, CURRENT_TITLE_MOST_STATED_REASON
     else:
-        choice = _written_title_choice(current, titles, names_series)
+        choice = _written_title_choice(
+            current,
+            titles,
+            names_series,
+            lambda name: _series_component_is_preserved(name, report, targets),
+        )
         if choice is None:
             return result, {}
         key, reason = choice
