@@ -22,9 +22,9 @@ changelog sections start at 1.0.0 (`CHANGELOG.md:3-6`;
 Support, Compatibility and Upgrades all say so (`SUPPORT.md:3-7`,
 `docs/reference/compatibility.md:87`, `docs/operations/upgrades.md:29`).
 The only workflows are `public-gate.yml`, which runs on pull requests and
-pushes to `main` with `contents: read` (`.github/workflows/public-gate.yml:3-10`),
-and the weekly `scheduled-audit.yml`; neither pushes, signs or attests
-anything.
+pushes to `main` with `contents: read`
+(`.github/workflows/public-gate.yml:3-10`), and the weekly
+`scheduled-audit.yml`; neither pushes, signs or attests anything.
 
 Release engineering already states what a release must carry: a build in CI
 from a tagged, reviewed commit; only tested architectures; embedded version,
@@ -83,12 +83,14 @@ kept for 30 days, that the previous build can be started on
 
 3. **Tags and versions.** A release is an annotated Git tag `vX.Y.Z`; a
    release candidate is `vX.Y.Z-rc.N`, numbered from 1. Tags are never moved
-   or deleted. A tag whose commit fails a refusal, the scan or
-   qualification is followed by the next number, not reused (a failed
-   `vX.Y.0` becomes `vX.Y.1`); only a run that failed for a reason outside
-   the commit, such as a registry outage, is run again on the same tag. Only the maintainer creates `v*` tags; no agent or
-   workflow does. The tagged commit's `__version__` is the tag's version in
-   its Python form (`v1.0.0-rc.1` is `1.0.0rc1`, `v1.0.0` is `1.0.0`).
+   or deleted. A tag whose commit the workflow refuses, or whose image fails
+   the scan or qualification, is followed by the next number, not reused: a
+   failed `vX.Y.0` becomes `vX.Y.1`, qualified as that minor's first release
+   (decision 5). Only a run that failed for a reason outside the commit, such
+   as a registry outage, is run again on the same tag. Only the maintainer
+   creates `v*` tags; no agent or workflow does. The tagged commit's
+   `__version__` is the tag's version in its Python form (`v1.0.0-rc.1` is
+   `1.0.0rc1`, `v1.0.0` is `1.0.0`).
    `main` carries the next minor's development version (`1.1.0.dev0` once
    `release/1.0` is cut), so no build from `main` reports a released number.
 
@@ -109,23 +111,26 @@ kept for 30 days, that the previous build can be started on
    temporary: it takes patches until 30 days after the next minor is tagged
    (decision 10), and nothing after that.
 
-5. **Promotion.** A final `vX.Y.0` is refused unless a candidate of the same
-   version exists. Any final that has candidates may differ from the newest
-   of them only in `_version.py` and `CHANGELOG.md`, so the source that
-   settled is the source that ships. Known issues and migration notes found during the
-   settle go in the changelog section. The image is rebuilt from that commit.
+5. **Promotion.** A minor's first release is refused unless a candidate of
+   its minor exists: `vX.Y.0` needs a `vX.Y.0-rc.N`, and a `vX.Y.1` that
+   replaces an unpublished `vX.Y.0` needs a `vX.Y.1-rc.N` unless it differs
+   from that `vX.Y.0` only in `_version.py` and `CHANGELOG.md`. Any final
+   that has candidates may differ from the newest of them only in those two
+   files, so the source that settled is the source that ships. Known issues
+   and migration notes found during the settle go in the changelog section.
+   The image is rebuilt from that commit.
    Base images are pinned by digest (`Dockerfile:14`, `:47`, `:63-64`, `:75`)
    and dependencies by lockfile, but the ffprobe build stage installs its
    compilers from Debian's current packages (`Dockerfile:17-20`), so the
    rebuild is not byte-identical; decision 8 checks the final image itself.
 
 6. **The release workflow** runs on a pushed `v*` tag, on a published
-   release, and by hand. It changes nothing outside the run unless the tag is real and a repository
-   variable set by the maintainer says publish. Before building it refuses a
-   tag that is not `vX.Y.Z` or `vX.Y.Z-rc.N`, a commit not on `release/X.Y`,
-   a `__version__` that does not match, a final that breaks decision 5, a
-   version tag the registry already holds, and a commit whose public-gate
-   run is not green. It then:
+   release, and by hand. It changes nothing outside the run unless the tag
+   is real and a repository variable set by the maintainer says publish.
+   Before building it refuses a tag that is not `vX.Y.Z` or `vX.Y.Z-rc.N`, a
+   commit not on `release/X.Y`, a `__version__` that does not match, a final
+   that breaks decision 5, a version tag the registry already holds, and a
+   commit whose public-gate run is not green. It then:
    - builds linux/amd64 only (arm64 joins once it qualifies there) from the
      tagged commit, with OCI labels for the version, commit, build time,
      licence (`AGPL-3.0-or-later`), source repository and the schema
@@ -146,13 +151,14 @@ kept for 30 days, that the previous build can be started on
    workflow's second mode, which builds and signs nothing: it tags the
    digest the release's compose file pins `X.Y.Z` (or `X.Y.Z-rc.N`) and,
    for a final release, moves `latest`. A run that fails before publication
-   has put no image tag on anything. Run by hand, the workflow is a dry run
-   that keeps everything as run artifacts, or, given a published version,
-   points `latest` at it (decision 11). The repository
-   turns on GitHub's immutable releases, so a published release's Git tag
-   and assets cannot change; the registry has no such setting, so image tags
-   are held by the refusal above and owners pin digests. A verifier checks
-   the image against the identity
+   has put no image tag on anything. Run by hand, the workflow either is a
+   dry run, which builds, scans and bundles but does not push, sign or
+   attest, and keeps everything as run artifacts; or, given a published
+   version, points `latest` at it (decision 11). The repository turns on
+   GitHub's immutable releases, so a published release's Git tag and assets
+   cannot change; the registry has no such setting, so image tags are held
+   by the refusal above and owners pin digests. A verifier checks the image
+   against the identity
    `https://github.com/atabbott/mechanical-librarian/.github/workflows/release.yml@refs/tags/vX.Y.Z`
    and the issuer `https://token.actions.githubusercontent.com`; the install
    docs give the commands.
@@ -195,9 +201,9 @@ kept for 30 days, that the previous build can be started on
 10. **Support window.** The newest release of the newest 1.x line gets
     fixes, as `SECURITY.md:33-34` states. For 30 days after a new minor is
     tagged, the previous line still takes security fixes and fixes for
-    serious defects, so an owner who rolls back soon after the minor (with
-    the restore point, decision 11) still gets fixes. After that the
-    previous line gets none.
+    defects the maintainer judges serious, so an owner who rolls back within
+    those 30 days (with the restore point, decision 11) still gets fixes.
+    After that the previous line gets none.
 
 11. **Rollback.** A release is rolled back by starting the previous
     release's image by its tag or digest and, when the upgrade converted the
@@ -215,10 +221,9 @@ kept for 30 days, that the previous build can be started on
     maintainer merges it, and the full public gate runs on that push before
     the tag. It is tagged as a patch without a candidate or settle, even when
     it changes a stored shape or the ledger format (decision 2); then the
-   upgrades and the backup and restore
-    drill in decision 8 run on its final image, and its notes say the settle
-    was skipped. The same fix goes to `main` before the advisory is
-    published.
+    upgrades and the backup and restore drill in decision 8 run on its final
+    image, and its notes say the settle was skipped. The same fix goes to
+    `main` before the advisory is published.
 
 ## Consequences
 
@@ -296,8 +301,8 @@ binds each signature to the tag's workflow run, with nothing to leak.
   the release is published, and that the published mode builds and signs
   nothing.
 - A dry run on a throwaway tag in a scratch repository produces the image,
-  signature, SBOM, provenance, scan, bundle and checksums as run artifacts
-  only.
+  SBOM, provenance, scan, bundle and checksums as run artifacts only;
+  signing is first exercised by `1.0.0-rc.1`.
 - `1.0.0-rc.1` is cut by these steps, and the fresh-install check and the
   backup and restore drill run against its published image before 1.0.0.
 - Before 1.0.0, a rollback from the candidate to the previous candidate with
