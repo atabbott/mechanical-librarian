@@ -280,3 +280,111 @@ def test_a_material_variant_is_never_decided_by_how_titles_are_written(options):
         ProposalOutcome.UNRESOLVED_CHOICE,
         ("isbn_title_material_conflict",),
     )
+
+
+def _outcome(tmp_path, report, mode):
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+    from mechanical_librarian.domain.automatic_decision import AutomaticDecision
+    from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
+    from tests.support.evidence_led_titles import publish_title_case
+
+    tmp_path.mkdir(mode=0o700, exist_ok=True)
+    repository = open_repository(tmp_path / "state.sqlite3")
+    try:
+        case_id, _ = publish_title_case(repository, report, mode)
+        outcome = ShadowOutcomeSet.from_json(
+            repository.persist_shadow_outcome(case_id, 5)
+        )
+        title = next(
+            value for value in outcome.outcomes if value.destination == "title"
+        )
+        rows = repository._connection.execute(
+            "SELECT document FROM automatic_decisions WHERE destination='title'"
+        ).fetchall()
+        decisions = [AutomaticDecision.from_json(row[0]) for row in rows]
+        written = [
+            repository.field_effect_authority_source(decision)["decision_value"]
+            for decision in decisions
+        ]
+        return title, decisions, written
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    "titles",
+    (
+        ("Example Title", "Example Title", "Example Title: A History of Examples"),
+        ("Example Title", "Example Title: A Novel"),
+    ),
+    ids=("most_stated", "plus_generic_tail"),
+)
+def test_a_kept_title_does_not_ask_under_automatic(tmp_path, titles) -> None:
+    report = isbn_title_report(current="Example Title", titles=titles)
+
+    title, decisions, written = _outcome(tmp_path, report, "automatic")
+    assert (title.policy_destination, title.disposition) == (
+        "automatic",
+        "keep_current",
+    )
+    # A keep is decided, with nothing to write.
+    assert [decision.policy_category for decision in decisions] == ["title_layout"]
+    assert written == [None]
+    title, decisions, _ = _outcome(tmp_path / "ask", report, "ask")
+    assert (title.policy_destination, title.disposition) == ("ask", "manual")
+
+
+@pytest.mark.parametrize(
+    ("options", "option", "value"),
+    (
+        (
+            {
+                "current": "Saga 05 - Example Cafe",
+                "titles": ("Example Caf\u00e9", "Example Cafe"),
+            },
+            "replace_target:provider_consensus_noise",
+            "Example Cafe",
+        ),
+        (
+            {
+                "current": SERIES_PREFIX,
+                "titles": ("EXAMPLE TITLE", "EXAMPLE TITLE"),
+                "content_title": "Example Heading",
+            },
+            "replace_target:provider_consensus_noise",
+            "Example Title",
+        ),
+        (
+            {
+                "current": SERIES_PREFIX,
+                "titles": ("Example Title", "Example Title", SERIES_PREFIX),
+            },
+            "replace_target:decoration_tidy",
+            "Example Title",
+        ),
+        (
+            {"current": BLURB, "titles": ("Example Title", "Example Title", BLURB)},
+            "replace_target:decoration_tidy",
+            "Example Title",
+        ),
+    ),
+    ids=("sources_agree", "capitals", "series_prefix", "sales_blurb"),
+)
+def test_a_written_form_title_is_automatic_only_under_automatic(
+    tmp_path, options, option, value
+) -> None:
+    report = isbn_title_report(**options)
+
+    title, decisions, written = _outcome(tmp_path, report, "automatic")
+    assert (title.policy_category, title.policy_option, title.disposition) == (
+        "title",
+        option,
+        "candidate",
+    )
+    assert [decision.policy_option for decision in decisions] == [option]
+    assert written == [{"kind": "text", "value": value}]
+    title, decisions, _ = _outcome(tmp_path / "ask", report, "ask")
+    assert (title.policy_destination, title.disposition) == ("ask", "manual")
+    assert decisions == []
