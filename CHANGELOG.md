@@ -1020,12 +1020,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
-- **Derived regeneration required.** A reviewer service that refuses for lack
-  of credit or a spending limit is no longer asked: books are prepared
-  without its advice, and one question is let through 1, 2, 4, 8 and 16 hours
-  later, then daily. Activity and Settings → Reviewer name the service, with
-  Check again. Once it answers, refused covers and descriptions are asked
-  again. Any other refusal is no longer called a network fault (#2279).
+- **Derived regeneration required.** A reviewer service out of credit or at
+  its spending limit is paused: books are prepared without its advice, and
+  Activity and Settings → Reviewer say so, with Check again. While a cover
+  comparison waits, one question is tried 1, 2, 4, 8 and 16 hours on, then
+  daily. Once the service answers, the covers and descriptions it left are
+  asked again. Any other refusal reads "refused the request" (#2279).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a

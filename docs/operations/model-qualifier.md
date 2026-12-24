@@ -278,7 +278,7 @@ The failures line uses these codes:
 | `rate_limited` | OpenRouter is limiting requests. Wait a minute, then run the preflight again. |
 | `model_unavailable`, `data_policy_refused` | The model is not listed, or your OpenRouter privacy settings do not allow it. Check the model id, or allow the model in those settings. |
 | `model_text_only`, `image_limit_exceeded` | The model cannot read images, or takes fewer than the request holds. Leave cover, taste-profile and suggestions out of `--tasks`. |
-| `transport`, `unreachable`, `timed_out` | The connection failed, OpenRouter answered with a server error, or the answer did not arrive in time. Try again later. |
-| `request_refused` | OpenRouter refused the request for a reason it did not explain (such as a 400). Try again later. |
+| `transport`, `unreachable`, `timed_out` | The connection failed, OpenRouter answered with a redirect, a server error or a reply that broke the protocol, or the answer did not arrive in time. Try again later. |
+| `request_refused` | OpenRouter refused the request for a reason the app does not recognise (such as a 400). Try again later. |
 | `unknown_charge` | A taste request was sent, but its outcome and charge are unknown. Check the charge in your OpenRouter activity. |
 | `key_in_reply` | A reply held your key. It was not saved. Make a new key. |

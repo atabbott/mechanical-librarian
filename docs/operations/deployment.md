@@ -389,10 +389,13 @@ and is compared again by itself, after a reviewer change, or at Scan now
 advice but keeps its history.
 
 **Out of credit.** A service that refuses for lack of credit, or at a spending
-limit set on its account, is paused: nothing more is sent to it, and books are
-prepared without its advice. Activity and Settings → Reviewer say so, with
-when it is next asked. Add credit or raise the limit, then press **Check
-again** on its row.
+limit set on its account, is paused for every task: nothing more is sent to
+it, and books are prepared without its advice. Activity and Settings →
+Reviewer say so. While a cover comparison is waiting for that service, they
+also give the time of the next automatic retry. Add credit or raise the limit,
+then press **Check again** on its row in Settings → Reviewer. Once the service
+answers, what it left unanswered is asked again
+([covers](review-case.md#covers)).
 
 **Upgrading from a build with Codex.** Earlier builds could also run a
 contained Codex reviewer. A task you had given to Codex is off until you choose

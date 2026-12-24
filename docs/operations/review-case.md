@@ -362,14 +362,19 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   model, then no more.
   A comparison the owner decided is not compared again for a failed answer,
   and an answer the reviewer has kept is used before it is asked.
-- A reviewer service that refuses for lack of credit or a spending limit is
-  paused for every task: nothing more is sent to it, and books are prepared
-  without its advice. One question goes through 1, 2, 4, 8 and 16 hours after
-  successive refusals, then daily. Activity and Settings → Reviewer name the
-  service, and Check again there checks its saved key. Any answer or reviewer
-  save ends the pause; each comparison left without an answer, and each
-  description that failed on that service, is then asked once more. These
-  refusals do not count toward the failed-answer pace above.
+- A reviewer service that refuses for lack of credit, or at a spending limit
+  set on its account, is paused for every task: nothing more is sent to it,
+  and books are prepared without its advice. Activity and Settings → Reviewer
+  name the service. One question is let through 1, 2, 4, 8 and 16 hours after
+  successive refusals, then once a day. While a cover comparison is waiting
+  for that service, it is asked at that time by itself and both pages show the
+  time. With none waiting, no time is shown and the next question the service
+  is asked after that time is the one let through. Any answer ends the pause,
+  and so does a reviewer settings save; Check again in Settings → Reviewer
+  checks the saved key, and a passed check ends it too. Each comparison left
+  without an answer is then asked again, and each description rewrite that
+  failed on that service is asked again once. These refusals do not count
+  toward the failed-answer pace above.
 - A cover the owner chose and has not had written is checked against its
   case's new comparison: it stays chosen where the same picture is offered,
   and is asked again otherwise. A larger copy or Put back is asked again
