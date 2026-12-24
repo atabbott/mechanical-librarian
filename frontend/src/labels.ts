@@ -19,6 +19,7 @@ import type {
   ReviewerTask,
   ScanState,
   SettingsView,
+  SidecarSetAsideView,
   PreviewDisposition,
   SuspensionReason,
   TargetDestination,
@@ -54,12 +55,12 @@ const destinationLabels = {
   cover: 'Cover',
 } satisfies Record<TargetDestination, string>
 export const destinationLabel = (destination: TargetDestination) => destinationLabels[destination]
-// The same name inside a sentence: `Which ISBN should this work use?`, `3
+// A label inside a sentence: `Which ISBN should this work use?`, `3
 // publication date changes`. An acronym keeps its capitals.
+export const inSentence = (label: string) =>
+  /^[A-Z]{2,}$/u.test(label) ? label : label.toLowerCase()
 export const destinationPhrase = (destination: TargetDestination) =>
-  /^[A-Z]{2,}$/u.test(destinationLabels[destination])
-    ? destinationLabels[destination]
-    : destinationLabels[destination].toLowerCase()
+  inSentence(destinationLabels[destination])
 // Whom a write hold stops: one field, or every field of a connection, which
 // is stored with no destination (#2188).
 export const writeHoldSubject = (destination: string | null) => {
@@ -302,6 +303,50 @@ export const claimKindLabels = {
   performance_type: 'Performance',
   adult_product: 'Adult content',
 } satisfies Record<ClaimKind, string>
+
+// Why Media health says files beside the audio were set aside (#1795), for one
+// file and for several. Another edition's file loses `_EDITION_FIELDS` in
+// `audio_sidecar_association.py`; a sidecar's contributors are its narrators.
+const sidecarSetAsideSentences = {
+  target_record: [
+    "This is Audiobookshelf's copy of its own record for this audiobook, so nothing was taken from it.",
+    "These are Audiobookshelf's copies of its own record for this audiobook, so nothing was taken from them.",
+  ],
+  shared_folder: [
+    'Set aside because Audiobookshelf does not list every audio or ebook file in this folder as part of this audiobook.',
+    'Set aside because Audiobookshelf does not list every audio or ebook file in this folder as part of this audiobook.',
+  ],
+  other_file: [
+    'Set aside because this CUE sheet names an audio file that is not part of this audiobook.',
+    'Set aside because each CUE sheet names an audio file that is not part of this audiobook.',
+  ],
+  other_book: [
+    "Set aside because it does not give both this audiobook's title and one of its authors or narrators.",
+    "Set aside because none of them gives both this audiobook's title and one of its authors or narrators.",
+  ],
+  initials_spelling: [
+    "Set aside because its authors or narrators differ from this audiobook's only in how initials are written, such as R.F. and R. F.",
+    "Set aside because their authors or narrators differ from this audiobook's only in how initials are written, such as R.F. and R. F.",
+  ],
+  collection: [
+    'Set aside because it describes a collection this audiobook is part of.',
+    'Set aside because each describes a collection this audiobook is part of.',
+  ],
+  other_edition: [
+    'Its ASIN is not one the audio is tagged with, so its ASIN, narrators, performance and language were not taken from it.',
+    'Their ASINs are not ones the audio is tagged with, so their ASIN, narrators, performance and language were not taken from them.',
+  ],
+} satisfies Record<
+  Exclude<SidecarSetAsideView['code'], 'sidecars_disagree'>,
+  readonly [string, string]
+>
+export const sidecarSetAsideSentence = (entry: SidecarSetAsideView, count: number) => {
+  if (entry.code !== 'sidecars_disagree')
+    return sidecarSetAsideSentences[entry.code][count > 1 ? 1 : 0]
+  const field =
+    entry.field === 'contributor' ? 'narrators' : inSentence(claimKindLabels[entry.field])
+  return `These files give different values for ${field}, so it was taken from ${count > 2 ? 'none of them' : 'neither'}.`
+}
 
 // A recorded performance claim's canonical value, as the screen says it (#2073).
 // Anything outside this vocabulary keeps its recorded text.

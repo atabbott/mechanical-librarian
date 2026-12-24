@@ -578,6 +578,10 @@ export interface MediaHealthObservationView {
   observed: string | null
   tracks: readonly number[]
 }
+// One reason Media health gives for setting aside files beside the audio, with
+// the files it applies to in the report's order (#1795).
+export type SidecarSetAsideView =
+  ResponseSchema<'_SidecarSetAside'> | ResponseSchema<'_SidecarsDisagree'>
 export interface PreparationFailureView {
   attempt: number
   // The failure is the work's Book matching check, which gave up (#1355).
@@ -658,6 +662,7 @@ export interface ReportDetailView {
   library: string
   libraryDisplayName?: string
   mediaHealth: readonly MediaHealthObservationView[]
+  sidecarsSetAside: readonly SidecarSetAsideView[]
   mediaKind: MediaKind
   providerSources: readonly ProviderOutcomeView[]
   providerEvidence: readonly ReportProviderEvidenceView[]
@@ -999,6 +1004,7 @@ export interface CaseDetailView {
   authors: readonly string[]
   comparisonNotices: readonly string[]
   mediaHealth: readonly MediaHealthObservationView[]
+  sidecarsSetAside: readonly SidecarSetAsideView[]
   writesConsented: boolean
   // The work waits for its check against a changed Book matching setting:
   // its choices are refused until the check finishes (#1355).
@@ -3320,6 +3326,7 @@ export const mapReportDetail = (value: ReportDetailDto): ReportDetailView => ({
   library: value.library,
   libraryDisplayName: value.library_display_name ?? value.library,
   mediaHealth: mapMediaHealth(value.media_health),
+  sidecarsSetAside: value.sidecars_set_aside,
   recordingIdentityBasis: value.recording_identity_basis,
   recordingAdmissionBasis: mapRecordingAdmissionBasis(value.recording_admission_basis),
   audiobookReviewScope: mapAudiobookReviewScope(
@@ -3546,6 +3553,7 @@ export const mapCaseDetail = (value: CaseDetailDto): CaseDetailView => {
     authors: target.authors,
     comparisonNotices: value.comparison_notices,
     mediaHealth: mapMediaHealth(value.media_health),
+    sidecarsSetAside: value.sidecars_set_aside,
     recordingIdentityBasis: value.recording_identity_basis,
     recordingAdmissionBasis: mapRecordingAdmissionBasis(value.recording_admission_basis),
     audiobookReviewScope: mapAudiobookReviewScope(

@@ -3819,6 +3819,52 @@ describe('mapReportDetail', () => {
   })
 })
 
+describe('the files Media health names as set aside', () => {
+  const setAside = [
+    { code: 'target_record', field: null, files: ['metadata.abs', 'metadata.json'] },
+    { code: 'sidecars_disagree', field: 'contributor', files: ['Book.nfo', 'Book.opf'] },
+  ]
+
+  it('maps the list straight through on both details', async () => {
+    const report = await readReport(reportDetail({ sidecars_set_aside: setAside }))
+    expect(report.sidecarsSetAside).toEqual(setAside)
+    const { default: payload } = await import('./descriptionAdviceFixture.json')
+    const detail = await readCase({ ...payload, sidecars_set_aside: setAside })
+    expect(detail.sidecarsSetAside).toEqual(setAside)
+  })
+
+  it('refuses an older detail and an entry outside the closed shape', async () => {
+    // Neither earlier version carries the list, so accepting one would draw
+    // Media health without the files the server never stated anything about.
+    await expect(
+      readReport(reportDetail({ schema_version: 'review-report-detail-v7' })),
+    ).rejects.toMatchObject(refused('const@/schema_version'))
+    const { default: payload } = await import('./descriptionAdviceFixture.json')
+    await expect(
+      readCase({ ...payload, schema_version: 'review-case-detail-v19' }),
+    ).rejects.toMatchObject(refused('const@/schema_version'))
+    const read = (entry: unknown) => readReport(reportDetail({ sidecars_set_aside: [entry] }))
+    await expect(readReport(reportDetail({ sidecars_set_aside: undefined }))).rejects.toMatchObject(
+      refused('required@/sidecars_set_aside'),
+    )
+    await expect(read({ ...setAside[0], code: 'echoed' })).rejects.toMatchObject(
+      refused('discriminator@/sidecars_set_aside/0/code'),
+    )
+    await expect(read({ ...setAside[0], field: 'series' })).rejects.toMatchObject(
+      refused('type@/sidecars_set_aside/0/field'),
+    )
+    await expect(read({ ...setAside[1], field: null })).rejects.toMatchObject(
+      refused('type@/sidecars_set_aside/0/field'),
+    )
+    await expect(read({ ...setAside[1], field: 'duration' })).rejects.toMatchObject(
+      refused('enum@/sidecars_set_aside/0/field'),
+    )
+    await expect(read({ ...setAside[0], files: [] })).rejects.toMatchObject(
+      refused('min_items@/sidecars_set_aside/0/files'),
+    )
+  })
+})
+
 describe('mapCaseDetail media health', () => {
   const observation = {
     bound: 'A complete recording runs within 1 min 30 s of the edition’s stated running time.',

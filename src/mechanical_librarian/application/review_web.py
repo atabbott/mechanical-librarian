@@ -42,6 +42,7 @@ from mechanical_librarian.domain.audio_health import (
 from mechanical_librarian.domain.audio_inspection import (
     MAX_AUDIO_TRACKS,
     AudioInspectionField,
+    AudioSidecarRefusal,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
     owner_band_recordings,
@@ -170,9 +171,11 @@ from mechanical_librarian.domain.value_flags import value_flags
 # v18: a cover asked again names its earlier choice's picture URL (#2154).
 # v19: a case whose report was prepared before its current book link state
 # says so in `link_pending` (#2219).
-ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v19"]
+# v20: Media health names the files beside the audio that were set aside, and
+# why, in `sidecars_set_aside` (#1795).
+ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v20"]
 REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
-    "review-case-detail-v19"
+    "review-case-detail-v20"
 )
 
 ReviewCaseEvidenceSchemaVersion = Literal["review-case-evidence-v6"]
@@ -210,9 +213,10 @@ OWNER_LINK_HISTORY_EVENT_SCHEMA: Final[OwnerLinkHistoryEventSchemaVersion] = (
 ReviewLibrarySchemaVersion = Literal["review-library-v13"]
 REVIEW_LIBRARY_SCHEMA: Final[ReviewLibrarySchemaVersion] = "review-library-v13"
 
-ReviewReportDetailSchemaVersion = Literal["review-report-detail-v7"]
+# v8: the files beside the audio that were set aside, and why (#1795).
+ReviewReportDetailSchemaVersion = Literal["review-report-detail-v8"]
 REVIEW_REPORT_DETAIL_SCHEMA: Final[ReviewReportDetailSchemaVersion] = (
-    "review-report-detail-v7"
+    "review-report-detail-v8"
 )
 
 # A degraded value with nothing proposed beside it is the current one (#1283).
@@ -2116,6 +2120,7 @@ class InspectCurrentReviewCase:
                 # it is derived from the same retained report the fields above
                 # were read from, never from a second source.
                 "media_health": _media_health(report),
+                "sidecars_set_aside": _sidecars_set_aside(report),
                 "recording_identity_basis": recording_identity_basis(report),
                 "recording_admission_basis": recording_admission_basis(report),
                 "audiobook_review_scope": audiobook_review_scope(report),
@@ -3637,6 +3642,32 @@ def _media_health(recorded: MetadataReport) -> list[dict[str, object]]:
     return [value.to_data() for value in derive_audio_health(recorded)]
 
 
+def _sidecars_set_aside(recorded: MetadataReport) -> list[dict[str, object]]:
+    """Name the files beside the audio that were set aside, and why (#1795).
+
+    Read from the report's sidecar manifest, beside `_media_health` on both
+    surfaces: one entry per refusal in declaration order, its files in
+    manifest (name) order, and one entry per disputed field, in field order,
+    for the files that disagreed on it.  What was echoed, read as shadow, or
+    found behind a byte-order mark withheld nothing the owner has to know.
+    """
+    sidecars = () if recorded.audio is None else recorded.audio.sidecars
+    entries: list[dict[str, object]] = []
+    for code in AudioSidecarRefusal:
+        if code is AudioSidecarRefusal.SIDECARS_DISAGREE:
+            for field in AudioInspectionField:
+                files = [entry.name for entry in sidecars if field in entry.disputed]
+                if files:
+                    entries.append(
+                        {"code": code.value, "field": field.value, "files": files}
+                    )
+            continue
+        files = [entry.name for entry in sidecars if code in entry.refusals]
+        if files:
+            entries.append({"code": code.value, "field": None, "files": files})
+    return entries
+
+
 def _report_detail(
     report: dict[str, object], recorded: MetadataReport
 ) -> dict[str, object]:
@@ -3721,6 +3752,7 @@ def _report_detail(
         # retains rather than persisted, so the section exists for every report
         # already published and nothing was rebuilt to obtain it.
         "media_health": _media_health(recorded),
+        "sidecars_set_aside": _sidecars_set_aside(recorded),
         "recording_identity_basis": recording_identity_basis(recorded),
         "recording_admission_basis": recording_admission_basis(recorded),
         "audiobook_review_scope": audiobook_review_scope(recorded),

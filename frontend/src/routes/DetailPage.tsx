@@ -500,7 +500,9 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
                 scope={data.audiobookReviewScope}
                 offered={data.fields.filter(railOffers).map((field) => field.destination)}
               />
-              {data.mediaHealth.length ? <MediaHealth observations={data.mediaHealth} /> : null}
+              {data.mediaHealth.length || data.sidecarsSetAside.length ? (
+                <MediaHealth observations={data.mediaHealth} setAside={data.sidecarsSetAside} />
+              ) : null}
               {/* A field with nothing from the sources is left out; when every
                   field is empty, one line says so. */}
               {evidenceFields.length ? (

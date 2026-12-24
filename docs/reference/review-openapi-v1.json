@@ -4413,9 +4413,37 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "review-case-detail-v19",
+            "const": "review-case-detail-v20",
             "title": "Schema Version",
             "type": "string"
+          },
+          "sidecars_set_aside": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "collection": "#/components/schemas/_SidecarSetAside",
+                  "initials_spelling": "#/components/schemas/_SidecarSetAside",
+                  "other_book": "#/components/schemas/_SidecarSetAside",
+                  "other_edition": "#/components/schemas/_SidecarSetAside",
+                  "other_file": "#/components/schemas/_SidecarSetAside",
+                  "shared_folder": "#/components/schemas/_SidecarSetAside",
+                  "sidecars_disagree": "#/components/schemas/_SidecarsDisagree",
+                  "target_record": "#/components/schemas/_SidecarSetAside"
+                },
+                "propertyName": "code"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/_SidecarSetAside"
+                },
+                {
+                  "$ref": "#/components/schemas/_SidecarsDisagree"
+                }
+              ]
+            },
+            "maxItems": 14,
+            "title": "Sidecars Set Aside",
+            "type": "array"
           },
           "target": {
             "$ref": "#/components/schemas/_TargetIdentity"
@@ -4436,6 +4464,7 @@
           "link_pending",
           "fields",
           "media_health",
+          "sidecars_set_aside",
           "review_case_id",
           "schema_version",
           "target",
@@ -14195,9 +14224,37 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "review-report-detail-v7",
+            "const": "review-report-detail-v8",
             "title": "Schema Version",
             "type": "string"
+          },
+          "sidecars_set_aside": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "collection": "#/components/schemas/_SidecarSetAside",
+                  "initials_spelling": "#/components/schemas/_SidecarSetAside",
+                  "other_book": "#/components/schemas/_SidecarSetAside",
+                  "other_edition": "#/components/schemas/_SidecarSetAside",
+                  "other_file": "#/components/schemas/_SidecarSetAside",
+                  "shared_folder": "#/components/schemas/_SidecarSetAside",
+                  "sidecars_disagree": "#/components/schemas/_SidecarsDisagree",
+                  "target_record": "#/components/schemas/_SidecarSetAside"
+                },
+                "propertyName": "code"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/_SidecarSetAside"
+                },
+                {
+                  "$ref": "#/components/schemas/_SidecarsDisagree"
+                }
+              ]
+            },
+            "maxItems": 14,
+            "title": "Sidecars Set Aside",
+            "type": "array"
           },
           "title": {
             "maxLength": 1024,
@@ -14219,6 +14276,7 @@
           "library",
           "media_kind",
           "media_health",
+          "sidecars_set_aside",
           "provider_sources",
           "provider_evidence",
           "provider_evidence_truncated",
@@ -15435,6 +15493,89 @@
           "secrets"
         ],
         "title": "_SettingsWriteRequest",
+        "type": "object"
+      },
+      "_SidecarSetAside": {
+        "additionalProperties": false,
+        "description": "Files beside the audio set aside for one reason, named in Media health.\n\nThe codes are `AudioSidecarRefusal` but `sidecars_disagree`, transcribed\nfor the strict-mode reason `_MediaHealthObservation.kind` gives;\n`tests/unit/test_review_web_read_models.py` pins the two sets equal.",
+        "properties": {
+          "code": {
+            "enum": [
+              "target_record",
+              "shared_folder",
+              "other_file",
+              "other_book",
+              "initials_spelling",
+              "collection",
+              "other_edition"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "field": {
+            "title": "Field",
+            "type": "null"
+          },
+          "files": {
+            "items": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "code",
+          "field",
+          "files"
+        ],
+        "title": "_SidecarSetAside",
+        "type": "object"
+      },
+      "_SidecarsDisagree": {
+        "additionalProperties": false,
+        "description": "Files that gave different values for one field, so none was taken.",
+        "properties": {
+          "code": {
+            "const": "sidecars_disagree",
+            "title": "Code",
+            "type": "string"
+          },
+          "field": {
+            "enum": [
+              "asin",
+              "contributor",
+              "series",
+              "series_sequence",
+              "performance_type",
+              "language",
+              "description"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "code",
+          "field",
+          "files"
+        ],
+        "title": "_SidecarsDisagree",
         "type": "object"
       },
       "_SubtitleFillQualification": {

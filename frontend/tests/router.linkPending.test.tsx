@@ -945,6 +945,7 @@ describe('when no new options come', () => {
       chapters: [],
       evidence: [],
       mediaHealth: [],
+      sidecarsSetAside: [],
       coverPresent: false,
     } as unknown as Awaited<ReturnType<ReviewHttp['getReportDetail']>>
 
@@ -1481,6 +1482,7 @@ describe('when a work opened with no case is linked', () => {
           chapters: [],
           evidence: [],
           mediaHealth: [],
+          sidecarsSetAside: [],
           coverPresent: false,
         }) as unknown as Awaited<ReturnType<ReviewHttp['getReportDetail']>>,
     )

@@ -1,7 +1,13 @@
 import { useId } from 'react'
 
-import type { MediaHealthObservationView } from '../api/http'
-import { candidateReference, mediaHealthLabels, opaqueSource } from '../labels'
+import type { MediaHealthObservationView, SidecarSetAsideView } from '../api/http'
+import {
+  candidateReference,
+  listPhrase,
+  mediaHealthLabels,
+  opaqueSource,
+  sidecarSetAsideSentence,
+} from '../labels'
 
 // An opaque server reference is not a label an owner can read, so it stands
 // for the evidence it points at instead of being printed; a provider's record
@@ -14,11 +20,14 @@ const citation = (value: string) =>
 // read from, so the section reads as evidence an owner can check rather than
 // as a verdict. Shared by every surface that carries the section -- the
 // recorded-evidence view, a review case, and a row whose preparation stopped
-// -- because one vocabulary read three ways would be three vocabularies.
+// -- because one vocabulary read three ways would be three vocabularies. After
+// them come the files beside the audio that were set aside, and why (#1795).
 export function MediaHealth({
   observations,
+  setAside = [],
 }: {
   observations: readonly MediaHealthObservationView[]
+  setAside?: readonly SidecarSetAsideView[]
 }) {
   const heading = useId()
   return (
@@ -36,6 +45,12 @@ export function MediaHealth({
             ) : null}
             <p>{observation.bound}</p>
             <small>Read from {[...new Set(observation.cited.map(citation))].join(', ')}</small>
+          </li>
+        ))}
+        {setAside.map((entry) => (
+          <li key={`${entry.code}:${entry.field ?? ''}`}>
+            <strong>{listPhrase(entry.files)}</strong>
+            <p>{sidecarSetAsideSentence(entry, entry.files.length)}</p>
           </li>
         ))}
       </ul>
