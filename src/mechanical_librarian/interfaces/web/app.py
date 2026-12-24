@@ -174,6 +174,8 @@ from mechanical_librarian.domain.reviewer_access import (
     OpenRouterModelId,
 )
 from mechanical_librarian.domain.upgrade_notice import (
+    RESET_WORD_CHARACTERS_MAX,
+    RESET_WORDS_MAX,
     UPGRADE_NOTICE_SCHEMA,
     UpgradeNoticeSchemaVersion,
 )
@@ -3069,10 +3071,18 @@ class _UpgradeNotice(_ClosedModel):
     ]
     # The restore point still holds the copy this upgrade took (#2195).
     restore_point_kept: bool
-    # What the upgrades' ledger migrations reset, in the build's own words,
-    # since the last dismissed notice (#2156).
-    # The steps bound it: each names at least one word (#2156).
-    reset: list[Annotated[StrictStr, Field(min_length=1)]]
+    # What the upgrades' ledger migrations reset since the last dismissed
+    # notice, in the build's own words, each listed once; the chain bounds
+    # how many and how long (#2156).
+    reset: Annotated[
+        list[
+            Annotated[
+                StrictStr,
+                Field(min_length=1, max_length=RESET_WORD_CHARACTERS_MAX),
+            ]
+        ],
+        Field(max_length=RESET_WORDS_MAX),
+    ]
 
 
 class _UpgradeNoticeResponse(_ClosedModel):

@@ -19,6 +19,10 @@ from typing import Final, Literal
 # v5: what the upgrades' ledger migrations reset (#2156).
 UpgradeNoticeSchemaVersion = Literal["upgrade-notice-v5"]
 UPGRADE_NOTICE_SCHEMA: Final[UpgradeNoticeSchemaVersion] = "upgrade-notice-v5"
+# What the owner reads for a reset (#2156): a ledger migration chain names at
+# most 16 words in all, each a line of at most 200 characters, never blank.
+RESET_WORDS_MAX: Final = 16
+RESET_WORD_CHARACTERS_MAX: Final = 200
 
 
 @dataclass(frozen=True, slots=True)

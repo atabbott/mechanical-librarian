@@ -57,6 +57,10 @@ from mechanical_librarian.domain.metadata_policy import (
     ResolvedMetadataPolicy,
 )
 from mechanical_librarian.domain.reviewer_access import REVIEWER_ACCESS_SCHEMA
+from mechanical_librarian.domain.upgrade_notice import (
+    RESET_WORD_CHARACTERS_MAX,
+    RESET_WORDS_MAX,
+)
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.support import consent_upgrade
 from tests.support.consent_upgrade import (
@@ -1735,6 +1739,57 @@ def test_the_runner_refuses_a_reset_without_tables_and_words(
     with _migrating(path, monkeypatch, step) as connection:
         with pytest.raises(MetadataReportError, match=_INCOMPATIBLE):
             ledger_migrations.migrate_ledger(connection, 7, 8)
+
+
+_MOST_WORDS = tuple(f"word {number}" for number in range(RESET_WORDS_MAX))
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ("",),
+        (" \t\n",),
+        ("the test shelf and its labels", " "),
+        (1,),
+        ("x" * (RESET_WORD_CHARACTERS_MAX + 1),),
+        (*_MOST_WORDS, "one word too many"),
+    ],
+    ids=["empty", "blank", "one_blank", "not_text", "overlong", "too_many"],
+)
+def test_the_runner_refuses_a_reset_word_the_owner_could_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, words: tuple[str, ...]
+) -> None:
+    """A blank word would list nothing on the page and in the notice; one
+    over 200 characters, or more than 16 in the chain, is past what they
+    list. Refused before anything is emptied."""
+    path = _copy(tmp_path / "data")
+    with _migrating(
+        path, monkeypatch, _resetting(_COVER_TASTE, words=words)
+    ) as connection:
+        before = _dump(connection)
+        with pytest.raises(MetadataReportError, match=_INCOMPATIBLE):
+            ledger_migrations.migrate_ledger(connection, 7, 8)
+        assert _dump(connection) == before
+
+
+@pytest.mark.parametrize(
+    "words",
+    [("x" * RESET_WORD_CHARACTERS_MAX,), _MOST_WORDS],
+    ids=["longest", "most"],
+)
+def test_the_runner_resets_with_the_longest_word_and_the_most_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, words: tuple[str, ...]
+) -> None:
+    """Negative control: the bounds themselves are allowed."""
+    path = _copy(tmp_path / "data")
+    with _migrating(
+        path, monkeypatch, _resetting(_COVER_TASTE, words=words)
+    ) as connection:
+        ledger_migrations.migrate_ledger(connection, 7, 8)
+        assert [
+            connection.execute(f"SELECT count(*) FROM {table}").fetchone()
+            for table in _COVER_TASTE
+        ] == [(0,), (0,)]
 
 
 def test_a_parent_emptied_before_its_child_is_refused(

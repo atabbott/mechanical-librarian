@@ -8401,7 +8401,7 @@ describe('the upgrade notice wire (#2039)', () => {
     },
   )
 
-  it('refuses a settled policy check as a listed work, a v4 notice, no restore point answer, and no reset list or an empty word in it', async () => {
+  it('refuses a settled policy check as a listed work, a v4 notice, no restore point answer, and no reset list, an empty or overlong word in it, or more than 16 words', async () => {
     const policy = { ...notice.set_aside[0], kind: 'policy_settled' }
     const unsaid: Partial<typeof notice> = { ...notice }
     delete unsaid.restore_point_kept
@@ -8414,10 +8414,23 @@ describe('the upgrade notice wire (#2039)', () => {
       { schema_version: 'upgrade-notice-v5', notice: noReset },
       { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset: [''] } },
       { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset: [1] } },
+      { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset: ['x'.repeat(201)] } },
+      {
+        schema_version: 'upgrade-notice-v5',
+        notice: { ...notice, reset: Array.from({ length: 17 }, (_, n) => `word ${n}`) },
+      },
     ])
       await expect(answering(body).client.getUpgradeNotice()).rejects.toMatchObject({
         name: 'ResponseDecodeError',
       })
+  })
+
+  it('reads a reset list at its bounds: 16 words, one of 200 characters', async () => {
+    const reset = ['x'.repeat(200), ...Array.from({ length: 15 }, (_, n) => `word ${n}`)]
+    const body = { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset } }
+    await expect(answering(body).client.getUpgradeNotice()).resolves.toMatchObject({
+      notice: { reset },
+    })
   })
 
   it('dismisses the named regeneration and accepts the 204', async () => {

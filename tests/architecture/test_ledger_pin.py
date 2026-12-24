@@ -33,6 +33,10 @@ from mechanical_librarian.adapters.persistence import (
     schema,
 )
 from mechanical_librarian.domain import field_effect, metadata_policy
+from mechanical_librarian.domain.upgrade_notice import (
+    RESET_WORD_CHARACTERS_MAX,
+    RESET_WORDS_MAX,
+)
 from tests.support import ledger_documents
 from tests.support.ledger_chain import chain
 
@@ -345,11 +349,14 @@ def reset_faults(
     steps: tuple[ledger_migrations.LedgerMigration, ...], current: int
 ) -> list[str]:
     """What keeps each reset step from emptying only what it may: tables of
-    its source format, at least one and each once, with words; never the
-    ledger's record, a seeded table, the run's own record, what every reset
-    keeps, consent or write history; every table that references a named
-    one named before it; and no kept table replaced or created."""
+    its source format, at least one and each once, with words, none blank
+    or over its length, and at most `RESET_WORDS_MAX` in the chain; never
+    the ledger's record, a seeded table, the run's own record, what every
+    reset keeps, consent or write history; every table that references a
+    named one named before it; and no kept table replaced or created."""
     faults = []
+    if sum(len(step.reset_words) for step in steps) > RESET_WORDS_MAX:
+        faults.append(f"the chain names more than {RESET_WORDS_MAX} reset words")
     seeded = _seeded()
     for step in steps:
         if not step.resets and not step.reset_words:
@@ -359,6 +366,13 @@ def reset_faults(
         named = list(step.resets)
         if not named or not step.reset_words:
             faults.append(f"step {source} resets without both tables and words")
+        if not all(
+            type(word) is str
+            and word.strip()
+            and len(word) <= RESET_WORD_CHARACTERS_MAX
+            for word in step.reset_words
+        ):
+            faults.append(f"step {source} has a blank or overlong reset word")
         if len(set(named)) != len(named):
             faults.append(f"step {source} names a table twice")
         if unknown := sorted(set(named) - set(parents)):
@@ -411,8 +425,20 @@ def _reset(
         _reset("cover_taste_profile_versions", "cover_taste_builds"),
         _reset("carry_outcomes"),
         _reset("owner_links", "identifier_import_events", "identifier_imports"),
+        _reset("carry_outcomes", words=("x" * RESET_WORD_CHARACTERS_MAX,)),
+        _reset(
+            "carry_outcomes",
+            words=tuple(f"word {n}" for n in range(RESET_WORDS_MAX)),
+        ),
     ],
-    ids=["reviewer_tasks", "cover_taste", "carry_outcomes", "identifier_links"],
+    ids=[
+        "reviewer_tasks",
+        "cover_taste",
+        "carry_outcomes",
+        "identifier_links",
+        "longest_word",
+        "most_words",
+    ],
 )
 def test_an_injected_reset_of_what_may_be_reset_has_no_fault(
     monkeypatch: pytest.MonkeyPatch, step: ledger_migrations.LedgerMigration
@@ -428,6 +454,27 @@ def test_an_injected_reset_of_what_may_be_reset_has_no_fault(
         (_reset("owner_cover_pointers", "planted"), "not its format's tables"),
         (_reset(), "without both tables and words"),
         (_reset("reviewer_task_requests", words=()), "without both tables and words"),
+        (_reset("carry_outcomes", words=("",)), "a blank or overlong reset word"),
+        (_reset("carry_outcomes", words=(" \t\n",)), "a blank or overlong reset word"),
+        (
+            _reset("carry_outcomes", words=("Links to sources", " ")),
+            "a blank or overlong reset word",
+        ),
+        (
+            _reset("carry_outcomes", words=(1,)),  # type: ignore[arg-type]  # reason: a word that is not text
+            "a blank or overlong reset word",
+        ),
+        (
+            _reset("carry_outcomes", words=("x" * (RESET_WORD_CHARACTERS_MAX + 1),)),
+            "a blank or overlong reset word",
+        ),
+        (
+            _reset(
+                "carry_outcomes",
+                words=tuple(f"word {n}" for n in range(RESET_WORDS_MAX + 1)),
+            ),
+            f"more than {RESET_WORDS_MAX} reset words",
+        ),
         (_reset("carry_outcomes", "carry_outcomes"), "names a table twice"),
         (_reset("ledger_meta"), "which no reset may"),
         (
@@ -458,6 +505,12 @@ def test_an_injected_reset_of_what_may_be_reset_has_no_fault(
         "one_not_a_ledger_table",
         "no_table",
         "no_words",
+        "empty_word",
+        "blank_word",
+        "one_blank_word",
+        "not_text",
+        "overlong_word",
+        "too_many_words",
         "twice",
         "ledger_meta",
         "seeded",

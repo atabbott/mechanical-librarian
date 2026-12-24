@@ -44,6 +44,10 @@ from dataclasses import dataclass
 
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.domain.upgrade_notice import (
+    RESET_WORD_CHARACTERS_MAX,
+    RESET_WORDS_MAX,
+)
 
 LedgerObject = tuple[str, str, str, str | None]  # type, name, owning table, sql
 
@@ -496,11 +500,18 @@ def _write_history(connection: sqlite3.Connection) -> set[str]:
 
 def _require_resettable(connection: sqlite3.Connection, step: LedgerMigration) -> None:
     """The step's reset names tables of its source format, each once, with
-    the words the owner reads, and never one no reset may name."""
+    the words the owner reads, none blank or over its length, and never
+    one no reset may name."""
     named = set(step.resets)
     if (
         not step.resets
         or not step.reset_words
+        or not all(
+            type(word) is str
+            and word.strip()
+            and len(word) <= RESET_WORD_CHARACTERS_MAX
+            for word in step.reset_words
+        )
         or len(named) != len(step.resets)
         or not named <= set(_tables(connection))
         or named & (_NEVER_RESET | _write_history(connection))
@@ -554,6 +565,9 @@ def migrate_ledger(connection: sqlite3.Connection, version: int, current: int) -
         return
     steps = steps_from(version, current)
     if steps is None:
+        raise MetadataReportError(_INCOMPATIBLE)
+    # The page and the notice list every word the chain names.
+    if sum(len(step.reset_words) for step in steps) > RESET_WORDS_MAX:
         raise MetadataReportError(_INCOMPATIBLE)
     reset = {table for step in steps for table in step.resets}
     preserved = tuple(entry for entry in _PRESERVED if entry[0] not in reset)

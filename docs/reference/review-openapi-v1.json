@@ -16705,9 +16705,11 @@
           },
           "reset": {
             "items": {
+              "maxLength": 200,
               "minLength": 1,
               "type": "string"
             },
+            "maxItems": 16,
             "title": "Reset",
             "type": "array"
           },
