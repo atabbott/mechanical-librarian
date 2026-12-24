@@ -72,6 +72,7 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     _proposal_actionable,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
+    _AUTOMATIC_SAFETY_BLOCKED_SQL,
     _CURRENT_COVER_ATTENTION_AUTHORITY_SQL,
     _CURRENT_LIBRARY_FROM_SQL,
     _LATEST_VERIFIED_WRITE_SQL,
@@ -83,6 +84,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _STORED_COVER_ATTENTION_AUTHORITY_SQL,
 )
 from mechanical_librarian.adapters.persistence.schema import (
+    _AUTOMATIC_POSTURE_SQL,
     _FIELD_EFFECT_DEFERRED_SQL,
     _FIELD_EFFECT_READY_STATES_SQL,
     _STOPPED_WRITE_WAITING_SQL,
@@ -454,6 +456,32 @@ _RECOVERY_RULES_SQL = (
     "AND h.generation=j.generation GROUP BY 1,2,3,4,5,6 ORDER BY 1,2,3,4,5,6"
 )
 _DAILY_RULES = frozenset({"scheduled", "spent_requeued", "spent_pending"})
+# An automatic write waits outside the Automatic posture, which only the
+# owner's Turn on Automatic restores (`activate_qualified_automatic`): `_FIELD_EFFECT_DEFERRED_SQL`'s automatic
+# term, under its own guard of a malformed document.
+_AUTOMATIC_OFF_TERM_SQL = (
+    "(json_extract(effect.document,'$.plan.authority.origin')='automatic_policy' "
+    "AND NOT " + _AUTOMATIC_POSTURE_SQL + ")"
+)
+_AUTOMATIC_OFF_SQL = (
+    "(CASE WHEN json_valid(effect.document) THEN COALESCE("
+    + _AUTOMATIC_OFF_TERM_SQL
+    + ",0) ELSE 0 END)"
+)
+# A stopped write Automatic's safety pause or suspension holds: that term of
+# `_STOPPED_WRITE_BLOCKED_SQL`. Only the owner's Resume automatic decisions
+# or Recover lifts it (`AutomaticSafetyControls`); a suspension never clears
+# by itself.
+_AUTOMATIC_SAFETY_HELD_SQL = (
+    "EXISTS (SELECT 1 FROM automatic_safety_state safety,(SELECT decision_id,"
+    "json_extract(document,'$.policy_category') AS policy_category "
+    "FROM automatic_decisions UNION ALL SELECT decision_id,'description' "
+    "FROM automatic_description_decisions) outcome WHERE safety.singleton=1 "
+    "AND outcome.decision_id IN (effect.decision_id,json_extract(effect.document,"
+    "'$.plan.subtitle_companion.authority.decision_id')) AND ("
+    + _AUTOMATIC_SAFETY_BLOCKED_SQL
+    + "))"
+)
 # Each write plan the field-effect scheduler still holds, by what it does
 # next, through the scheduler's own predicates. A read-back waiting for its
 # lost connection is probed each pass (`_observe_waiting_connections`); an
@@ -462,7 +490,7 @@ _DAILY_RULES = frozenset({"scheduled", "spent_requeued", "spent_pending"})
 # a ready plan not deferred is the next claim (`next_field_effect_plan_id`);
 # a stopped write with rounds and room left is revived once its wait has
 # passed unless something holds it (`revive_due_field_effect_retries`,
-# Activity's retry count).
+# Activity's retry count). What only the owner lifts is named first.
 _WRITE_PLANS_SQL = (
     "SELECT effect.connection_name,effect.library_name,CASE WHEN "
     + readback_waiting_sql("effect")
@@ -473,6 +501,8 @@ _WRITE_PLANS_SQL = (
     "WHEN effect.state IN "
     + _FIELD_EFFECT_READY_STATES_SQL
     + " THEN CASE WHEN "
+    + _AUTOMATIC_OFF_SQL
+    + " THEN 'automatic_off' WHEN "
     + _FIELD_EFFECT_DEFERRED_SQL
     + " THEN 'deferred' ELSE 'ready' END WHEN "
     + _RETRIED_STALE_SQL
@@ -483,6 +513,8 @@ _WRITE_PLANS_SQL = (
     + "<? AND "
     + _RETRY_ROOM_SQL
     + " THEN CASE WHEN "
+    + _AUTOMATIC_SAFETY_HELD_SQL
+    + " THEN 'safety_held' WHEN "
     + _STOPPED_WRITE_WAITING_SQL
     + " THEN 'held' ELSE 'retrying' END END,count(*) "
     "FROM field_effects effect GROUP BY 1,2,3"
@@ -506,6 +538,8 @@ _WRITE_CLEANUPS_SQL = (
     "JOIN field_effects effect ON effect.plan_id=cleanup.plan_id GROUP BY 1,2"
 )
 _WRITES_PAUSED_SQL = "SELECT paused FROM field_effect_control WHERE singleton=1"
+# The library's refusals the scheduler records as suspensions of a field.
+_REFUSALS = frozenset({"insufficient_permission", "field_unavailable"})
 _PAGE = 100
 
 
@@ -614,9 +648,13 @@ def _write_decision_rows(
     to its case (`PersistedFieldEffectAuthority`) and plans it only where its
     library is served and its library and field hold a current consent
     (`ContinuousGuardedApplication._schedule_decision`). A decision without
-    one waits for the owner's permission. One it cannot bind is `unresolved`,
-    counted for no library; one it cannot read stops the walk there, as it
-    stops the scheduler's.
+    one waits for the owner's permission. One whose field the library refused
+    is `refused`: unless a plan its lost connection released carries it, the
+    scheduler asks the library again on each walk, and every refusal it
+    records moves the database on, so an unsolicited walk asks again at least
+    every ten minutes. One it cannot bind is `unresolved`, counted for no
+    library; one it cannot read stops the walk there, as it stops the
+    scheduler's. A storage fault is raised, as the scheduler raises it.
     """
     authority = PersistedFieldEffectAuthority(repository)
     counts: Counter[tuple[object, object, str]] = Counter()
@@ -634,18 +672,30 @@ def _write_decision_rows(
                 continue
             try:
                 snapshot = authority.resolve(decision)
-            except (FieldEffectError, GuardedApplicationError, ValueError):
+            except (FieldEffectError, GuardedApplicationError, ValueError) as error:
+                if getattr(error, "code", None) == "persistence":
+                    raise
                 counts[(None, None, "unresolved")] += 1
                 continue
             key = (snapshot.connection, snapshot.library)
             try:
                 repository.current_field_effect_consent(*key, snapshot.destination)
             except FieldEffectError as error:
+                if error.code == "persistence":
+                    raise
                 counts[
                     (*key, "unpermitted" if error.code == "consent" else "unresolved")
                 ] += 1
                 continue
-            counts[(*key, "pending")] += 1
+            refused = (
+                repository.field_effect_capability_suspension(
+                    snapshot.connection, snapshot.destination
+                )
+                in _REFUSALS
+                and repository.field_effect_connection_replan(decision.decision_id)
+                is None
+            )
+            counts[(*key, "refused" if refused else "pending")] += 1
         if len(documents) < _PAGE:
             return [(*key, count) for key, count in sorted(counts.items(), key=str)]
 
@@ -794,13 +844,16 @@ def _write_queue(
     """The field-effect scheduler's work: what it does by itself, what waits
     for the owner, and what waits on state a copy does not hold.
 
-    A decision with consent is planned even while writes are paused; a ready,
-    deferred or held write waits for Resume while they are. A deferred write
-    waits for Automatic, its work's next reading, its check, its field's hold
-    or another write of its field; a held one for a suspension the target's
-    next answer clears, for Automatic, or for its work's next reading; a
-    read-back for its lost connection to answer, which the scheduler asks
-    each pass. Which comes first is not in the copies.
+    A decision with consent is planned even while writes are paused, and one
+    whose field the library refused is asked about again by itself; a ready,
+    deferred or held write waits for Resume while they are. An automatic
+    write outside Automatic waits for Turn on Automatic, and a stopped one
+    Automatic's safety holds for Resume automatic decisions or Recover: only
+    the owner gives either. A deferred write waits for its work's next
+    reading, its check, its field's hold or another write of its field; a
+    held one for a suspension the target's next answer clears or for its
+    work's next reading; a read-back for its lost connection to answer, which
+    the scheduler asks each pass. Which comes first is not in the copies.
     """
     plans: Counter[str] = Counter()
     for _, _, kind, count in configured("write_plans"):
@@ -810,7 +863,11 @@ def _write_queue(
         decisions[cast("str", kind)] += cast("int", count)
     paused = cast("list[tuple[object, ...]]", settled["writes_paused"])
     # What paused writes hold back: nothing is claimed or revived.
-    on_pause = ("ready", "deferred", "held") if paused and paused[0][0] else ()
+    on_pause = (
+        ("ready", "deferred", "held", "automatic_off", "safety_held")
+        if paused and paused[0][0]
+        else ()
+    )
     unbound = sum(
         cast("int", row[3])
         for row in cast("list[tuple[object, ...]]", settled["write_decisions"])
@@ -819,6 +876,7 @@ def _write_queue(
     return (
         {
             "writes_pending": decisions["pending"],
+            "writes_refused_by_library": decisions["refused"],
             "writes_ready": 0 if on_pause else plans["ready"],
             "writes_interrupted": plans["interrupted"],
             "writes_retrying": plans["retrying"],
@@ -829,6 +887,8 @@ def _write_queue(
         {
             "writes_awaiting_permission": decisions["unpermitted"],
             "writes_paused": sum(plans[kind] for kind in on_pause),
+            "writes_automatic_off": 0 if on_pause else plans["automatic_off"],
+            "writes_automatic_safety": 0 if on_pause else plans["safety_held"],
             "writes_stopped": sum(
                 cast("int", row[2]) for row in configured("writes_stopped")
             ),
@@ -1003,8 +1063,10 @@ def _timing(
     (`review_scans.py`), so the last provider activity can precede the
     earliest request still recorded; the lower bound is then unknown.
     """
-    if quiescent is not True:
-        reason: str | None = "not_quiescent"
+    if quiescent is None:
+        reason: str | None = _NO_RECOVERY
+    elif not quiescent:
+        reason = "not_quiescent"
     elif earliest is None or last is None:
         reason = "no_request_or_activity"
     elif last < earliest:

@@ -39,7 +39,13 @@ from mechanical_librarian.adapters.persistence.provider_recovery import (
 from mechanical_librarian.adapters.persistence.review_preparation import (
     _FAILED_ANSWER_DUE_SQL,
 )
-from mechanical_librarian.adapters.persistence.schema import _pin_fingerprint
+from mechanical_librarian.adapters.persistence.review_sql import (
+    _STOPPED_WRITE_BLOCKED_SQL,
+)
+from mechanical_librarian.adapters.persistence.schema import (
+    _FIELD_EFFECT_DEFERRED_SQL,
+    _pin_fingerprint,
+)
 from mechanical_librarian.application.configuration import (
     ApplicationConfiguration,
     LibraryConfiguration,
@@ -48,12 +54,15 @@ from mechanical_librarian.application.configuration import (
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
+from mechanical_librarian.application.field_effects import CapabilityObservation
 from mechanical_librarian.application.provider_recovery_runner import (
     ScopedProviderRecoveryRunner,
 )
+from mechanical_librarian.domain.automatic_decision import AutomaticSafetyState
 from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     FieldEffectOperation,
+    FieldEffectPlan,
     field_hold_seconds,
 )
 from mechanical_librarian.domain.metadata_report import (
@@ -411,7 +420,7 @@ def test_without_a_recovery_copy_quiescence_is_unknown(tmp_path: Path) -> None:
     assert quiescence["timing"]["elapsed_to_quiescence_seconds"] is None
     assert (
         quiescence["timing"]["elapsed_to_quiescence_unavailable_reason"]
-        == "not_quiescent"
+        == "no_recovery_database"
     )
     assert report["settlement"] is None
     assert report["settlement_unavailable_reason"] == "no_recovery_database"
@@ -1326,13 +1335,27 @@ class _Stop(BaseException):
     """A stop in the middle of a send, as stopping the app leaves one."""
 
 
-def _write_scheduler(store: OwnerStore) -> ContinuousGuardedApplication:
+class _CountingObserver(FakeCapabilityObserver):
+    """The library's capability answers, counting each time it is asked."""
+
+    def __init__(self) -> None:
+        super().__init__(CAPABILITY)
+        self.asked = 0
+
+    def observe(self, plan: FieldEffectPlan) -> CapabilityObservation:
+        self.asked += 1
+        return super().observe(plan)
+
+
+def _write_scheduler(
+    store: OwnerStore, observer: FakeCapabilityObserver | None = None
+) -> ContinuousGuardedApplication:
     """The app's field-effect scheduler over the store, as a restart builds it."""
     key = ("primary", "ebooks")
     return ContinuousGuardedApplication(
         store.repository,
         {key: store.service},
-        {key: FakeCapabilityObserver(CAPABILITY)},
+        {key: FakeCapabilityObserver(CAPABILITY) if observer is None else observer},
         PersistedFieldEffectAuthority(store.repository),
         (key,),
         store.clock,
@@ -1448,6 +1471,33 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
             assert _write_scheduler(store).run_cycle() is False
             assert store.patches == []
 
+    elif name in {"automatic-off", "automatic-off-paused"}:
+        if name == "automatic-off-paused":
+            repository.set_field_effect_paused(True, store.clock())
+        # The owner leaves Automatic, as Enter Preview does.
+        assert repository.enter_shadow_preview(store.clock(), ("ebooks",)) == (
+            "preview"
+        )
+
+        def check() -> None:
+            scheduler = _write_scheduler(store)
+            for _ in range(3):
+                scheduler.run_cycle()
+                store.ticks += 10**5
+            assert selected() is None
+            assert store.patches == []
+            if name == "automatic-off-paused":
+                repository.set_field_effect_paused(False, store.clock())
+                assert selected() is None
+            # Only the posture holds it. Turn on Automatic needs a finished
+            # reconciliation this store has no preparation to run, so the row
+            # is set as `activate_qualified_automatic` sets it.
+            repository._connection.execute(
+                "UPDATE metadata_policy_state SET posture='automatic' WHERE singleton=1"
+            )
+            repository._connection.commit()
+            assert selected() == plan_id
+
     elif name == "deferred":
         repository.suspend_field_effect_capability(
             scope="destination",
@@ -1478,12 +1528,36 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
             assert store.service.apply(plan_id).state == "retryable"
             assert selected() == plan_id
 
-    elif name in {"retrying", "held"}:
+    elif name in {"retrying", "held", "safety-paused", "safety-suspended"}:
         stopped = _circuit_open(store, plan_id)
         due = stopped.updated_at + field_hold_seconds(1) + 1
 
         def check() -> None:
             assert repository.revive_due_field_effect_retries(due) == 1
+
+        if name.startswith("safety"):
+            # The owner's Pause, or a suspension Automatic records on a failed
+            # admission; neither lifts by itself.
+            if name == "safety-paused":
+                repository.pause_automatic_safety(True, store.clock())
+            else:
+                repository.set_automatic_safety_state(
+                    AutomaticSafetyState(False, "automatic_authority_failed", ()),
+                    store.clock(),
+                )
+
+            def check() -> None:
+                scheduler = _write_scheduler(store)
+                for _ in range(3):
+                    store.ticks += 10**6
+                    scheduler.run_cycle()
+                assert repository.get_field_effect(plan_id).state == "stale"
+                assert repository.revive_due_field_effect_retries(due + 10**7) == 0
+                if name == "safety-paused":
+                    repository.pause_automatic_safety(False, store.clock())
+                else:
+                    repository.recover_automatic_safety(store.clock(), None)
+                assert repository.revive_due_field_effect_retries(due + 10**7) == 1
 
         if name == "held":
             repository.suspend_field_effect_capability(
@@ -1567,6 +1641,15 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
         ("cleanup", "will_run.write_cleanups", False, False),
         ("cleanup-exhausted", None, True, True),
         ("paused", "waiting_for_owner.writes_paused", True, False),
+        ("automatic-off", "waiting_for_owner.writes_automatic_off", True, False),
+        ("automatic-off-paused", "waiting_for_owner.writes_paused", True, False),
+        ("safety-paused", "waiting_for_owner.writes_automatic_safety", True, False),
+        (
+            "safety-suspended",
+            "waiting_for_owner.writes_automatic_safety",
+            True,
+            False,
+        ),
         ("stopped", "waiting_for_owner.writes_stopped", True, False),
         ("deferred", "undetermined.writes_deferred", False, False),
         ("held", "undetermined.writes_held", False, False),
@@ -1584,6 +1667,10 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
         "cleanup",
         "cleanup-exhausted",
         "paused",
+        "automatic-off",
+        "automatic-off-paused",
+        "safety-paused",
+        "safety-suspended",
         "stopped",
         "deferred",
         "held",
@@ -1664,6 +1751,96 @@ def test_a_decision_no_reader_can_parse_is_unresolved_and_stops_the_walk(
     flags = cast("dict[str, object]", assembled["quiescence"])
     assert _write_queue(assembled) == {"undetermined.writes_unresolved": 1}
     assert (flags["quiescent"], flags["settled"]) == (False, False)
+
+
+def test_the_owner_holds_are_the_product_s_own_terms() -> None:
+    """The posture and safety terms the report names are spelled exactly as
+    the scheduler's deferral and a stopped write's hold spell them."""
+    assert settled._AUTOMATIC_OFF_TERM_SQL in _FIELD_EFFECT_DEFERRED_SQL
+    assert settled._AUTOMATIC_SAFETY_HELD_SQL in _STOPPED_WRITE_BLOCKED_SQL
+
+
+def test_a_decision_whose_field_the_library_refused_is_asked_about_again(
+    tmp_path: Path,
+) -> None:
+    """With consent, a decision whose field the library refused is not an
+    owner wait: the scheduler records the refusal, and since that moves the
+    database its unsolicited walk asks the library again within ten minutes,
+    for as long as it refuses, and plans the write once it allows it. So the
+    install is not quiet.
+
+    Negative control: counted as `writes_pending` before review 5."""
+    store, report, _ = automatic_title_store(tmp_path)
+    try:
+        store.publish(report)
+        _permit(store)
+        observer = _CountingObserver()
+        observer.category = "insufficient_permission"
+        scheduler = _write_scheduler(store, observer)
+        # The app's loop: cycles until one finds nothing to take.
+        while scheduler.run_cycle():
+            pass
+        assert observer.asked == 1
+        repository = store.repository
+        assert (
+            repository.field_effect_capability_suspension("primary", "title")
+            == "insufficient_permission"
+        )
+
+        assembled = _assemble(
+            tmp_path / "owner.sqlite", _recovery(tmp_path / "recovery.sqlite")
+        )
+
+        flags = cast("dict[str, object]", assembled["quiescence"])
+        assert _write_queue(assembled) == {"will_run.writes_refused_by_library": 1}
+        assert (flags["quiescent"], flags["settled"]) == (False, False)
+        # The running scheduler asks again by itself, once its unsolicited
+        # walk finds the database moved on.
+        for _ in range(20):
+            scheduler.run_cycle()
+            store.ticks += 300
+        assert observer.asked >= 5
+        assert repository.next_field_effect_plan_id(None) is None
+        # Once the library allows the field, the write is planned.
+        observer.category = "allowed"
+        assert _write_scheduler(store, observer).schedule() == 1
+        assert repository.field_effect_capability_suspension("primary", "title") is None
+        assert repository.next_field_effect_plan_id(None) is not None
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("read", ("binding", "consent"))
+def test_a_storage_fault_in_the_decision_walk_is_raised_as_the_scheduler_raises_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """A storage fault binding a decision or reading its consent says nothing
+    about the decision: the scheduler raises it, and so does the report
+    rather than count the decision unresolved.
+
+    Negative control: counted as `writes_unresolved` before review 5."""
+    store, report, _ = automatic_title_store(tmp_path)
+    try:
+        store.publish(report)
+        _permit(store)
+
+        def fault(*_: object, **__: object) -> object:
+            raise FieldEffectError("persistence")
+
+        if read == "binding":
+            monkeypatch.setattr(PersistedFieldEffectAuthority, "resolve", fault)
+        else:
+            monkeypatch.setattr(
+                SQLiteMetadataReportRepository, "current_field_effect_consent", fault
+            )
+        with pytest.raises(FieldEffectError) as scheduled:
+            _write_scheduler(store).schedule()
+        assert scheduled.value.code == "persistence"
+        with pytest.raises(FieldEffectError) as reported:
+            settled._write_decision_rows(store.repository)
+        assert reported.value.code == "persistence"
+    finally:
+        store.close()
 
 
 def test_activity_before_the_earliest_recorded_request_leaves_no_lower_bound(

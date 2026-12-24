@@ -53,23 +53,35 @@ queries. Under `will_run`: a pending decision whose library and field have
 the owner's consent (`writes_pending`), a ready write (`writes_ready`), one
 the stop interrupted or that owes a read-back (`writes_interrupted`), a
 stopped write that is tried again after its wait (`writes_retrying`), and a
-cleanup a write owes (`write_cleanups`). Under `waiting_for_owner`: a pending
-decision without consent (`writes_awaiting_permission`), a write held by
-paused writes (`writes_paused`), and one that stopped for the owner
-(`writes_stopped`). A report-only install, one with no consent given, plans
-no write: its decisions wait for permission, so it can be quiet but not
-settled.
+cleanup a write owes (`write_cleanups`). A pending decision with consent
+whose field the library refused, for permission or because it has no such
+field, is `writes_refused_by_library`: the scheduler asks the library again
+by itself, at least every ten minutes, and writes once it allows the field,
+so the install is not quiet until the owner grants it on the library or
+takes the consent back.
+
+Under `waiting_for_owner`: a pending decision without consent
+(`writes_awaiting_permission`), a write held by paused writes
+(`writes_paused`), an automatic write held while Automatic is off, which
+only the owner's Turn on Automatic restores (`writes_automatic_off`), a
+stopped write held by Automatic's safety pause or a safety suspension,
+which only the owner's Resume automatic decisions or Recover lifts
+(`writes_automatic_safety`), and one that
+stopped for the owner (`writes_stopped`). While writes are paused, the
+automatic-off and safety holds count under `writes_paused`. A report-only
+install, one with no consent given, plans no write: its decisions wait for
+permission, so it can be quiet but not settled.
 
 Some writes wait on what the copies do not hold, and `undetermined` counts
 them, with `undetermined_reason: write_readiness_needs_live_state`: a ready
-write deferred until Automatic is back on, its work is read again, its check
-or another write of its field ends, or its field's hold lifts
-(`writes_deferred`); a stopped write held by a refusal the library's next
-answer clears, by Automatic's safety pause or by an unread book link
-(`writes_held`); a read-back waiting for its lost connection, which the
-scheduler asks about on every pass (`writes_waiting_for_target`); and a
-pending decision the scheduler cannot bind to its case or read
-(`writes_unresolved`). While any is counted, neither flag is true.
+write deferred until its work is read again, its check or another write of
+its field ends, or its field's hold lifts (`writes_deferred`); a stopped
+write held by a refusal the library's next answer clears or by an unread
+book link (`writes_held`); a read-back waiting for its lost connection,
+which the scheduler asks about on every pass (`writes_waiting_for_target`);
+and a pending decision the scheduler cannot bind to its case or read
+(`writes_unresolved`). While any is counted, neither flag is true. A storage
+fault reading a decision stops the report, as it stops the scheduler.
 
 A case kept for a recent write goes back to admission at the first discovery
 once the write is 30 days old, and admission retires it unless a pin on the
@@ -106,9 +118,10 @@ install went quiet, only bounds on it:
   and the last provider access any current report records.
 - `elapsed_to_quiescence_seconds` is the time between the two, a lower bound,
   given only when the install is quiet. Otherwise it is `null` and
-  `elapsed_to_quiescence_unavailable_reason` says why: `not_quiescent`,
-  `no_request_or_activity`, or `activity_before_earliest_request` when Scan
-  now overwrote the request time after the last provider request.
+  `elapsed_to_quiescence_unavailable_reason` says why: `no_recovery_database`
+  when quiet is unknown, `not_quiescent`, `no_request_or_activity`, or
+  `activity_before_earliest_request` when Scan now overwrote the request time
+  after the last provider request.
 - `elapsed_upper_bound_seconds` runs from the earliest request to
   `generated_at`, which is at or after the copy.
 
@@ -169,7 +182,9 @@ recovery store records no work for them.
   does next. It does not say whether a write will land: that needs the
   library's answers. A pending automatic choice equal to the field's value is
   recorded as no change at the scheduler's next pass instead of being written;
-  the report counts it like any other pending decision. A cleanup of a
+  the report counts it like any other pending decision. A refused field is
+  read from the refusal the scheduler last recorded; the library may allow it
+  by now. A cleanup of a
   retained cover a kept restore point still lists is counted, though it waits
   for that restore point.
 - `next_library_poll_at` is `null` when a library's latest scan did not
