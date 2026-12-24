@@ -742,7 +742,10 @@ def _newly_failed(report: MetadataReport, prior: MetadataReport) -> bool:
     lane can outrank another's `no_match`; a source that asked none is
     compared by its status. A source fails anew when it answered in `prior`
     and now fails where it had not failed there: on a lane that was not a
-    failing lane in `prior`, or, without lanes, as a whole. A source absent
+    failing lane in `prior`, or, without lanes, as a whole. It also fails
+    anew when a lane fails now and a record it held in `prior` is gone,
+    because a source with a failed lane is not asked for a record its search
+    dropped (ADR-0111). A source absent
     from `prior`, or one that answered nothing there, supported no value in
     it, so its failure now changes nothing.
     """
@@ -763,10 +766,15 @@ def _newly_failed(report: MetadataReport, prior: MetadataReport) -> bool:
         failed_lanes = {
             lane.identity for lane in earlier.lanes if lane.status in failing
         }
-        if any(
-            lane.status in failing and lane.identity not in failed_lanes
-            for lane in provider.lanes
-        ):
+        now_failing = [lane for lane in provider.lanes if lane.status in failing]
+        if any(lane.identity not in failed_lanes for lane in now_failing):
+            return True
+        # A source with a failed lane is not asked for a record its search
+        # dropped (ADR-0111, `record_lookup_permitted`), so a record it held
+        # in `prior` and lost beside a failing lane may be the failure's doing.
+        if now_failing and {value.identity for value in earlier.candidates} - {
+            value.identity for value in provider.candidates
+        }:
             return True
     return False
 

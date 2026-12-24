@@ -179,7 +179,9 @@ nothing has changed. Letting a match go is #1353's subject.
   whether or not a third source had already failed; the owner's waiting choice
   stays queued; a source that had already failed holds nothing back, so two
   sources that now agree take the ordinary path; `_newly_failed` lane by lane,
-  and over a source that had failed as a whole or was not in the report.
+  over a source whose status is a failing aggregate, over a record lost beside
+  a failing lane, and over a source that had failed as a whole or was not in
+  the report.
 
 ## Amendment: a search reads the current book link (#2246)
 
@@ -202,12 +204,16 @@ its fields as they were.
 The rule now reads as follows. A failure is still a status in
 `PROVIDER_RECOVERY_ELIGIBLE_STATUSES`, and any other status is an answer. A
 source that answered in the prior report, on at least one lane or, if it asked
-none, by its status, fails anew when either holds:
+none, by its status, fails anew when any of these holds:
 
 - it asked no lanes and its status fails in the new report;
 - one of its lanes fails in the new report, and that lane had not failed in
   the prior report. A lane is one query, and it is the same lane when its
-  identity is the same.
+  identity is the same;
+- one of its lanes fails in the new report, and a record it held in the prior
+  report is gone: a source with a failed lane is not asked for a record its
+  search dropped
+  ([ADR-0111](0111-look-a-matched-record-up-before-letting-it-go.md)).
 
 A source that asked lanes is compared lane by lane and never by its own
 status, which is an aggregate: one lane that could not answer can outrank
@@ -216,8 +222,8 @@ another lane's `no_match`.
 When any source fails anew, everything stays and the mark is a week on
 (decision 3), as under the old rule. A source that the prior report did not
 have, or that answered nothing there, supported no value there, and neither
-did a lane that had already failed there. Their failure now changes nothing,
-and the other rules of decision 5 decide.
+did a lane that had already failed there unless a record is gone as above.
+Their failure now changes nothing, and the other rules of decision 5 decide.
 
 One case changes the other way: a failing source that the prior report did not
 have used to keep everything, and no longer holds the other sources back. The

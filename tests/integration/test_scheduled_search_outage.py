@@ -221,10 +221,23 @@ def test_a_lane_is_compared_by_its_own_status_not_the_sources() -> None:
     that lane, so only a lane that had not failed is a failure anew."""
     one_empty = _lanes(("open_library", 1), empty=(("open_library", 0),))
     assert one_empty.providers[1].status in PROVIDER_RECOVERY_ELIGIBLE_STATUSES
-    # Answered on lane 0 before, still down on lane 1 only: nothing new.
-    assert not _newly_failed(one_empty, _lanes(("open_library", 1)))
+    # Found nothing on lane 0 and was down on lane 1 before, and still is.
+    assert not _newly_failed(one_empty, one_empty)
     # Down on lane 1 before while lane 0 found nothing; now lane 0 is down.
     assert _newly_failed(_lanes(("open_library", 0), ("open_library", 1)), one_empty)
+
+
+def test_a_record_lost_beside_a_failing_lane_is_a_failure_anew() -> None:
+    """Lane 1 was down before and still is, and lane 0 now finds nothing
+    where it found the record. A source with a failed lane is not asked for
+    a record its search dropped (ADR-0111), so the loss may be the outage's
+    doing, and the search keeps everything."""
+    lost = _lanes(("open_library", 1), empty=(("open_library", 0),))
+    before = _lanes(("open_library", 1))
+    assert before.providers[1].candidates and not lost.providers[1].candidates
+    assert _newly_failed(lost, before)
+    # With every lane answering, a lost record is an answer.
+    assert not _newly_failed(_lanes(empty=(("open_library", 0),)), _lanes())
 
 
 def test_a_source_down_as_a_whole_before_holds_nothing_back() -> None:
