@@ -86,11 +86,11 @@ kept for 30 days, that the previous build can be started on
    or deleted. A tag whose commit the workflow refuses, or whose image fails
    the scan or qualification, is followed by the next number, not reused: a
    failed `vX.Y.0` becomes `vX.Y.1`, qualified as that minor's first release
-   (decision 5). Only a run that failed for a reason outside the commit, such
-   as a registry outage, is run again on the same tag. Only the maintainer
-   creates `v*` tags; no agent or workflow does. The tagged commit's
-   `__version__` is the tag's version in its Python form (`v1.0.0-rc.1` is
-   `1.0.0rc1`, `v1.0.0` is `1.0.0`).
+   (decisions 5 and 8). Only a run that failed for a reason outside the
+   commit, such as a registry outage, is run again on the same tag. Only the
+   maintainer creates `v*` tags; no agent or workflow does. The tagged
+   commit's `__version__` is the tag's version in its Python form
+   (`v1.0.0-rc.1` is `1.0.0rc1`, `v1.0.0` is `1.0.0`).
    `main` carries the next minor's development version (`1.1.0.dev0` once
    `release/1.0` is cut), so no build from `main` reports a released number.
 
@@ -111,18 +111,19 @@ kept for 30 days, that the previous build can be started on
    temporary: it takes patches until 30 days after the next minor is tagged
    (decision 10), and nothing after that.
 
-5. **Promotion.** A minor's first release is refused unless a candidate of
-   its minor exists: `vX.Y.0` needs a `vX.Y.0-rc.N`, and a `vX.Y.1` that
-   replaces an unpublished `vX.Y.0` needs a `vX.Y.1-rc.N` unless it differs
-   from that `vX.Y.0` only in `_version.py` and `CHANGELOG.md`. Any final
-   that has candidates may differ from the newest of them only in those two
-   files, so the source that settled is the source that ships. Known issues
-   and migration notes found during the settle go in the changelog section.
-   The image is rebuilt from that commit.
-   Base images are pinned by digest (`Dockerfile:14`, `:47`, `:63-64`, `:75`)
-   and dependencies by lockfile, but the ffprobe build stage installs its
-   compilers from Debian's current packages (`Dockerfile:17-20`), so the
-   rebuild is not byte-identical; decision 8 checks the final image itself.
+5. **Promotion.** A minor's first published final, `vX.Y.0` or a patch that
+   replaces an unpublished one, is refused unless a candidate of that minor
+   exists, and it may differ from the minor's newest candidate only in
+   `_version.py` and `CHANGELOG.md`; a real fix after a failed `vX.Y.0`
+   therefore takes its own `vX.Y.1-rc.1`. A later patch that has candidates
+   may differ from its newest only in those two files. So the source that
+   settled is the source that ships. Known issues and migration notes found
+   during the settle go in the changelog section. The image is rebuilt from
+   that commit. Base images are pinned by digest (`Dockerfile:14`, `:47`,
+   `:63-64`, `:75`) and dependencies by lockfile, but the ffprobe build stage
+   installs its compilers from Debian's current packages (`Dockerfile:17-20`),
+   so the rebuild is not byte-identical; decision 8 checks the final image
+   itself.
 
 6. **The release workflow** runs on a pushed `v*` tag, on a published
    release, and by hand. It changes nothing outside the run unless the tag
@@ -184,9 +185,9 @@ kept for 30 days, that the previous build can be started on
    - "Upgrades from every supported prior release" means from the previous
      release and from the newest release of each earlier minor of the same
      major.
-   - A patch passes the CI gates, the same upgrades and the backup and
-     restore drill. It takes a candidate and a settle only when it changes a
-     stored shape, except under decision 12.
+   - Any other patch passes the CI gates, the same upgrades and the
+     backup and restore drill. It takes a candidate and a settle only when it
+     changes a stored shape, except under decision 12.
    - Every final image, rebuilt under decision 5, passes the fresh install
      and an upgrade from the previous release on its own digest before the
      maintainer publishes its draft.
@@ -301,8 +302,8 @@ binds each signature to the tag's workflow run, with nothing to leak.
   the release is published, and that the published mode builds and signs
   nothing.
 - A dry run on a throwaway tag in a scratch repository produces the image,
-  SBOM, provenance, scan, bundle and checksums as run artifacts only;
-  signing is first exercised by `1.0.0-rc.1`.
+  SBOM, scan, bundle and checksums as run artifacts only; signing and
+  attestation are first exercised by `1.0.0-rc.1`.
 - `1.0.0-rc.1` is cut by these steps, and the fresh-install check and the
   backup and restore drill run against its published image before 1.0.0.
 - Before 1.0.0, a rollback from the candidate to the previous candidate with
