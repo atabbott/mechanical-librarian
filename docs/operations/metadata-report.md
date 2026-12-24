@@ -223,7 +223,7 @@ eight ISBN families is `query_limit_exceeded` and sends nothing.
 
 A work candidate is admitted only with one exact normalized title, or one a
 named production matches ([below](#work-search-ladder)), the complete authors
-(in any order for an exact title), one provider work identity and no
+(in any order, except for some productions), one provider work identity and no
 translation, adaptation or uncertain abridgement marker. An ISBN lane skips the
 work fallback only when every candidate proves the same target work. Failed
 lanes are unavailable, not dissent. A creator list differing only by an omitted
@@ -657,7 +657,7 @@ If settlement cannot commit, preparation stops; see
 
 The report ID is derived from the complete canonical document, including each
 provider's [`accessed_at`](#held-provider-answers) (`null` when no request
-or held answer served it).
+or held answer was used).
 A new observation creates a new immutable report even when the facts are
 unchanged, unless every provider's first answer and the rest it used were held,
 which yields the same report again; only the current pointer moves. Replay
