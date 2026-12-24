@@ -48,6 +48,29 @@ that runs only if another job's try answers or fails. A finished work's
 scheduled search, a kept case's retirement and the library poll are left out;
 `scheduled` gives when the next of each is due.
 
+Writes to the library count too, read through the write scheduler's own
+queries. Under `will_run`: a pending decision whose library and field have
+the owner's consent (`writes_pending`), a ready write (`writes_ready`), one
+the stop interrupted or that owes a read-back (`writes_interrupted`), a
+stopped write that is tried again after its wait (`writes_retrying`), and a
+cleanup a write owes (`write_cleanups`). Under `waiting_for_owner`: a pending
+decision without consent (`writes_awaiting_permission`), a write held by
+paused writes (`writes_paused`), and one that stopped for the owner
+(`writes_stopped`). A report-only install, one with no consent given, plans
+no write: its decisions wait for permission, so it can be quiet but not
+settled.
+
+Some writes wait on what the copies do not hold, and `undetermined` counts
+them, with `undetermined_reason: write_readiness_needs_live_state`: a ready
+write deferred until Automatic is back on, its work is read again, its check
+or another write of its field ends, or its field's hold lifts
+(`writes_deferred`); a stopped write held by a refusal the library's next
+answer clears, by Automatic's safety pause or by an unread book link
+(`writes_held`); a read-back waiting for its lost connection, which the
+scheduler asks about on every pass (`writes_waiting_for_target`); and a
+pending decision the scheduler cannot bind to its case or read
+(`writes_unresolved`). While any is counted, neither flag is true.
+
 A case kept for a recent write goes back to admission at the first discovery
 once the write is 30 days old, and admission retires it unless a pin on the
 work has changed. The headline can then move with no provider request:
@@ -64,8 +87,9 @@ counts are `failed_retrying_daily` and `recovery_jobs_daily`.
 or given up, and nothing waits for the owner: no failed work waiting for Scan
 now or Retry, no cover answer that failed six times in a row (asked again
 only by a reviewer save or Scan now), no refused connection, preparation not
-paused and no recovery job held by a dormant provider (`waiting_for_owner`). A given-up job stays
-given up until the owner's Retry now.
+paused, no write held for the owner and no recovery job held by a dormant
+provider (`waiting_for_owner`). A given-up job stays given up until the
+owner's Retry now.
 
 Without `--recovery-database` neither can be known: the three flags,
 `settlement` and the recovery counts are `null`, with
@@ -81,7 +105,10 @@ install went quiet, only bounds on it:
 - `last_provider_activity_at` is the later of the last recovery job attempt
   and the last provider access any current report records.
 - `elapsed_to_quiescence_seconds` is the time between the two, a lower bound,
-  given only when the install is quiet.
+  given only when the install is quiet. Otherwise it is `null` and
+  `elapsed_to_quiescence_unavailable_reason` says why: `not_quiescent`,
+  `no_request_or_activity`, or `activity_before_earliest_request` when Scan
+  now overwrote the request time after the last provider request.
 - `elapsed_upper_bound_seconds` runs from the earliest request to
   `generated_at`, which is at or after the copy.
 
@@ -90,7 +117,7 @@ install went quiet, only bounds on it:
 | Key | Contents |
 | --- | --- |
 | `headline` | Questions (attention fields) and books asking per 100 books, on the stored cover authority with covers, for every configured library, by medium, and on the live cover authority under `live`. `null` per 100 with no books. |
-| `quiescence` | The flags above, `will_run`, `waiting_for_owner`, `scheduled` and `timing`. |
+| `quiescence` | The flags above, `will_run`, `waiting_for_owner`, `undetermined`, `scheduled` and `timing`. |
 | `settlement` | Recovery jobs by class (`completed`, `terminal`, `will_run`, `waiting_for_owner`, `inconsistent`) and by rule, per provider and library in `groups`, with the store's own `activity` and `throttling` reads. |
 | `libraries[].media` | Per medium: items by package outcome, `works` (all but report-only), `eligible` (with proposals), `cases`, and `attention_stored` and `attention_live` (works asking and their share, cases, fields, fields per case and the cold-start composition by destination, cause and class). |
 | `libraries[].lane_outcomes` | Each provider's lane end states as `answered`, `no_match`, `throttled`, `source_failure`, `refused`, `not_asked` or `unknown`. |
@@ -138,6 +165,13 @@ recovery store records no work for them.
 - Failed cover answers are counted whether or not a cover reviewer is ready,
   which the copies cannot say. A case kept for a recent write asks no advice,
   so its failed answer is not counted.
+- Writes are counted for configured libraries, by what the write scheduler
+  does next. It does not say whether a write will land: that needs the
+  library's answers. A pending automatic choice equal to the field's value is
+  recorded as no change at the scheduler's next pass instead of being written;
+  the report counts it like any other pending decision. A cleanup of a
+  retained cover a kept restore point still lists is counted, though it waits
+  for that restore point.
 - `next_library_poll_at` is `null` when a library's latest scan did not
   complete or the settings have no review section: a scan that ended with
   failures waits on a backoff the install keeps in memory.

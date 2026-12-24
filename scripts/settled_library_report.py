@@ -9,13 +9,15 @@ cold-start report it builds from the same reads is embedded unchanged under
 
 Beside it the report says whether the install is quiet and settled. Quiet
 means nothing can still run by itself, even after another try answers or
-fails: no scan, work, retry, delivery, reviewer request, cover answer or
-provider recovery job is due, apart from a finished work's scheduled search,
-a kept case's retirement and the library poll. A failed work or a recovery job whose source failed its last checks is
-tried again every day for ever, so ``quiescent_apart_from_daily_retries``
-leaves those out. Settled also needs every recovery job finished or given
-up and nothing waiting for the owner. Without ``--recovery-database`` neither
-can be known and both are null.
+fails: no scan, work, retry, delivery, reviewer request, cover answer, write
+to the library or provider recovery job is due, apart from a finished work's
+scheduled search, a kept case's retirement and the library poll. A write
+that waits on what the copies do not hold, such as the library's next
+answer, keeps both flags false. A failed work or a recovery job whose source
+failed its last checks is tried again every day for ever, so
+``quiescent_apart_from_daily_retries`` leaves those out. Settled also needs
+every recovery job finished or given up and nothing waiting for the owner.
+Without ``--recovery-database`` neither can be known and both are null.
 
 It also counts, per library and medium, the books, the questions the owner is
 asked, the automatic decisions by what they did, the automatic abstentions by
@@ -43,10 +45,23 @@ import sqlite3
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TextIO, cast
 
+from mechanical_librarian.adapters.field_effect_authority import (
+    PersistedFieldEffectAuthority,
+)
+from mechanical_librarian.adapters.persistence.field_effect_activity import (
+    _OWNER_ACTION_COUNT_SQL,
+)
+from mechanical_librarian.adapters.persistence.field_effects import (
+    readback_waiting_sql,
+)
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+)
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     ProviderRecoveryStoreError,
     SQLiteProviderRecoveryStore,
@@ -60,10 +75,32 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _CURRENT_COVER_ATTENTION_AUTHORITY_SQL,
     _CURRENT_LIBRARY_FROM_SQL,
     _LATEST_VERIFIED_WRITE_SQL,
+    _RETRIED_STALE_SQL,
+    _RETRY_ROOM_SQL,
+    _RETRY_ROUNDS_SQL,
     _REVIEW_ATTENTION_SQL,
+    _STOPPED_WRITE_CURRENT_SQL,
     _STORED_COVER_ATTENTION_AUTHORITY_SQL,
 )
-from mechanical_librarian.application.configuration import ApplicationConfiguration
+from mechanical_librarian.adapters.persistence.schema import (
+    _FIELD_EFFECT_DEFERRED_SQL,
+    _FIELD_EFFECT_READY_STATES_SQL,
+    _STOPPED_WRITE_WAITING_SQL,
+)
+from mechanical_librarian.application.configuration import (
+    ApplicationConfiguration,
+    ReviewWebConfiguration,
+)
+from mechanical_librarian.application.continuous_field_effects import (
+    ContinuousGuardedApplication,
+)
+from mechanical_librarian.application.field_effects import GuardedApplicationError
+from mechanical_librarian.bootstrap.composition import _bind_description_authority
+from mechanical_librarian.domain.field_effect import (
+    FIELD_EFFECT_RETRY_ROUNDS,
+    FieldEffectError,
+)
+from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     ProviderStatus,
@@ -157,6 +194,9 @@ _RULE_CLASS = {
 }
 _REFUSED_CONDITIONS = ("tls", "authentication", "authorization")
 _NO_RECOVERY = "no_recovery_database"
+# Whether some writes run turns on state no copy holds: the library's
+# answers, an in-memory wait or the owner's next step.
+_LIVE_STATE = "write_readiness_needs_live_state"
 
 # A package's medium, outcome and attention on the stored and live cover
 # authority, as cold-start counts its works.
@@ -414,6 +454,59 @@ _RECOVERY_RULES_SQL = (
     "AND h.generation=j.generation GROUP BY 1,2,3,4,5,6 ORDER BY 1,2,3,4,5,6"
 )
 _DAILY_RULES = frozenset({"scheduled", "spent_requeued", "spent_pending"})
+# Each write plan the field-effect scheduler still holds, by what it does
+# next, through the scheduler's own predicates. A read-back waiting for its
+# lost connection is probed each pass (`_observe_waiting_connections`); an
+# interrupted plan or a pending action is taken by restart recovery
+# (`pending_field_effect_plan_ids`, `pending_field_effect_action_plan_ids`);
+# a ready plan not deferred is the next claim (`next_field_effect_plan_id`);
+# a stopped write with rounds and room left is revived once its wait has
+# passed unless something holds it (`revive_due_field_effect_retries`,
+# Activity's retry count).
+_WRITE_PLANS_SQL = (
+    "SELECT effect.connection_name,effect.library_name,CASE WHEN "
+    + readback_waiting_sql("effect")
+    + " THEN 'waiting_for_target' "
+    "WHEN effect.state IN ('claimed','applying','reconciling') OR EXISTS ("
+    "SELECT 1 FROM field_effect_actions action WHERE action.plan_id=effect.plan_id "
+    "AND action.state IN ('pending','claimed')) THEN 'interrupted' "
+    "WHEN effect.state IN "
+    + _FIELD_EFFECT_READY_STATES_SQL
+    + " THEN CASE WHEN "
+    + _FIELD_EFFECT_DEFERRED_SQL
+    + " THEN 'deferred' ELSE 'ready' END WHEN "
+    + _RETRIED_STALE_SQL
+    + " AND "
+    + _STOPPED_WRITE_CURRENT_SQL
+    + " AND "
+    + _RETRY_ROUNDS_SQL
+    + "<? AND "
+    + _RETRY_ROOM_SQL
+    + " THEN CASE WHEN "
+    + _STOPPED_WRITE_WAITING_SQL
+    + " THEN 'held' ELSE 'retrying' END END,count(*) "
+    "FROM field_effects effect GROUP BY 1,2,3"
+)
+# The writes that stopped for the owner, as Activity counts them, by library.
+_WRITES_STOPPED_SQL = (
+    _OWNER_ACTION_COUNT_SQL.replace(
+        "SELECT count(*) FROM",
+        "SELECT effect.connection_name,effect.library_name,count(*) FROM",
+        1,
+    )
+    + " GROUP BY 1,2"
+)
+# Cleanups a write owes, each tried at most three times
+# (`pending_field_effect_cleanups`, `pending_retained_cover_removals`).
+_WRITE_CLEANUPS_SQL = (
+    "SELECT effect.connection_name,effect.library_name,count(*) FROM ("
+    "SELECT plan_id FROM field_effect_cleanups WHERE state='pending' AND attempt<3 "
+    "UNION ALL SELECT plan_id FROM retained_cover_removals "
+    "WHERE state='pending' AND attempt<3) cleanup "
+    "JOIN field_effects effect ON effect.plan_id=cleanup.plan_id GROUP BY 1,2"
+)
+_WRITES_PAUSED_SQL = "SELECT paused FROM field_effect_control WHERE singleton=1"
+_PAGE = 100
 
 
 def _decision_kind(
@@ -511,11 +604,66 @@ def _kept_rows(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
     ]
 
 
+def _write_decision_rows(
+    repository: SQLiteMetadataReportRepository,
+) -> list[tuple[object, ...]]:
+    """(connection, library, class, count) of the decisions the field-effect
+    scheduler would plan, read as it reads them.
+
+    It pages `pending_field_effect_decision_documents`, binds each decision
+    to its case (`PersistedFieldEffectAuthority`) and plans it only where its
+    library is served and its library and field hold a current consent
+    (`ContinuousGuardedApplication._schedule_decision`). A decision without
+    one waits for the owner's permission. One it cannot bind is `unresolved`,
+    counted for no library; one it cannot read stops the walk there, as it
+    stops the scheduler's.
+    """
+    authority = PersistedFieldEffectAuthority(repository)
+    counts: Counter[tuple[object, object, str]] = Counter()
+    cursor: tuple[int, str] | None = None
+    while True:
+        documents = repository.pending_field_effect_decision_documents(_PAGE, cursor)
+        for document in documents:
+            try:
+                decision = ContinuousGuardedApplication._decision(document)
+            except (FieldEffectError, ValueError):
+                counts[(None, None, "unresolved")] += 1
+                return [(*key, count) for key, count in sorted(counts.items(), key=str)]
+            cursor = (decision.occurred_at, decision.decision_id)
+            if type(decision) is HumanDecision and decision.application != "apply":
+                continue
+            try:
+                snapshot = authority.resolve(decision)
+            except (FieldEffectError, GuardedApplicationError, ValueError):
+                counts[(None, None, "unresolved")] += 1
+                continue
+            key = (snapshot.connection, snapshot.library)
+            try:
+                repository.current_field_effect_consent(*key, snapshot.destination)
+            except FieldEffectError as error:
+                counts[
+                    (*key, "unpermitted" if error.code == "consent" else "unresolved")
+                ] += 1
+                continue
+            counts[(*key, "pending")] += 1
+        if len(documents) < _PAGE:
+            return [(*key, count) for key, count in sorted(counts.items(), key=str)]
+
+
 def settled_snapshot(
-    connection: sqlite3.Connection, generated_at: int
+    connection: sqlite3.Connection,
+    generated_at: int,
+    review: ReviewWebConfiguration | None = None,
 ) -> dict[str, object]:
-    """Read every aggregate the cold-start report lacks in one read transaction."""
+    """Read every aggregate the cold-start report lacks in one read transaction.
+
+    `review` binds the description settings the app binds, which the
+    scheduler's pending read consults.
+    """
     rows = cold_start._rows
+    # Bound outside the transaction, as the app binds it once at start.
+    repository = SQLiteMetadataReportRepository(connection)
+    _bind_description_authority(repository, review)
     connection.execute("BEGIN")
     try:
         return {
@@ -534,6 +682,13 @@ def settled_snapshot(
             "abstentions": rows(connection, _ABSTENTIONS_SQL),
             "cover_answers": _cover_answer_rows(connection),
             "kept": _kept_rows(connection),
+            "write_plans": rows(
+                connection, _WRITE_PLANS_SQL, (FIELD_EFFECT_RETRY_ROUNDS,)
+            ),
+            "writes_stopped": rows(connection, _WRITES_STOPPED_SQL),
+            "write_cleanups": rows(connection, _WRITE_CLEANUPS_SQL),
+            "writes_paused": rows(connection, _WRITES_PAUSED_SQL),
+            "write_decisions": _write_decision_rows(repository),
         }
     finally:
         connection.execute("COMMIT")
@@ -632,6 +787,61 @@ def _accessed_epoch(value: object) -> int | None:
         return None
 
 
+def _write_queue(
+    configured: Callable[[str], list[tuple[object, ...]]],
+    settled: dict[str, object],
+) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+    """The field-effect scheduler's work: what it does by itself, what waits
+    for the owner, and what waits on state a copy does not hold.
+
+    A decision with consent is planned even while writes are paused; a ready,
+    deferred or held write waits for Resume while they are. A deferred write
+    waits for Automatic, its work's next reading, its check, its field's hold
+    or another write of its field; a held one for a suspension the target's
+    next answer clears, for Automatic, or for its work's next reading; a
+    read-back for its lost connection to answer, which the scheduler asks
+    each pass. Which comes first is not in the copies.
+    """
+    plans: Counter[str] = Counter()
+    for _, _, kind, count in configured("write_plans"):
+        plans[cast("str", kind)] += cast("int", count)
+    decisions: Counter[str] = Counter()
+    for _, _, kind, count in configured("write_decisions"):
+        decisions[cast("str", kind)] += cast("int", count)
+    paused = cast("list[tuple[object, ...]]", settled["writes_paused"])
+    # What paused writes hold back: nothing is claimed or revived.
+    on_pause = ("ready", "deferred", "held") if paused and paused[0][0] else ()
+    unbound = sum(
+        cast("int", row[3])
+        for row in cast("list[tuple[object, ...]]", settled["write_decisions"])
+        if row[0] is None
+    )
+    return (
+        {
+            "writes_pending": decisions["pending"],
+            "writes_ready": 0 if on_pause else plans["ready"],
+            "writes_interrupted": plans["interrupted"],
+            "writes_retrying": plans["retrying"],
+            "write_cleanups": sum(
+                cast("int", row[2]) for row in configured("write_cleanups")
+            ),
+        },
+        {
+            "writes_awaiting_permission": decisions["unpermitted"],
+            "writes_paused": sum(plans[kind] for kind in on_pause),
+            "writes_stopped": sum(
+                cast("int", row[2]) for row in configured("writes_stopped")
+            ),
+        },
+        {
+            "writes_deferred": 0 if on_pause else plans["deferred"],
+            "writes_held": 0 if on_pause else plans["held"],
+            "writes_waiting_for_target": plans["waiting_for_target"],
+            "writes_unresolved": decisions["unresolved"] + unbound,
+        },
+    )
+
+
 def _quiescence(
     configuration: ApplicationConfiguration,
     recovery_events: dict[str, object] | None,
@@ -666,6 +876,7 @@ def _quiescence(
     ]
     paused = cast("list[tuple[object, ...]]", settled["paused"])
     jobs = None if settlement is None else cast("dict[str, int]", settlement["jobs"])
+    writes, held_writes, undetermined = _write_queue(configured, settled)
     will_run = {
         "scans_in_flight": total(
             "scans", 3, where=("queued", "discovering", "processing")
@@ -689,6 +900,7 @@ def _quiescence(
         "connections_unavailable": sum(
             1 for row in conditions if row[1] not in _REFUSED_CONDITIONS
         ),
+        **writes,
         "recovery_jobs": None if jobs is None else jobs["will_run"],
         "recovery_jobs_daily": None if jobs is None else jobs["will_run_daily"],
     }
@@ -701,6 +913,7 @@ def _quiescence(
             1 for row in conditions if row[1] in _REFUSED_CONDITIONS
         ),
         "preparation_paused": bool(paused and paused[0][0]),
+        **held_writes,
         "recovery_jobs": None if jobs is None else jobs["waiting_for_owner"],
     }
     research = configured("research")
@@ -752,9 +965,11 @@ def _quiescence(
             for key, value in will_run.items()
             if key not in {"failed_retrying_daily", "recovery_jobs_daily"}
         }
-        quiescent = not any(counted.values())
+        unknown = any(undetermined.values())
+        quiescent = not any(counted.values()) and not unknown
         relaxed = (
-            counted["failed_retrying"] == will_run["failed_retrying_daily"]
+            not unknown
+            and counted["failed_retrying"] == will_run["failed_retrying_daily"]
             and counted["recovery_jobs"] == will_run["recovery_jobs_daily"]
             and not any(
                 value
@@ -772,20 +987,41 @@ def _quiescence(
         "unavailable_reason": _NO_RECOVERY if jobs is None else None,
         "will_run": will_run,
         "waiting_for_owner": waiting,
+        "undetermined": undetermined,
+        "undetermined_reason": (_LIVE_STATE if any(undetermined.values()) else None),
         "scheduled": scheduled,
-        "timing": {
-            "earliest_request_at": earliest,
-            "last_provider_activity_at": last,
-            "quiet_for_seconds": None if last is None else generated_at - last,
-            "elapsed_to_quiescence_seconds": (
-                last - earliest
-                if quiescent and last is not None and earliest is not None
-                else None
-            ),
-            "elapsed_upper_bound_seconds": (
-                None if earliest is None else generated_at - earliest
-            ),
-        },
+        "timing": _timing(quiescent, earliest, last, generated_at),
+    }
+
+
+def _timing(
+    quiescent: bool | None, earliest: int | None, last: int | None, generated_at: int
+) -> dict[str, object]:
+    """The bounds on the time from the first request to quiescence.
+
+    Scan now can reuse a library's scan row and overwrite its request time
+    (`review_scans.py`), so the last provider activity can precede the
+    earliest request still recorded; the lower bound is then unknown.
+    """
+    if quiescent is not True:
+        reason: str | None = "not_quiescent"
+    elif earliest is None or last is None:
+        reason = "no_request_or_activity"
+    elif last < earliest:
+        reason = "activity_before_earliest_request"
+    else:
+        reason = None
+    return {
+        "earliest_request_at": earliest,
+        "last_provider_activity_at": last,
+        "quiet_for_seconds": None if last is None else generated_at - last,
+        "elapsed_to_quiescence_seconds": (
+            None if reason is not None else cast("int", last) - cast("int", earliest)
+        ),
+        "elapsed_to_quiescence_unavailable_reason": reason,
+        "elapsed_upper_bound_seconds": (
+            None if earliest is None else generated_at - earliest
+        ),
     }
 
 
@@ -1115,7 +1351,9 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
     generated_at = int(time.time())
     connection = cold_start._open_read_only(arguments.database)
     try:
-        settled = settled_snapshot(connection, generated_at)
+        settled = settled_snapshot(
+            connection, generated_at, inputs.configuration.review
+        )
     finally:
         connection.close()
     settlement = (

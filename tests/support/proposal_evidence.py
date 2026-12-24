@@ -930,3 +930,105 @@ def _image_unavailable_isbn_report(
             ),
         ),
     )
+
+
+def bibliographic_report(
+    *,
+    current_title: str | None,
+    providers: tuple,
+    local_claims: tuple = (),
+):
+    """A report whose title the sources may restate, with no subtitle or
+    series in the library."""
+    return _report(
+        fields=_fields(
+            current_title,
+            subtitle=TargetField(
+                TargetDestination.SUBTITLE,
+                TargetFieldState.MISSING,
+            ),
+            series=TargetField(
+                TargetDestination.SERIES,
+                TargetFieldState.MISSING,
+            ),
+        ),
+        local_claims=local_claims,
+        providers=providers,
+    )
+
+
+def bibliographic_source(
+    name: str,
+    candidate: str,
+    *,
+    titles: tuple[str, ...],
+    edition_title: str | None = None,
+    subtitle: str | None = None,
+    series: str | None = None,
+    sequence: str | None = None,
+):
+    """One source's work titles, edition title, subtitle and series claims."""
+    claims = [
+        _claim(
+            name,
+            candidate,
+            ClaimKind.TITLE,
+            title,
+            scope=ClaimScope.WORK,
+            order=index,
+        )
+        for index, title in enumerate(titles)
+    ]
+    if edition_title is not None:
+        claims.append(
+            _claim(
+                name,
+                candidate,
+                ClaimKind.TITLE,
+                edition_title,
+                scope=ClaimScope.EDITION,
+                order=len(claims),
+            )
+        )
+    if subtitle is not None:
+        claims.append(
+            _claim(
+                name,
+                candidate,
+                ClaimKind.SUBTITLE,
+                subtitle,
+                scope=ClaimScope.EDITION,
+                order=len(claims),
+                applicability="ebook",
+            )
+        )
+    if series is not None:
+        claims.append(
+            _claim(
+                name,
+                candidate,
+                ClaimKind.SERIES,
+                series,
+                scope=ClaimScope.WORK,
+                order=len(claims),
+            )
+        )
+    if sequence is not None:
+        claims.append(
+            _claim(
+                name,
+                candidate,
+                ClaimKind.SERIES_SEQUENCE,
+                sequence,
+                scope=ClaimScope.WORK,
+                order=len(claims),
+            )
+        )
+    return _provider(
+        name,
+        candidate,
+        tuple(claims),
+        authority=(
+            name if name in {"google_books", "hardcover", "open_library"} else None
+        ),
+    )

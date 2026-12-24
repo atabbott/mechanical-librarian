@@ -29,9 +29,10 @@ from mechanical_librarian.adapters.persistence.provider_recovery import (
     SQLiteProviderRecoveryStore,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from tests.support.cold_start_stores import STORE_SECRETS as _STORE_SECRETS
+from tests.support.cold_start_stores import write_bootstrap as _write_bootstrap
+from tests.support.owner_settings_stores import seed_full_store as _seed_full_store
 from tests.support.review_cases import _report as _plain_report
-from tests.unit.test_cold_start_report import _STORE_SECRETS, _write_bootstrap
-from tests.unit.test_owner_settings_store import _seed_full_store
 
 _SYNTHETIC_CONFIG = (
     Path(__file__).resolve().parents[2] / "docs" / "examples" / "synthetic-config.json"
