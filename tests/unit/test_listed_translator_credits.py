@@ -269,6 +269,18 @@ def _searched(
     plan: m.MetadataDiscoveryPlan, *products: dict[str, Any]
 ) -> d.ProviderObservation:
     """The catalogue's walk of `plan`, every page answering `products`."""
+    return _paged(plan, (products,))
+
+
+def _paged(
+    plan: m.MetadataDiscoveryPlan, pages: tuple[tuple[dict[str, Any], ...], ...]
+) -> d.ProviderObservation:
+    """The catalogue's walk of `plan`, search request n answering page n.
+
+    Every request after the last page answers the last page again.
+    """
+    products = tuple(value for page in pages for value in page)
+    searches: list[str] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
         if "/catalog/products/" in request.url.path:
@@ -281,7 +293,9 @@ def _searched(
                     )
                 }
             )
-        return _json({"total_results": len(products), "products": list(products)})
+        searches.append(str(request.url))
+        page = pages[min(len(searches), len(pages)) - 1]
+        return _json({"total_results": len(page), "products": list(page)})
 
     provider = _audible(handle)
     try:
@@ -1183,6 +1197,103 @@ def test_a_lifted_listing_never_displaces_main_corroborated_choice(
     assert _walk_identities((_AUTHOR,), products, _claims()) == (
         "audible-product-B000000011",
     )
+
+
+_NOVEL = "Plain Work: A Novel"
+_OTHER_VOICE = "Other Voice"
+
+
+def _duet_claims(title: str = _TITLE) -> tuple[LocalClaim, ...]:
+    """A recording two narrators read, so two disjoint listed casts agree."""
+    return (
+        *_claims(title=title),
+        _local(ClaimKind.CONTRIBUTOR, _OTHER_VOICE, 3, role="narrator"),
+    )
+
+
+def _paged_walk(
+    pages: tuple[tuple[dict[str, Any], ...], ...], title: str
+) -> tuple[str, ...]:
+    """The products the walk over `pages` admits, its report read back.
+
+    The report is created (its validation replays every lane), read back
+    from JSON, and each kept product replays as the target work.
+    """
+    stored = (_AUTHOR,)
+    plan = _plan(_duet_claims(title), stored, title=title)
+    observation = _paged(plan, pages)
+    report = _report(plan, observation, stored, title=title)
+    (provider,) = report.providers
+    assert all(
+        p.provider_candidate_represents_target_work(report, provider, candidate)
+        for candidate in provider.candidates
+    )
+    evaluate_report(report)
+    if ProviderStatus.CANDIDATES is not observation.status:
+        return ()
+    return tuple(sorted(candidate.identity for candidate in provider.candidates))
+
+
+@pytest.mark.parametrize("translated_first", [True, False])
+def test_a_lift_the_rule_refuses_on_its_page_records_what_its_lane_replays(
+    translated_first: bool,
+) -> None:
+    # Re-review at 80b80d7, finding 1 (probes x1 and x3). Main refuses the
+    # page: the band refuses the co-authored listing, and the rule refuses
+    # two qualifying listings whose casts are disjoint. The lift admits the
+    # translated listing alone, and the lane records the lineage its own
+    # replay of that one listing reads, so the report is created and read
+    # back. At 80b80d7 both orders raised ReportValueError.
+    translated = _listing("B000000012", (_AUTHOR, _CREDIT))
+    coauthored = _listing(
+        "B000000021", (_AUTHOR, "Author Z"), narrators=(_OTHER_VOICE,)
+    )
+    page = (translated, coauthored) if translated_first else (coauthored, translated)
+
+    assert _paged_walk((page,), _TITLE) == ("audible-product-B000000012",)
+
+
+@pytest.mark.parametrize(
+    ("first", "expected"),
+    (
+        (("B000000011",), "audible-product-B000000011"),
+        (("B000000011", "B000000012"), "audible-product-B000000011"),
+        (None, "audible-product-B000000031"),
+    ),
+    ids=("rung1_coauthored", "rung1_coauthored_and_translated", "every_rung"),
+)
+def test_a_later_rung_lift_never_displaces_main_rule_on_an_earlier_rung(
+    first: tuple[str, ...] | None, expected: str
+) -> None:
+    # Re-review at 80b80d7, finding 2 (probe x5): a two-rung title, the
+    # handler answering a page per search. Main's rule takes the
+    # co-authored listing on rung 1 once every exact pass refused; the lift
+    # on rung 2's page is read only where main's whole lane admits nothing.
+    # At 80b80d7 every row raised ReportValueError; at 8c66b0a the first two
+    # kept B000000031.
+    authors = {
+        "B000000011": (_AUTHOR, "Author B"),
+        "B000000012": (_AUTHOR, _CREDIT),
+    }
+    later = (
+        _listing("B000000031", (_AUTHOR, _CREDIT), title=_NOVEL),
+        _listing(
+            "B000000041",
+            (_AUTHOR, "Author Z"),
+            title=_NOVEL,
+            narrators=(_OTHER_VOICE,),
+        ),
+    )
+    pages = (
+        (later,)
+        if first is None
+        else (
+            tuple(_listing(asin, authors[asin], title=_NOVEL) for asin in first),
+            later,
+        )
+    )
+
+    assert _paged_walk(pages, _NOVEL) == (expected,)
 
 
 _EXACT_LEVEL = WorkIdentityLevel.TITLE_AND_CREATOR_EXACT
