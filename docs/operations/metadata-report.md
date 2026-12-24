@@ -36,7 +36,7 @@ and layout measures computed inside the constrained decoder from the oriented
   prepare again
   ([clean-state rule](../reference/compatibility.md#the-clean-state-rule)).
 - On Linux, the database parent directory is owned by the process user with no
-  group or other permissions, and there is no `-journal`, `-wal` or `-shm`
+  group or other permissions, with no `-journal`, `-wal` or `-shm`
   sidecar. How the database is bound to one file is in
   [SQLite topology](../architecture/sqlite-topology.md#opening-and-file-binding).
 - The artifact-store directory already exists, owned by the process user with
@@ -112,9 +112,9 @@ Every report lists each supported local field in fixed order with one state
 
 Local audiobook evidence covers ASIN, narrators, series and sequence, running
 time, performance type, language, description, embedded chapters, and whether
-embedded cover art exists. Each claim names its surface: embedded tag, sidecar,
-or file and folder names. Chapters are a structured section, not claims.
-Embedded cover art is a presence fact with no cover authority.
+embedded cover art exists (a presence fact with no cover authority). Each
+claim names its surface: embedded tag, sidecar, or file and folder names.
+Chapters are a structured section, not claims.
 Audiobookshelf's own `metadata.json` and `metadata.abs` are recorded as present
 and yield no claim. A sidecar that starts with a byte-order mark is read as it
 is, which supplies its claims, and again without the mark. Values only the
@@ -125,8 +125,8 @@ become claims.
   no canonical value, and is never proposed.
 - `und`, `mul`, `mis`, `zxx` and `xxx` are not language claims; undetermined
   language never supports recording identity.
-- The MP4 `prID` atom is not an ASIN.
-- A digitless value such as `[UNABRIDGED]` is not an ASIN.
+- The MP4 `prID` atom and a digitless value such as `[UNABRIDGED]` are not
+  ASINs.
 - A producer suffix on an author (` - Graphic Audio`), or a drama genre, is a
   `dramatized` performance claim.
 
@@ -174,7 +174,7 @@ alternative search title, with basis `companion_title`, unless it folds to the
 target's own title. When the target has no complete title and author set, the
 companion's title and author creators are the search, basis `companion_work`.
 Both are alternative lanes, asked of the Audible catalogue only.
-Validation replays each of these lanes from the stored companion, and refuses
+Validation replays these lanes from the stored companion, and refuses
 a Hardcover observation that lacks the ISBN lane the plan had room for.
 
 ### Media health
@@ -203,11 +203,14 @@ The last four come from headers only; no sample is decoded
 ISO common encryption is invisible to the probe, so nothing is said about it.
 A chapter mismatch is stated only
 where identity was settled by chapters. A shortfall is stated once per
-edition, and not at all if another provider compared the same edition and
+edition, and not at all if another provider compared that edition and
 found none. No observation refuses an item. Where the evidence needed is
 absent nothing is stated and Library shows no Media health section, which is
 not an all-clear.
-<!-- 1343-WORDING: numbering-kinds sentence -->
+`track_sequence_gap` and `track_sequence_disorder` read the disc and track
+numbers Audiobookshelf parsed from tags and file names, not its play position,
+and compare them within each disc. A work's Media health omits both until a
+check on a real library passes.
 
 ## Provider discovery
 
@@ -215,8 +218,8 @@ Only enabled, referenced providers are contacted. A disabled reference records
 one `disabled` observation with no client, credential access or traffic.
 Results are neutral: zero rows is `no_match`, any valid bounded set is
 `candidates`, and every candidate is kept. There is no winner, score, merge or
-fuzzy search. An answer already held for the same request is reused instead of
-asking again ([held provider answers](#held-provider-answers)). Lanes
+fuzzy search. An answer already held for the same request is reused
+([held provider answers](#held-provider-answers)). Lanes
 converging on one provider work count as one source.
 
 ### Ebook lanes
@@ -267,15 +270,13 @@ AudioSilo runs last in each phase. When the plan has an ASIN lane and the
 Audible catalog or Audnexus already admitted a recording by stated runtime
 (in the feed, phase one's Audible answer counts too), AudioSilo records
 `not_needed`, with its lanes `not_dispatched` and no request; a title-only
-plan records `insufficient_input`. Open Library asks an audiobook
-title-and-author lane one search and no narrowing retry (#1309).
+plan records `insufficient_input`.
 
 An ASIN from the item's own tags, associated sidecar or path is this
 recording's identifier, so its answers keep edition scope as returned. Every
-fed ASIN (carried, promoted, asserted, Hardcover lead or hint) obtains evidence
-but never settles identity by itself: it admits only through the runtime gate
-below, and an answer naming another work keeps only its ASIN and leaves no
-proposal.
+fed ASIN obtains evidence but never settles identity alone: it admits only
+through the runtime gate below, and an answer naming another work keeps only
+its ASIN and leaves no proposal.
 
 A carried edition is dropped only once a lookup answered, none verified it and
 none failed. A verified carried ASIN is the one proposed. The owner's current ASIN is never
@@ -314,7 +315,7 @@ triggers one narrowing retry and ends the ladder; Hardcover skips that retry
 when it would send the author list it just sent. On an audiobook plan a fully
 refused rung moves on, and an exhausted lane records each rung as
 `exhausted_dispatch`; Open Library and iTunes ask an audiobook only the first
-rung, with no narrowing retry. An ebook plan stops at the first rung with products; when
+rung, with no narrowing retry (#1309). An ebook plan stops at the first rung with products; when
 nothing is admitted, Open Library, Google Books, Inventaire and iTunes record
 the rungs sent as `exhausted_dispatch`, the refused rung last. Query text is
 never stored.
@@ -406,7 +407,7 @@ where the exact band found nothing.
   chapters, each within two seconds and the total within 90 seconds.
   Conflicting runtime statements veto it.
 
-Further audiobook records grant nothing by themselves:
+Further audiobook records grant nothing alone:
 
 - **`recording_lookup_hints`**: on Audible's asserted lane only, up to two
   title-refused products in the tight band with an ASIN no candidate holds;
@@ -490,7 +491,7 @@ stderr lines ([observability](observability.md)).
 
 Every provider asks the
 [provider-response store](../architecture/sqlite-topology.md#provider-response-database)
-before it sends a request
+before sending a request
 ([ADR-0101](../architecture/decisions/0101-reuse-stored-provider-answers.md)).
 An answer held for the same request is read exactly as a live one: it counts
 against the same attempt, retry and byte ceilings and passes the same decoder
@@ -507,9 +508,9 @@ that served it, or now when that request goes live.
   [searched again](#after-the-report); that search and every
   [provider recovery](provider-recovery.md) retry ask live and replace what
   is held.
-- A held answer the decoder or the adapter refuses when it is reused is
+- A held answer the decoder or the adapter refuses on reuse is
   removed, and that request next goes live.
-- Losing or refusing the store costs only requests: every request goes live.
+- Losing or refusing the store costs only requests: each goes live.
 
 ### Dates, titles and creators
 
