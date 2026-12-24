@@ -158,6 +158,17 @@ describe('browser bundle notices', () => {
     )
   })
 
+  it('fails on a package whose licence file is empty', () => {
+    install(
+      modules('hollow'),
+      { name: 'hollow', version: '1.0.0', license: 'MIT' },
+      { LICENSE: ' \n' },
+    )
+    expect(() => collectNotices([modules('hollow', 'index.js')], root)).toThrow(
+      'Bundled package hollow 1.0.0 has an empty licence file LICENSE',
+    )
+  })
+
   it('fails on a package without a string licence', () => {
     install(modules('old'), { name: 'old', version: '1.0.0', license: { type: 'MIT' } })
     expect(() => collectNotices([modules('old', 'index.js')], root)).toThrow(

@@ -38,6 +38,10 @@ function readPackage(directory) {
   if (files.length === 0) {
     throw new Error(`Bundled package ${name} ${version} has no licence file`)
   }
+  const blank = files.find((file) => file.text.trim() === '')
+  if (blank) {
+    throw new Error(`Bundled package ${name} ${version} has an empty licence file ${blank.name}`)
+  }
   return { name, version, license, files }
 }
 

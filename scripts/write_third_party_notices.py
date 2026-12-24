@@ -252,6 +252,11 @@ class Text:
     name: str
     text: str
 
+    def __post_init__(self) -> None:
+        # An empty file is no notice, wherever it came from.
+        if not self.text.strip():
+            raise NoticeError(f"licence file {self.name} is empty")
+
 
 @dataclass(frozen=True)
 class Component:

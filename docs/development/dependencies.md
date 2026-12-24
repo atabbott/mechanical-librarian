@@ -250,7 +250,8 @@ distribution, a vendored library, an unmapped SBOM package, a crate without a
 licence, a file no package lists or a new Rust toolchain (for example after
 a pydantic-core update), the build stops and names it. Review the licence, or
 the new standard library's crates, then add the row to the table in
-`scripts/write_third_party_notices.py`.
+`scripts/write_third_party_notices.py`. An empty or blank licence file also
+stops the build, because it gives no notice.
 
 ## Frontend build graph
 

@@ -524,6 +524,23 @@ def test_licence_file_that_is_not_utf8_stops_the_build(tmp_path: Path) -> None:
         _python(tmp_path, site)
 
 
+def test_empty_licence_file_stops_the_build(tmp_path: Path) -> None:
+    site = tmp_path / "site"
+    info = _dist(site, "hollow", licences={"LICENSE": MIT})
+    (info / "licenses" / "LICENSE").write_text(" \n\t\n")
+    with pytest.raises(notices.NoticeError, match="licence file .*LICENSE is empty"):
+        _python(tmp_path, site)
+
+
+def test_browser_package_with_an_empty_licence_stops_the_build(tmp_path: Path) -> None:
+    path = _browser(tmp_path)
+    document = json.loads(path.read_text())
+    document["packages"][0]["files"][0]["text"] = "\n"
+    path.write_text(json.dumps(document))
+    with pytest.raises(notices.NoticeError, match="licence file LICENSE is empty"):
+        notices.browser_components(path)
+
+
 def test_download_is_retried_then_reported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
