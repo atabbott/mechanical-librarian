@@ -277,9 +277,10 @@ space about the size of the database. Unknown or malformed recovery files stop
 startup. Do not delete journal or alias files by hand. The procedure is in
 [SQLite topology](../architecture/sqlite-topology.md#crash-recovery).
 
-**Readiness.** The service reports ready only after the stores open and
-Activity's history has been loaded into memory, so a large history adds
-startup time. Each start first checks the database's integrity, which adds
+**Readiness.** The service reports ready only after the stores open.
+Activity's facts file is checked against the database, or written again after
+an upgrade, in the background; until then Activity answers from the slower
+canonical path. Each start first checks the database's integrity, which adds
 time on a large library. A regeneration or a migration on start answers
 nothing at the address until it finishes. While the waiting page shows, `/health/ready`
 answers `503 upgrade_waiting` and the container reports unhealthy. Restart

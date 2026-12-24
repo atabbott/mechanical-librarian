@@ -406,7 +406,9 @@ class _StoreRuntimeActivation:
         self._lock = threading.RLock()
         # The candidate's recovery cutover, held until its authority commits.
         self._cutover: Callable[[], None] | None = None
-        self.activity_facts = ActivityFactStore()
+        self.activity_facts = ActivityFactStore(
+            _private_root(database_path) / "activity-facts.sqlite"
+        )
         # What validation, Activity, case reads and the worker parsed, kept by
         # exact text so a document parses once across cutovers (#1231, #2115).
         self.activity_documents = (
@@ -432,6 +434,10 @@ class _StoreRuntimeActivation:
 
     def defer_cutover(self, cutover: Callable[[], None]) -> None:
         self._cutover = cutover
+
+    def close(self) -> None:
+        # What outlives generations closes once every generation has closed.
+        self.activity_facts.close()
 
     def prepare(
         self, document: object, revision: int, secrets: object
@@ -844,6 +850,7 @@ def open_field_effect_activity_readers(
     facts: ActivityFactStore | None = None,
     documents: ActivityDocuments | None = None,
     admitted: threading.Event | None = None,
+    own_facts: bool = False,
 ) -> tuple[
     ContinuousGuardedApplication,
     ContinuousGuardedApplication,
@@ -851,17 +858,20 @@ def open_field_effect_activity_readers(
     Callable[[], None],
 ]:
     """Own the three independent readers as one generation resource, including failure."""
+    # Given ``own_facts``, the generation also owns ``facts``, closed last.
     # Readiness holds this from its fresh check to its snapshot, and the
     # history reader's background steps wait outside it (#1231).
     window = threading.Lock()
     held = ActivityDocuments() if documents is None else documents
     with ExitStack() as activation:
+        if own_facts and facts is not None:
+            activation.callback(facts.close)
         history, close_history = open_field_effect_activity_projection(
             configuration,
             database_path,
             authority,
             provider_recovery,
-            facts if facts is not None else ActivityFactStore(),
+            facts,
             window,
             held,
             admitted,
@@ -2543,9 +2553,12 @@ def _compose_review_generation(
                 database_path,
                 repository.authority,
                 provider_recovery,
-                facts=None if activation is None else activation.activity_facts,
+                facts=ActivityFactStore(private_root / "activity-facts.sqlite")
+                if activation is None
+                else activation.activity_facts,
                 documents=activity_documents,
                 admitted=activity_admitted,
+                own_facts=activation is None,
             )
         review_application = compose_review_application(
             state_owner=repository,
@@ -3003,6 +3016,8 @@ def run_review_server(
                     runtime.close()
                     raise
             finally:
+                if activation is not None:
+                    activation.close()
                 if setup_session_store is not None:
                     setup_session_store.close()
                 control.close()
