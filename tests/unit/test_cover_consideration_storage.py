@@ -46,6 +46,7 @@ from tests.support.metadata_report_schemas import (
     PRIOR_REVIEW_WORK_SQL,
     pre_2038_attention_objects,
     undo_2038_tables,
+    undo_2252_field_facts,
 )
 from tests.support.report_schema_version import CURRENT_REPORT_SCHEMA
 
@@ -317,6 +318,7 @@ def test_actual_embedded_predecessor_refused_without_mutation(
         "DROP TABLE cover_taste_builds;"
         "DROP TABLE reviewer_task_requests;"
     )
+    undo_2252_field_facts(connection)
     rows = connection.execute(
         "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
     ).fetchall()

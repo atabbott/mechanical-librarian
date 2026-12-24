@@ -19,6 +19,7 @@ from mechanical_librarian.domain.field_effect import (
     FIELD_EFFECT_RETRY_ROUNDS,
     FIELD_EFFECT_ROUND_EVENTS,
 )
+from mechanical_librarian.domain.offer_without_asking import OFFER_RULE_ABSTENTIONS
 
 # The owner's authored descriptions are ledger and Automatic's derived
 # (ADR-0108). A statement that reads a description decision of either origin
@@ -216,7 +217,37 @@ _CURRENT_LIBRARY_FROM_SQL = (
     "LEFT JOIN review_cases rc INDEXED BY review_cases_listing "
     "ON rc.review_case_id=ml.review_case_id"
 )
-_REVIEW_MANUAL_BIBLIOGRAPHIC_SQL = "result.manual_bibliographic_attention=1"
+# A field an offer rule names is the owner's choice without asking (#2252):
+# its choice, Automatic's abstention and, for a subtitle rule, the title,
+# subtitle and series combination's manual review do not ask about it. #1310's
+# single source keeps that manual review, as it did; the policy's Ask, a
+# safety pause and the record still ask. Automatic abstaining on the field
+# for a reason its rule does not answer voids the rule.
+_OFFER_RULE_VOIDED_SQL = (
+    "EXISTS (SELECT 1 FROM shadow_outcome_field_facts void_outcome "
+    "JOIN shadow_decision_outcomes void_set "
+    "ON void_set.outcome_set_id=void_outcome.outcome_set_id, "
+    "json_each(void_set.document,'$.outcomes') void_stated "
+    "WHERE void_outcome.review_case_id=rc.review_case_id "
+    "AND void_outcome.destination=result.destination "
+    "AND void_outcome.disposition='abstention' "
+    "AND json_extract(void_stated.value,'$.destination')=result.destination "
+    "AND NOT CASE result.offer_rule "
+    + "".join(
+        f"WHEN '{rule}' THEN json_extract(void_stated.value,'$.reason_code') IN ("
+        + ",".join(f"'{reason}'" for reason in reasons)
+        + ") "
+        for rule, reasons in OFFER_RULE_ABSTENTIONS.items()
+        if reasons
+    )
+    + "ELSE 0 END)"
+)
+_NO_OFFER_RULE_SQL = "(result.offer_rule IS NULL OR " + _OFFER_RULE_VOIDED_SQL + ")"
+_REVIEW_MANUAL_BIBLIOGRAPHIC_SQL = (
+    "(result.manual_bibliographic_attention=1 AND ("
+    + _NO_OFFER_RULE_SQL
+    + " OR result.offer_rule='single_source'))"
+)
 # Original case-bound policy only: automatic projection must not become Ask.
 # "Authors and narrators" is one Policy control, so narrators asks under the
 # key authors does; an EPUB never reaches it (#1249).
@@ -250,9 +281,10 @@ _POLICY_ASK_ATTENTION_SQL = (
     "json_extract(policy_resolution.document,'$.destinations.subtitle')<>'automatic')))"
 )
 _SHADOW_ABSTENTION_SQL = (
+    "(" + _NO_OFFER_RULE_SQL + " AND "
     "EXISTS (SELECT 1 FROM shadow_outcome_field_facts outcome WHERE "
     "outcome.review_case_id=rc.review_case_id AND "
-    "outcome.destination=result.destination AND outcome.disposition='abstention')"
+    "outcome.destination=result.destination AND outcome.disposition='abstention'))"
 )
 # The one stored safety row, read as (paused, global, category document).
 _AUTOMATIC_SAFETY_ROW_SQL = (
@@ -845,7 +877,7 @@ _ASKED_BESIDE_PROPOSAL_SQL = (
 # as does a withdrawal beside Automatic's decision on the case.
 _REVIEW_FIELD_ATTENTION_REASON_SQL = (
     "(result.has_owner_decision_actions=1 AND ((result.unresolved_choice=1 "
-    "AND NOT " + _COVER_SUGGESTED_SQL + ") "
+    "AND " + _NO_OFFER_RULE_SQL + " AND NOT " + _COVER_SUGGESTED_SQL + ") "
     "OR (result.destination='cover' AND EXISTS (SELECT 1 "
     "FROM current_cover_considerations current_cover "
     "JOIN cover_considerations consideration "

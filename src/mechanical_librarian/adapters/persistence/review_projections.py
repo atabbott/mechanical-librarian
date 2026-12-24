@@ -75,6 +75,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _ATTENTION_FACT_CURRENT_SQL,
     _AUTOMATIC_SAFETY_BLOCKED_SQL,
     _LATEST_PREPARATION_WORK_SQL,
+    _NO_OFFER_RULE_SQL,
     _POLICY_ASK_ATTENTION_SQL,
     _episode_decision_sql,
     _read_as_own_sql,
@@ -125,6 +126,7 @@ from mechanical_librarian.domain.metadata_report import (
     ReportValueError,
     TargetFieldState,
 )
+from mechanical_librarian.domain.offer_without_asking import OFFER_RULES, OfferRule
 from mechanical_librarian.domain.review_case import (
     ReviewCase,
     ReviewCaseValueError,
@@ -366,6 +368,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 settled_choice_destinations=self._settled_choice_destinations(
                     review_case_id
                 ),
+                offer_rules=self._offer_rules(review_case_id),
                 policy_kept_destinations=self._policy_kept_destinations(review_case_id),
                 automatic_attention_destinations=self._automatic_attention_destinations(
                     review_case_id
@@ -1201,6 +1204,23 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         if any(type(row[0]) is not str for row in rows):
             raise MetadataReportError("review attention is unavailable")
         return tuple(row[0] for row in rows)
+
+    def _offer_rules(self, review_case_id: str) -> tuple[tuple[str, OfferRule], ...]:
+        rows = self._connection.execute(
+            "SELECT result.destination,result.offer_rule "
+            "FROM review_case_field_facts result JOIN review_cases rc "
+            "ON rc.review_case_id=result.review_case_id "
+            "WHERE result.review_case_id=? AND NOT "
+            + _NO_OFFER_RULE_SQL
+            + " ORDER BY result.destination",
+            (review_case_id,),
+        ).fetchall()
+        if any(
+            type(destination) is not str or rule not in OFFER_RULES
+            for destination, rule in rows
+        ):
+            raise MetadataReportError("review attention is unavailable")
+        return tuple((destination, rule) for destination, rule in rows)
 
     def _policy_kept_destinations(self, review_case_id: str) -> tuple[str, ...]:
         # Read from the policy the case's proposal set was evaluated under, by

@@ -288,7 +288,7 @@
         ],
         "classification": "owner_choosable",
         "classification_cause": "owner_choosable",
-        "classification_reason": "No review is needed. You can still keep the current value or choose a proposed one.",
+        "classification_reason": "Only one source suggests this, and nothing else confirms it, so it isn't used and no review is needed. You can still choose it.",
         "corroboration_sources": [],
         "cover_consideration": null,
         "cover_taste_suggestion": null,

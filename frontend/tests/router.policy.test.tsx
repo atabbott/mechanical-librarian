@@ -620,6 +620,12 @@ describe('Policy route', () => {
     })
     const user = userEvent.setup()
     const asin = await screen.findByRole('region', { name: 'ASIN' })
+    // A confirmed recording ASIN is offered without asking, Ask me included (#2252).
+    expect(
+      within(asin).getByText(
+        "Use the ASIN of the audiobook recording, or of a confirmed ebook edition. When a source confirms the recording's current ASIN, an ASIN for another marketplace or edition is offered without asking, also under Ask me.",
+      ),
+    ).toBeVisible()
     expect(within(asin).getByRole('button', { name: 'Automatic' })).toBeEnabled()
     expect(within(asin).queryByText('Automatic not offered')).toBeNull()
     // The card says what Automatic does on each kind of book; the setting

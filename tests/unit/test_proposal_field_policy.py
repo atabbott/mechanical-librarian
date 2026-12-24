@@ -45,6 +45,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetSeries,
     comparison_links,
 )
+from mechanical_librarian.domain.offer_without_asking import offer_rule
 from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalOutcome,
@@ -2122,6 +2123,20 @@ def test_multiple_accepted_isbn_families_remain_an_owner_choice() -> None:
     assert ProposalOutcome.UNRESOLVED_CHOICE == result.outcome
     assert ("manifestation_verification_required",) == result.reasons
     assert 2 == len(result.alternatives)
+    # The file states both families, so nothing picks one: the choice stays
+    # the owner's without asking (#2252).
+    data = result.to_data()
+    assert (
+        offer_rule(
+            data,
+            data["alternatives"],
+            media_kind="ebook",
+            asking=False,
+            current_title=None,
+            series_names=lambda: (),
+        )
+        == "isbn_editions"
+    )
 
 
 _RETAINED_DIGEST = "e" * 64
