@@ -319,8 +319,8 @@ describe('Library review ownership', () => {
     const section = await screen.findByRole('region', { name: 'Media health' })
     const items = within(section).getAllByRole('listitem')
     expect(items.map((item) => item.textContent)).toEqual([
-      'Box set.opfSet aside because it describes a collection this audiobook is part of.',
-      'Book.nfo and Book.opfThese files give different values for narrators, so it was taken from neither.',
+      'Box set.opfNot used because it describes a collection that includes this audiobook.',
+      'Book.nfo and Book.opfNeither file was used for the narrators because the two disagree.',
     ])
   })
 

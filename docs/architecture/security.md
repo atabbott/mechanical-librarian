@@ -369,9 +369,10 @@ an XML or container parser.
   at most 255 characters and 16 creators, refused whole on a forbidden code
   point, used only to decide whether the document belongs to the item, and
   never a claim, persisted, logged or query text.
-- Refusals are closed codes in the report's sidecar manifest; Media health
-  names each file and code. No sidecar name, path or text reaches an
-  operational event, diagnostic, status or support bundle. A sidecar fault drops that document, never the item.
+- Refusals are closed codes in the report's sidecar manifest. Media health
+  shows each file's reason. No sidecar name, path or text reaches an
+  operational event, diagnostic, status or support bundle. A sidecar fault
+  drops that document, never the item.
 - Currentness re-derives each document's kind, binding and parent-side refusal
   from the listing and the re-read target file list, so an added foreign file
   or an edited refused document makes the report stale.

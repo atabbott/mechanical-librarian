@@ -7244,19 +7244,19 @@ def test_recorded_evidence_names_the_files_set_aside_beside_the_audio() -> None:
                 expect(items.nth(0)).to_contain_text("Shorter than the edition")
                 expect(items.nth(1)).to_have_text(
                     "metadata.abs and metadata.json"
-                    "These are Audiobookshelf's copies of its own record for this"
-                    " audiobook, so nothing was taken from them."
+                    "Not used because Audiobookshelf writes them from its own"
+                    " record of this audiobook."
                 )
                 expect(items.nth(7)).to_have_text(
                     "Recorded audiobook.metadata.json"
-                    "Its ASIN is not one the audio is tagged with, so its ASIN,"
-                    " narrators, performance and language were not taken from it."
+                    "Its ASIN is not in the audio files’ tags, so its ASIN,"
+                    " narrators, performance and language were not used."
                 )
                 expect(items.nth(9)).to_have_text(
                     "Recorded audiobook.metadata.json, Recorded audiobook.nfo, and"
                     " Recorded audiobook.opf"
-                    "These files give different values for description, so it was"
-                    " taken from none of them."
+                    "None of these files was used for the description because"
+                    " they disagree."
                 )
                 # Nothing was set aside from the file that only repeated the
                 # target, or from the one a byte-order mark hid a refusal in.

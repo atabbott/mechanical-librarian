@@ -85,7 +85,7 @@ describe('Recorded evidence rows', () => {
     })
     const section = screen.getByRole('region', { name: 'Media health' })
     expect(within(section).getByRole('listitem')).toHaveTextContent(
-      "metadata.jsonThis is Audiobookshelf's copy of its own record for this audiobook, so nothing was taken from it.",
+      'metadata.jsonNot used because Audiobookshelf writes it from its own record of this audiobook.',
     )
   })
 

@@ -189,13 +189,10 @@ describe('owner labels (#1286)', () => {
         'performance',
         'language',
         'description',
-      ].map(
-        (phrase) =>
-          `These files give different values for ${phrase}, so it was taken from neither.`,
-      ),
+      ].map((phrase) => `Neither file was used for the ${phrase} because the two disagree.`),
     )
     expect(disagree('series', 3)).toBe(
-      'These files give different values for series, so it was taken from none of them.',
+      'None of these files was used for the series because they disagree.',
     )
   })
 

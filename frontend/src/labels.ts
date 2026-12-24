@@ -309,32 +309,32 @@ export const claimKindLabels = {
 // `audio_sidecar_association.py`; a sidecar's contributors are its narrators.
 const sidecarSetAsideSentences = {
   target_record: [
-    "This is Audiobookshelf's copy of its own record for this audiobook, so nothing was taken from it.",
-    "These are Audiobookshelf's copies of its own record for this audiobook, so nothing was taken from them.",
+    'Not used because Audiobookshelf writes it from its own record of this audiobook.',
+    'Not used because Audiobookshelf writes them from its own record of this audiobook.',
   ],
   shared_folder: [
-    'Set aside because Audiobookshelf does not list every audio or ebook file in this folder as part of this audiobook.',
-    'Set aside because Audiobookshelf does not list every audio or ebook file in this folder as part of this audiobook.',
+    'Not used because Audiobookshelf does not list every audio or ebook file in this folder as part of this audiobook.',
+    'Not used because Audiobookshelf does not list every audio or ebook file in this folder as part of this audiobook.',
   ],
   other_file: [
-    'Set aside because this CUE sheet names an audio file that is not part of this audiobook.',
-    'Set aside because each CUE sheet names an audio file that is not part of this audiobook.',
+    'Not used because this CUE sheet names an audio file that is not part of this audiobook.',
+    'Not used because each CUE sheet names an audio file that is not part of this audiobook.',
   ],
   other_book: [
-    "Set aside because it does not give both this audiobook's title and one of its authors or narrators.",
-    "Set aside because none of them gives both this audiobook's title and one of its authors or narrators.",
+    'Not used because it does not give this audiobook’s title and one of its authors or narrators.',
+    'Not used because none of them gives this audiobook’s title and one of its authors or narrators.',
   ],
   initials_spelling: [
-    "Set aside because its authors or narrators differ from this audiobook's only in how initials are written, such as R.F. and R. F.",
-    "Set aside because their authors or narrators differ from this audiobook's only in how initials are written, such as R.F. and R. F.",
+    'Not used because its authors or narrators differ from this audiobook’s only in how initials are spaced or dotted.',
+    'Not used because their authors or narrators differ from this audiobook’s only in how initials are spaced or dotted.',
   ],
   collection: [
-    'Set aside because it describes a collection this audiobook is part of.',
-    'Set aside because each describes a collection this audiobook is part of.',
+    'Not used because it describes a collection that includes this audiobook.',
+    'Not used because each describes a collection that includes this audiobook.',
   ],
   other_edition: [
-    'Its ASIN is not one the audio is tagged with, so its ASIN, narrators, performance and language were not taken from it.',
-    'Their ASINs are not ones the audio is tagged with, so their ASIN, narrators, performance and language were not taken from them.',
+    'Its ASIN is not in the audio files’ tags, so its ASIN, narrators, performance and language were not used.',
+    'Their ASINs are not in the audio files’ tags, so their ASINs, narrators, performance and language were not used.',
   ],
 } satisfies Record<
   Exclude<SidecarSetAsideView['code'], 'sidecars_disagree'>,
@@ -345,7 +345,9 @@ export const sidecarSetAsideSentence = (entry: SidecarSetAsideView, count: numbe
     return sidecarSetAsideSentences[entry.code][count > 1 ? 1 : 0]
   const field =
     entry.field === 'contributor' ? 'narrators' : inSentence(claimKindLabels[entry.field])
-  return `These files give different values for ${field}, so it was taken from ${count > 2 ? 'none of them' : 'neither'}.`
+  return count > 2
+    ? `None of these files was used for the ${field} because they disagree.`
+    : `Neither file was used for the ${field} because the two disagree.`
 }
 
 // A recorded performance claim's canonical value, as the screen says it (#2073).

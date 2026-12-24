@@ -512,14 +512,14 @@ Both keep your place in Library, and Back to work returns to the same work and
 field. In Library, History is under More; Activity holds it across
 works.
 
-An audiobook can carry a Media health section about its audio, such as an
-unexpected container, encrypted audio, or a running time shorter than the
-edition. It blocks no choice and offers no action
-([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md)).
-It appears only with something to report: in Recorded evidence, a case's
+Media health covers audiobook audio, such as an unexpected container or format,
+encryption, or a running time missing or shorter than the edition. It blocks no
+choice, offers no action
+([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md))
+and appears only with something to report: in Recorded evidence, a case's
 Evidence, and beside a Library row whose latest preparation stopped, including
-Could not finish rows. The first two also name each file set aside beside the
-audio, and why.
+Could not finish rows. The first two name each unused file beside the audio,
+and why.
 
 ## Policy
 

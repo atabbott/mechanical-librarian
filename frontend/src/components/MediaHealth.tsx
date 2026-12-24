@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { Fragment, useId } from 'react'
 
 import type { MediaHealthObservationView, SidecarSetAsideView } from '../api/http'
 import {
@@ -14,6 +14,20 @@ import {
 // is named by its provider.
 const citation = (value: string) =>
   opaqueSource.test(value) ? 'local evidence' : candidateReference(value)
+
+// A word of a file name too long for a narrow line breaks after a full stop
+// before it breaks mid-word. A shorter word keeps breaking at its spaces, so
+// "Book.cue" never splits at its extension.
+const fileNames = (files: readonly string[]) =>
+  listPhrase(files)
+    .split(/(\s+)/)
+    .flatMap((word) => (word.length > 15 ? word.split(/(?<=\.)/) : [word]))
+    .map((part, index, parts) => (
+      <Fragment key={index}>
+        {parts[index - 1]?.endsWith('.') ? <wbr /> : null}
+        {part}
+      </Fragment>
+    ))
 
 // What is wrong with the media itself, distinct from what the evidence says
 // about the work. Every observation names the rule it broke and what it was
@@ -49,7 +63,7 @@ export function MediaHealth({
         ))}
         {setAside.map((entry) => (
           <li key={`${entry.code}:${entry.field ?? ''}`}>
-            <strong>{listPhrase(entry.files)}</strong>
+            <strong>{fileNames(entry.files)}</strong>
             <p>{sidecarSetAsideSentence(entry, entry.files.length)}</p>
           </li>
         ))}

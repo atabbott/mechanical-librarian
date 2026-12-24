@@ -37,31 +37,31 @@ describe('MediaHealth set-aside files', () => {
     ).toEqual([
       [
         'metadata.json',
-        "This is Audiobookshelf's copy of its own record for this audiobook, so nothing was taken from it.",
+        'Not used because Audiobookshelf writes it from its own record of this audiobook.',
       ],
       [
         'Shared.nfo',
-        'Set aside because Audiobookshelf does not list every audio or ebook file in this folder as part of this audiobook.',
+        'Not used because Audiobookshelf does not list every audio or ebook file in this folder as part of this audiobook.',
       ],
       [
         'Book.cue',
-        'Set aside because this CUE sheet names an audio file that is not part of this audiobook.',
+        'Not used because this CUE sheet names an audio file that is not part of this audiobook.',
       ],
       [
         'Interview.nfo',
-        "Set aside because it does not give both this audiobook's title and one of its authors or narrators.",
+        'Not used because it does not give this audiobook’s title and one of its authors or narrators.',
       ],
       [
         'R F Halloway.opf',
-        "Set aside because its authors or narrators differ from this audiobook's only in how initials are written, such as R.F. and R. F.",
+        'Not used because its authors or narrators differ from this audiobook’s only in how initials are spaced or dotted.',
       ],
-      ['Box set.opf', 'Set aside because it describes a collection this audiobook is part of.'],
+      ['Box set.opf', 'Not used because it describes a collection that includes this audiobook.'],
       [
         'Book.metadata.json',
-        'Its ASIN is not one the audio is tagged with, so its ASIN, narrators, performance and language were not taken from it.',
+        'Its ASIN is not in the audio files’ tags, so its ASIN, narrators, performance and language were not used.',
       ],
       // A dispute always has two files; one is read in the two-file form.
-      ['Book.nfo', 'These files give different values for series, so it was taken from neither.'],
+      ['Book.nfo', 'Neither file was used for the series because the two disagree.'],
     ])
   })
 
@@ -81,35 +81,35 @@ describe('MediaHealth set-aside files', () => {
     ).toEqual([
       [
         'metadata.abs and metadata.json',
-        "These are Audiobookshelf's copies of its own record for this audiobook, so nothing was taken from them.",
+        'Not used because Audiobookshelf writes them from its own record of this audiobook.',
       ],
       [
         'A.opf and B.opf',
-        'Set aside because Audiobookshelf does not list every audio or ebook file in this folder as part of this audiobook.',
+        'Not used because Audiobookshelf does not list every audio or ebook file in this folder as part of this audiobook.',
       ],
       [
         'A.cue and B.cue',
-        'Set aside because each CUE sheet names an audio file that is not part of this audiobook.',
+        'Not used because each CUE sheet names an audio file that is not part of this audiobook.',
       ],
       [
         'A.opf and B.opf',
-        "Set aside because none of them gives both this audiobook's title and one of its authors or narrators.",
+        'Not used because none of them gives this audiobook’s title and one of its authors or narrators.',
       ],
       [
         'A.opf and B.opf',
-        "Set aside because their authors or narrators differ from this audiobook's only in how initials are written, such as R.F. and R. F.",
+        'Not used because their authors or narrators differ from this audiobook’s only in how initials are spaced or dotted.',
       ],
       [
         'A.opf and B.opf',
-        'Set aside because each describes a collection this audiobook is part of.',
+        'Not used because each describes a collection that includes this audiobook.',
       ],
       [
         'A.metadata.json and B.metadata.json',
-        'Their ASINs are not ones the audio is tagged with, so their ASIN, narrators, performance and language were not taken from them.',
+        'Their ASINs are not in the audio files’ tags, so their ASINs, narrators, performance and language were not used.',
       ],
       [
         'A.nfo, A.opf, and B.opf',
-        'These files give different values for series, so it was taken from none of them.',
+        'None of these files was used for the series because they disagree.',
       ],
     ])
   })
@@ -137,5 +137,25 @@ describe('MediaHealth set-aside files', () => {
       'A track is missing from the sequence',
       'Box set.opf',
     ])
+  })
+
+  it('lets a long file name wrap after a full stop', () => {
+    render(
+      <MediaHealth
+        observations={[]}
+        setAside={[entry('other_book', ['Long name.metadata.json'])]}
+      />,
+    )
+    const name = within(screen.getByRole('region', { name: 'Media health' })).getByText(
+      (_, element) => element?.tagName === 'STRONG',
+    )
+    expect(name.textContent).toBe('Long name.metadata.json')
+    expect(name.querySelectorAll('wbr')).toHaveLength(2)
+  })
+
+  it('keeps a short file name whole at its extension', () => {
+    render(<MediaHealth observations={[]} setAside={[entry('other_book', ['Long name.cue'])]} />)
+    const region = screen.getByRole('region', { name: 'Media health' })
+    expect(region.querySelectorAll('wbr')).toHaveLength(0)
   })
 })
