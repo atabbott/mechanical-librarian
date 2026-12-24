@@ -482,6 +482,24 @@ _AUTOMATIC_SAFETY_HELD_SQL = (
     + _AUTOMATIC_SAFETY_BLOCKED_SQL
     + "))"
 )
+# The library's refusals the scheduler records as suspensions of a field.
+_REFUSALS = frozenset({"insufficient_permission", "field_unavailable"})
+# A stopped write held by the library's refusal of its field, or of the
+# subtitle it carries, as `_STOPPED_WRITE_BLOCKED_SQL` pairs them. Only a
+# decision on that field asks the library again (`_schedule_capability_ready`),
+# or the owner's permission view while the library has one pending
+# (`_collect_capability_readiness`); a lost connection's probe asks only about
+# the connection. With no such decision nothing asks again (#2454), so it
+# waits for the owner.
+_LIBRARY_REFUSED_SQL = (
+    "EXISTS (SELECT 1 FROM field_effect_suspensions suspension "
+    "WHERE suspension.connection_name=effect.connection_name "
+    "AND suspension.scope='destination' AND suspension.reason IN ("
+    + ",".join(f"'{reason}'" for reason in sorted(_REFUSALS))
+    + ") AND (suspension.destination=effect.destination "
+    "OR (suspension.destination='subtitle' "
+    "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL)))"
+)
 # Each write plan the field-effect scheduler still holds, by what it does
 # next, through the scheduler's own predicates. A read-back waiting for its
 # lost connection is probed each pass (`_observe_waiting_connections`); an
@@ -515,6 +533,8 @@ _WRITE_PLANS_SQL = (
     + " THEN CASE WHEN "
     + _AUTOMATIC_SAFETY_HELD_SQL
     + " THEN 'safety_held' WHEN "
+    + _LIBRARY_REFUSED_SQL
+    + " THEN 'library_refused' WHEN "
     + _STOPPED_WRITE_WAITING_SQL
     + " THEN 'held' ELSE 'retrying' END END,count(*) "
     "FROM field_effects effect GROUP BY 1,2,3"
@@ -538,8 +558,6 @@ _WRITE_CLEANUPS_SQL = (
     "JOIN field_effects effect ON effect.plan_id=cleanup.plan_id GROUP BY 1,2"
 )
 _WRITES_PAUSED_SQL = "SELECT paused FROM field_effect_control WHERE singleton=1"
-# The library's refusals the scheduler records as suspensions of a field.
-_REFUSALS = frozenset({"insufficient_permission", "field_unavailable"})
 _PAGE = 100
 
 
@@ -651,8 +669,9 @@ def _write_decision_rows(
     one waits for the owner's permission. One whose field the library refused
     is `refused`: unless a plan its lost connection released carries it, the
     scheduler asks the library again on each walk, and every refusal it
-    records moves the database on, so an unsolicited walk asks again at least
-    every ten minutes. One it cannot bind is `unresolved`, counted for no
+    records moves the database on, so an unsolicited walk, which starts once
+    ten minutes have passed since the last one ended, asks again about every
+    ten minutes. One it cannot bind is `unresolved`, counted for no
     library; one it cannot read stops the walk there, as it stops the
     scheduler's. A storage fault is raised, as the scheduler raises it.
     """
@@ -849,11 +868,16 @@ def _write_queue(
     deferred or held write waits for Resume while they are. An automatic
     write outside Automatic waits for Turn on Automatic, and a stopped one
     Automatic's safety holds for Resume automatic decisions or Recover: only
-    the owner gives either. A deferred write waits for its work's next
-    reading, its check, its field's hold or another write of its field; a
-    held one for a suspension the target's next answer clears or for its
-    work's next reading; a read-back for its lost connection to answer, which
-    the scheduler asks each pass. Which comes first is not in the copies.
+    the owner gives either. A stopped write held by the library's refusal of
+    its field is asked about again only through a pending decision on that
+    field, counted as `writes_refused_by_library`, or through the owner's
+    permission view while one is pending; with neither it waits for the
+    owner (#2454). A
+    deferred write waits for its work's next reading, its check, its field's
+    hold or another write of its field; a held one for its lost connection
+    to answer again or for its work's next reading; a read-back for its lost
+    connection to answer, which the scheduler asks each pass. Which comes
+    first is not in the copies.
     """
     plans: Counter[str] = Counter()
     for _, _, kind, count in configured("write_plans"):
@@ -864,7 +888,14 @@ def _write_queue(
     paused = cast("list[tuple[object, ...]]", settled["writes_paused"])
     # What paused writes hold back: nothing is claimed or revived.
     on_pause = (
-        ("ready", "deferred", "held", "automatic_off", "safety_held")
+        (
+            "ready",
+            "deferred",
+            "held",
+            "library_refused",
+            "automatic_off",
+            "safety_held",
+        )
         if paused and paused[0][0]
         else ()
     )
@@ -889,6 +920,9 @@ def _write_queue(
             "writes_paused": sum(plans[kind] for kind in on_pause),
             "writes_automatic_off": 0 if on_pause else plans["automatic_off"],
             "writes_automatic_safety": 0 if on_pause else plans["safety_held"],
+            "writes_held_by_library_refusal": (
+                0 if on_pause else plans["library_refused"]
+            ),
             "writes_stopped": sum(
                 cast("int", row[2]) for row in configured("writes_stopped")
             ),

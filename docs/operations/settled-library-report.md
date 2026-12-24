@@ -56,7 +56,7 @@ stopped write that is tried again after its wait (`writes_retrying`), and a
 cleanup a write owes (`write_cleanups`). A pending decision with consent
 whose field the library refused, for permission or because it has no such
 field, is `writes_refused_by_library`: the scheduler asks the library again
-by itself, at least every ten minutes, and writes once it allows the field,
+by itself, about every ten minutes, and writes once it allows the field,
 so the install is not quiet until the owner grants it on the library or
 takes the consent back.
 
@@ -66,9 +66,16 @@ Under `waiting_for_owner`: a pending decision without consent
 only the owner's Turn on Automatic restores (`writes_automatic_off`), a
 stopped write held by Automatic's safety pause or a safety suspension,
 which only the owner's Resume automatic decisions or Recover lifts
-(`writes_automatic_safety`), and one that
-stopped for the owner (`writes_stopped`). While writes are paused, the
-automatic-off and safety holds count under `writes_paused`. A report-only
+(`writes_automatic_safety`), a stopped write held because the library
+refused its field, for permission or because it has no such field
+(`writes_held_by_library_refusal`), and one that stopped for the owner
+(`writes_stopped`). Nothing asks the library about a stopped write's field
+again by itself: only a decision on that field does, or the owner's
+permission view while the library has such a decision pending, so once
+the owner grants the field on the library it waits for one of those
+(issue #2454 tracks the case where nothing asks again). While writes are
+paused, the automatic-off, safety and refusal holds count under
+`writes_paused`. A report-only
 install, one with no consent given, plans no write: its decisions wait for
 permission, so it can be quiet but not settled.
 
@@ -76,8 +83,8 @@ Some writes wait on what the copies do not hold, and `undetermined` counts
 them, with `undetermined_reason: write_readiness_needs_live_state`: a ready
 write deferred until its work is read again, its check or another write of
 its field ends, or its field's hold lifts (`writes_deferred`); a stopped
-write held by a refusal the library's next answer clears or by an unread
-book link (`writes_held`); a read-back waiting for its lost connection,
+write held by a lost connection or by an unread book link
+(`writes_held`); a read-back waiting for its lost connection,
 which the scheduler asks about on every pass (`writes_waiting_for_target`);
 and a pending decision the scheduler cannot bind to its case or read
 (`writes_unresolved`). While any is counted, neither flag is true. A storage

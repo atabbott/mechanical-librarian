@@ -1528,7 +1528,14 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
             assert store.service.apply(plan_id).state == "retryable"
             assert selected() == plan_id
 
-    elif name in {"retrying", "held", "safety-paused", "safety-suspended"}:
+    elif name in {
+        "retrying",
+        "held",
+        "held-by-refusal",
+        "held-by-refusal-paused",
+        "safety-paused",
+        "safety-suspended",
+    }:
         stopped = _circuit_open(store, plan_id)
         due = stopped.updated_at + field_hold_seconds(1) + 1
 
@@ -1561,6 +1568,29 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
 
         if name == "held":
             repository.suspend_field_effect_capability(
+                scope="connection",
+                connection="primary",
+                destination="title",
+                reason="connection_unavailable",
+                changed_at=store.clock(),
+            )
+
+            def check() -> None:
+                assert repository.revive_due_field_effect_retries(due + 10**7) == 0
+                # Any answer from the connection clears the lost connection.
+                repository.clear_field_effect_capability_suspension(
+                    scope="connection",
+                    connection="primary",
+                    destination="",
+                    reason="connection_unavailable",
+                    observed_at=store.clock(),
+                )
+                assert repository.revive_due_field_effect_retries(due + 10**7) == 1
+
+        if name.startswith("held-by-refusal"):
+            if name == "held-by-refusal-paused":
+                repository.set_field_effect_paused(True, store.clock())
+            repository.suspend_field_effect_capability(
                 scope="destination",
                 connection="primary",
                 destination="title",
@@ -1569,16 +1599,9 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
             )
 
             def check() -> None:
+                # Nothing revives it; what would ask the library again is
+                # `test_a_stopped_write_the_library_refused_waits_for_the_owner`.
                 assert repository.revive_due_field_effect_retries(due + 10**7) == 0
-                # The library's next allowed answer clears the refusal.
-                repository.clear_field_effect_capability_suspension(
-                    scope="destination",
-                    connection="primary",
-                    destination="title",
-                    reason="insufficient_permission",
-                    observed_at=store.clock(),
-                )
-                assert repository.revive_due_field_effect_retries(due + 10**7) == 1
 
     elif name == "stopped":
         store.target.seed(
@@ -1654,6 +1677,13 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
         ("deferred", "undetermined.writes_deferred", False, False),
         ("held", "undetermined.writes_held", False, False),
         (
+            "held-by-refusal",
+            "waiting_for_owner.writes_held_by_library_refusal",
+            True,
+            False,
+        ),
+        ("held-by-refusal-paused", "waiting_for_owner.writes_paused", True, False),
+        (
             "waiting_for_target",
             "undetermined.writes_waiting_for_target",
             False,
@@ -1674,6 +1704,8 @@ def _write_state(store: OwnerStore, name: str) -> Callable[[], None]:
         "stopped",
         "deferred",
         "held",
+        "held-by-refusal",
+        "held-by-refusal-paused",
         "waiting-for-target",
     ),
 )
@@ -1758,6 +1790,84 @@ def test_the_owner_holds_are_the_product_s_own_terms() -> None:
     the scheduler's deferral and a stopped write's hold spell them."""
     assert settled._AUTOMATIC_OFF_TERM_SQL in _FIELD_EFFECT_DEFERRED_SQL
     assert settled._AUTOMATIC_SAFETY_HELD_SQL in _STOPPED_WRITE_BLOCKED_SQL
+    # A refusal holds a stopped write on its field, or on the subtitle it
+    # carries, as the stopped write's hold pairs them.
+    pairing = (
+        "suspension.destination=effect.destination "
+        "OR (suspension.destination='subtitle' "
+        "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL)"
+    )
+    assert pairing in settled._LIBRARY_REFUSED_SQL
+    assert pairing in _STOPPED_WRITE_BLOCKED_SQL
+
+
+def test_a_stopped_write_the_library_refused_waits_for_the_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stopped write held by the library's refusal of its field, with no
+    pending decision on that field, is never asked about again: the running
+    scheduler, over days of cycles, asks the library nothing even once it
+    would allow the field, and the stopped write stays where it is. So the
+    install is quiet, waiting for the owner.
+
+    Negative control: the class before review 6 counts it as
+    `undetermined.writes_held`, which reads the install as not quiet."""
+    store, report, _ = automatic_title_store(tmp_path)
+    try:
+        store.publish(report)
+        repository = store.repository
+        plan_id = _planned(store)
+        _circuit_open(store, plan_id)
+        repository.suspend_field_effect_capability(
+            scope="destination",
+            connection="primary",
+            destination="title",
+            reason="insufficient_permission",
+            changed_at=store.clock(),
+        )
+        store.ticks += field_hold_seconds(1) + 10
+        assert repository.pending_field_effect_decision_counts() == ()
+        database = tmp_path / "owner.sqlite"
+        recovery = _recovery(tmp_path / "recovery.sqlite")
+
+        assembled = _assemble(database, recovery)
+
+        flags = cast("dict[str, object]", assembled["quiescence"])
+        assert _write_queue(assembled) == {
+            "waiting_for_owner.writes_held_by_library_refusal": 1
+        }
+        assert (flags["quiescent"], flags["settled"]) == (True, False)
+        # The library now allows the field; the running scheduler never asks.
+        observer = _CountingObserver()
+        observer.category = "allowed"
+        scheduler = _write_scheduler(store, observer)
+        for _ in range(30):
+            scheduler.run_cycle()
+            store.ticks += 10**4
+        assert observer.asked == 0
+        assert (
+            repository.field_effect_capability_suspension("primary", "title")
+            == "insufficient_permission"
+        )
+        assert repository.get_field_effect(plan_id).state == "stale"
+        assert _write_queue(_assemble(database, recovery)) == {
+            "waiting_for_owner.writes_held_by_library_refusal": 1
+        }
+
+        # Negative control: without the refusal's own class it is `held`.
+        refusal = "WHEN " + settled._LIBRARY_REFUSED_SQL + " THEN 'library_refused' "
+        assert refusal in settled._WRITE_PLANS_SQL
+        monkeypatch.setattr(
+            settled,
+            "_WRITE_PLANS_SQL",
+            settled._WRITE_PLANS_SQL.replace(refusal, ""),
+        )
+        before = _assemble(database, recovery)
+        flags = cast("dict[str, object]", before["quiescence"])
+        assert _write_queue(before) == {"undetermined.writes_held": 1}
+        assert flags["quiescent"] is False
+    finally:
+        store.close()
 
 
 def test_a_decision_whose_field_the_library_refused_is_asked_about_again(
@@ -1810,7 +1920,7 @@ def test_a_decision_whose_field_the_library_refused_is_asked_about_again(
         store.close()
 
 
-@pytest.mark.parametrize("read", ("binding", "consent"))
+@pytest.mark.parametrize("read", ("binding", "consent"), ids=("binding", "consent"))
 def test_a_storage_fault_in_the_decision_walk_is_raised_as_the_scheduler_raises_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str
 ) -> None:
