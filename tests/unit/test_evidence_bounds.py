@@ -1,6 +1,7 @@
 """The forbidden-codepoint set and the projection scans the validators apply."""
 
 import re
+import time
 
 import pytest
 from hypothesis import given, settings
@@ -28,6 +29,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     _credential_label_shaped,
     replace_forbidden_codepoints,
     validate_incumbent_description,
+    validate_projection_text,
     validate_text,
 )
 
@@ -602,3 +604,107 @@ def test_split_text_reads_as_its_tag_free_form(text: str) -> None:
     assert _projection_outcome(text, markup=True) == (
         expected if expected[0] != "admitted" else ("admitted", text)
     )
+
+
+# The credential pattern as it stood while a run of scheme characters was read
+# again from each of its letters, kept as the oracle for the one-pass pattern.
+_ORACLE_CREDENTIAL_PATTERN = re.compile(
+    r"(?i)(?:"
+    r"\bauthorization\s*:\s*(?:bearer|basic)\s+\S+"
+    r"|\b(?:sk-(?:proj-)?[a-z0-9_-]{8,}|gh[pousr]_[a-z0-9]{10,}|akia[0-9a-z]{12,})\b"
+    r"|\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@"
+    r")"
+)
+# Scheme characters and their neighbours: letters that fold to ASCII ones
+# (the Kelvin sign, the long s, both dotted and dotless i), word characters
+# outside the scheme set, and each piece of a credential-bearing URL.
+_SCHEME_FRAGMENTS = (
+    "a",
+    "Z",
+    "\u212a",
+    "\u017f",
+    "\u0130",
+    "\u0131",
+    "\u00e9",
+    "_",
+    "0",
+    "\u0663",
+    "+",
+    ".",
+    "-",
+    ":",
+    "/",
+    "//",
+    "://",
+    "@",
+    " ",
+    "\n",
+    "\u00a0",
+    "http",
+    "u:p@",
+    "://u:p@h",
+    "x://",
+    ":p@",
+    "a.b",
+    "sk-proj-abcdefgh12",
+    "authorization: bearer x",
+)
+
+
+@settings(max_examples=600, deadline=None, derandomize=True, database=None)
+@given(st.lists(st.sampled_from(_SCHEME_FRAGMENTS), max_size=24).map("".join))
+def test_the_credential_pattern_matches_what_it_matched(text: str) -> None:
+    assert (_CREDENTIAL_PATTERN.search(text) is None) is (
+        _ORACLE_CREDENTIAL_PATTERN.search(text) is None
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "http://user:secret@host",
+        "see 1.http://user:secret@host",
+        "a.b+c-d://user:secret@host",
+        "\u017ftp://user:secret@host",
+        "x_http://user:secret@host/y http://user:secret@host",
+    ),
+)
+def test_a_url_that_carries_credentials_is_refused(text: str) -> None:
+    assert _ORACLE_CREDENTIAL_PATTERN.search(text) is not None
+    assert _CREDENTIAL_PATTERN.search(text) is not None
+    with pytest.raises(EvidenceValueError):
+        validate_projection_text(text, "label", 256)
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        "http://host/path",
+        "1http://user:secret@host",
+        "x_http://user:secret@host",
+        "\u00e9http://user:secret@host",
+        "http//user:secret@host",
+    ),
+)
+def test_text_without_a_scheme_on_a_word_boundary_is_not_a_credential_url(
+    text: str,
+) -> None:
+    assert _ORACLE_CREDENTIAL_PATTERN.search(text) is None
+    assert _CREDENTIAL_PATTERN.search(text) is None
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ("a.", "a-", "a+", ".a", "0+a", "AA-"),
+    ids=("dot", "hyphen", "plus", "leading_dot", "digit", "capitals"),
+)
+def test_a_run_of_scheme_characters_is_scanned_once(unit: str) -> None:
+    """A long run with no `://` after it costs its length, not its square."""
+    text = (unit * 60_000)[:60_000]
+
+    started = time.process_time()
+    assert validate_projection_text(text, "label", len(text)) == text
+    elapsed = time.process_time() - started
+
+    # Milliseconds in one pass; seconds when each letter starts the run again.
+    assert elapsed < 0.5, elapsed
