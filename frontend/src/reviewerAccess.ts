@@ -15,7 +15,11 @@ import type {
   ReviewerTask,
 } from './api/http'
 import { modelFamilyLabels } from './labels'
-import { queryWorkClass, useRequiredQuery as useQuery } from './queryWork'
+import {
+  invalidateForegroundQueries,
+  queryWorkClass,
+  useRequiredQuery as useQuery,
+} from './queryWork'
 
 export type ReviewerService = LabEngine | 'openrouter'
 export const reviewerServiceNames = {
@@ -210,6 +214,8 @@ export const useReviewerAccess = (http: ReviewHttp) => {
         void queryClient.invalidateQueries({ queryKey: ['reviewer-access'], exact: true })
       }
       void queryClient.invalidateQueries({ queryKey: tasteProfileKey })
+      // Any reviewer save ends a pause for credit (#2279).
+      void invalidateForegroundQueries(queryClient, { queryKey: ['review-preparation'] })
     },
   })
   return {

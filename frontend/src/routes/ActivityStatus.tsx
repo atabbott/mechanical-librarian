@@ -5,6 +5,7 @@ import type {
   ProviderRecoveryFailureReason,
 } from '../api/http'
 import { formatWhen } from '../dates'
+import type { activityPauseCopy } from '../reviewerPauses'
 // The Activity status panel's summary and its provider recovery list.
 const recoveryFailureLabel: Record<ProviderRecoveryFailureReason, string> = {
   authentication: 'Refused the API key',
@@ -34,6 +35,7 @@ export function ActivityStatusCopy({
   filtered,
   throttled,
   throttleRemedy,
+  reviewerPause,
   paused,
   writesHeld,
   lapse,
@@ -46,6 +48,8 @@ export function ActivityStatusCopy({
   filtered: boolean
   throttled: boolean
   throttleRemedy: boolean
+  /** A reviewer service out of credit, in the words of `activityPauseCopy` (#2279). */
+  reviewerPause: ReturnType<typeof activityPauseCopy>
   paused: boolean
   writesHeld: boolean
   lapse: string | null
@@ -63,13 +67,15 @@ export function ActivityStatusCopy({
               ? 'A source needs attention'
               : throttled
                 ? 'A source is limiting lookups'
-                : paused
-                  ? 'Writes are paused'
-                  : !writesHeld
-                    ? 'Writes are off'
-                    : lapse
-                      ? 'Some writes are off'
-                      : 'No action needed'}
+                : reviewerPause
+                  ? reviewerPause.heading
+                  : paused
+                    ? 'Writes are paused'
+                    : !writesHeld
+                      ? 'Writes are off'
+                      : lapse
+                        ? 'Some writes are off'
+                        : 'No action needed'}
       </h2>
       <p>
         {dormantRecovery
@@ -84,17 +90,23 @@ export function ActivityStatusCopy({
                 ? throttleRemedy
                   ? 'A source needs its API key added or checked. Its lookups wait until then.'
                   : 'Some lookups wait until the source allows them again.'
-                : paused
-                  ? 'No new write starts until you resume writes. Writes already under way finish.'
-                  : (lapse ??
-                    (writesHeld
-                      ? ''
-                      : 'No library has write permission. Nothing is written until you give it.'))}
+                : reviewerPause
+                  ? reviewerPause.paragraph
+                  : paused
+                    ? 'No new write starts until you resume writes. Writes already under way finish.'
+                    : (lapse ??
+                      (writesHeld
+                        ? ''
+                        : 'No library has write permission. Nothing is written until you give it.'))}
       </p>
       {/* Both paragraphs that send you to Settings link it (#1765). */}
       {dormantRecovery || (throttled && !recoveryCount && !ownerAction) ? (
         <Link to="/settings" search={{ group: 'providers' }}>
           Check sources in Settings
+        </Link>
+      ) : reviewerPause && !recoveryCount && !ownerAction ? (
+        <Link to="/settings" search={{ group: 'reviewer' }}>
+          {reviewerPause.link}
         </Link>
       ) : null}
     </>

@@ -5881,6 +5881,110 @@ describe('owner language in Activity (#1286)', () => {
     for (const calm of ['No action needed']) expect(screen.queryByText(calm)).toBeNull()
   })
 
+  // A reviewer service out of credit is said after a limiting source, with
+  // when its next question goes through (#2279).
+  it.each([
+    [
+      'out of credit',
+      [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: 'later' }],
+      'Anthropic is out of credit',
+      'Books are prepared without its advice until you add credit to your Anthropic account. Next automatic retry {when}.',
+      'Check Anthropic in Settings',
+    ],
+    [
+      'at its spending limit, retry due',
+      [{ service: 'openai', reason: 'spend_limit_reached', next_check_at: 'past' }],
+      'OpenAI reached its spending limit',
+      'Books are prepared without its advice until you raise the spending limit on your OpenAI account, or it resets. Retry due now.',
+      'Check OpenAI in Settings',
+    ],
+    [
+      'asking about no cover',
+      [{ service: 'openrouter', reason: 'quota_exhausted', next_check_at: null }],
+      'OpenRouter is out of credit',
+      'Books are prepared without its advice until you add credit to your OpenRouter account.',
+      'Check OpenRouter in Settings',
+    ],
+    [
+      'two services',
+      [
+        { service: 'anthropic', reason: 'quota_exhausted', next_check_at: 'later' },
+        { service: 'openai', reason: 'spend_limit_reached', next_check_at: null },
+      ],
+      'Reviewer questions are paused',
+      'Anthropic is out of credit and OpenAI reached its spending limit. Books are prepared without their advice.',
+      'Check reviewers in Settings',
+    ],
+  ] as const)(
+    'says a reviewer service is paused: %s',
+    async (_name, paused, heading, paragraph, link) => {
+      const now = Math.floor(Date.now() / 1000)
+      const later = now + 7_200
+      const pauses = paused.map((pause) => ({
+        ...pause,
+        next_check_at:
+          pause.next_check_at === 'later'
+            ? later
+            : pause.next_check_at === 'past'
+              ? now - 60
+              : null,
+      }))
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivity: vi.fn(async () => activity()),
+        getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+          ...idlePreparation,
+          reviewer_pauses: pauses,
+        })),
+      }
+      renderRoute('/activity', http)
+      expect(await screen.findByRole('heading', { name: heading })).toBeVisible()
+      expect(
+        screen.getByText(paragraph.replace('{when}', formatWhen(later, new Date()))),
+      ).toBeVisible()
+      expect(screen.getByRole('link', { name: link })).toHaveAttribute(
+        'href',
+        '/settings?group=reviewer',
+      )
+      expect(document.querySelector('.cm-activity-calm')).toHaveTextContent('Action needed')
+    },
+  )
+
+  it('names a limiting source before a paused reviewer service', async () => {
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn(async () => activity()),
+      getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+        ...idlePreparation,
+        provider_throttling: {
+          generation: 1,
+          retry: 'available',
+          entries: [
+            {
+              library: 'fiction',
+              adapter: 'google_books',
+              reasons: ['burst_throttled'],
+              deferred: 3,
+              next_retry_at: null,
+              notice_at: null,
+              untried: false,
+              state: 'waiting',
+              remedy: null,
+            },
+          ],
+          answered: [],
+        },
+        reviewer_pauses: [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: null }],
+      })),
+    }
+    renderRoute('/activity', http)
+    expect(
+      await screen.findByRole('heading', { name: 'A source is limiting lookups' }),
+    ).toBeVisible()
+    expect(screen.queryByText('Anthropic is out of credit')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Check Anthropic in Settings' })).toBeNull()
+  })
+
   it('gives every disclosure in a page a distinct accessible name', async () => {
     const user = userEvent.setup()
     const http: ReviewHttp = {

@@ -2976,6 +2976,33 @@ describe('ReviewApiClient', () => {
       await expect(readPreparation(invalid)).rejects.toMatchObject(refused(failure))
   })
 
+  it('reads only closed, bounded reviewer pauses (#2279)', async () => {
+    const base: Record<string, unknown> = preparation()
+    const pause = { service: 'anthropic', reason: 'quota_exhausted', next_check_at: 1_800_003_600 }
+    const absent = { ...base }
+    delete absent.reviewer_pauses
+    await expect(readPreparation(absent)).rejects.toMatchObject(
+      refused('required@/reviewer_pauses'),
+    )
+    expect(
+      (
+        await readPreparation({
+          ...base,
+          reviewer_pauses: [pause, { ...pause, service: 'openai', next_check_at: null }],
+        })
+      ).reviewer_pauses,
+    ).toEqual([pause, { ...pause, service: 'openai', next_check_at: null }])
+    for (const [invalid, failure] of [
+      [[{ ...pause, reason: 'request_refused' }], 'enum@/reviewer_pauses/0/reason'],
+      [[{ ...pause, service: 'codex' }], 'enum@/reviewer_pauses/0/service'],
+      [[{ ...pause, next_check_at: -1 }], 'min@/reviewer_pauses/0/next_check_at'],
+      [[pause, pause, pause, pause], 'max_items@/reviewer_pauses'],
+    ] as const)
+      await expect(readPreparation({ ...base, reviewer_pauses: invalid })).rejects.toMatchObject(
+        refused(failure),
+      )
+  })
+
   it('reads only closed, bounded provider throttling (#1282)', async () => {
     const base: Record<string, unknown> = preparation()
     const entry = {

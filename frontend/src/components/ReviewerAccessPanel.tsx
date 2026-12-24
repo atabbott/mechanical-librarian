@@ -21,6 +21,9 @@ import {
   useReviewerAccess,
 } from '../reviewerAccess'
 import type { ReviewerAccessController, ReviewerService, TaskChoice } from '../reviewerAccess'
+import { checkAgainLabel, settingsPauseCopy } from '../reviewerPauses'
+import type { ReviewerPause } from '../reviewerPauses'
+import { usePreparation } from '../router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 
@@ -83,11 +86,14 @@ function ServiceRow({
   service,
   view,
   labView,
+  pause,
 }: {
   access: ReviewerAccessController
   service: ReviewerService
   view: ReviewerAccessView
   labView: ReviewerLabAccessView
+  /** Set while the service is paused for credit (#2279). */
+  pause: ReviewerPause | undefined
 }) {
   const { mutation, mutationFailure, inSync } = access
   const name = reviewerServiceNames[service]
@@ -121,10 +127,12 @@ function ServiceRow({
   const removed = tasksOn(view, labView, service).map((task) => reviewerTaskNames[task])
   const id = `reviewer-${service}-key`
   const nameId = `reviewer-${service}-name`
-  const save = () => {
-    if (locked || key === '') return
+  // An empty key checks the saved one again (Check again); a check that
+  // answers ends the pause, and its control with it.
+  const save = (checked: string) => {
+    if (locked) return
     mutation.mutate(
-      { kind: 'key', service, key },
+      { kind: 'key', service, key: checked },
       {
         onSuccess: () => {
           focusNext.current = 'replace'
@@ -139,6 +147,7 @@ function ServiceRow({
       <div>
         <h4 id={nameId}>{name}</h4>
         <p>{saved ? 'Key saved' : 'No key'}</p>
+        {saved && pause ? <p>{settingsPauseCopy(pause, new Date())}</p> : null}
         {service === 'openrouter' ? null : <p>{familyLists[service]}</p>}
       </div>
       <div className="settings-field-control">
@@ -159,7 +168,9 @@ function ServiceRow({
               disabled={key === ''}
               aria-disabled={locked || undefined}
               aria-describedby={nameId}
-              onClick={save}
+              onClick={() => {
+                if (key !== '') save(key)
+              }}
             >
               {checking ? 'Checking key…' : 'Check and save'}
             </button>
@@ -238,6 +249,17 @@ function ServiceRow({
             >
               Remove
             </button>
+            {/* Last: Confirm remove takes Remove's place, and with it focus. */}
+            {pause ? (
+              <button
+                type="button"
+                aria-disabled={locked || undefined}
+                aria-describedby={nameId}
+                onClick={() => save('')}
+              >
+                {checking ? 'Checking key…' : checkAgainLabel}
+              </button>
+            ) : null}
           </div>
         )}
         {ours && mutation.isError ? <p role="alert">{mutationFailure}</p> : null}
@@ -535,6 +557,7 @@ function TaskWords({ task, view }: { task: ReviewerTask; view: ReviewerAccessVie
 
 export const ReviewerAccessPanel = ({ http }: { http: ReviewHttp }) => {
   const access = useReviewerAccess(http)
+  const pauses = usePreparation().data?.reviewer_pauses ?? []
   const { query, labs: labsQuery, accessRetryTrigger } = access
   // Until both views are read, their loading line, failure and Reload share
   // one region, which holds focus while a Try again reads. Its key keeps
@@ -588,6 +611,7 @@ export const ReviewerAccessPanel = ({ http }: { http: ReviewHttp }) => {
             service={service}
             view={view}
             labView={labView}
+            pause={pauses.find((pause) => pause.service === service)}
           />
         ))}
       </section>
