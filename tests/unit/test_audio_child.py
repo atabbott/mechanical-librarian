@@ -714,11 +714,7 @@ def _recorded(document: bytes, *, path_file: str = "book.m4b") -> AudioInspectio
 
 
 def test_a_probe_document_inside_its_ceiling_fits_the_context_in_any_script() -> None:
-    """The context ceiling has to hold a probe document its own ceiling admits.
-
-    Written as escapes, two-byte text costs three times its bytes, and a
-    document well inside the probe ceiling was refused as a resource limit.
-    """
+    """The context ceiling has to hold a probe document its own ceiling admits."""
     title = "\u0436" * 250
     document = json.dumps(
         {

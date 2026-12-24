@@ -505,9 +505,9 @@ def run_audio_inspector_child(
             ],
         },
         # Unescaped, so a probe document inside its own ceiling fits this one
-        # whatever script its text is in; an escape costs up to three times
-        # the bytes.  A lone surrogate in a name is the one thing UTF-8 cannot
-        # carry, and it is written as the escape it would have been.
+        # whatever script its text is in.  A lone surrogate in a name is the
+        # one thing UTF-8 cannot carry, and it is written as the escape it
+        # would have been.
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,

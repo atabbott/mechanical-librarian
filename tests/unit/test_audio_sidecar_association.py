@@ -360,7 +360,7 @@ def test_a_hostile_json_document_is_dropped_whole(document: str) -> None:
 def test_a_padded_line_is_read_in_one_pass(
     surface: AudioEvidenceSurface, name: str, line: str
 ) -> None:
-    """A run of spaces before a value too long to read is not divided again."""
+    """A padded line is read in time."""
     started = time.monotonic()
     [reading] = _interpret(AudioSidecar(surface, name, line)).sidecars
     assert time.monotonic() - started < 0.5

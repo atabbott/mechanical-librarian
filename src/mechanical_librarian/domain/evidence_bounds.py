@@ -40,11 +40,10 @@ _FORBIDDEN_CODEPOINTS = re.compile(
 # whole class does, at a fraction of the scan (#1202).
 _FORBIDDEN_ASCII_CODEPOINTS = re.compile("[\x00-\x1f\x7f]")
 # The last alternative is a URL that carries its credentials: a scheme, `://`,
-# then `user:password@`.  A scheme may start at any letter on a word boundary
-# inside a run of scheme characters, so a long run with no `://` after it used
-# to be read again from each such letter.  The run is now entered only at its
-# first character, taken once up to its first such letter and once more to its
-# end, and never given back: the same texts match, in one pass.
+# then `user:password@`.  A run of scheme characters is entered only at its
+# first character and its quantifiers never give back, so each text is read in
+# one pass; it matches the texts the plain form matched
+# (tests/unit/test_evidence_bounds.py holds the two equal).
 _CREDENTIAL_PATTERN = re.compile(
     r"(?i)(?:"
     r"\bauthorization\s*:\s*(?:bearer|basic)\s+\S+"

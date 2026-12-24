@@ -196,8 +196,10 @@ def test_eight_marked_documents_in_one_item_read_twice_in_time(
     assert elapsed < 15, elapsed
 
 
-def test_eight_documents_of_scheme_runs_are_read_in_time(media_root: Path) -> None:
-    """Each description is one run of scheme characters with no `://` after it."""
+def test_eight_documents_of_long_descriptions_are_read_in_time(
+    media_root: Path,
+) -> None:
+    """Eight sidecars of long descriptions still inspect in time."""
     document = (
         "<package><metadata>"
         + ("<dc:description>" + "a." * 2_048 + "</dc:description>") * 64

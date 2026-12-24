@@ -606,8 +606,7 @@ def test_split_text_reads_as_its_tag_free_form(text: str) -> None:
     )
 
 
-# The credential pattern as it stood while a run of scheme characters was read
-# again from each of its letters, kept as the oracle for the one-pass pattern.
+# The credential pattern before its one-pass form, kept as the oracle.
 _ORACLE_CREDENTIAL_PATTERN = re.compile(
     r"(?i)(?:"
     r"\bauthorization\s*:\s*(?:bearer|basic)\s+\S+"
@@ -707,12 +706,11 @@ def test_text_without_a_scheme_on_a_word_boundary_is_not_a_credential_url(
     ids=("dot", "hyphen", "plus", "leading_dot", "digit", "capitals"),
 )
 def test_a_run_of_scheme_characters_is_scanned_once(unit: str) -> None:
-    """A long run with no `://` after it costs its length, not its square."""
+    """A long run of scheme characters is read in time."""
     text = (unit * 60_000)[:60_000]
 
     started = time.process_time()
     assert validate_projection_text(text, "label", len(text)) == text
     elapsed = time.process_time() - started
 
-    # Milliseconds in one pass; seconds when each letter starts the run again.
     assert elapsed < 0.5, elapsed

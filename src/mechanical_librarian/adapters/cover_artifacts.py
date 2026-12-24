@@ -110,8 +110,8 @@ def decode_cover(original: bytes, *, deadline: float | None = None) -> DecodedCo
             env={
                 "LANG": "C.UTF-8",
                 "LC_ALL": "C.UTF-8",
-                "PATH": "/usr/bin:/bin",
-                "PYTHONIOENCODING": "utf-8",
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "PYTHONUTF8": "1",
             },
             cwd="/",
             start_new_session=True,
