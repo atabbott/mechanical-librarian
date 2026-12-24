@@ -48,7 +48,9 @@ Provider specifics:
 - **iTunes Search.** The store throttles with an empty 403 that clears within
   seconds. It is a rate limit, retried after a short backoff and, for an
   ebook, then on the rate-limit schedule above, never a refused key: iTunes
-  sends none.
+  sends none. An upgrade does not change an iTunes lookup that an earlier
+  build made dormant on this 403. Press **Retry now** once, and from then on
+  it is retried as a rate limit.
 - **Pacing.** Each source has one pacer, shared by normal preparation,
   recovery and owner searches, set inside the source's published limit:
   - iTunes Search starts at most one search every 3 seconds, since Apple

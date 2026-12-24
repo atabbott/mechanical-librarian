@@ -1020,6 +1020,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- iTunes Search and Hardcover are now paced inside their published limits:
+  iTunes starts at most one search every 3 seconds, and Hardcover requests
+  are spaced by the fields each one holds, counted against its 60 a minute.
+  An empty 403 from iTunes is Apple's rate limit, so the lookup now waits
+  and retries instead of stopping. An iTunes lookup that stopped this way
+  before the upgrade stays stopped: press **Retry now** once (#2300).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
