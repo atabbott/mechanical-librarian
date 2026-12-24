@@ -51,6 +51,7 @@ from tests.support.readme_demo import (
     running_demo,
 )
 
+from mechanical_librarian.domain.preparation_presentation import PreparationRunState
 from mechanical_librarian.interfaces.web.react_assets import (
     ReactAssetError,
     load_react_asset_bundle,
@@ -84,8 +85,9 @@ UNUSED_SOURCES = (
 class CaptureError(RuntimeError):
     """A capture that cannot finish, said without paths or values.
 
-    `log` is the end of the demo service's log, without paths or the claim
-    token, once the service was ready.
+    `log` is the end of the demo service's log once the service was ready,
+    without the claim token and with the folders of paths it recognises
+    removed.
     """
 
     def __init__(self, reason: str, log: str = "") -> None:
@@ -152,6 +154,16 @@ def _case_id(page: Page, origin: str, item: str) -> str:
     raise CaptureError(f"Attention did not list {item}")
 
 
+# Preparation states that end without every demo work prepared.
+_UNCLEAN_ENDS = frozenset(
+    {
+        PreparationRunState.BLOCKED,
+        PreparationRunState.COMPLETED_WITH_FAILURES,
+        PreparationRunState.DISMISSED,
+    }
+)
+
+
 def _wait_for_preparation(page: Page, origin: str) -> None:
     """Wait until the first preparation has finished."""
 
@@ -160,8 +172,11 @@ def _wait_for_preparation(page: Page, origin: str) -> None:
         response = page.request.get(origin + "/api/v1/review-preparation")
         if response.ok:
             presentation = response.json()["presentation"] or {}
-            if str(presentation.get("state", "")).startswith("completed"):
+            state = presentation.get("state")
+            if state == PreparationRunState.COMPLETED_CLEAN:
                 return
+            if state in _UNCLEAN_ENDS:
+                raise CaptureError(f"Preparation ended as {state}")
         time.sleep(1)
     raise CaptureError("Preparation did not finish")
 
@@ -319,7 +334,9 @@ def capture(output: Path, assets: Path, themes: Sequence[str] = THEMES) -> list[
             try:
                 shots = Shots(browser, demo.origin, output, scratch)
                 page = _step("Setup did not finish", prepare, shots, demo)
-                pride = _case_id(page, demo.origin, "li_pride")
+                pride = _step(
+                    "Setup did not finish", _case_id, page, demo.origin, "li_pride"
+                )
                 _step(
                     "The capture stopped at the first screens",
                     shoot_before,
@@ -342,7 +359,8 @@ def capture(output: Path, assets: Path, themes: Sequence[str] = THEMES) -> list[
                     themes,
                 )
             except CaptureError as error:
-                raise CaptureError(str(error), _service_log(demo.log)) from None
+                log = _service_log(demo.log, (work, ROOT))
+                raise CaptureError(str(error), log) from None
             finally:
                 browser.close()
     return sorted(output.glob("*.png"))
@@ -364,14 +382,21 @@ def _step[**P, R](
 _FOLDERS = re.compile(r"""(?<![^\s"'(=])/(?:[^\s/"']+/)+""")
 
 
-def _service_log(log: Path) -> str:
-    """The end of the service's log without folders or the claim token."""
+def _service_log(log: Path, roots: Sequence[Path]) -> str:
+    """The end of the service's log without the claim token, the run's own
+    folders, or the folders of any other absolute path it recognises."""
 
     try:
         lines = log.read_text(errors="replace").splitlines()
     except OSError:
         return ""
-    kept = [_FOLDERS.sub("", line) for line in lines if "claim token" not in line]
+    kept = []
+    for line in lines:
+        if "claim token" in line:
+            continue
+        for root in roots:
+            line = line.replace(str(root) + "/", "").replace(str(root), ".")
+        kept.append(_FOLDERS.sub("", line))
     return "\n".join(kept[-LOG_LINES:])
 
 

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
-from scripts.readme_screenshots import capture
+from scripts.readme_screenshots import CaptureError, capture
 from scripts.verify_playwright_browser import verify_playwright_browser
 
 
@@ -31,7 +31,10 @@ def _verified_playwright_browser() -> None:
 
 def test_capture_writes_each_screen_at_its_size(tmp_path: Path) -> None:
     assets = Path(os.environ["ML_REACT_ASSET_DIR"])
-    written = capture(tmp_path / "shots", assets, themes=("light",))
+    try:
+        written = capture(tmp_path / "shots", assets, themes=("light",))
+    except CaptureError as error:
+        pytest.fail(f"{error}\n{error.log}", pytrace=False)
 
     sizes = {path.name: Image.open(path).size for path in written}
     desktop = (2560, 1720)
