@@ -80,7 +80,10 @@ def _decode(data: bytes) -> dict[str, object]:
                 image.load()
             except (Image.DecompressionBombError, Image.DecompressionBombWarning):
                 return {"state": "oversized"}
-            oriented = ImageOps.exif_transpose(image)
+            # Turned in place: a copy of the decoded pixels would put an image
+            # inside the pixel bound past the address-space limit.
+            ImageOps.exif_transpose(image, in_place=True)
+            oriented = image
             # The reported size is the oriented one, as the preview, the hash
             # and the measures read it, so shape facts follow what is shown
             # (#1363, ADR-0093 Amendment 4).
@@ -121,7 +124,12 @@ def main() -> int:
         if not data or len(data) > _MAX_ORIGINAL_BYTES:
             os.write(sys.stdout.fileno(), b'{"state":"oversized"}')
             return 0
-        result = _decode(data)
+        try:
+            result = _decode(data)
+        except MemoryError:
+            # The pixels did not fit the address-space limit: too large, not
+            # unreadable.
+            result = {"state": "oversized"}
         os.write(
             sys.stdout.fileno(),
             json.dumps(result, separators=(",", ":")).encode("ascii"),
