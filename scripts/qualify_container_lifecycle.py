@@ -115,20 +115,23 @@ class QualificationError(RuntimeError):
 # source by every process that imports it: the server at each start, the
 # health check every 30 seconds and each reader child (#2324). This imports
 # what those processes load and names every loaded source module whose cache
-# file is absent, is another interpreter's, or does not match its source by
-# hash or by time and size.
+# file is absent, is another interpreter's, or is not hash-based bytecode of
+# its source. Timestamp bytecode is named too: a build that rewrites file
+# times would leave it stale without an error. The answer goes to standard
+# error, so a failure's list reaches the job log and standard output stays the
+# qualifier's evidence.
 BYTECODE_MODULES = (
     "mechanical_librarian.bootstrap.container",
     "mechanical_librarian.bootstrap.container_health",
     "mechanical_librarian.bootstrap.epub_child",
     "mechanical_librarian.bootstrap.audio_child",
+    "mechanical_librarian.bootstrap.probe_shim",
     "mechanical_librarian.bootstrap.cover_child",
 )
 BYTECODE_CHECK = """
 import importlib
 import importlib.util
 import json
-import os
 import sys
 
 for name in sys.argv[1:]:
@@ -141,16 +144,14 @@ def current(source):
             header = cache.read(16)
         with open(source, "rb") as file:
             text = file.read()
-        information = os.stat(source)
     except OSError:
         return False
-    if len(header) != 16 or header[:4] != importlib.util.MAGIC_NUMBER:
-        return False
-    if header[4] & 1:
-        return header[8:] == importlib.util.source_hash(text)
-    return header[8:] == (int(information.st_mtime) & 0xFFFFFFFF).to_bytes(
-        4, "little"
-    ) + (information.st_size & 0xFFFFFFFF).to_bytes(4, "little")
+    return (
+        len(header) == 16
+        and header[:4] == importlib.util.MAGIC_NUMBER
+        and header[4] & 1 == 1
+        and header[8:] == importlib.util.source_hash(text)
+    )
 
 
 sources = {
@@ -162,7 +163,7 @@ sources = {
     if isinstance(origin, str) and origin.endswith(".py")
 }
 uncompiled = sorted(name for name, origin in sources.items() if not current(origin))
-print(json.dumps({"checked": len(sources), "uncompiled": uncompiled}))
+print(json.dumps({"checked": len(sources), "uncompiled": uncompiled}), file=sys.stderr)
 raise SystemExit(1 if uncompiled or not sources else 0)
 """
 
@@ -1141,7 +1142,8 @@ def main() -> None:
                 "and any(a.kind == 'style' for a in value.assets) else 1)",
             ]
         )
-        # Not captured, so a failure's list of modules reaches the job log.
+        # Not captured, so a failure's list of modules reaches the job log
+        # on standard error.
         _run(
             [
                 "docker",

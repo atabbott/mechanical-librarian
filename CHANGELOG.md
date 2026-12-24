@@ -1357,13 +1357,12 @@ brackets are GitHub issues.
 - A workspace link opened from another site, a local file or a chat opens
   signed in instead of asking for the password again; a change sent from
   another site is still refused (#2109).
-- The image now carries compiled Python for the application and the standard
-  library. The running container cannot compile and keep it, so until now the
-  server at each start, the health check every 30 seconds and the reader
-  started for each ebook, audiobook and cover compiled everything they
-  loaded. Measured on amd64, a start to the first answer fell from about
-  4.7 s to 1.8 s, a health check from 1.3 s to 0.4 s and an ebook reader's
-  start from 0.8 s to 0.2 s. The image is about 53 MB larger (#2324).
+- The image now carries compiled Python. The running container cannot keep
+  any, so until now the server at each start, the health check every 30
+  seconds and the reader started for each ebook, audiobook and cover compiled
+  everything they loaded. On amd64 a start fell from about 4.7 s to 1.8 s, a
+  health check from 1.3 s to 0.4 s and an ebook reader's start from 0.8 s to
+  0.2 s. The image is about 53 MB larger (#2324).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

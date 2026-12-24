@@ -75,12 +75,13 @@ COPY --from=frontend-build /build/frontend/dist /frontend-dist
 # So the application and its dependencies are compiled here and the standard
 # library in the final stage (#2324). The bytecode is hash-based and unchecked
 # (PEP 552): it holds no file time, so a build that rewrites times cannot make
-# it stale, and the same source gives the same bytes. `compileall` fails the
-# build if a file does not compile.
+# it stale, and the same source gives the same bytes. `-f` replaces the
+# timestamp bytecode the compiling interpreter wrote for its own imports, and
+# `compileall` fails the build if a file does not compile.
 RUN ML_FRONTEND_PREBUILT_DIR=/frontend-dist \
     UV_PROJECT_ENVIRONMENT=/opt/mechanical-librarian \
     uv sync --frozen --no-dev --no-editable \
-    && /opt/mechanical-librarian/bin/python -m compileall -q \
+    && /opt/mechanical-librarian/bin/python -m compileall -q -f \
         --invalidation-mode unchecked-hash /opt/mechanical-librarian/lib
 
 FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
@@ -88,7 +89,7 @@ COPY --from=probe-build /usr/local/bin/ffprobe /usr/local/bin/ffprobe
 # The base image ships its standard library without bytecode. Its own
 # `site-packages` holds only pip, which nothing in the container runs.
 RUN /usr/local/bin/ffprobe -version \
-    && python -m compileall -q --invalidation-mode unchecked-hash \
+    && python -m compileall -q -f --invalidation-mode unchecked-hash \
         -x '/site-packages/' \
         "$(python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" \
     && groupadd --system --gid 65532 librarian \

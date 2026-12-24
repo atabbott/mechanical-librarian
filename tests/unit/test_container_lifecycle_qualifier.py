@@ -116,57 +116,58 @@ def _bytecode_check(root: Path, *modules: str) -> tuple[int, set[str]]:
         text=True,
         env={**os.environ, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"},
     )
-    return result.returncode, set(json.loads(result.stdout)["uncompiled"])
+    assert result.stdout == ""
+    return result.returncode, set(json.loads(result.stderr)["uncompiled"])
 
 
-@pytest.mark.parametrize(
-    "mode",
-    [
-        py_compile.PycInvalidationMode.UNCHECKED_HASH,
-        py_compile.PycInvalidationMode.TIMESTAMP,
-    ],
-    ids=["unchecked_hash", "timestamp"],
-)
 def test_bytecode_check_names_each_loaded_module_without_current_bytecode(
-    tmp_path: Path, mode: py_compile.PycInvalidationMode
+    tmp_path: Path,
 ) -> None:
-    """The image check passes a module whose bytecode matches its source and
-    names one whose bytecode is absent, was compiled from other source, or is
-    another interpreter's, so the gate fails when the image would compile a
-    module at every start (#2324).
+    """The image check passes a module whose hash-based bytecode matches its
+    source and names one whose bytecode is absent, was compiled from other
+    source, is another interpreter's, or is timestamp bytecode, which a build
+    that rewrites file times would leave stale. So the gate fails when the
+    image would compile a module at every start (#2324).
 
-    Negative control: with the comparison to the source dropped, the changed
-    module is not named."""
-    for name in ("current", "absent", "changed", "foreign"):
+    Negative control: with the comparison to the source's hash dropped, the
+    changed module is not named; with the magic number test dropped, the
+    foreign one is not."""
+    unchecked = py_compile.PycInvalidationMode.UNCHECKED_HASH
+    for name in ("current", "absent", "changed", "foreign", "timed"):
         (tmp_path / f"{name}.py").write_text(f"VALUE = '{name}'\n", encoding="utf-8")
     for name in ("current", "changed", "foreign"):
         py_compile.compile(
-            str(tmp_path / f"{name}.py"), doraise=True, invalidation_mode=mode
+            str(tmp_path / f"{name}.py"), doraise=True, invalidation_mode=unchecked
         )
-    # The same size a second later: neither its hash nor its time matches.
-    changed = tmp_path / "changed.py"
-    changed.write_text("VALUE = 'altered'\n", encoding="utf-8")
-    later = changed.stat().st_mtime + 10
-    os.utime(changed, (later, later))
+    py_compile.compile(
+        str(tmp_path / "timed.py"),
+        doraise=True,
+        invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP,
+    )
+    (tmp_path / "changed.py").write_text("VALUE = 'altered'\n", encoding="utf-8")
     foreign = Path(importlib.util.cache_from_source(str(tmp_path / "foreign.py")))
     foreign.write_bytes(b"\0\0\0\0" + foreign.read_bytes()[4:])
 
-    status, named = _bytecode_check(tmp_path, "current", "absent", "changed", "foreign")
+    status, named = _bytecode_check(
+        tmp_path, "current", "absent", "changed", "foreign", "timed"
+    )
 
     assert status == 1
-    assert {"absent", "changed", "foreign"} <= named
+    assert {"absent", "changed", "foreign", "timed"} <= named
     assert "current" not in named
 
 
 def test_bytecode_check_imports_what_the_container_processes_load() -> None:
-    """The check covers the server, the health check and the three reader
-    children, each of which the container starts as its own process."""
+    """The check covers the server, the health check and the four children
+    the container starts as their own processes: the ebook and audiobook
+    readers, the audiobook probe's shim and the cover child."""
     qualifier = _qualifier()
     assert set(qualifier.BYTECODE_MODULES) == {
         "mechanical_librarian.bootstrap.container",
         "mechanical_librarian.bootstrap.container_health",
         "mechanical_librarian.bootstrap.epub_child",
         "mechanical_librarian.bootstrap.audio_child",
+        "mechanical_librarian.bootstrap.probe_shim",
         "mechanical_librarian.bootstrap.cover_child",
     }
     for name in qualifier.BYTECODE_MODULES:

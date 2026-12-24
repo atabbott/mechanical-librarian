@@ -577,7 +577,7 @@ def test_container_definition_keeps_one_non_root_process_volume_and_port() -> No
     assert "uv sync --frozen --no-dev --no-editable" in dockerfile
     # The read-only, unprivileged container cannot write bytecode, so the
     # image carries it for the application and the standard library (#2324).
-    assert dockerfile.count("-m compileall -q") == 2
+    assert dockerfile.count("-m compileall -q -f") == 2
     assert dockerfile.count("--invalidation-mode unchecked-hash") == 2
     assert "/opt/mechanical-librarian/lib" in dockerfile
     assert 'sysconfig.get_path("stdlib")' in dockerfile
