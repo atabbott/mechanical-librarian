@@ -3,9 +3,9 @@
 
 Each wake of lane 1 first revokes unwritten taste switches nothing stands
 behind any more, before any build; after the build step it tries to admit
-`choose` verdicts as automatic decisions, at most one admitted per wake. Nothing runs before the taste identity has its
-record, so until #1418 records a qualification every verdict stays a
-suggestion.
+`choose` verdicts as automatic decisions, at most one admitted per wake.
+Nothing runs before the taste identity has its record, so until #1418
+records a qualification every verdict stays a suggestion.
 
 The preview reads what the judge already stored under the version in use:
 at most 100 checked covers, oldest verdict first, stopping at the fifth
@@ -95,17 +95,14 @@ class CoverTasteSwitchingRepository(Protocol):
 
 
 class CoverTasteSwitching:
-    """Retire, then admit, at most one action per wake."""
+    """Lane 1's two switching steps: `retire` runs first on every wake and
+    `admit` after the build step, each taking at most one action."""
 
     def __init__(self, repository: Callable[[], CoverTasteSwitchingRepository]) -> None:
         self._repository = repository
         # The admission cursor: (created_at, rowid) of the last verdict tried.
         self._after = (-1, -1)
         self._idle_until = 0
-
-    def wake(self, now: int) -> bool:
-        """Return whether a switch was revoked or admitted."""
-        return self.retire(now) or self.admit(now)
 
     def retire(self, now: int) -> bool:
         """Revoke up to `RETIRE_LIMIT` unwritten switches nothing stands behind

@@ -1473,7 +1473,9 @@ def test_no_taste_switch_is_made_or_counted_beside_a_close_link(
             _stored_choose(considered, "item")
             repository.bind_cover_taste_switching("automatic")
             judge = repository.cover_taste_judge_store()
-            CoverTasteSwitching(lambda: judge).wake(NOW + 6)
+            switching = CoverTasteSwitching(lambda: judge)
+            if not switching.retire(NOW + 6):
+                switching.admit(NOW + 6)
             walk = taste_preview_walk(
                 repository._connection,
                 repository._current_cover_authority,

@@ -496,39 +496,37 @@ def test_the_background_lane_withdraws_stale_switches_before_a_build() -> None:
     assert wake(False, False, False) == ["retire", "build", "admit", "judge"]
 
 
-def test_switching_withdraws_before_it_admits(
+def test_switching_retires_and_admits_as_separate_steps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`wake` is `retire` then `admit`, and neither touches the store until a
-    qualification record exists."""
+    """`retire` only revokes and `admit` never revokes, and neither touches
+    the store until a qualification record exists (#2382)."""
     from mechanical_librarian.application import cover_taste_switching
 
     calls: list[str] = []
 
     class _Store:
-        retired = 1
-
         def retire_switches(self, _now: int, limit: int) -> int:
             calls.append(f"retire {limit}")
-            return self.retired
+            return 1
 
         def taste_switching(self) -> bool:
             calls.append("switching")
             return False
 
     store = _Store()
-    switching = cover_taste_switching.CoverTasteSwitching(lambda: store)  # type: ignore[arg-type, return-value]  # reason: retire-only store
-    assert not switching.wake(1)
+    switching = cover_taste_switching.CoverTasteSwitching(lambda: store)  # type: ignore[arg-type, return-value]  # reason: two-method store
+    assert not switching.retire(1)
+    assert not switching.admit(1)
     assert calls == []
 
     monkeypatch.setattr(
         cover_taste_switching, "taste_replacement_record", lambda: object()
     )
-    assert switching.wake(1)
+    assert switching.retire(1)
     assert calls == [f"retire {cover_taste_switching.RETIRE_LIMIT}"]
-    store.retired = 0
-    assert not switching.wake(1)
-    assert calls[1:] == [f"retire {cover_taste_switching.RETIRE_LIMIT}", "switching"]
+    assert not switching.admit(1)
+    assert calls[1:] == ["switching"]
 
 
 def test_binding_admission_reaches_every_aggregate_store(tmp_path: Path) -> None:

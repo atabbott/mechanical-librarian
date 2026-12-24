@@ -275,7 +275,8 @@ def _judge(library: _Library, plan: set[str], now: int = NOW) -> None:
 def _wake(library: _Library, now: int = NOW + 1) -> bool:
     """One switching step of lane 1, as the background lane runs it."""
     store = library.repository.cover_taste_judge_store()
-    return CoverTasteSwitching(lambda: store).wake(now)
+    switching = CoverTasteSwitching(lambda: store)
+    return switching.retire(now) or switching.admit(now)
 
 
 def _wakes(library: _Library, now: int = NOW + 1) -> int:
@@ -283,7 +284,7 @@ def _wakes(library: _Library, now: int = NOW + 1) -> int:
         lambda: library.repository.cover_taste_judge_store()
     )
     count = 0
-    while switching.wake(now):
+    while switching.retire(now) or switching.admit(now):
         count += 1
     return count
 
