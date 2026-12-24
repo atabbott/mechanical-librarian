@@ -45,6 +45,7 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
 from mechanical_librarian.adapters.persistence.ledger_migrations import (
     LedgerMigration,
 )
+from mechanical_librarian.adapters.persistence.library_edits import LATEST_KEEP_SQL
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.field_effect import (
@@ -274,10 +275,12 @@ def _activity(path: Path) -> dict[str, Any]:
         repository.close()
 
 
-def _query(path: Path, sql: str) -> list[tuple[Any, ...]]:
+def _query(
+    path: Path, sql: str, parameters: tuple[object, ...] = ()
+) -> list[tuple[Any, ...]]:
     connection = sqlite3.connect(path)
     try:
-        return connection.execute(sql).fetchall()
+        return connection.execute(sql, parameters).fetchall()
     finally:
         connection.close()
 
@@ -1603,6 +1606,7 @@ def test_the_frozen_v7_fixture_migrates_to_format_8_keeping_every_ledger_row(
     step = ledger_migrations.LEDGER_MIGRATIONS[6]
     assert (step.source, step.replaced) == (7, ())
     assert ("table", "owner_library_edits") in step.created
+    assert ("index", "field_effect_no_changes_key") in step.created
     path = _copy(tmp_path / "data", _V7)
     before = ledger_dump(path)
     assert "owner_library_edits" not in {
@@ -1613,6 +1617,18 @@ def test_the_frozen_v7_fixture_migrates_to_format_8_keeping_every_ledger_row(
     assert _format(path) == schema.LEDGER_FORMAT_VERSION == 8
     assert _audit(path)[-1] == (7, 8)
     assert _query(path, "SELECT count(*) FROM owner_library_edits") == [(0,)]
+    # The basis lookup reads the migrated store by index too (#2394 review).
+    assert [
+        row[3]
+        for row in _query(
+            path,
+            "EXPLAIN QUERY PLAN " + LATEST_KEEP_SQL,
+            ("c", "l", "i", "title"),
+        )
+    ] == [
+        "SEARCH field_effect_no_changes USING INDEX field_effect_no_changes_key "
+        "(connection_name=? AND library_name=? AND work_id=? AND destination=?)"
+    ]
     after = ledger_dump(path)
     assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
         t: r for t, r in before.items() if t not in _WRITTEN_BY_A_RUN

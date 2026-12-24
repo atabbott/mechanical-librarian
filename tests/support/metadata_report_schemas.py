@@ -1144,7 +1144,7 @@ def undo_2038_tables(
         "DROP TABLE owner_field_answers;DROP TABLE owner_field_events;"
         "DROP TABLE owner_answer_ordinal;DROP TABLE carry_outcomes;"
         "DROP TABLE reviewer_requests;DROP TABLE field_effect_hold_steps;"
-        "DROP TABLE owner_library_edits;"
+        "DROP TABLE owner_library_edits;DROP INDEX field_effect_no_changes_key;"
         + PRE_2038_MANUAL_HOLDS_SQL
         + ";"
         + "".join(

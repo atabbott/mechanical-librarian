@@ -540,7 +540,9 @@ Only an answer given in Mechanical Librarian, or a pin, held a field.
   noticed while the case still reads the report that write or keep was
   decided on (a later read is a new report even where it holds the same
   values, as when the owner puts back the value the product replaced, and is
-  noticed), after a Resume asked of the field since that write or keep, or while
+  noticed), after a Resume asked of the field in a later second than that
+  write or keep (one in the same second does not count, so a tie leaves the
+  change asked), or while
   a later write of the field may have reached the library without a verified
   read-back: the library's value is then no sign of a hand, and the next
   write or keep of the field starts the comparison again.

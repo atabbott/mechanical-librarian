@@ -76,6 +76,13 @@ OWNER_LIBRARY_EDITS_KEY_INDEX_SQL = (
     "CREATE INDEX owner_library_edits_key "
     "ON owner_library_edits(connection_name,library_name,item_id,destination,ordinal)"
 )
+# The basis lookup reads a field's latest no-change row once per field per
+# projection: this index answers it without a scan or a sort (#2367).
+FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL = (
+    "CREATE INDEX field_effect_no_changes_key ON field_effect_no_changes"
+    "(connection_name,library_name,work_id,destination,occurred_at DESC,"
+    "decision_id DESC)"
+)
 OWNER_LIBRARY_EDIT_TRIGGERS = {
     f"owner_library_edits_no_{operation}": (
         f"CREATE TRIGGER owner_library_edits_no_{operation} BEFORE "
@@ -96,6 +103,26 @@ def _key_held(connection: sqlite3.Connection, key: tuple[str, str, str, str]) ->
         ).fetchone()
         is not None
     )
+
+
+# A field's latest verified write, by when its verified event landed (the
+# event log's rowid), and its latest no-change row. Each reads by index, once
+# per field per projection; tests/unit/test_library_edit_plans.py pins it.
+LATEST_WRITE_SQL = (
+    "SELECT effect.plan_id,effect.document,landed.occurred_at FROM field_effects effect "
+    "JOIN field_effect_events landed ON landed.plan_id=effect.plan_id "
+    "AND landed.kind='verified' WHERE effect.connection_name=? "
+    "AND effect.library_name=? AND effect.work_id=? AND effect.state='verified' "
+    "AND (effect.destination=? OR (?='subtitle' AND effect.destination='title' "
+    "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL)) "
+    "ORDER BY landed.rowid DESC LIMIT 1"
+)
+LATEST_KEEP_SQL = (
+    "SELECT decision_id,target_version,report_id,occurred_at "
+    "FROM field_effect_no_changes WHERE connection_name=? AND library_name=? "
+    "AND work_id=? AND destination=? "
+    "ORDER BY occurred_at DESC,decision_id DESC LIMIT 1"
+)
 
 
 class _Basis(NamedTuple):
@@ -119,14 +146,7 @@ def _latest_write(
     a title plan's subtitle companion counting for the subtitle."""
     connection_name, library, item, destination = key
     row = connection.execute(
-        "SELECT effect.plan_id,effect.document,landed.occurred_at FROM field_effects effect "
-        "JOIN field_effect_events landed ON landed.plan_id=effect.plan_id "
-        "AND landed.kind='verified' WHERE effect.connection_name=? "
-        "AND effect.library_name=? AND effect.work_id=? AND effect.state='verified' "
-        "AND (effect.destination=? OR (?='subtitle' AND effect.destination='title' "
-        "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL)) "
-        "ORDER BY landed.rowid DESC LIMIT 1",
-        (connection_name, library, item, destination, destination),
+        LATEST_WRITE_SQL, (connection_name, library, item, destination, destination)
     ).fetchone()
     if row is None:
         return None
@@ -153,13 +173,7 @@ def _basis(
     """What the product last left in the field: its latest verified write, or
     a no-change row recorded after it."""
     write = _latest_write(connection, key)
-    keep = connection.execute(
-        "SELECT decision_id,target_version,report_id,occurred_at "
-        "FROM field_effect_no_changes WHERE connection_name=? AND library_name=? "
-        "AND work_id=? AND destination=? "
-        "ORDER BY occurred_at DESC,decision_id DESC LIMIT 1",
-        key,
-    ).fetchone()
+    keep = connection.execute(LATEST_KEEP_SQL, key).fetchone()
     if keep is not None and (write is None or int(keep[3]) > write.at):
         return _Basis(
             "no_change", str(keep[0]), str(keep[1]), str(keep[2]), int(keep[3])
@@ -171,11 +185,14 @@ def _basis(
 # write of it may have reached the service without a verified read-back: the
 # library's value is then no evidence of the owner's hand, so nothing is
 # noticed until the product writes or keeps the field again. Bound by the
-# item key, the destination and the basis's time.
-_BASIS_SUPERSEDED_SQL = (
+# item key, the destination and the basis's time. The two logs share no
+# sequence, only a clock in whole seconds, so a Resume asked in the same
+# second as the basis does not count as after it: a tie leaves the change
+# noticed and asked, never written over (#2394 review).
+BASIS_SUPERSEDED_SQL = (
     "SELECT 1 FROM owner_field_events resumed WHERE resumed.connection_name=? "
     "AND resumed.library_name=? AND resumed.item_id=? AND resumed.destination=? "
-    "AND resumed.kind='resume_requested' AND resumed.occurred_at>=? "
+    "AND resumed.kind='resume_requested' AND resumed.occurred_at>? "
     "AND NOT EXISTS (SELECT 1 FROM owner_field_events superseded "
     "WHERE superseded.request_id=resumed.event_id "
     "AND superseded.kind='resume_superseded') "
@@ -236,7 +253,7 @@ def notice_library_edits(
             # write by hand.
             or case.report_id == basis.report_id
             or connection.execute(
-                _BASIS_SUPERSEDED_SQL, (*key, basis.at, *key, destination, basis.at)
+                BASIS_SUPERSEDED_SQL, (*key, basis.at, *key, destination, basis.at)
             ).fetchone()
             is not None
         ):

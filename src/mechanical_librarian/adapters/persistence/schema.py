@@ -59,6 +59,7 @@ from mechanical_librarian.adapters.persistence.level_sql import (
     _unreconciled_case_sql,
 )
 from mechanical_librarian.adapters.persistence.library_edits import (
+    FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL,
     OWNER_LIBRARY_EDIT_TRIGGERS,
     OWNER_LIBRARY_EDITS_KEY_INDEX_SQL,
     OWNER_LIBRARY_EDITS_SQL,
@@ -2631,6 +2632,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
     connection.execute(_FIELD_EFFECT_EVENTS_SQL)
     connection.execute(_FIELD_EFFECT_NO_CHANGES_SQL)
+    connection.execute(FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL)
     connection.execute(_FIELD_EFFECT_ACTIONS_SQL)
     connection.execute(_FIELD_EFFECT_CLEANUPS_SQL)
     connection.execute(_RETAINED_COVER_BINDINGS_SQL)
@@ -2958,6 +2960,11 @@ def _decision_and_field_effect_objects() -> tuple[tuple[str, str, str | None], .
         ("table", "owner_library_edits", OWNER_LIBRARY_EDITS_SQL),
         ("index", "sqlite_autoindex_owner_library_edits_2", None),
         ("index", "owner_library_edits_key", OWNER_LIBRARY_EDITS_KEY_INDEX_SQL),
+        (
+            "index",
+            "field_effect_no_changes_key",
+            FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL,
+        ),
         *_named_objects("trigger", OWNER_LIBRARY_EDIT_TRIGGERS),
         ("table", "automatic_decisions", _AUTOMATIC_DECISIONS_SQL),
         ("table", "automatic_safety_state", _AUTOMATIC_SAFETY_SQL),

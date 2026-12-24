@@ -13,6 +13,8 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from mechanical_librarian.adapters.persistence.ledger_migrations import (
     LEDGER_MIGRATIONS,
 )
@@ -223,6 +225,70 @@ def test_resume_hands_back_a_field_edited_while_answered(tmp_path: Path) -> None
     store.publish(rewritten(edited, publisher="Changed Elsewhere"))
     assert _edits(store) == []
     assert _queued(store) is not None
+    store.close()
+
+
+@pytest.fixture
+def frozen_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let a test stop the store's clock: while `store.frozen` is set, every
+    clock reading, the guarded application's too, is that second."""
+    ticking = OwnerStore.clock
+
+    def clock(self: OwnerStore) -> int:
+        frozen = getattr(self, "frozen", None)
+        return ticking(self) if frozen is None else int(frozen)
+
+    monkeypatch.setattr(OwnerStore, "clock", clock)
+
+
+# Found in the owner's review of #2394: Resume and the write it led to landed in
+# the same second, and the Resume hid every later change against that write.
+# Resume and write logs share only a clock in whole seconds, so a tie counts
+# the Resume as before the write.
+@pytest.mark.usefixtures("frozen_clock")
+def test_a_resume_in_the_same_second_as_its_write_hides_no_later_change(
+    tmp_path: Path,
+) -> None:
+    store, _, edited = _edited(tmp_path)
+    store.decide("keep_current")
+    store.publish(rewritten(edited, publisher="Changed Elsewhere"))
+    store.frozen = 1100
+    assert resume(store.repository, store.case.review_case_id, "title", store.clock())
+    queued = _queued(store)
+    assert queued is not None
+    store.write(queued)
+    store.publish(rewritten(edited, title=SOURCES, publisher="Changed Elsewhere"))
+    store.frozen = None
+    assert len(_edits(store)) == 1
+    store.publish(rewritten(edited, title="Typed Again", publisher="Changed Elsewhere"))
+    assert _queued(store) is None
+    assert [value[2] for value in _edits(store)] == [f'"{TYPED}"', '"Typed Again"']
+    store.close()
+
+
+# The other order in one second: the write the field was answered with, a hand
+# edit while the answer held, then Resume. The tie is read the same way, so the
+# change is asked rather than written over; Resume hands the field back only
+# from a later second (test above this one's neighbour).
+@pytest.mark.usefixtures("frozen_clock")
+def test_a_resume_in_the_same_second_as_the_write_before_it_asks_the_change(
+    tmp_path: Path,
+) -> None:
+    store, report, _ = _store(tmp_path)
+    _automatic_writes_first(store, report)
+    store.frozen = 1100
+    store.write(store.decide("owner_entered", {"kind": "text", "value": "Mine"}))
+    store.publish(rewritten(report, title="Mine"))
+    edited = rewritten(report, title=TYPED)
+    store.publish(edited)
+    assert resume(store.repository, store.case.review_case_id, "title", store.clock())
+    store.frozen = None
+    store.publish(rewritten(edited, publisher="Changed Elsewhere"))
+    assert [value[2] for value in _edits(store)] == [f'"{TYPED}"']
+    assert _queued(store) is None
+    assert _field(store, "title")["automatic_withheld_reason"] == (
+        LIBRARY_EDIT_HELD_TEXT
+    )
     store.close()
 
 

@@ -258,11 +258,13 @@ def _consent_bases_admit_upgrades(_connection: sqlite3.Connection) -> None:
 
 
 # --- Format 7 -> 8: values changed in Audiobookshelf (ADR-0085 Amendment 7) --
-# The table, its index and triggers, frozen as format 8 creates them. It
+# The table, its index and triggers, and an index on the no-change rows,
+# frozen as format 8 creates them. It
 # starts empty: the next reading of each book notices a field the library
 # changed since the product last left it.
 V8_OWNER_LIBRARY_EDITS_SQL = "CREATE TABLE owner_library_edits (edit_id TEXT PRIMARY KEY NOT NULL CHECK(edit_id GLOB 'library_edit_[0-9a-f]*' AND length(edit_id)=77), connection_name TEXT NOT NULL, library_name TEXT NOT NULL, item_id TEXT NOT NULL, destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64 AND destination<>'cover'), ordinal INTEGER NOT NULL UNIQUE CHECK(typeof(ordinal)='integer' AND ordinal>0), basis_kind TEXT NOT NULL CHECK(basis_kind IN ('write','no_change')), basis_id TEXT NOT NULL CHECK(length(basis_id) BETWEEN 1 AND 128), basis_version TEXT NOT NULL CHECK(length(basis_version)=64 AND basis_version NOT GLOB '*[^0-9a-f]*'), observed_version TEXT NOT NULL CHECK(length(observed_version)=64 AND observed_version NOT GLOB '*[^0-9a-f]*'), observed_value_document TEXT NOT NULL CHECK(typeof(observed_value_document)='text' AND json_valid(observed_value_document) AND length(CAST(observed_value_document AS BLOB)) BETWEEN 2 AND 1048576), review_case_id TEXT NOT NULL CHECK(review_case_id GLOB 'review_case_[0-9a-f]*' AND length(review_case_id)=76), recorded_at INTEGER NOT NULL CHECK(typeof(recorded_at)='integer' AND recorded_at>=0), CHECK(basis_version<>observed_version)) WITHOUT ROWID"
 V8_OWNER_LIBRARY_EDITS_KEY_INDEX_SQL = "CREATE INDEX owner_library_edits_key ON owner_library_edits(connection_name,library_name,item_id,destination,ordinal)"
+V8_FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL = "CREATE INDEX field_effect_no_changes_key ON field_effect_no_changes(connection_name,library_name,work_id,destination,occurred_at DESC,decision_id DESC)"
 V8_OWNER_LIBRARY_EDIT_TRIGGERS = {
     f"owner_library_edits_no_{operation}": (
         f"CREATE TRIGGER owner_library_edits_no_{operation} BEFORE "
@@ -274,9 +276,11 @@ V8_OWNER_LIBRARY_EDIT_TRIGGERS = {
 
 
 def _create_owner_library_edits(connection: sqlite3.Connection) -> None:
-    """Create the empty table, its index and triggers; no row is written."""
+    """Create the empty table, its index and triggers, and the index the
+    basis lookup reads the latest no-change row by; no row is written."""
     connection.execute(V8_OWNER_LIBRARY_EDITS_SQL)
     connection.execute(V8_OWNER_LIBRARY_EDITS_KEY_INDEX_SQL)
+    connection.execute(V8_FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL)
     for statement in V8_OWNER_LIBRARY_EDIT_TRIGGERS.values():
         connection.execute(statement)
 
@@ -389,6 +393,7 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
             {
                 ("table", "owner_library_edits"),
                 ("index", "owner_library_edits_key"),
+                ("index", "field_effect_no_changes_key"),
                 *(("trigger", name) for name in V8_OWNER_LIBRARY_EDIT_TRIGGERS),
             }
         ),
