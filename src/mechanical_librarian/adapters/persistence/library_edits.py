@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from typing import NamedTuple
 
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.owner_field_answers import next_ordinal
@@ -65,7 +66,7 @@ OWNER_LIBRARY_EDITS_SQL = (
     f"observed_version TEXT NOT NULL CHECK({_HEX64.format('observed_version')}), "
     "observed_value_document TEXT NOT NULL CHECK(typeof(observed_value_document)='text' "
     "AND json_valid(observed_value_document) "
-    "AND length(CAST(observed_value_document AS BLOB)) BETWEEN 4 AND 32768), "
+    "AND length(CAST(observed_value_document AS BLOB)) BETWEEN 2 AND 1048576), "
     "review_case_id TEXT NOT NULL CHECK(review_case_id GLOB 'review_case_[0-9a-f]*' "
     "AND length(review_case_id)=76), "
     "recorded_at INTEGER NOT NULL CHECK(typeof(recorded_at)='integer' AND recorded_at>=0), "
@@ -97,13 +98,24 @@ def _key_held(connection: sqlite3.Connection, key: tuple[str, str, str, str]) ->
     )
 
 
+class _Basis(NamedTuple):
+    """What the product last left in a field: a verified write (by its plan
+    id) or a later no-change row (by its decision id), the version of the
+    value it left, the target fingerprint it was decided over, and when."""
+
+    kind: str
+    basis_id: str
+    version: str
+    fingerprint: str
+    at: int
+
+
 def _latest_write(
     connection: sqlite3.Connection, key: tuple[str, str, str, str]
-) -> tuple[str, object, int] | None:
+) -> _Basis | None:
     """The field's latest verified write of any origin, by when its verified
     event landed (the event log's rowid, never a clock in whole seconds), with
-    a title plan's subtitle companion counting for the subtitle: its plan id,
-    the value it sent, and when it was verified."""
+    a title plan's subtitle companion counting for the subtitle."""
     connection_name, library, item, destination = key
     row = connection.execute(
         "SELECT effect.plan_id,effect.document,landed.occurred_at FROM field_effects effect "
@@ -118,31 +130,62 @@ def _latest_write(
     if row is None:
         return None
     plan = FieldEffectOperation.from_json(row[1]).plan
-    if plan.destination == destination:
-        return row[0], plan.desired_value, int(row[2])
-    companion = plan.subtitle_plan()
-    if companion is None:
+    member = plan if plan.destination == destination else plan.subtitle_plan()
+    if member is None:
         return None
-    return row[0], companion.desired_value, int(row[2])
+    return _Basis(
+        "write",
+        str(row[0]),
+        field_value_version(destination, member.desired_value),
+        plan.authority.target_fingerprint,
+        int(row[2]),
+    )
 
 
 def _basis(
     connection: sqlite3.Connection, key: tuple[str, str, str, str]
-) -> tuple[str, str, str] | None:
-    """What the product last left in the field, as (kind, id, version): its
-    latest verified write, or a no-change row recorded after it."""
+) -> _Basis | None:
+    """What the product last left in the field: its latest verified write, or
+    a no-change row recorded after it."""
     write = _latest_write(connection, key)
     keep = connection.execute(
-        "SELECT decision_id,target_version,occurred_at FROM field_effect_no_changes "
-        "WHERE connection_name=? AND library_name=? AND work_id=? AND destination=? "
+        "SELECT decision_id,target_version,target_fingerprint,occurred_at "
+        "FROM field_effect_no_changes WHERE connection_name=? AND library_name=? "
+        "AND work_id=? AND destination=? "
         "ORDER BY occurred_at DESC,decision_id DESC LIMIT 1",
         key,
     ).fetchone()
-    if keep is not None and (write is None or int(keep[2]) > write[2]):
-        return "no_change", str(keep[0]), str(keep[1])
-    if write is None:
-        return None
-    return "write", write[0], field_value_version(key[3], write[1])
+    if keep is not None and (write is None or int(keep[3]) > write.at):
+        return _Basis(
+            "no_change", str(keep[0]), str(keep[1]), str(keep[2]), int(keep[3])
+        )
+    return write
+
+
+# Since the basis, Resume was asked of the field (one not superseded), or a
+# write of it may have reached the service without a verified read-back: the
+# library's value is then no evidence of the owner's hand, so nothing is
+# noticed until the product writes or keeps the field again. Bound by the
+# item key, the destination and the basis's time.
+_BASIS_SUPERSEDED_SQL = (
+    "SELECT 1 FROM owner_field_events resumed WHERE resumed.connection_name=? "
+    "AND resumed.library_name=? AND resumed.item_id=? AND resumed.destination=? "
+    "AND resumed.kind='resume_requested' AND resumed.occurred_at>=? "
+    "AND NOT EXISTS (SELECT 1 FROM owner_field_events superseded "
+    "WHERE superseded.request_id=resumed.event_id "
+    "AND superseded.kind='resume_superseded') "
+    "UNION ALL SELECT 1 FROM field_effects effect "
+    "JOIN field_effect_events latest ON latest.plan_id=effect.plan_id "
+    "AND latest.rowid=(SELECT MAX(last.rowid) FROM field_effect_events last "
+    "WHERE last.plan_id=effect.plan_id) "
+    "WHERE effect.connection_name=? AND effect.library_name=? AND effect.work_id=? "
+    "AND (effect.destination=? OR (?='subtitle' AND effect.destination='title' "
+    "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL)) "
+    "AND latest.occurred_at>=? AND (effect.state IN "
+    "('claimed','applying','reconciling','retryable') OR json_extract("
+    "effect.document,'$.failure') IN "
+    "('ambiguous','readback','restart_readback','third_value')) LIMIT 1"
+)
 
 
 def notice_library_edits(
@@ -180,14 +223,23 @@ def notice_library_edits(
         ).fetchone() is not None or _key_held(connection, key):
             continue
         basis = _basis(connection, key)
-        if basis is None:
+        if (
+            basis is None
+            # The case reads the library as it stood when the product decided:
+            # a projection before the work was read again.
+            or case.target_fingerprint == basis.fingerprint
+            or connection.execute(
+                _BASIS_SUPERSEDED_SQL, (*key, basis.at, *key, destination, basis.at)
+            ).fetchone()
+            is not None
+        ):
             continue
         value = field.get("value") if field.get("state") == "value" else None
         try:
             observed = field_value_version(destination, value)
         except FieldEffectError:
             continue
-        if observed == basis[2] or _description_landed(
+        if observed == basis.version or _description_landed(
             connection, destination, basis, value
         ):
             continue
@@ -197,7 +249,7 @@ def notice_library_edits(
             "AND destination=? ORDER BY ordinal DESC LIMIT 1",
             key,
         ).fetchone()
-        if latest is not None and (latest[0], latest[1]) == (basis[1], observed):
+        if latest is not None and (latest[0], latest[1]) == (basis.basis_id, observed):
             continue
         ordinal = next_ordinal(connection)
         row = {
@@ -206,9 +258,9 @@ def notice_library_edits(
             "item_id": item,
             "destination": destination,
             "ordinal": ordinal,
-            "basis_kind": basis[0],
-            "basis_id": basis[1],
-            "basis_version": basis[2],
+            "basis_kind": basis.kind,
+            "basis_id": basis.basis_id,
+            "basis_version": basis.version,
             "observed_version": observed,
             "observed_value_document": _canonical_json(value),
             "review_case_id": case.review_case_id,
@@ -228,16 +280,16 @@ def notice_library_edits(
 def _description_landed(
     connection: sqlite3.Connection,
     destination: str,
-    basis: tuple[str, str, str],
+    basis: _Basis,
     value: object,
 ) -> bool:
     """Whether a description reads as what the basis write sent, compared
     without spacing, case or a leading header line, as the question check
     compares descriptions."""
-    if destination != "description" or basis[0] != "write" or type(value) is not str:
+    if destination != "description" or basis.kind != "write" or type(value) is not str:
         return False
     row = connection.execute(
-        "SELECT document FROM field_effects WHERE plan_id=?", (basis[1],)
+        "SELECT document FROM field_effects WHERE plan_id=?", (basis.basis_id,)
     ).fetchone()
     if row is None:
         return False

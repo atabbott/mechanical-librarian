@@ -536,7 +536,13 @@ Only an answer given in Mechanical Librarian, or a pin, held a field.
   exactly, as a write's read-back does, and a description also compares
   without spacing, case or a leading header line. A change is recorded once:
   nothing is recorded for a field it already holds, or whose latest change
-  names the same write or keep and the same library value.
+  names the same write or keep and the same library value. Nothing is
+  noticed while the case still reads the work as it stood when that write or
+  keep was decided (its target fingerprint is the one the decision was made
+  over), after a Resume asked of the field since that write or keep, or while
+  a later write of the field may have reached the library without a verified
+  read-back: the library's value is then no sign of a hand, and the next
+  write or keep of the field starts the comparison again.
 - **Automatic leaves the field.** While the field's latest change is above
   every Resume asked of the field and the record holds no answer for it,
   Automatic records no decision for the field, or for the bundle it belongs
@@ -550,6 +556,9 @@ Only an answer given in Mechanical Librarian, or a pin, held a field.
   the field until Resume automatic handling (Amendment 1). Resume is not
   offered on the change alone. Resume over the answer that follows hands the
   field back, and Automatic may then write over the library's value.
+  Withdrawing the answer gives the field back to the change, as a withdrawal
+  gives a field back to an earlier answer: it is asked again and Automatic
+  stays off it.
 - **Unchanged.** A field the record holds keeps ADR-0108's question check: a
   changed library value asks it again, and Automatic stays off it until
   Resume. A pin keeps comparing with its own fingerprint. Covers are not

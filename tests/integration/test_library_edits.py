@@ -151,6 +151,82 @@ def test_a_write_planned_before_the_edit_goes_stale(tmp_path: Path) -> None:
     store.close()
 
 
+# Found by review: the case that wrote, projected again from what it read
+# before its write, is not the owner's change.
+def test_the_writing_case_projected_again_notices_nothing(tmp_path: Path) -> None:
+    store, report, _ = _store(tmp_path)
+    store.publish(report)
+    queued = _queued(store)
+    assert queued is not None
+    store.write(queued)
+    store.repository.persist_shadow_outcome(store.case.review_case_id, store.clock())
+    assert _edits(store) == []
+    store.publish(rewritten(report, title=SOURCES))
+    assert _edits(store) == []
+    store.close()
+
+
+# Found by review: once Resume is asked, the library's value counts again only
+# against a later write or keep, so Resume hands the field back even where the
+# value is not the product's last.
+def test_resume_hands_back_a_field_edited_while_answered(tmp_path: Path) -> None:
+    store, report, _ = _store(tmp_path)
+    _automatic_writes_first(store, report)
+    store.write(store.decide("owner_entered", {"kind": "text", "value": "Mine"}))
+    store.publish(rewritten(report, title="Mine"))
+    edited = rewritten(report, title=TYPED)
+    store.publish(edited)  # the record holds: nothing is noticed
+    assert _edits(store) == []
+    assert resume(store.repository, store.case.review_case_id, "title", store.clock())
+    assert _queued(store) is not None
+    store.publish(rewritten(edited, publisher="Changed Elsewhere"))
+    assert _edits(store) == []
+    assert _queued(store) is not None
+    store.close()
+
+
+def test_resume_hands_back_a_field_edited_twice_before_its_answer(
+    tmp_path: Path,
+) -> None:
+    store, _, edited = _edited(tmp_path)
+    store.publish(rewritten(edited, title="Typed Twice"))
+    assert len(_edits(store)) == 1  # already held
+    store.decide("keep_current")
+    assert resume(store.repository, store.case.review_case_id, "title", store.clock())
+    store.repository.persist_shadow_outcome(store.case.review_case_id, store.clock())
+    assert len(_edits(store)) == 1
+    assert _queued(store) is not None
+    store.close()
+
+
+# Withdrawing the answer gives the field back to the change, as to an
+# earlier answer: it is asked again and Automatic stays off it.
+def test_withdrawing_the_answer_gives_the_field_back_to_the_change(
+    tmp_path: Path,
+) -> None:
+    store, _, edited = _edited(tmp_path)
+    store.decide("keep_current")
+    assert _field(store, "title")["automatic_withheld_reason"] != (
+        LIBRARY_EDIT_HELD_TEXT
+    )
+    store.decide("withdraw")
+    store.publish(rewritten(edited, publisher="Changed Elsewhere"))
+    assert _field(store, "title")["automatic_withheld_reason"] == (
+        LIBRARY_EDIT_HELD_TEXT
+    )
+    assert _queued(store) is None
+    store.close()
+
+
+# Found by review: a one-character value is a value like any other.
+def test_a_one_character_change_is_recorded(tmp_path: Path) -> None:
+    store, report, _ = _store(tmp_path)
+    _automatic_writes_first(store, report)
+    store.publish(rewritten(report, title="V"))
+    assert _edits(store) == [("title", "write", '"V"')]
+    store.close()
+
+
 def test_the_ledger_migration_adds_the_table() -> None:
     migration = LEDGER_MIGRATIONS[-1]
     assert migration.source == 7

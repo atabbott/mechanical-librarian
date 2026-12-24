@@ -718,6 +718,7 @@ def test_clean_database_has_exact_current_tables_and_replays() -> None:
             ("owner_cover_selections",),
             ("owner_field_answers",),
             ("owner_field_events",),
+            ("owner_library_edits",),
             ("owner_links",),
             ("owner_setting_secrets",),
             ("owner_settings",),

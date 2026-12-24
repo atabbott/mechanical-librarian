@@ -632,15 +632,15 @@ See [Current book catalogue](../operations/catalogue.md).
 
 ## Changing the topology
 
-Every apparent duplication in the application database has a current consumer
-and a distinct authority, key, lifecycle or restart rule
+Every apparent duplication in the application database has a consumer and
+a distinct authority, key, lifecycle or restart rule
 ([ADR-0057](decisions/0057-sustain-explicit-sqlite-aggregate-topology.md)). A
 proposal to merge or remove tables must name the tables removed, the single
 transaction that keeps results equal, and how rollback, restart, stale
 currentness, idempotency, audit retention and exact-schema rejection still
-hold. A schema change to derived state only is a derived regeneration; a
-ledger change is a ledger migration, or a clean rebuild when it cannot keep
-its meaning ([ADR-0108](decisions/0108-ledger-and-derived-state.md)).
+hold. A derived change regenerates; a ledger change migrates, or rebuilds
+clean when it cannot keep its meaning
+([ADR-0108](decisions/0108-ledger-and-derived-state.md)).
 
 To see which tables a bounded set of public tests writes, run:
 
@@ -648,8 +648,8 @@ To see which tables a bounded set of public tests writes, run:
 .venv/bin/python scripts/audit_sqlite_row_deltas.py
 ```
 
-It reports committed row-count deltas per table against a fresh schema. It
-cannot see update-only changes or rolled-back work.
+It reports committed row-count deltas per table against a fresh schema, so
+misses update-only changes and rolled-back work.
 
 ### Ledger and derived state
 
@@ -677,11 +677,9 @@ cannot see update-only changes or rolled-back work.
   answer, case and episode for the question check, which carries the answer
   to a later case asking the same question or leaves the field to be asked
   again; since ledger format 4 a cover's row too, checked at the later case's
-  first complete comparison.
-- `owner_library_edits` (ledger format 8) keeps one append-only row for each
-  value noticed changed in the library since the product last wrote or kept
-  it, on a field the record holds no answer for. Its latest row holds the
-  field from Automatic until the owner answers (ADR-0085, Amendment 7).
+  first complete comparison. `owner_library_edits` (format 8) holds an
+  unanswered field changed in the library after the product's last write or
+  keep, until answered (ADR-0085).
 - `ledger_meta` records the ledger format version (`LEDGER_FORMAT_VERSION`),
   the derived version (`DERIVED_VERSION`) and schema digest, and the derived
   epoch, which proposal identity binds so no case id recurs across a
@@ -690,10 +688,9 @@ cannot see update-only changes or rolled-back work.
   aside, and `regeneration_notice_dismissals` records one dismissal of each
   run's notice.
 - The server's open reads `ledger_meta` first. Derived state from another
-  build refuses and names the offline `regenerate-derived` command, and an
-  earlier ledger format this build's migrations reach also names it, and so
-  does a database whose only difference is its plain indexes on derived
-  tables; a later ledger format refuses and says a newer build upgraded the
+  build refuses and names the offline `regenerate-derived` command, as do an
+  earlier ledger format this build's migrations reach and a database that
+  differs only in plain indexes on derived tables; a later ledger format refuses and says a newer build upgraded the
   database; a missing record or any other ledger format refuses as needing a
   clean rebuild; any other extra or altered object refuses as before. The
   server's open never drops, creates, regenerates or migrates; the container

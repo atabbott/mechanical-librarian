@@ -905,6 +905,7 @@ _RECORD_ATTENTION_OBJECTS = (
     "owner_field_answers_",
     "owner_field_events_",
     "carry_outcomes_",
+    "owner_library_edits_",
 )
 
 
@@ -1133,7 +1134,8 @@ def undo_2038_tables(
     triggers the record's took over where the store has those. A producer's
     own cover selection table, when it kept an older one, is
     `cover_selections_sql`. No producer kept the upgrade notice's reviewer
-    request count (#2155) or a field's hold steps (#2188) either."""
+    request count (#2155), a field's hold steps (#2188) or the changes
+    noticed in Audiobookshelf (#2367) either."""
     watched = connection.execute(
         "SELECT 1 FROM sqlite_schema WHERE type='trigger' "
         "AND name='owner_field_answers_refresh_attention_insert'"
@@ -1142,6 +1144,7 @@ def undo_2038_tables(
         "DROP TABLE owner_field_answers;DROP TABLE owner_field_events;"
         "DROP TABLE owner_answer_ordinal;DROP TABLE carry_outcomes;"
         "DROP TABLE reviewer_requests;DROP TABLE field_effect_hold_steps;"
+        "DROP TABLE owner_library_edits;"
         + PRE_2038_MANUAL_HOLDS_SQL
         + ";"
         + "".join(
