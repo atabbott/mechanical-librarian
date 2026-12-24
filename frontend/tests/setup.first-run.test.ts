@@ -2999,7 +2999,8 @@ it('draws the saved key, not the open box, after Change on an earlier step and b
   )
   runSetup()
   await openReplace()
-  const change = screen.getAllByRole('button', { name: /^Change / })[0]
+  const [change] = screen.getAllByRole('button', { name: /^Change / })
+  if (!change) throw new Error('no Change button')
   fireEvent.click(change)
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep current key' })).toBeNull())
   await reviewerReady()
