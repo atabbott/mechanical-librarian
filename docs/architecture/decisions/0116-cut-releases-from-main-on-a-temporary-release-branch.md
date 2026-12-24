@@ -77,12 +77,16 @@ kept for 30 days, that the previous build can be started on
      command.
 
    An upgrade from any earlier release of the same major never needs a clean
-   rebuild, and decision 8 qualifies that.
+   rebuild; decision 8 says which upgrades are tested. The one patch allowed
+   to migrate the ledger on start is a security fix that cannot be made
+   without it (decision 12).
 
 3. **Tags and versions.** A release is an annotated Git tag `vX.Y.Z`; a
    release candidate is `vX.Y.Z-rc.N`, numbered from 1. Tags are never moved
-   or deleted, and a tag that fails its checks is followed by the next
-   number, not reused. Only the maintainer creates `v*` tags; no agent or
+   or deleted. A tag whose commit fails a refusal, the scan or
+   qualification is followed by the next number, not reused (a failed
+   `vX.Y.0` becomes `vX.Y.1`); only a run that failed for a reason outside
+   the commit, such as a registry outage, is run again on the same tag. Only the maintainer creates `v*` tags; no agent or
    workflow does. The tagged commit's `__version__` is the tag's version in
    its Python form (`v1.0.0-rc.1` is `1.0.0rc1`, `v1.0.0` is `1.0.0`).
    `main` carries the next minor's development version (`1.1.0.dev0` once
@@ -106,17 +110,17 @@ kept for 30 days, that the previous build can be started on
    (decision 10), and nothing after that.
 
 5. **Promotion.** A final `vX.Y.0` is refused unless a candidate of the same
-   version exists, and its commit may differ from the newest such candidate
-   only in `_version.py` and `CHANGELOG.md`, so the source that settled is
-   the source that ships. Known issues and migration notes found during the
+   version exists. Any final that has candidates may differ from the newest
+   of them only in `_version.py` and `CHANGELOG.md`, so the source that
+   settled is the source that ships. Known issues and migration notes found during the
    settle go in the changelog section. The image is rebuilt from that commit.
    Base images are pinned by digest (`Dockerfile:14`, `:47`, `:63-64`, `:75`)
    and dependencies by lockfile, but the ffprobe build stage installs its
    compilers from Debian's current packages (`Dockerfile:17-20`), so the
    rebuild is not byte-identical; decision 8 checks the final image itself.
 
-6. **The release workflow** runs on a pushed `v*` tag and by hand. It
-   changes nothing outside the run unless the tag is real and a repository
+6. **The release workflow** runs on a pushed `v*` tag, on a published
+   release, and by hand. It changes nothing outside the run unless the tag is real and a repository
    variable set by the maintainer says publish. Before building it refuses a
    tag that is not `vX.Y.Z` or `vX.Y.Z-rc.N`, a commit not on `release/X.Y`,
    a `__version__` that does not match, a final that breaks decision 5, a
@@ -138,10 +142,13 @@ kept for 30 days, that the previous build can be started on
      the bundle, checksums and signatures, with the version's changelog
      section as its notes.
 
-   The maintainer publishing that draft is the release. Only then does a job
-   of the same workflow tag the signed digest `X.Y.Z` (or `X.Y.Z-rc.N`) and,
-   for a final release, move `latest`. A run that fails before publication
-   has tagged nothing and can be run again on the same tag. The repository
+   The maintainer publishing that draft is the release. Publishing starts the
+   workflow's second mode, which builds and signs nothing: it tags the
+   digest the release's compose file pins `X.Y.Z` (or `X.Y.Z-rc.N`) and,
+   for a final release, moves `latest`. A run that fails before publication
+   has put no image tag on anything. Run by hand, the workflow is a dry run
+   that keeps everything as run artifacts, or, given a published version,
+   points `latest` at it (decision 11). The repository
    turns on GitHub's immutable releases, so a published release's Git tag
    and assets cannot change; the registry has no such setting, so image tags
    are held by the refusal above and owners pin digests. A verifier checks
@@ -188,9 +195,9 @@ kept for 30 days, that the previous build can be started on
 10. **Support window.** The newest release of the newest 1.x line gets
     fixes, as `SECURITY.md:33-34` states. For 30 days after a new minor is
     tagged, the previous line still takes security fixes and fixes for
-    defects the new minor introduced, so an owner who rolls back within the
-    restore point's 30 days (decision 11) is not left without fixes. After
-    that the previous line gets none.
+    serious defects, so an owner who rolls back soon after the minor (with
+    the restore point, decision 11) still gets fixes. After that the
+    previous line gets none.
 
 11. **Rollback.** A release is rolled back by starting the previous
     release's image by its tag or digest and, when the upgrade converted the
@@ -207,7 +214,8 @@ kept for 30 days, that the previous build can be started on
     supported release branch is the one exception to decision 4: the
     maintainer merges it, and the full public gate runs on that push before
     the tag. It is tagged as a patch without a candidate or settle, even when
-    it changes a stored shape; then the upgrades and the backup and restore
+    it changes a stored shape or the ledger format (decision 2); then the
+   upgrades and the backup and restore
     drill in decision 8 run on its final image, and its notes say the settle
     was skipped. The same fix goes to `main` before the advisory is
     published.
@@ -219,8 +227,8 @@ kept for 30 days, that the previous build can be started on
 - Development never pauses: only the release branch is held while a
   candidate settles, and `main` keeps taking work.
 - The source that settled is the source that ships, the workflow refuses
-  anything else before it builds, and nothing is tagged until the maintainer
-  publishes.
+  anything else before it builds, and no image tag moves until the
+  maintainer publishes.
 - An owner can verify any image or bundle without trusting a stored key, and
   roll back to the previous release with steps the product already has.
 - Lanes keep titling merges as plain sentences; no commit-message form is
@@ -236,7 +244,7 @@ kept for 30 days, that the previous build can be started on
 - Upgrade qualification grows with every minor.
 - The maintainer has GitHub settings to make before the first tag: a tag
   ruleset limiting `v*` creation to the maintainer and forbidding update and
-  deletion, the required checks on `release/*`, immutable releases on, the
+  deletion, the required checks on `release/**`, immutable releases on, the
   publish variable, and the package's public visibility.
 
 ### Neutral or deferred
@@ -283,10 +291,13 @@ binds each signature to the tag's workflow run, with nothing to leak.
 ## Validation
 
 - The release workflow's contract test checks its triggers, permissions,
-  pinned actions, the refusals in decision 6 and that nothing publishes
-  without both the tag and the variable.
+  pinned actions, the refusals in decision 6, that nothing publishes without
+  both the tag and the variable, that no image tag or `latest` moves before
+  the release is published, and that the published mode builds and signs
+  nothing.
 - A dry run on a throwaway tag in a scratch repository produces the image,
-  SBOM, provenance, scan, bundle and checksums as run artifacts only.
+  signature, SBOM, provenance, scan, bundle and checksums as run artifacts
+  only.
 - `1.0.0-rc.1` is cut by these steps, and the fresh-install check and the
   backup and restore drill run against its published image before 1.0.0.
 - Before 1.0.0, a rollback from the candidate to the previous candidate with
