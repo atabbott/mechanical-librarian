@@ -171,23 +171,30 @@ class BoundedTransport:
         """One request and its bounded response.
 
         `on_accepted` runs on a 200, before its body is read. `on_sent` runs
-        at most once, when the exchange is over, if the request went to the
-        provider: its body was written, or, for a transport that reports no
-        trace events, a response or a read failure showed it was. It never
-        runs for a request that could not be sent: past the deadline, unable
-        to connect, or failing while it was being written. It runs after the
-        last deadline check, so however long it takes it cannot turn an
-        answer into a timeout. It must not raise.
+        at most once, when the request has gone to the provider: once its
+        body is written, or, for a transport that reports no trace events,
+        when a response or a read failure shows it was. It never runs for a
+        request that could not be sent: past the deadline, unable to
+        connect, or failing while it was being written. The time it takes
+        is added to the deadline, so a slow count cannot turn an answer into
+        a timeout. It must not raise.
         """
         remaining = deadline - self._monotonic()
         if remaining <= 0:
             raise OpenRouterReviewerError("timed_out")
         traced: list[str] = []
         sent: list[bool] = []
+        # The count is a database write that can wait on a busy store; that
+        # wait is not the provider's, so it never spends the answer's
+        # deadline (#2189). httpx bounds each network step on its own.
+        until = [deadline]
 
         def mark_sent() -> None:
-            if not sent:
+            if on_sent is not None and not sent:
                 sent.append(True)
+                started = self._monotonic()
+                on_sent()
+                until[0] += max(0.0, self._monotonic() - started)
 
         def trace(event: str, _info: object) -> None:
             traced.append(event)
@@ -224,7 +231,7 @@ class BoundedTransport:
                         limit, recognise = self._refusal
                         try:
                             error_body = b"".join(
-                                self._chunks(response, limit, deadline)
+                                self._chunks(response, limit, until[0])
                             )
                         except OpenRouterReviewerError as error:
                             if error.code != "response_too_large":
@@ -241,7 +248,7 @@ class BoundedTransport:
                     )
                 if on_accepted is not None:
                     on_accepted()
-                for chunk in self._chunks(response, maximum, deadline):
+                for chunk in self._chunks(response, maximum, until[0]):
                     consume(chunk)
         except OpenRouterReviewerError:
             raise
@@ -249,14 +256,8 @@ class BoundedTransport:
             if not traced and isinstance(error, _READ_AFTER_SEND):
                 mark_sent()
             raise OpenRouterReviewerError(
-                "timed_out" if self._monotonic() >= deadline else "unreachable"
+                "timed_out" if self._monotonic() >= until[0] else "unreachable"
             ) from error
-        finally:
-            # The count is a database write that can wait on a busy store, so
-            # it comes once the answer is read or refused, never inside the
-            # answer's deadline (#2189).
-            if sent and on_sent is not None:
-                on_sent()
 
     def _chunks(
         self, response: httpx.Response, maximum: int | None, deadline: float
