@@ -114,9 +114,11 @@ class QualificationError(RuntimeError):
 # root), so a module without current bytecode in the image is compiled from
 # source by every process that imports it: the server at each start, the
 # health check every 30 seconds and each reader child (#2324). This imports
-# what those processes load and names every loaded source module whose cache
-# file is absent, is another interpreter's, or is not hash-based bytecode of
-# its source. Timestamp bytecode is named too: a build that rewrites file
+# what those processes load and names every loaded source module, and every
+# other source file of a package it loaded, whose cache file is absent, is
+# another interpreter's, or is not hash-based bytecode of its source. The
+# other files are there for imports made inside functions, which this cannot
+# trigger. Timestamp bytecode is named too: a build that rewrites file
 # times would leave it stale without an error. The answer goes to standard
 # error, so a failure's list reaches the job log and standard output stays the
 # qualifier's evidence.
@@ -132,6 +134,7 @@ BYTECODE_CHECK = """
 import importlib
 import importlib.util
 import json
+import os
 import sys
 
 for name in sys.argv[1:]:
@@ -162,6 +165,17 @@ sources = {
     )
     if isinstance(origin, str) and origin.endswith(".py")
 }
+# An import inside a function loads its module only when the function runs,
+# so every source file of each package loaded here is checked too, by path.
+loaded = set(sources.values())
+for name, module in list(sys.modules.items()):
+    if "." not in name:
+        for root in getattr(module, "__path__", None) or ():
+            for directory, _, files in os.walk(root):
+                for file in files:
+                    path = os.path.join(directory, file)
+                    if file.endswith(".py") and path not in loaded:
+                        sources[path] = path
 uncompiled = sorted(name for name, origin in sources.items() if not current(origin))
 print(json.dumps({"checked": len(sources), "uncompiled": uncompiled}), file=sys.stderr)
 raise SystemExit(1 if uncompiled or not sources else 0)

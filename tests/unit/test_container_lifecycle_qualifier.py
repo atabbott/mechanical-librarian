@@ -157,6 +157,42 @@ def test_bytecode_check_names_each_loaded_module_without_current_bytecode(
     assert "current" not in named
 
 
+def test_bytecode_check_names_a_module_only_a_function_imports(
+    tmp_path: Path,
+) -> None:
+    """A module imported inside a function is not loaded when the check
+    imports its package, yet the container compiles it when the function
+    runs. The check reads every source file of a loaded package, so it names
+    the deferred module while its bytecode is absent and stops naming it once
+    it is compiled (#2324).
+
+    Negative control: with the walk over a loaded package's files removed,
+    the deferred module is never named."""
+    unchecked = py_compile.PycInvalidationMode.UNCHECKED_HASH
+    package = tmp_path / "deferring"
+    (package / "inner").mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        "def load():\n    from deferring.inner import deferred\n\n"
+        "    return deferred\n",
+        encoding="utf-8",
+    )
+    (package / "inner" / "__init__.py").write_text("", encoding="utf-8")
+    deferred = package / "inner" / "deferred.py"
+    deferred.write_text("VALUE = 'deferred'\n", encoding="utf-8")
+    for source in (package / "__init__.py", package / "inner" / "__init__.py"):
+        py_compile.compile(str(source), doraise=True, invalidation_mode=unchecked)
+
+    status, named = _bytecode_check(tmp_path, "deferring")
+
+    assert status == 1
+    assert str(deferred) in named
+    assert not {name for name in named if name.startswith("deferring")}
+
+    py_compile.compile(str(deferred), doraise=True, invalidation_mode=unchecked)
+
+    assert str(deferred) not in _bytecode_check(tmp_path, "deferring")[1]
+
+
 def test_bytecode_check_imports_what_the_container_processes_load() -> None:
     """The check covers the server, the health check and the four children
     the container starts as their own processes: the ebook and audiobook
