@@ -1020,6 +1020,14 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- The upgrade notice now counts a question to the reviewer once, when it is
+  sent to the reviewer's service. A sent question is counted even when its
+  answer is then set aside, because the work, its report or the reviewer
+  settings changed meanwhile, or because preparation stopped or Mechanical
+  Librarian restarted before the answer was recorded. A question that was
+  never sent, such as one stopped by a failed key or model check, is no
+  longer counted. Your Retry and Try again are still not counted, nor is a
+  kept answer. No choice, write or kept answer changes (#2189).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
