@@ -2340,7 +2340,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_set_aside` lists what each run set aside, in order, by key
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
-LEDGER_FORMAT_VERSION = 7
+LEDGER_FORMAT_VERSION = 8
 DERIVED_VERSION = 18
 
 

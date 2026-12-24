@@ -207,6 +207,10 @@ class ReviewPipelineStages:
         self._drain_outbox = drain_outbox
         self._discovery_lock = discovery_lock
         self._clock = clock
+        # A scan reuses only catalogue entries read since these stages' first
+        # scan, so the first scan after a start, an upgrade or a settings save
+        # reads every item, even one an outgoing generation read (#2373).
+        self._catalogue_reads_valid_from: int | None = None
 
     def pipeline(
         self,
@@ -289,7 +293,16 @@ class ReviewPipelineStages:
             repository = self._catalogue(True)
             try:
                 service = RefreshCurrentCatalogue(self._catalogue_reader, repository)
-                service.refresh_library(self._configuration, connection, library)
+                now = self._clock()
+                if self._catalogue_reads_valid_from is None:
+                    self._catalogue_reads_valid_from = now
+                service.refresh_library(
+                    self._configuration,
+                    connection,
+                    library,
+                    now=now,
+                    valid_from=self._catalogue_reads_valid_from,
+                )
                 snapshot = repository.snapshot(
                     batch_catalogue_fingerprint(self._configuration)
                 )

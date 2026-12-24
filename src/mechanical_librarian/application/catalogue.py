@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Final, Protocol
 
 from mechanical_librarian.application.configuration import (
     ApplicationConfiguration,
     LibraryConfiguration,
 )
 from mechanical_librarian.domain.identifiers import Fingerprint, SchemaVersion
+from mechanical_librarian.domain.validation import (
+    non_negative_integer,
+    optional,
+    prefixed_hex_identity,
+)
 
 if TYPE_CHECKING:
     # ``application.batch`` imports ``CatalogueEntry`` from this module, so the
@@ -49,6 +55,13 @@ UNREAD_CODES = frozenset(("no_media", "unreadable", "oversized", "changed"))
 # The title a listed item is catalogued under when the service gives none
 # usable; it names no work, so no two such items are the same one (#1342).
 UNTITLED_CATALOGUE_TITLE = "Untitled item requiring attention"
+# A scan reuses an entry whose list row is unchanged (#2373), but reads every
+# entry's detail again at least this often: Audiobookshelf can change what an
+# entry is built from with no change to its list row, as reordering its tracks
+# does (measured on 2.39.0 and 3.0.1).
+FULL_READ_SECONDS: Final = 86_400
+_OPTIONAL_COUNT = optional(non_negative_integer)
+_OPTIONAL_DIGEST = optional(prefixed_hex_identity(""))
 
 
 class CatalogueBusyError(CatalogueError):
@@ -104,13 +117,21 @@ class CatalogueEntry:
     # neither joins the source fingerprint.
     size: int | None = None
     added_at: int | None = None
+    # When the scan last read this item's detail, in seconds, and a digest of
+    # the list row it was read beside (#2373). A later scan reuses the entry
+    # while the row is unchanged and the read is recent. They say how the
+    # entry was read, not what the item is, so they never decide equality
+    # and never join the source fingerprint.
+    listing_digest: str | None = field(default=None, compare=False)
+    read_at: int | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
-        if any(
-            value is not None and (type(value) is not int or value < 0)
-            for value in (self.size, self.added_at)
+        if not all(
+            _OPTIONAL_COUNT(value) for value in (self.size, self.added_at, self.read_at)
         ):
-            raise CatalogueError("catalogue entry size or added time is invalid")
+            raise CatalogueError("catalogue entry size or time is invalid")
+        if not _OPTIONAL_DIGEST(self.listing_digest):
+            raise CatalogueError("catalogue entry list digest is invalid")
         if self.unread is not None and (
             self.unread not in UNREAD_CODES
             or self.classification != "needs-attention"
@@ -155,8 +176,45 @@ class CatalogueEntry:
 
 class CatalogueReader(Protocol):
     def read_library(
-        self, connection: str, library: LibraryConfiguration, remaining: int
-    ) -> tuple[CatalogueEntry, ...]: ...
+        self,
+        connection: str,
+        library: LibraryConfiguration,
+        remaining: int,
+        *,
+        reusable: Mapping[str, CatalogueEntry] | None = None,
+        read_at: int | None = None,
+    ) -> tuple[CatalogueEntry, ...]:
+        """Read one library. An entry in ``reusable`` (by item id) whose list
+        digest still matches its row is returned as it is, without reading
+        the item's detail; every entry read now carries ``read_at``."""
+        ...
+
+
+def reusable_entries(
+    entries: tuple[CatalogueEntry, ...],
+    library: LibraryConfiguration,
+    *,
+    now: int,
+    valid_from: int,
+) -> dict[str, CatalogueEntry]:
+    """The previous entries of ``library`` a scan at ``now`` may reuse (#2373).
+
+    Only an entry read since ``valid_from`` (when the scan stages were composed,
+    so a new build never reuses what an older one made), no later than
+    ``now`` and less than a day before it. An entry whose item changed while it
+    was read is always read again.
+    """
+    return {
+        entry.item_id: entry
+        for entry in entries
+        if (entry.connection, entry.library, entry.library_id)
+        == (library.connection, library.name, library.library_id)
+        and entry.listing_digest is not None
+        and entry.read_at is not None
+        and entry.unread != "changed"
+        and valid_from <= entry.read_at <= now
+        and now - entry.read_at < FULL_READ_SECONDS
+    }
 
 
 class CatalogueRepository(Protocol):
@@ -273,7 +331,21 @@ class RefreshCurrentCatalogue:
         configuration: ApplicationConfiguration,
         connection: str,
         library_name: str,
+        *,
+        now: int | None = None,
+        valid_from: int | None = None,
     ) -> int:
+        """Read one library into a new generation.
+
+        Given ``now``, entries the previous generation read recently, since
+        ``valid_from``, are reused while their list rows are unchanged
+        (#2373); without it every item is read.
+        """
+        if (now is None) != (valid_from is None) or any(
+            value is not None and (type(value) is not int or value < 0)
+            for value in (now, valid_from)
+        ):
+            raise CatalogueError("catalogue reuse window is invalid")
         fingerprint = catalogue_fingerprint(configuration).digest
         matches = tuple(
             library
@@ -294,12 +366,22 @@ class RefreshCurrentCatalogue:
                 for entry in existing
                 if (entry.connection, entry.library) != (connection, library_name)
             )
-            discovered: list[CatalogueEntry] = []
             maximum = 10_000 - len(retained)
-            discovered.extend(
-                self._reader.read_library(library.connection, library, maximum)
-            )
-            return self._repository.publish(fingerprint, retained + tuple(discovered))
+            if now is None or valid_from is None:
+                discovered = self._reader.read_library(
+                    library.connection, library, maximum
+                )
+            else:
+                discovered = self._reader.read_library(
+                    library.connection,
+                    library,
+                    maximum,
+                    reusable=reusable_entries(
+                        existing, library, now=now, valid_from=valid_from
+                    ),
+                    read_at=now,
+                )
+            return self._repository.publish(fingerprint, retained + discovered)
         except Exception as error:
             # Same held refresh lock and the same cleanup-only contract as
             # ``refresh``: release it on every failure, note a release that

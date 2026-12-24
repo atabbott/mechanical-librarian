@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import replace
 from typing import Any, cast
 from urllib.parse import quote
 
@@ -93,7 +94,13 @@ class AudiobookshelfCatalogueReader:
         self._timeout_seconds = timeout_seconds
 
     def read_library(
-        self, connection: str, library: LibraryConfiguration, remaining: int
+        self,
+        connection: str,
+        library: LibraryConfiguration,
+        remaining: int,
+        *,
+        reusable: Mapping[str, CatalogueEntry] | None = None,
+        read_at: int | None = None,
     ) -> tuple[CatalogueEntry, ...]:
         if type(remaining) is not int or not 0 <= remaining <= 10_000:
             raise CatalogueLibraryError("library_too_large")
@@ -147,10 +154,23 @@ class AudiobookshelfCatalogueReader:
                     if page > 100:
                         raise CatalogueLibraryError("library_too_large")
                 mount = None if library.mount is None else self._mounts[library.mount]
-                return tuple(
-                    self._read_item(client, connection, library, mount, summary)
-                    for summary in summaries
-                )
+                entries: list[CatalogueEntry] = []
+                for summary in summaries:
+                    # The whole row, so any value Audiobookshelf changes in
+                    # it reads the item again: a library-wide rename changes
+                    # the row but not `updatedAt` (#2373).
+                    digest = hashlib.sha256(
+                        canonical_json(summary).encode("utf-8")
+                    ).hexdigest()
+                    previous = (reusable or {}).get(summary["id"])
+                    if previous is not None and previous.listing_digest == digest:
+                        entries.append(previous)
+                        continue
+                    entry = self._read_item(client, connection, library, mount, summary)
+                    entries.append(
+                        replace(entry, listing_digest=digest, read_at=read_at)
+                    )
+                return tuple(entries)
         except CatalogueError:
             raise
         except httpx.TransportError as error:

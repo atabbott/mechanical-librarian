@@ -27,6 +27,15 @@ it with `catalogue-list` and `catalogue-get`, from the
 - A configuration change makes the catalogue report `catalogue requires
   refresh`; it never adapts a current generation silently.
 
+Every scan reads Audiobookshelf's list of the library's works. It reads a
+work's details again only when the work is new or its row in the list changed.
+A scan compares the row because renaming a tag, genre, author, series or
+narrator across the library changes the row but does not move the work's
+`updatedAt`. Reordering a work's tracks changes neither, so every work's
+details are also read again at least once a day. Every work is read on the
+first scan after Mechanical Librarian starts or settings are saved, and after
+a settings change that affects how the catalogue is read.
+
 The database accepts only its exact current schema
 ([current versions](../reference/compatibility.md#current-versions)). When a
 build changes it, the container moves the old file to `/data/set-aside/` as it

@@ -1020,6 +1020,13 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Ledger migration.** A scan of 1,000 unchanged works sends Audiobookshelf
+  11 requests instead of 1,011. It reads a work's details again only when the
+  work is new or its row in the library list changed. Every work is still read
+  at least once a day, and on the first scan after a start or a settings save.
+  Scans run every 5 minutes by default, not 15. The start converts your stored
+  settings and keeps a saved interval, such as 900 seconds. It moves the old
+  catalogue database aside and starts a new one (#2373).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a

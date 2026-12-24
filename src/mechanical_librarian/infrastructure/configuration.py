@@ -352,7 +352,7 @@ class ReviewInput(_Closed):
         Field(max_length=16),
     ] = []
     library_polling_interval_seconds: Annotated[StrictInt, Field(ge=60, le=86_400)] = (
-        900
+        300
     )
     graceful_shutdown_seconds: Annotated[StrictInt, Field(ge=1, le=300)] = 30
     diagnostic_timings_enabled: StrictBool = False

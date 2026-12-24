@@ -978,28 +978,45 @@ def test_a_size_or_added_time_of_another_shape_is_refused(
         replace(_entry(), **fields)
 
 
-def test_a_catalogue_v4_main_without_sizes_is_refused_unchanged(
-    tmp_path: Path,
+_V6_COLUMNS = (
+    " listing_digest TEXT CHECK(listing_digest IS NULL OR (length(listing_digest)=64"
+    " AND listing_digest NOT GLOB '*[^0-9a-f]*')),"
+    " read_at INTEGER CHECK(read_at IS NULL OR read_at >= 0),"
+)
+_V5_COLUMNS = (
+    " size INTEGER CHECK(size IS NULL OR size >= 0),"
+    " added_at INTEGER CHECK(added_at IS NULL OR added_at >= 0),"
+)
+
+
+@pytest.mark.parametrize(
+    ("version", "removed"),
+    [
+        ("catalogue-v5", (_V6_COLUMNS,)),
+        ("catalogue-v4", (_V6_COLUMNS, _V5_COLUMNS)),
+    ],
+    ids=["v5_without_read_bookkeeping", "v4_without_sizes"],
+)
+def test_an_earlier_catalogue_main_is_refused_unchanged(
+    tmp_path: Path, version: str, removed: tuple[str, ...]
 ) -> None:
-    """The catalogue-v4 shape, rebuilt from the current DDL without `size` and
-    `added_at`, fails schema validation and is left as it was (#1342)."""
-    columns = (
-        " size INTEGER CHECK(size IS NULL OR size >= 0),"
-        " added_at INTEGER CHECK(added_at IS NULL OR added_at >= 0),"
-    )
-    assert columns in catalogue_module._SQL[3]
+    """The catalogue-v5 shape, rebuilt from the current DDL without
+    `listing_digest` and `read_at` (#2373), and the catalogue-v4 shape,
+    without `size` and `added_at` too (#1342), each fail schema validation
+    and are left as they were."""
+    statements = list(catalogue_module._SQL)
+    for columns in removed:
+        assert columns in statements[3]
+        statements[3] = statements[3].replace(columns, "")
     statements = [
-        sql.replace(catalogue_module.CATALOGUE_SCHEMA, "catalogue-v4").replace(
-            columns, ""
-        )
-        for sql in catalogue_module._SQL
+        sql.replace(catalogue_module.CATALOGUE_SCHEMA, version) for sql in statements
     ]
     path = tmp_path / "catalogue.sqlite"
     connection = sqlite3.connect(path)
     try:
         connection.executescript("".join(statements))
         connection.execute(
-            "INSERT INTO catalogue_schema(version) VALUES('catalogue-v4')"
+            "INSERT INTO catalogue_schema(version) VALUES(?)", (version,)
         )
         connection.commit()
     finally:

@@ -122,7 +122,7 @@ class ReviewWebConfiguration:
     trusted_proxy_ips: tuple[str, ...] = ()
     tls_certificate_file: str | None = None
     tls_private_key_file: str | None = None
-    library_polling_interval_seconds: int = 900
+    library_polling_interval_seconds: int = 300
     graceful_shutdown_seconds: int = 30
     diagnostic_timings_enabled: bool = False
     cover_avoid_promotional_text: bool = False

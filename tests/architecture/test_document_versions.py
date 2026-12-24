@@ -340,7 +340,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.adapters.persistence.catalogue",
         "CATALOGUE_SCHEMA",
-        "catalogue-v5",
+        "catalogue-v6",
     ),
     (
         "mechanical_librarian.application.operations",

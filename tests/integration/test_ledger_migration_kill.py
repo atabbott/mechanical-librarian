@@ -69,11 +69,11 @@ def verify(source, copy):
     real_verify(source, copy)
 regeneration._verify_copy = verify
 ledger_migrations.LEDGER_MIGRATIONS = (
-    *ledger_migrations.LEDGER_MIGRATIONS, LedgerMigration(7, migrate),
+    *ledger_migrations.LEDGER_MIGRATIONS, LedgerMigration(8, migrate),
 )
-ledger_migrations.CONSENT_ENVELOPES[8] = ledger_migrations.CONSENT_ENVELOPES[7]
-schema.LEDGER_FORMAT_VERSION = 8
-regeneration.LEDGER_FORMAT_VERSION = 8
+ledger_migrations.CONSENT_ENVELOPES[9] = ledger_migrations.CONSENT_ENVELOPES[8]
+schema.LEDGER_FORMAT_VERSION = 9
+regeneration.LEDGER_FORMAT_VERSION = 9
 def configuration():
     raise FileNotFoundError
 store = SQLiteRegenerationStore(Path(sys.argv[1]), lambda: 1_800_000_000)
@@ -140,7 +140,7 @@ def test_a_kill_during_the_migration_rolls_back_and_the_rerun_completes(
         ]
     # The server's own open under the build that migrates: it recovers
     # nothing it would have to write and names the command.
-    chain(monkeypatch, *ledger_migrations.LEDGER_MIGRATIONS, identity(7), current=8)
+    chain(monkeypatch, *ledger_migrations.LEDGER_MIGRATIONS, identity(8), current=9)
     files = _state(path.parent)
     with pytest.raises(LedgerMigrationRequired):
         open_repository(path, create=False, recover_stale_bindings=True)
@@ -168,10 +168,10 @@ def test_a_kill_during_the_migration_rolls_back_and_the_rerun_completes(
     try:
         assert connection.execute(
             "SELECT ledger_format_version FROM ledger_meta"
-        ).fetchone() == (8,)
+        ).fetchone() == (9,)
         assert connection.execute(
             "SELECT ledger_format_version_before,ledger_format_version_after "
             "FROM derived_regenerations ORDER BY regeneration_id DESC LIMIT 1"
-        ).fetchone() == (7, 8)
+        ).fetchone() == (8, 9)
     finally:
         connection.close()
