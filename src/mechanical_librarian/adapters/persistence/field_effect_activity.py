@@ -3908,9 +3908,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     consent.library,
                 ):
                     # Given for the library Settings named before (#2418).
-                    lapsed.add(
-                        (consent.connection, consent.library, "library_changed")
-                    )
+                    lapsed.add((consent.connection, consent.library, "library_changed"))
                     continue
                 if resolved_id is not None:
                     resolved = ResolvedMetadataPolicy.from_data(

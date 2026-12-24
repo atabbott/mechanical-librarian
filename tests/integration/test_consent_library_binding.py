@@ -48,7 +48,7 @@ def environment(
     monkeypatch.setattr(
         composition,
         "compose_audiobookshelf_field_effect_capabilities",
-        lambda *_args, **_kwargs: FakeCapabilityObserver(frozenset(DESTINATIONS)),
+        lambda *_args, **_kwargs: FakeCapabilityObserver("c" * 64),
     )
     (tmp_path / "private").mkdir(mode=0o700)
     repository = open_repository(tmp_path / "reports.sqlite")
@@ -135,7 +135,9 @@ def test_a_new_address_for_the_same_library_keeps_permission(
     repository.grant_field_effect_consents(CONNECTION, (LIBRARY,), DESTINATIONS, 10)
 
     moved = _compose(
-        root, repository, _pointed(configuration, endpoint="https://nas.example.invalid")
+        root,
+        repository,
+        _pointed(configuration, endpoint="https://nas.example.invalid"),
     )
 
     assert moved.destinations_consented(CONNECTION, LIBRARY, DESTINATIONS)

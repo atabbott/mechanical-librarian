@@ -557,8 +557,11 @@ checks. A change to the libraries, their fields' write support or permission,
 or the active policy clears your choice and says why. Cancel or leaving
 clears it too. Confirming grants only the libraries you included. If the
 libraries, their fields, the policy or the database check changed since, it
-grants nothing and says so. Library and Activity state a lapsed
-permission, and neither says no action is needed while no library has permission
+grants nothing and says so. Permission belongs to the Audiobookshelf library
+ID it was given for. A different ID in Settings lapses it until you give
+permission again, and a new server address for the same ID keeps it. Library
+and Activity state a lapse, and neither says no action is needed while no
+library has permission
 ([ADR-0039](../architecture/decisions/0039-continuous-guarded-application.md)).
 
 ### The ledger

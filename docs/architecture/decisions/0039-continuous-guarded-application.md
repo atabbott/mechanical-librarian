@@ -9,6 +9,8 @@ Issue #1370 amends consent across an owner's policy activation: see
 [Consent across policy activation](#consent-across-policy-activation).
 Issue #2184 amends consent across upgrades: see
 [Consent across upgrades](#consent-across-upgrades).
+Issue #2418 amends consent across a changed library: see
+[Consent across a changed library](#consent-across-a-changed-library).
 Issue #1402 amends recovery: a stranded claim returns unsent, and a plan a lost
 connection staled is planned again within a bound. Issue #1415 extends that to
 cover plans.
@@ -201,6 +203,31 @@ Accepted by the owner on 2026-12-14 (#2184): no upgrade lapses write consent.
 
 This replaces, for later builds, the lapse ADR-0071 describes when a
 destination is added.
+
+### Consent across a changed library
+
+Amended by #2418, because a consent followed a configured library to
+whichever Audiobookshelf library ID Settings later named for it.
+
+1. The authority scope a consent is given for includes the Audiobookshelf
+   library ID the library names when the consent is granted.
+2. While Settings or the configuration file names another library ID for
+   that library, on the same server or another, the consent reads as lapsed
+   with reason `library_changed`. Activity states the lapse and its reason,
+   and the applier neither plans nor claims under the consent.
+3. The endpoint is not part of the scope. The owner's answers and pins also
+   follow the library's items to a new address, and Audiobookshelf library
+   IDs are unique per library, so a new address for the same library ID
+   keeps the consent.
+4. An owner's grant binds the consent to the library ID named then and
+   retires the consent it replaces. Plans waiting under the retired consent
+   are superseded as under any replaced consent.
+5. Naming the original library ID again before a new grant makes the
+   earlier consent current again, since nothing was withdrawn.
+6. A consent kept from a build before this one has no binding. Its next
+   claim binds it to the library ID named then.
+7. The binding is per connection and library, not per consent, so a policy
+   activation and an upgrade carry keep it.
 
 ### Server errors around a write
 

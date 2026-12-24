@@ -462,7 +462,10 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                         consent = EffectConsent.from_data(raw["consent"])
                         if raw.get("current") is not True:
                             raise FieldEffectError("invalid_consent")
-                        if consent.envelope_identity == envelope_identity and not changed:
+                        if (
+                            consent.envelope_identity == envelope_identity
+                            and not changed
+                        ):
                             granted.append(consent)
                             continue
                         revoked = canonical_effect_json(
@@ -609,7 +612,10 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                         consent = EffectConsent.from_data(raw["consent"])
                         if raw.get("current") is not True:
                             raise FieldEffectError("invalid_consent")
-                        if consent.envelope_identity == envelope_identity and not changed:
+                        if (
+                            consent.envelope_identity == envelope_identity
+                            and not changed
+                        ):
                             granted.append(consent)
                             continue
                         self._connection.execute(
