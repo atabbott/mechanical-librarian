@@ -184,10 +184,7 @@ def _directory_entry_length(directory: bytes | bytearray, cursor: int) -> int:
 def epub_alternate_directory_bytes(first: bytes, second: bytes) -> bytes:
     """Keep ``first``'s directory and add a ZIP64 end record naming ``second``'s.
 
-    The plain end record still describes ``first``'s members without any ZIP64
-    marker. ``second``'s members follow them, then ``second``'s directory, a
-    ZIP64 end record for that directory, and ``first``'s directory, whose last
-    entry gains a comment holding a locator for the ZIP64 end record.
+    The plain end record still describes ``first`` and asks for no ZIP64 record.
     """
 
     entries, size, offset = _directory_span(first)
@@ -201,8 +198,8 @@ def epub_alternate_directory_bytes(first: bytes, second: bytes) -> bytes:
         cursor += _directory_entry_length(other, cursor)
     record_offset = len(members) + len(other)
     directory = bytearray(first[offset : offset + size])
-    # The ZIP64 end record counts everything up to the locator as its own
-    # extensible data, which here is ``first``'s directory.
+    # Everything between the ZIP64 end record and its locator counts as that
+    # record's own extensible data.
     record = struct.pack(
         "<4sQ2H2L4Q",
         b"PK\x06\x06",

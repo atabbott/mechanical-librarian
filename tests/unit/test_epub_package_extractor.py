@@ -2412,6 +2412,34 @@ def test_a_supplied_archive_must_list_exactly_the_validated_members() -> None:
 
 
 @pytest.mark.parametrize(
+    ("attribute", "value"),
+    (
+        ("filename", "EPUB/other.opf"),
+        ("orig_filename", "EPUB/other.opf"),
+        ("header_offset", 0),
+        ("flag_bits", 0x800),
+        ("compress_type", zipfile.ZIP_STORED),
+        ("CRC", 0),
+        ("compress_size", 1),
+        ("file_size", 1),
+    ),
+)
+def test_a_supplied_archive_must_agree_on_every_checked_attribute(
+    attribute: str, value: str | int
+) -> None:
+    plain = epub_bytes()
+
+    with zipfile.ZipFile(io.BytesIO(plain)) as archive:
+        listed = archive.getinfo("EPUB/package.opf")
+        assert getattr(listed, attribute) != value
+        setattr(listed, attribute, value)
+        report = EpubPackageExtractor().extract(request(plain), archive)
+
+    assert report.outcome is EpubInspectionOutcome.MALFORMED
+    assert report.observations == ()
+
+
+@pytest.mark.parametrize(
     ("member", "alternate"),
     (
         ("mimetype", "EPUB/mimetype"),
