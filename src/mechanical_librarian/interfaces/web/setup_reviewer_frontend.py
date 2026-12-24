@@ -126,6 +126,46 @@ const renderReviewer=async()=>{
   // Check key leads until a key is saved, and while one is replaced; otherwise Continue does.
   check=button('Check key');
   check.type='button';
+  // The step drawn again with the key now saved: its line says what the four
+  // tasks use, and Continue is next.
+  const savedNow=async()=>{
+    key.value='';
+    await render();
+    const saved=main.querySelector('[data-reviewer-configured]');
+    const next=main.querySelector('.actions .primary');
+    announce(saved?.textContent||'');
+    requestAnimationFrame(()=>{
+      saved?.scrollIntoView?.({block:'nearest'});
+      next?.scrollIntoView?.({block:'nearest'});
+      if(next?.isConnected)next.focus({preventScroll:true})
+    })
+  };
+  // Set while what is saved is unknown, after a check that got no answer.
+  let unsure=false;
+  // Reads what is saved. Another preset than the step shows draws the step
+  // again with it and returns true; otherwise the step stays, with the
+  // revision the next check needs. `unsure` stays set if the read fails.
+  const settle=async()=>{
+    let fresh;
+    try{fresh=await Promise.all([api('/api/setup/reviewer-access'),api('/api/setup/reviewer-access/labs')])}catch{return false}
+    unsure=false;
+    labs=fresh[1];
+    if(reviewerPreset(...fresh)===preset)return false;
+    await savedNow();
+    return true
+  };
+  // Keep current key and Continue go on only once what is saved is known;
+  // otherwise the step is drawn again or the press is refused under its row.
+  const sure=async(pressed,row)=>{
+    if(!unsure)return true;
+    if(await settle())return false;
+    if(!unsure)return true;
+    form.querySelector('.error')?.remove();
+    const node=error(form,'reviewer_access_unavailable');
+    row.after(node);
+    node.scrollIntoView?.({block:'nearest'});
+    return false
+  };
   check.addEventListener('click',async()=>{
     if(check.getAttribute('aria-disabled')==='true')return;
     const value=key.value.trim();
@@ -138,22 +178,18 @@ const renderReviewer=async()=>{
     check.textContent='Checking key…';
     try{
       await api('/api/setup/reviewer/key',{method:'POST',body:JSON.stringify({expected_revision:labs.revision,api_key:value}),mutation:true});
-      key.value='';
-      await render();
-      // The saved line says what the four tasks use; Continue is next.
-      const saved=main.querySelector('[data-reviewer-configured]');
-      const next=main.querySelector('.actions .primary');
-      announce(saved?.textContent||'');
-      requestAnimationFrame(()=>{
-        saved?.scrollIntoView?.({block:'nearest'});
-        next?.scrollIntoView?.({block:'nearest'});
-        if(next?.isConnected)next.focus({preventScroll:true})
-      })
+      await savedNow()
     }catch(e){
       // What was typed stays for the next press, as in Settings.
       check.removeAttribute('aria-disabled');
       form.querySelector('.reviewer-keep')?.removeAttribute('aria-disabled');
       check.textContent='Check key';
+      // A check that got no answer, or was refused as stale, may have left
+      // another key saved than the step shows: read what is saved first.
+      if(e.status===undefined||['access_changed','reviewer_access_stale'].includes(refusal(e))){
+        unsure=true;
+        if(await settle())return
+      }
       // A refused or unrecognised key marks its field; any other refusal
       // sits under the button.
       failed(e,['invalid_key','key_unrecognised'].includes(refusal(e))?key:null,check)
@@ -211,9 +247,10 @@ const renderReviewer=async()=>{
       show(true);
       key.focus()
     });
-    keep.addEventListener('click',()=>{
+    keep.addEventListener('click',async()=>{
       // A check already sent decides the key; keep waits for it.
       if(check.getAttribute('aria-disabled')==='true')return;
+      if(unsure&&!await sure(keep,keep))return;
       // What was typed, and any refusal of it, go with the replacement.
       key.value='';
       key.dispatchEvent(new Event('input'));
@@ -248,8 +285,9 @@ const renderReviewer=async()=>{
     if(code==='reviewer_unconfigured')forget();
     return null
   };
-  next.addEventListener('click',()=>{
+  next.addEventListener('click',async()=>{
     if(mutating)return;
+    if(unsure&&!await sure(next,actions))return;
     if(!preset){
       const node=error(form,'reviewer_unchosen');
       actions.after(node);

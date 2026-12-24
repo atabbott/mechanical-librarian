@@ -7640,7 +7640,7 @@ def _setup_labs(family: dict[str, str] | None = None) -> dict[str, object]:
 _SONNET = {"engine": "anthropic", "family": "claude_sonnet"}
 
 
-@pytest.mark.parametrize("outcome", ["invalid_key", "csrf", "success"])
+@pytest.mark.parametrize("outcome", ["invalid_key", "csrf", "success", "dropped"])
 def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
     outcome: str,
 ) -> None:
@@ -7648,6 +7648,8 @@ def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
 
     A saved key is the step's outcome: its line, Replace key and a focused
     Continue, with no empty key box until Replace key is pressed (#2142).
+    A replacement saved without its answer reaching the page shows the new
+    key, not the one it replaced.
     """
 
     class State:
@@ -7708,7 +7710,11 @@ def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
             route.fulfill(json=labs)
         elif path == "/api/setup/reviewer/key":
             sent.append(route.request.post_data_json)
-            if outcome == "success":
+            if outcome == "dropped" and len(sent) == 2:
+                # The replacement is saved, then its answer is lost.
+                labs = _setup_labs({"engine": "openai", "family": "gpt_luna"})
+                route.abort()
+            elif outcome in ("success", "dropped"):
                 labs = _setup_labs(_SONNET)
                 route.fulfill(json=labs)
             else:
@@ -7740,7 +7746,7 @@ def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
             ).to_be_visible()
             save = page.get_by_role("button", name="Check key")
             save.click()
-            if outcome == "success":
+            if outcome in ("success", "dropped"):
                 result = page.locator("#setup-main").get_by_text(
                     "Anthropic key saved. All four tasks use Claude Sonnet."
                 )
@@ -7761,14 +7767,20 @@ def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
                 expect(
                     page.get_by_role("button", name="Keep current key")
                 ).to_be_visible()
-                key_field.fill("sk-ant-second")
+                second = "sk-proj-second" if outcome == "dropped" else "sk-ant-second"
+                key_field.fill(second)
                 # Enter checks the key, as Check key does, and the page stays.
                 key_field.press("Enter")
                 expect(proceed).to_be_focused()
                 assert page.url == origin + "/"
+                if outcome == "dropped":
+                    expect(result).to_have_count(0)
+                    result = page.locator("#setup-main").get_by_text(
+                        "OpenAI key saved. All four tasks use GPT Luna."
+                    )
                 expect(result).to_be_in_viewport()
                 expect(key_field).to_be_hidden()
-                assert sent[1] == {"expected_revision": 3, "api_key": "sk-ant-second"}
+                assert sent[1] == {"expected_revision": 3, "api_key": second}
                 # The overflow check below runs with the key box open.
                 replace.click()
             else:

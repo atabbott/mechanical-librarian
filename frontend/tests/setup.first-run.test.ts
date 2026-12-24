@@ -3108,6 +3108,100 @@ it('puts a refused replacement check after Keep current key (#2142)', async () =
   expect(keep).not.toHaveAttribute('aria-disabled')
 })
 
+// A replacement check whose answer is lost: `committed` says whether the key
+// was saved, and `reads` whether the step's reads answer afterwards.
+const inMain = () => within(document.querySelector<HTMLElement>('#setup-main') ?? document.body)
+const droppedCheckFetch = (committed: boolean, reads: { up: boolean }) => {
+  let checked = false
+  return vi.fn<typeof globalThis.fetch>(async (request) => {
+    const url = requestUrl(request)
+    if (url === '/api/setup/reviewer/key') {
+      checked = true
+      throw new TypeError('Failed to fetch')
+    }
+    if (checked && !reads.up && url.startsWith('/api/setup/reviewer-access'))
+      throw new TypeError('Failed to fetch')
+    return (
+      reviewerRead(
+        url,
+        checked && committed
+          ? { ...labAccess(lunaEverywhere), revision: 4 }
+          : labAccess(sonnetEverywhere),
+      ) ?? response(setupState('reviewer'))
+    )
+  })
+}
+
+it('shows the key a lost check saved, not the one it replaced (#2142)', async () => {
+  vi.stubGlobal('fetch', droppedCheckFetch(true, { up: true }))
+  runSetup()
+  const check = await openReplace()
+  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.click(check)
+  // The answer was lost, but the key was saved: the step says so.
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus())
+  expect(inMain().getByText('OpenAI key saved. All four tasks use GPT Luna.')).toBeVisible()
+  expect(screen.queryByText(/Anthropic key saved/)).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expectKeySaved()
+})
+
+it('keeps the saved key after a lost check that saved nothing (#2142)', async () => {
+  const fetch = droppedCheckFetch(false, { up: true })
+  vi.stubGlobal('fetch', fetch)
+  runSetup()
+  const check = await openReplace()
+  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.click(check)
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent(
+    'No answer came back. Check whether the reviewer change was saved before trying again.',
+  )
+  // What is saved was read again before the alert.
+  expect(
+    fetch.mock.calls.filter(
+      ([request]) => requestUrl(request) === '/api/setup/reviewer-access/labs',
+    ),
+  ).toHaveLength(2)
+  fireEvent.click(screen.getByRole('button', { name: 'Keep current key' }))
+  expectKeySaved()
+  expect(screen.getByText('Anthropic key saved. All four tasks use Claude Sonnet.')).toBeVisible()
+})
+
+it('learns what a lost check saved before Keep current key or Continue go on (#2142)', async () => {
+  const reads = { up: false }
+  const fetch = droppedCheckFetch(true, reads)
+  vi.stubGlobal('fetch', fetch)
+  runSetup()
+  const check = await openReplace()
+  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.click(check)
+  const lost = await screen.findByRole('alert')
+  expect(lost).toHaveTextContent('No answer came back.')
+  // Nothing can say what is saved yet: neither press shows the old key's line.
+  const keep = screen.getByRole('button', { name: 'Keep current key' })
+  fireEvent.click(keep)
+  const unread = await screen.findByText('Reviewer settings could not be loaded. Try again.')
+  expect(unread.previousElementSibling).toBe(keep)
+  expect(keyBox()).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+  await waitFor(() =>
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Reviewer settings could not be loaded. Try again.',
+    ),
+  )
+  expect(screen.getByRole('alert').previousElementSibling).toBe(document.querySelector('.actions'))
+  expect(
+    fetch.mock.calls.filter(([request]) => requestUrl(request) === '/api/setup/reviewer'),
+  ).toHaveLength(0)
+  // Once the reads answer, Keep current key finds the new key and shows it.
+  reads.up = true
+  fireEvent.click(keep)
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus())
+  expect(inMain().getByText('OpenAI key saved. All four tasks use GPT Luna.')).toBeVisible()
+  expectKeySaved()
+})
+
 it('says the step changed when a rotated token finds a key saved elsewhere (#2142)', async () => {
   let reads = 0
   vi.stubGlobal(
