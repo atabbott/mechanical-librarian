@@ -376,14 +376,16 @@ where the exact band found nothing.
   dramatised, full cast and similar) never admits.
 - A dramatised recording conflicts with an `unabridged` or `abridged`
   product, and the reverse.
-- **Listed translator:** an Audible or Audnexus credit suffixed `translator`,
+- **Listed translator:** an Audible or Audnexus author suffixed `translator`,
   `traducteur`, `übersetzer` or `tradução` after a spaced dash is a
-  `translator` contributor, not an author. It does not refuse an audiobook
-  whose other authors equal the local set, in the tight band, when narrators
-  agree and no stated language differs. Ebooks, Hardcover's translator role
-  and every other refusal are unchanged. A local audiobook author so suffixed
-  leaves the compared set but stays stored. No stored author a source credits
-  as translator is proposed for removal.
+  `translator` contributor, not an author. Alone, it refuses. An audiobook can
+  match if, in the tight band, the other authors equal the local set,
+  narrators overlap and no stated language differs. No stored author an
+  audiobook listing so credits is proposed for removal. A local author so
+  suffixed leaves the compared set only when the listing credits that
+  translator, and stays stored. Prior matches hold, by credits as listed or
+  the corroborated rule. Ebooks, Hardcover's translator role and other
+  refusals are unchanged.
 - **Band-first:** if several products admit, one is in the tight band and the
   rest are outside the loose band, the tight one is kept unless it conflicts.
 - **Corroborated:** if nothing admits on any lane, one product may admit when

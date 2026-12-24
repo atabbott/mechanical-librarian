@@ -223,7 +223,7 @@ advances to `metadata-report-v84`.
 ## #1878 amendment (2026-12-24)
 
 - Status: accepted (accepted by the owner on 2026-12-24, with two
-  clarifications accepted the same day).
+  clarifications and two fixes accepted the same day).
 
 Audible and Audnexus list a translator inside a product's authors, with the
 role after the name: "Name — Translator" or "Name - translator". The #1880
@@ -233,7 +233,8 @@ work contributor claim with role `translator`, the bare name and the credit as
 the source listed it; it is no longer an author. A listing whose only author
 is a translator states no author and is refused. On an audiobook, a local
 author credit that ends in the same suffix is left out of the local author
-set; the record and every write keep the stored value.
+set when the candidate lists the same translator; the record and every write
+keep the stored value.
 
 The translation veto still applies to every ebook and to every translator a
 source gives as a structured role. On an audiobook, a translator read from the
@@ -243,7 +244,10 @@ the recording is inside the tight runtime band; the narrators agree; and where
 both sides state a language, the languages agree. Every other veto still
 refuses. A listed translator does not veto a recording that the ASIN in its
 own files identifies, which compares no authors, so a recording matched that
-way today stays matched. A local credit that names the translator without a
+way today stays matched. A listed translator also does not veto where the
+product matched before this amendment, with the translator counted as an
+author: when the local authors as stored equal the listing's credits as
+listed, and in the corroborated rule. A local credit that names the translator without a
 suffix still refuses. Initial qualification, retry successors, persisted
 readback and ProposalSet replay read the one predicate. A stored author whom
 an audiobook listing credits as translator is never proposed for removal. The
