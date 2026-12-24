@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 from typing import Annotated, Literal
 
@@ -32,6 +33,7 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import (
     provider_candidate_represents_target_work,
 )
+from mechanical_librarian.domain.validation import shows_visible_character
 
 MAX_DESCRIPTION_CHARACTERS = 16_384
 MAX_DESCRIPTION_ALTERNATIVES = 256
@@ -145,10 +147,14 @@ def automatic_description_floor_met(text: str) -> bool:
     The floor is the one qualified automatic description writes already use:
     valid plain text with no markup or visible cut-off, not a placeholder and
     not mostly quoted praise. The plain check runs first so invalid text is
-    refused rather than raised (#1400).
+    refused rather than raised (#1400). The text must also show at least one
+    character once its character references are decoded, as the description
+    reader decodes them for the write, so text that shows nothing can never
+    replace a description unasked.
     """
     return (
         plain_audiobook_synopsis(text)
+        and shows_visible_character(html.unescape(text))
         and not recognized_synopsis_placeholder(text)
         and not mostly_quoted_praise(text)
     )

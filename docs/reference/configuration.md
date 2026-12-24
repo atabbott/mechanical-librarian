@@ -618,12 +618,12 @@ With `description_automatic_application` off, ordinary description fill
 still applies. With it on, a current `ready` result that passes the
 description floor is admitted through the normal policy and write rules on a
 field that offers the owner a choice, and may replace a populated description.
-The floor is valid plain text with no markup or visible cut-off, not a
-placeholder and not mostly quoted praise. The owner can still choose a result
-below it. A field whose sources all repeat the current description offers the
-result and Keep current while the result is shown, as an optional choice that
-is not in Attention. Automatic may write the result there too, under the same
-rules as any other field (#1905).
+The floor is valid plain text that shows at least one character, with no
+markup or visible cut-off, not a placeholder and not mostly quoted praise. The
+owner can still choose a result below it. A field whose sources all repeat
+the current description offers the result and Keep current while the result
+is shown, as an optional choice that is not in Attention. Automatic may write
+the result there too, under the same rules as any other field (#1905).
 
 Any description adviser the owner chose may write
 ([ADR-0115](../architecture/decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).

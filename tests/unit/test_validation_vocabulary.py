@@ -17,6 +17,7 @@ from mechanical_librarian.domain.validation import (
     one_of,
     optional,
     prefixed_hex_identity,
+    shows_visible_character,
     text,
     tuple_of,
 )
@@ -57,6 +58,48 @@ def test_boolean_rejects_the_integers_that_equal_it() -> None:
 def test_text_rejects_a_string_subclass() -> None:
     assert text("")
     assert not text(_Text("value"))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        " \t\n\u00a0\u2028\u3000",
+        "\x00\x7f",
+        "\u200b\u200c\u200d\u2060\ufeff\u00ad\u180e",
+        "\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0",
+        "\u180b\ufe0f\U000e0100",
+        "\u2800",
+        "\U000e0041",
+        _Text("visible"),
+        None,
+    ],
+    ids=[
+        "empty",
+        "whitespace",
+        "controls",
+        "format",
+        "fillers",
+        "variation_selectors",
+        "braille_blank",
+        "tag_character",
+        "subclass",
+        "not_text",
+    ],
+)
+def test_shows_visible_character_refuses_text_that_shows_nothing(
+    value: object,
+) -> None:
+    assert not shows_visible_character(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["A story.", "\u200bx\u200b", "\u00e9", "\u2801"],
+    ids=["words", "one_among_zero_width", "accented", "braille_dot"],
+)
+def test_shows_visible_character_accepts_one_visible_character(value: str) -> None:
+    assert shows_visible_character(value)
 
 
 def test_nonempty_text_requires_exact_text_with_content() -> None:

@@ -119,3 +119,33 @@ def test_turning_the_switch_on_applies_prepared_advice_without_asking_again(
     admit_staged_description(repository, action)
     assert _decisions(repository) == 1
     repository.close()
+
+
+@pytest.mark.parametrize(
+    "description", ["\u200b", "&#8203;"], ids=["zero_width", "zero_width_reference"]
+)
+def test_advice_that_shows_nothing_never_replaces_the_description(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, description: str
+) -> None:
+    """Prepared advice, staged admission and the guarded write all refuse it."""
+    from mechanical_librarian.adapters.persistence import description_advice
+    from mechanical_librarian.domain.field_effect import FieldEffectError
+
+    repository, _, binding, candidate, _ = _prepared(tmp_path, description=description)
+    assert candidate.output.disposition == "ready"
+    action: Any = SimpleNamespace(review_case_id=binding.review_case_id, report_id=None)
+    admit_staged_description(repository, action)
+    assert _decisions(repository) == 0
+    # Admitted anyway, the write still refuses it.
+    with monkeypatch.context() as floor:
+        floor.setattr(
+            description_advice, "automatic_description_floor_met", lambda _text: True
+        )
+        admit_staged_description(repository, action)
+    ((document,),) = repository._connection.execute(
+        "SELECT document FROM automatic_description_decisions"
+    ).fetchall()
+    decision = AuthoredDescriptionDecision.from_json(document)
+    with pytest.raises(FieldEffectError, match="authority_binding"):
+        PersistedFieldEffectAuthority(repository).resolve(decision)
+    repository.close()
