@@ -89,7 +89,7 @@ covers the claim token and container.
   review, and lets you continue.
 - The AI advice step takes one Anthropic, OpenAI or OpenRouter key and
   names its service from the prefix. Check key points all four tasks at its
-  models. A saved key's service shows above Replace key. Other choices wait
+  models. A saved key's line shows above Replace key. Other choices wait
   for Settings.
 - Secrets live only in their inputs, each with an accessible reveal control.
   A refused reviewer key stays in its input. An expired session keeps

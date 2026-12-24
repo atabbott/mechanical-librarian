@@ -40,9 +40,18 @@ const renderReviewer=async()=>{
   const intro=section.querySelector('.intro');
   const form=document.createElement('form');
   section.append(form);
+  // Enter in the key box checks the key; the form itself never submits, so a
+  // key never reaches the address bar.
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    if(check?.isConnected&&!check.closest('[hidden]'))check.click()
+  });
+  // The last button in the row a pressed button sits in: a refusal of the press
+  // goes after it, so Check key and Keep current key stay together.
+  const rowEnd=pressed=>pressed?.parentElement?.querySelector('.reviewer-keep')||pressed;
   // `control` is the field the refusal is about and `submitted` the button pressed.
   // A field refusal sits just above that button, between the field and it; a
-  // button-only refusal sits directly under the button. Without either it opens the
+  // button-only refusal sits directly under the button's row. Without either it opens the
   // form, so it is scrolled into view rather than left above a phone viewport.
   const failed=async(e,control,submitted)=>{
     // A press that got no answer may still have been saved (Settings' words).
@@ -51,7 +60,8 @@ const renderReviewer=async()=>{
     if(e.status===403&&e.message==='csrf'){
       const typed=form.querySelector('input[name="reviewer-key"]')?.value||'';
       const label=submitted?.textContent;
-      // Only a key check reaches here, so `preset` and `entry` exist.
+      // `submitted` is set only by a press, after `preset` and `entry` exist;
+      // the first reads' refusal passes none and stops here.
       reviewerReplacing=Boolean(submitted&&preset&&!entry.hidden);
       // Read by this step's draw before its first await; any other draw leaves it unread.
       try{await load()}finally{reviewerReplacing=false}
@@ -59,14 +69,15 @@ const renderReviewer=async()=>{
       if(!fresh)return;
       // Still on this step: the fresh button asks for the press again, with
       // what was typed kept. Otherwise the step changed, said at the top.
-      const again=state?.next_step==='reviewer'?[...fresh.querySelectorAll('button')].find(action=>action.textContent===label):null;
+      // A button the fresh step hides (a key was saved elsewhere) is not offered.
+      const again=state?.next_step==='reviewer'?[...fresh.querySelectorAll('button')].find(action=>action.textContent===label&&!action.closest('[hidden]')):null;
       const field=fresh.querySelector('input[name="reviewer-key"]');
       if(again&&field&&typed){
         field.value=typed;
         field.dispatchEvent(new Event('input'))
       }
       const node=error(fresh,again?'csrf_renewed':code);
-      if(again)again.after(node);
+      if(again)rowEnd(again).after(node);
       // After the redrawn card's own focus and scroll.
       requestAnimationFrame(()=>{
         if(again?.isConnected){
@@ -78,12 +89,12 @@ const renderReviewer=async()=>{
       return
     }
     const node=error(form,code,control);
-    if(submitted)control?submitted.before(node):submitted.after(node);
+    if(submitted)control?submitted.before(node):rowEnd(submitted).after(node);
     // Bring the button in first, then its alert, so both end up on screen together.
     submitted?.scrollIntoView?.({block:'nearest'});
     node.scrollIntoView?.({block:'nearest'})
   };
-  let access,labs;
+  let access,labs,check;
   try{[access,labs]=await Promise.all([api('/api/setup/reviewer-access'),api('/api/setup/reviewer-access/labs')])}catch(e){
     failed(e);
     return
@@ -113,7 +124,7 @@ const renderReviewer=async()=>{
   key.addEventListener('input',showHint);
   showHint();
   // Check key leads until a key is saved, and while one is replaced; otherwise Continue does.
-  const check=button('Check key');
+  check=button('Check key');
   check.type='button';
   check.addEventListener('click',async()=>{
     if(check.getAttribute('aria-disabled')==='true')return;
@@ -121,6 +132,8 @@ const renderReviewer=async()=>{
     // The refusals below name the service this key is for.
     reviewerService=serviceNames[keyService(value)]||'OpenRouter';
     check.setAttribute('aria-disabled','true');
+    // Keep current key waits for the answer too.
+    form.querySelector('.reviewer-keep')?.setAttribute('aria-disabled','true');
     check.setAttribute('aria-live','polite');
     check.textContent='Checking key…';
     try{
@@ -139,6 +152,7 @@ const renderReviewer=async()=>{
     }catch(e){
       // What was typed stays for the next press, as in Settings.
       check.removeAttribute('aria-disabled');
+      form.querySelector('.reviewer-keep')?.removeAttribute('aria-disabled');
       check.textContent='Check key';
       // A refused or unrecognised key marks its field; any other refusal
       // sits under the button.
@@ -185,6 +199,7 @@ const renderReviewer=async()=>{
     replace.className='reviewer-replace';
     const keep=button('Keep current key');
     keep.type='button';
+    keep.className='reviewer-keep';
     checkRow.append(keep);
     show=replacing=>{
       entry.hidden=!replacing;
@@ -197,6 +212,8 @@ const renderReviewer=async()=>{
       key.focus()
     });
     keep.addEventListener('click',()=>{
+      // A check already sent decides the key; keep waits for it.
+      if(check.getAttribute('aria-disabled')==='true')return;
       // What was typed, and any refusal of it, go with the replacement.
       key.value='';
       key.dispatchEvent(new Event('input'));
@@ -207,6 +224,8 @@ const renderReviewer=async()=>{
     forget=()=>{
       preset=null;
       for(const node of [saved,replace,keep])node.remove();
+      // Removing the key moved the settings' revision; the next check needs the new one.
+      api('/api/setup/reviewer-access/labs').then(fresh=>{labs=fresh}).catch(()=>{});
       if(intro)intro.textContent=later;
       entry.hidden=false;
       next.classList.remove('primary');

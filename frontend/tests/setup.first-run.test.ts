@@ -3041,6 +3041,136 @@ it('draws the saved key when a rotated token moved setup on during a replacement
   expectKeySaved()
 })
 
+it('checks the key on Enter without sending the form (#2142)', async () => {
+  const fetch = savedKeyFetch(() => response(labAccess(lunaEverywhere)))
+  vi.stubGlobal('fetch', fetch)
+  runSetup()
+  await openReplace()
+  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  const form = keyBox().closest('form')!
+  // The browser's own submission is cancelled, so the key never reaches the address.
+  expect(fireEvent.submit(form)).toBe(false)
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus())
+  expect(
+    fetch.mock.calls.filter(([request]) => requestUrl(request) === '/api/setup/reviewer/key'),
+  ).toHaveLength(1)
+})
+
+it('holds Keep current key while a replacement key is checked (#2142)', async () => {
+  let release: ((value: Response) => void) | undefined
+  vi.stubGlobal(
+    'fetch',
+    savedKeyFetch(() => response(labAccess(lunaEverywhere))),
+  )
+  const answered = vi.mocked(globalThis.fetch)
+  const inner = answered.getMockImplementation()
+  answered.mockImplementation(async (request, init) =>
+    requestUrl(request) === '/api/setup/reviewer/key'
+      ? new Promise<Response>((resolve) => {
+          release = (value) => {
+            void inner?.(request, init)
+            resolve(value)
+          }
+        })
+      : (inner?.(request, init) ?? response({})),
+  )
+  runSetup()
+  const check = await openReplace()
+  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.click(check)
+  const keep = screen.getByRole('button', { name: 'Keep current key' })
+  expect(keep).toHaveAttribute('aria-disabled', 'true')
+  fireEvent.click(keep)
+  // The check already sent decides the key, so the box stays open meanwhile.
+  expect(keyBox()).toBeVisible()
+  release?.(response(labAccess(lunaEverywhere)))
+  await waitFor(() =>
+    expect(screen.getByText('OpenAI key saved. All four tasks use GPT Luna.')).toBeVisible(),
+  )
+  expectKeySaved()
+})
+
+it('puts a refused replacement check after Keep current key (#2142)', async () => {
+  vi.stubGlobal(
+    'fetch',
+    savedKeyFetch(() => response({ detail: { error: 'rate_limited' } }, 429)),
+  )
+  runSetup()
+  const check = await openReplace()
+  fireEvent.input(keyBox(), { target: { value: 'sk-ant-other' } })
+  fireEvent.click(check)
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent('Anthropic is rate limited. Wait, then try again.')
+  const keep = screen.getByRole('button', { name: 'Keep current key' })
+  expect(check.nextElementSibling).toBe(keep)
+  expect(alert.previousElementSibling).toBe(keep)
+  expect(keep).not.toHaveAttribute('aria-disabled')
+})
+
+it('says the step changed when a rotated token finds a key saved elsewhere (#2142)', async () => {
+  let reads = 0
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof globalThis.fetch>(async (request) => {
+      const url = requestUrl(request)
+      if (url === '/api/setup/reviewer/key') return response({ detail: { error: 'csrf' } }, 403)
+      if (url === '/api/setup/state') reads += 1
+      return (
+        reviewerRead(url, labAccess(reads > 1 ? sonnetEverywhere : {})) ??
+        response(setupState('reviewer', { csrf_token: `token-${String(reads)}` }))
+      )
+    }),
+  )
+  runSetup()
+  const pressed = await typeKey('sk-proj-synthetic')
+  fireEvent.click(pressed)
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent(
+    'Setup changed in another tab. The latest recorded step has been restored.',
+  )
+  expect(alert).toBeVisible()
+  expectKeySaved()
+  // Nothing typed waits in the closed box.
+  expect(keyBox()).toHaveValue('')
+})
+
+it('checks a new key with the current settings after the key went away elsewhere (#2142)', async () => {
+  let gone = false
+  const fetch = vi.fn<typeof globalThis.fetch>(async (request, init) => {
+    const url = requestUrl(request)
+    if (url === '/api/setup/reviewer' && init?.method === 'POST') {
+      gone = true
+      return response({ detail: { error: 'reviewer_unconfigured' } }, 409)
+    }
+    if (url === '/api/setup/reviewer/key') return response(labAccess(lunaEverywhere))
+    if (url === '/api/setup/reviewer-access/labs')
+      return response(gone ? { ...labAccess(), revision: 4 } : labAccess(sonnetEverywhere))
+    return reviewerRead(url) ?? response(setupState('reviewer'))
+  })
+  vi.stubGlobal('fetch', fetch)
+  runSetup()
+  await reviewerReady()
+  await reviewerStepSettled()
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+  await screen.findByRole('alert')
+  await waitFor(() =>
+    expect(
+      fetch.mock.calls.filter(
+        ([request]) => requestUrl(request) === '/api/setup/reviewer-access/labs',
+      ),
+    ).toHaveLength(2),
+  )
+  fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Check key' }))
+  await waitFor(() =>
+    expect(
+      fetch.mock.calls
+        .filter(([request]) => requestUrl(request) === '/api/setup/reviewer/key')
+        .map(([, init]) => jsonBody(init?.body)),
+    ).toEqual([{ expected_revision: 4, api_key: 'sk-proj-synthetic' }]),
+  )
+})
+
 it('keeps the open key box and its key when the form token rotated on a replacement (#2142)', async () => {
   let reads = 0
   const fetch = vi.fn<typeof globalThis.fetch>(async (request) => {
@@ -3063,7 +3193,10 @@ it('keeps the open key box and its key when the form token rotated on a replacem
   expect(reads).toBe(2)
   const save = screen.getByRole('button', { name: 'Check key' })
   expect(save).not.toBe(pressed)
-  expect(alert.previousElementSibling).toBe(save)
+  // After the row's last button, so Check key and Keep current key stay together.
+  expect(alert.previousElementSibling).toBe(
+    screen.getByRole('button', { name: 'Keep current key' }),
+  )
   expect(keyBox()).toBeVisible()
   expect(keyBox()).toHaveValue('sk-proj-synthetic')
   expect(save).toHaveClass('primary')

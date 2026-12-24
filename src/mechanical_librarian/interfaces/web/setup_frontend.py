@@ -85,7 +85,8 @@ SETUP_CSS += (
     "[data-reviewer-configured]{margin:0}"
     ".reviewer-entry{display:grid;gap:1rem;min-width:0}.reviewer-entry[hidden]{display:none}"
     ".reviewer-replace{justify-self:start;max-width:100%;overflow-wrap:break-word}"
-    # A refused key's line sits above Check key and Keep current key, not between them.
+    # A refused key's line sits above Check key and Keep current key; a refused
+    # press sits after both.
     ".reviewer-check>.error:first-child{flex-basis:100%}"
     ".reviewer-detail summary:focus-visible{outline:3px solid var(--focus);outline-offset:3px}"
     # A pending or unavailable button mixes its own colours toward the sheet
