@@ -692,9 +692,8 @@ does not admit. Each accepted gap below needs volume write access:
   against the answer it replaced. The record of the owner's answers must equal
   its recomputation.
 
-Database-root crash recovery is explicit, runs under an exclusive lock and
-rolls back a private journal on verified copies first; unknown or malformed
-state refuses.
+Database-root crash recovery runs under an exclusive lock and rolls back a
+private journal on verified copies first; unknown or malformed state refuses.
 
 ### Read caches
 
@@ -702,10 +701,10 @@ In-memory caches ([sizes](data-privacy.md#what-surfaces-show)) hold only
 admitted documents, never credentials, and grant no authority. Browse, detail
 and worker documents are reused by exact text, row checks still run, and a
 refusal is never cached
-([ADR-0083](decisions/0083-validated-browse-document-reuse.md)). Activity
-facts are re-verified against source rows
-([activity reads](sqlite-topology.md#activity-reads)); an out-of-band edit
-may show briefly there, but Activity feeds no write. Library, Attention
+([ADR-0083](decisions/0083-validated-browse-document-reuse.md)). Activity's
+facts are kept in an owner-only file, checked against their digests and
+source rows ([activity reads](sqlite-topology.md#activity-reads)); an
+out-of-band edit may show briefly, but Activity feeds no write. Library, Attention
 and Activity each read one snapshot and fail closed on a malformed row;
 consent grants and claims read the writable store afresh.
 

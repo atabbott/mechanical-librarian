@@ -49,9 +49,10 @@ recovery stop on a busy error (#2122).
    and its SHA-256, the search text and the ordering key; for every witnessed
    source row, its key and the SHA-256 of its witness; the dependency edges
    and candidate bindings that witness carries; each append-only table's mark;
-   the candidates still pending; and the sweep's position. A header names the
-   file's format, the build that wrote it and the application database it
-   was made from.
+   and the candidates still pending. The sweep's position is kept in memory
+   and restarts with each reader generation, which checks every row anyway.
+   A header names the file's format, the build that wrote it and the
+   application database it was made from.
 2. **Never authority.** A fact is served only while every witness it was
    rendered from matches the application database read in the reader's own
    snapshot, under ADR-0082's rules, which are unchanged: marks for the
@@ -91,7 +92,8 @@ recovery stop on a busy error (#2122).
 9. **Privacy.** The file holds what Activity shows: titles, values and
    descriptions from the owner's library, all already in the application
    database. It is created owner-only (`0600`) in the private directory,
-   read by no report, diagnostic or support bundle, and left out of backups.
+   read by no report, diagnostic or support bundle, and needs no backup: a
+   restored copy is checked like any other, or discarded.
    It is not one of the files a clean rebuild may carry.
 10. **Upgrades.** The application database's schema, ledger format and
     `DERIVED_VERSION` do not change, so this needs no clean rebuild and no

@@ -171,9 +171,12 @@ refused.
 The session database (`/data/private/review-sessions.sqlite`), the provider
 recovery database (`/data/private/provider-recovery.sqlite`), the
 provider-response database (`/data/private/provider-responses.sqlite`), the
-reviewer-answer database (`/data/private/reviewer-answers.sqlite`) and the
-cover-download database (`/data/private/cover-downloads.sqlite`) have exact
-schemas of their own and no separate version string.
+reviewer-answer database (`/data/private/reviewer-answers.sqlite`), the
+cover-download database (`/data/private/cover-downloads.sqlite`) and the
+Activity-facts file (`/data/private/activity-facts.sqlite`) have exact schemas
+of their own and no separate version string. The Activity-facts file also
+records the build that wrote it; a file of another format or build is
+discarded and written again, so it never needs a clean rebuild.
 
 ### HTTP API
 

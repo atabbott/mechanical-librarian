@@ -6,8 +6,10 @@ keeps that state in a private SQLite file instead of in memory. The store
 holds no fact or witness in memory: each refresh loads what it compares, one
 table's stored digests at a time, and publishes by compare-and-swap on the
 file header's version counter, so a refresh that raced another publishes
-nothing. Any SQLite or OS error on the file discards it and disables the store
-until restart; Activity then answers from the canonical path.
+nothing. Damage found while reading the file discards it, and it is built
+again in the background, once per process; a second damage, or any failed
+write, discards it and disables the store until restart. Meanwhile Activity
+answers from the canonical path.
 """
 
 from __future__ import annotations
@@ -808,6 +810,14 @@ def _insert_facts(db: sqlite3.Connection, facts: dict[Candidate, ActivityFact]) 
         )
 
 
+def _write_marks(db: sqlite3.Connection, marks: dict[str, tuple[int, int]]) -> None:
+    db.execute("DELETE FROM marks")
+    db.executemany(
+        "INSERT INTO marks VALUES(?,?,?)",
+        [(table, *mark) for table, mark in marks.items()],
+    )
+
+
 def _stored_fact(row: Sequence[object]) -> ActivityFact:
     """A fact read back from the file; its document is checked against its
     SHA-256 here, and a damaged one raises like any file error."""
@@ -881,7 +891,8 @@ class ActivityFactStore:
     Readers borrow it: each borrower is a reader generation, and a generation
     serves from the file only once a start-up check it covers has finished.
     The file opens lazily, at the first refresh. The store lock is held only
-    around SQL on the file, never while another lock is taken.
+    around SQL on the file, never while another lock is taken. Its owner
+    closes it once every borrower has closed.
     """
 
     def __init__(self, path: Path) -> None:
@@ -891,6 +902,8 @@ class ActivityFactStore:
         self._checking = Lock()
         self._db: sqlite3.Connection | None = None
         self._disabled = False
+        # Whether this process has already built the file again after damage.
+        self._rebuilt = False
         self._incarnation = object()
         self._version = 0
         self._borrowed = 0
@@ -908,14 +921,24 @@ class ActivityFactStore:
             return self._borrowed
 
     def close(self) -> None:
+        """Close the file for good. Idempotent and never raises; SQL in
+        progress under the store lock finishes first, and a later call on the
+        store serves the canonical path."""
         with self._lock:
             db, self._db = self._db, None
             self._disabled = True
+            self._check = None
         if db is not None:
-            db.close()
+            try:
+                db.close()
+            except _FILE_ERRORS:
+                pass
 
     @contextmanager
-    def _held(self) -> Iterator[sqlite3.Connection]:
+    def _held(self, *, writing: bool = False) -> Iterator[sqlite3.Connection]:
+        """The open file, under the store lock. A file error discards the
+        file: damage found by a read is built again once, a failed write
+        disables the store (ADR-0117, decisions 5 and 6)."""
         with self._lock:
             db = self._db
             if db is None or self._disabled:
@@ -923,7 +946,7 @@ class ActivityFactStore:
             try:
                 yield db
             except _FILE_ERRORS as error:
-                self._fail()
+                self._fail(damaged=not writing)
                 raise _Unavailable from error
             finally:
                 if self._db is db and db.in_transaction:
@@ -932,11 +955,20 @@ class ActivityFactStore:
                     except _FILE_ERRORS:
                         self._fail()
 
-    def _fail(self) -> None:
-        """Roll back, close, discard the file; disabled until restart."""
+    def _fail(self, *, damaged: bool = False) -> None:
+        """Roll back, close and discard the file, under the store lock.
+
+        The first ``damaged`` file of the process is built again in the
+        background: every generation runs its start-up check again over a new
+        file. A second, or any other failure, disables the store until restart.
+        """
         db, self._db = self._db, None
-        self._disabled = True
+        rebuild = damaged and not self._rebuilt and not self._disabled
+        self._rebuilt |= rebuild
+        self._disabled = not rebuild
         self._check = None
+        if rebuild:
+            self._checked = 0
         if db is not None:
             try:
                 if db.in_transaction:
@@ -947,7 +979,15 @@ class ActivityFactStore:
                 db.close()
             except _FILE_ERRORS:
                 pass
-        discard(self._path)
+        if not discard(self._path):
+            self._disabled = True
+
+    def _gone(self) -> ActivityFactStatus | None:
+        """None once disabled; while the file is built again, unchecked."""
+        with self._lock:
+            if self._disabled:
+                return None
+        return ActivityFactStatus(None, 0, False, False)
 
     def _publish[T](self, version: int, write: Callable[[sqlite3.Connection], T]) -> T:
         """Run ``write`` in one file transaction published by compare-and-swap.
@@ -955,7 +995,7 @@ class ActivityFactStore:
         Raises ``_Lost`` when another borrower published since ``version``;
         a counter that moved outside this store is a foreign write.
         """
-        with self._held() as db:
+        with self._held(writing=True) as db:
             if self._version != version:
                 raise _Lost
             db.execute("BEGIN IMMEDIATE")
@@ -989,7 +1029,7 @@ class ActivityFactStore:
                     raise sqlite3.DatabaseError("activity fact header is damaged")
             except _FILE_ERRORS:
                 self._db = db
-                self._fail()
+                self._fail(damaged=True)
                 return False
             self._db, self._version, self._incarnation = db, version, object()
             return True
@@ -1021,7 +1061,7 @@ class ActivityFactStore:
         try:
             return self._status(borrower, self._is_checked(borrower))
         except _Unavailable:
-            return None
+            return self._gone()
 
     def _stored_for(self, table: str, keys: list[bytes]) -> dict[bytes, bytes]:
         found: dict[bytes, bytes] = {}
@@ -1072,7 +1112,7 @@ class ActivityFactStore:
         """
         try:
             if not self._opened(connection):
-                return None
+                return self._gone()
             with self._lock:
                 checked = self._is_checked(borrower)
                 version = self._version
@@ -1085,12 +1125,12 @@ class ActivityFactStore:
                     self._checking.release()
             return self._refresh(connection, project, borrower, version, unchanged)
         except _Unavailable:
-            return None
+            return self._gone()
         except _Lost:
             try:
                 return self._status(borrower, False)
             except (_Unavailable, _Lost):
-                return None
+                return self._gone()
 
     def _check_step(
         self, connection: sqlite3.Connection, project: Project, borrower: int
@@ -1291,7 +1331,9 @@ class ActivityFactStore:
         changes, marks = self._witness_tables(
             connection, shapes, append_only, prior_marks, suspect
         )
-        if check is None and not changes and not pending and marks == prior_marks:
+        if check is None and not changes and not pending:
+            if marks != prior_marks:
+                self._store_marks(version, marks)
             with self._lock:
                 if self._version == version and self._cursor == swept:
                     self._cursor = cursor
@@ -1306,6 +1348,18 @@ class ActivityFactStore:
             (swept, cursor),
             check,
         )
+
+    def _store_marks(self, version: int, marks: dict[str, tuple[int, int]]) -> None:
+        """Record marks that moved while no fact changed, keeping the version,
+        so what every borrower stamped at it stays current."""
+        with self._held(writing=True) as db:
+            if self._version != version:
+                raise _Lost
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT version FROM header").fetchone() != (version,):
+                raise sqlite3.DatabaseError("activity fact file changed elsewhere")
+            _write_marks(db, marks)
+            db.execute("COMMIT")
 
     def _witness_tables(
         self,
@@ -1507,11 +1561,7 @@ class ActivityFactStore:
         def write(db: sqlite3.Connection) -> int:
             _write_witnesses(db, changes)
             if marks is not None:
-                db.execute("DELETE FROM marks")
-                db.executemany(
-                    "INSERT INTO marks VALUES(?,?,?)",
-                    [(table, *mark) for table, mark in marks.items()],
-                )
+                _write_marks(db, marks)
             _delete_facts(db, affected | selected)
             db.executemany(
                 "INSERT INTO pending VALUES(?,?,?) ON CONFLICT(kind,identity) "

@@ -75,6 +75,15 @@ digest of its address, never the address, a header or the contact email. No
 report, diagnostic or support bundle reads it, and the covers kept longest ago
 are removed past 8 GiB.
 
+**Activity facts.** `/data/private/activity-facts.sqlite` keeps each event
+Activity shows, rendered, with its search text, and digests of the rows it was
+rendered from ([ADR-0117](decisions/0117-keep-activity-facts-in-their-own-file.md)).
+It holds titles, values and descriptions from the owner's library that the
+application database already holds, so it is private like the reports. It is
+created owner-only, no report, diagnostic or support bundle reads it, and it
+needs no backup: a restored copy is checked like any other, or discarded and
+built again from the application database.
+
 **Derived records.** ProposalSets, review cases, policy-preview outcome sets
 and preparation work rows hold only bounded values, opaque identities,
 evidence references, hashed correlation groups and fixed codes already
@@ -276,12 +285,12 @@ All owner surfaces need a session and are `private, no-store`.
   recovery bytes and retained originals are excluded.
 
 The process also keeps validated documents in memory to serve these reads:
-up to 64 MiB of Activity facts, report text bounded at 48 Mi characters,
-case, proposal and outcome text and evaluations bounded at 8 Mi characters,
-browse documents and up to 16,384 cover currentness documents.
-They are never persisted and disappear with the process
-([ADR-0082](decisions/0082-runtime-activity-facts.md),
-[ADR-0083](decisions/0083-validated-browse-document-reuse.md)).
+report text bounded at 48 Mi characters, case, proposal and outcome text and
+evaluations bounded at 8 Mi characters, browse documents and up to 16,384
+cover currentness documents. They are never persisted and disappear with the
+process ([ADR-0083](decisions/0083-validated-browse-document-reuse.md)).
+Activity's facts are kept in their own file instead
+([What is retained](#what-is-retained)).
 
 ## Contributor workbench
 

@@ -149,8 +149,10 @@ CEILING = {
     # since #2225 moved the description identity to application. 3391 since
     # #2289 passes the cover observer's readiness to the stages: one keyword.
     # 3396 since #2108 names the Activity facts file beside the private stores
-    # in the activation and both served generations' history readers.
-    "composition.py": 3396,
+    # in the activation and both served generations' history readers; 3405
+    # since it also closes that store where it is owned: the activation's
+    # close, one keyword, and the readers' closing callback.
+    "composition.py": 3405,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -164,8 +166,9 @@ DEF_COUNT = {
     # _open_cover_taste_repository, one-call constructors. 103 since #2056
     # removed the Codex bindings, runners and lease. 105 since #2163's
     # _review_listener and serve_upgrade_waiting. 104 since #2225 moved the
-    # description identity to application.
-    "composition.py": 104,
+    # description identity to application. 105 since #2108's
+    # _StoreRuntimeActivation.close, which closes the Activity facts file.
+    "composition.py": 105,
 }
 # Set to the measured size only by an owner review; lowered by a refactor
 # stage's own net change; raised only on the owner's instruction.
@@ -184,8 +187,9 @@ RESIDUAL: dict[str, int | None] = {
     # 121 since #1385 gave it the live owner verifier its generations share.
     # 123 since #1477 gave it the owner search limits its generations share.
     # 119 since #2056 removed its Codex sign-in manager. 121 since #2108
-    # names its Activity facts file in the private directory, over three lines.
-    _C + "_StoreRuntimeActivation": 121,
+    # names its Activity facts file in the private directory, over three
+    # lines. 125 since it closes that file once its generations have closed.
+    _C + "_StoreRuntimeActivation": 125,
     # Builds each configured library's Audiobookshelf target, capability
     # observer and guarded application from adapters: construction only.
     _C + "compose_continuous_guarded_application": 97,
@@ -245,8 +249,9 @@ RESIDUAL: dict[str, int | None] = {
     # it, and closes it with the generation. 280 since #2187 asks it to delete
     # the restore point after 30 days: one keyword. 281 since #2208 hands
     # status the provider recovery rows: one keyword. 283 since #2108 names
-    # the Activity facts file when no activation holds one: one argument.
-    _C + "compose_store_runtime_generation": 283,
+    # the Activity facts file when no activation holds one: one argument. 284
+    # since that generation then owns and closes it: one keyword.
+    _C + "compose_store_runtime_generation": 284,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file-authority branch still duplicates
@@ -264,8 +269,10 @@ RESIDUAL: dict[str, int | None] = {
     # into _review_listener. 369 since #2187 asks file mode's generation to
     # delete the restore point after 30 days: one keyword. 370 since #2208
     # hands status the provider recovery rows: one keyword. 371 since #2108
-    # names file mode's Activity facts file: one argument.
-    _C + "run_review_server": 371,
+    # names file mode's Activity facts file: one argument. 374 since its
+    # generation owns that file, and store mode's activation closes its own
+    # once served: one keyword and one guarded call.
+    _C + "run_review_server": 374,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79

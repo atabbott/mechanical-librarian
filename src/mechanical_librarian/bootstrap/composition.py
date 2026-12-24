@@ -433,6 +433,10 @@ class _StoreRuntimeActivation:
     def defer_cutover(self, cutover: Callable[[], None]) -> None:
         self._cutover = cutover
 
+    def close(self) -> None:
+        # What outlives generations closes once every generation has closed.
+        self.activity_facts.close()
+
     def prepare(
         self, document: object, revision: int, secrets: object
     ) -> RuntimeGeneration:
@@ -844,6 +848,7 @@ def open_field_effect_activity_readers(
     facts: ActivityFactStore | None = None,
     documents: ActivityDocuments | None = None,
     admitted: threading.Event | None = None,
+    own_facts: bool = False,
 ) -> tuple[
     ContinuousGuardedApplication,
     ContinuousGuardedApplication,
@@ -851,11 +856,14 @@ def open_field_effect_activity_readers(
     Callable[[], None],
 ]:
     """Own the three independent readers as one generation resource, including failure."""
+    # Given ``own_facts``, the generation also owns ``facts``, closed last.
     # Readiness holds this from its fresh check to its snapshot, and the
     # history reader's background steps wait outside it (#1231).
     window = threading.Lock()
     held = ActivityDocuments() if documents is None else documents
     with ExitStack() as activation:
+        if own_facts and facts is not None:
+            activation.callback(facts.close)
         history, close_history = open_field_effect_activity_projection(
             configuration,
             database_path,
@@ -2488,6 +2496,7 @@ def compose_store_runtime_generation(
                     else ActivityFactStore(private_root / "activity-facts.sqlite"),
                     activation.activity_documents if activation is not None else None,
                     admitted=activity_admitted,
+                    own_facts=activation is None,
                 )
             owner_password = (
                 StoreOwnerPassword(settings_store)
@@ -2946,6 +2955,8 @@ def run_review_server(
                     runtime.close()
                     raise
             finally:
+                if activation is not None:
+                    activation.close()
                 if setup_session_store is not None:
                     setup_session_store.close()
                 control.close()
@@ -3101,6 +3112,7 @@ def run_review_server(
                         ActivityFactStore(private_root / "activity-facts.sqlite"),
                         documents=documents,
                         admitted=activity_admitted,
+                        own_facts=True,
                     )
                 review_application = compose_review_application(
                     state_owner=repository,
