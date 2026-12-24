@@ -1030,6 +1030,10 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Activity says what it does in plainer words. Writes are on or off, and you
+  give write permission. A change is written, not applied, and ends `Written
+  and checked`. The list is headed `Events`, a write plan has steps, and what
+  is waiting reads `On hold` (#2425).
 - Library and the review screens now use one set of words. A work that waits
   on you reads `Needs you`, and one with nothing left reads `Settled`. You
   make a choice, not a decision. A work is an entry in your library, and a
