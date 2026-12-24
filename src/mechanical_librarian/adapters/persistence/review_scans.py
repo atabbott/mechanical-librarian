@@ -331,17 +331,22 @@ class SQLiteReviewScanRepository(ConnectionScoped):
         presentation_accepted_at: int | None = None,
         waiting_work: bool = False,
     ) -> PipelineProgress:
-        if trigger is PreparationTrigger.MANUAL_SCAN:
-            make_failed_preparation_work_due(self._connection, connection, library)
-            make_failed_cover_answers_due(
-                self._connection, connection, library, requested_at
-            )
+        # The scan as the owner's request finds it, read before a failed
+        # cover answer is made due: that requeue opens a closed scan to
+        # project its work, and a Scan now of a library at rest is a fresh
+        # scan, not a request for a scan already running past its
+        # rediscoveries (#2062).
         row = self._connection.execute(
             "SELECT scan_id,state,producer_fingerprint,rescan_requested FROM review_preparation_scans "
             "WHERE connection_name=? AND library_name=? "
             "ORDER BY requested_at DESC,scan_id DESC LIMIT 1",
             (connection, library),
         ).fetchone()
+        if trigger is PreparationTrigger.MANUAL_SCAN:
+            make_failed_preparation_work_due(self._connection, connection, library)
+            make_failed_cover_answers_due(
+                self._connection, connection, library, requested_at
+            )
         if (
             row is not None
             and row[1] in {"completed", "completed_with_failures"}

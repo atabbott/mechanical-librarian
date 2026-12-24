@@ -73,9 +73,10 @@ make ranking, proposal, decision or write calls.
 - An interruption stops the run.
 
 Each enabled provider has one pacer for the whole run, which keeps its
-metadata request starts at least one second apart. The Open Library pacer also
-paces cover requests. Retries go through the same pacing and
-deadlines.
+metadata request starts inside the source's published limit
+([provider recovery: pacing](provider-recovery.md#retry-schedule)). The Open
+Library pacer also paces cover requests. Retries go through the same pacing
+and deadlines.
 
 The run ends with deterministic bounded evidence and one summary. There is no
 durable retry state, resume, queue, worker, scheduler or parallelism. To
