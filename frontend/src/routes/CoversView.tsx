@@ -26,8 +26,8 @@ import {
   submitCover,
 } from '../coverDecision'
 import type { Failure, Outcome } from '../coverDecision'
-import { calibrationQuery, picksDue, picksOffered, tasteQuery } from '../coverPicks'
-import { audioMedia, useSwitchedShow } from '../coverShow'
+import { calibrationQuery, picksDue, picksOffered, readySet, tasteQuery } from '../coverPicks'
+import { audioMedia, showKeeps, useSwitchedShow } from '../coverShow'
 import { formatClock } from '../dates'
 import type { ReviewField } from '../fieldDecision'
 import { coverFaultLabel, coverReasonLine } from '../labels'
@@ -852,7 +852,11 @@ function useCoverQueue(
     staleTime: 15_000,
     retry: false,
   })
-  const selected = listed ?? (linked.isSuccess ? linked.data.items[0] : undefined) ?? keep?.work
+  // Switched's Show holds for a book read on its own too: one picked from the
+  // last list while a new Show reads is not the filter's (#2383).
+  const fits = (work: CoverWorkView) => tab !== 'switched' || !show || showKeeps(work, show)
+  const linkedWork = linked.isSuccess ? linked.data.items[0] : undefined
+  const selected = listed ?? (linkedWork && fits(linkedWork) ? linkedWork : undefined) ?? keep?.work
   // A book picked while the next page reads is held once that page is on screen.
   if (
     selected !== undefined &&
@@ -942,9 +946,19 @@ function useCoverQueue(
       void queryClient.invalidateQueries({ queryKey: ['library'] })
       recordCounts()
     }
-    const current = router.state.location.search as { tab?: CoversTab; cover?: string }
+    const current = router.state.location.search as {
+      tab?: CoversTab
+      cover?: string
+      q?: string
+      show?: string
+      cursor?: string
+    }
     const cover = open ? work.review_case_id : undefined
     if ((current.tab ?? 'decide') !== tab || current.cover !== cover) return
+    // A new Show, search or page since the decision lists other books: the
+    // open one stays, and the next is the owner's to pick.
+    if (`${current.q ?? ''}\u0000${current.show ?? ''}\u0000${current.cursor ?? ''}` !== pageId)
+      return
     if (tab === 'all') {
       select(undefined)
       focusBook(work.review_case_id)
@@ -986,8 +1000,8 @@ function useCoverQueue(
     select(to, true)
   }
   const firstOpen = ordered.find((work) => marked[work.review_case_id] === undefined)
-  // A selection the tab no longer holds is dropped, so a phone never shows
-  // neither the list nor a book.
+  // A selection the tab, or Switched's Show, no longer holds is dropped, so a
+  // phone never shows neither the list nor a book.
   useEffect(() => {
     if (
       inList &&
@@ -995,7 +1009,7 @@ function useCoverQueue(
       !listed &&
       !keep &&
       linked.isSuccess &&
-      linked.data.items.length === 0
+      (linkedWork === undefined || !fits(linkedWork))
     )
       select(undefined, true)
   })
@@ -1129,15 +1143,21 @@ function CoverPicks({
   // Picks open only as Start offers them (S9, #2384): a typed or kept link
   // while no taste model is set up, a profile exists, 25 picks count or too
   // few works are ready to finish them goes back to To decide. Judged on the
-  // first reads only, so the 25th pick still ends here.
+  // first reads only, so the 25th pick still ends here. A re-read of the set
+  // under way settles first, and one that failed admits nothing.
   const [admitted, setAdmitted] = useState<boolean | null>(null)
-  if (admitted === null && taste.data && (!picksDue(taste.data) || !ready.isPending))
-    setAdmitted(picksOffered(taste.data, ready.data))
+  if (
+    admitted === null &&
+    taste.data &&
+    (!picksDue(taste.data) || (!ready.isPending && !ready.isFetching))
+  )
+    setAdmitted(picksOffered(taste.data, readySet(ready)))
   useEffect(() => {
     if (admitted === false)
       void navigate({ replace: true, search: { lens: 'all', view: 'covers', tab: 'decide' } })
   }, [admitted, navigate])
-  return admitted === false ? null : taste.data ? (
+  // The picks screen opens only once admitted, so it never shows a set it then leaves.
+  return admitted === false ? null : taste.data && admitted ? (
     <CoverCalibration
       taste={taste.data}
       // Only a read that answered counts: a failed one keeps the old count.
@@ -1210,7 +1230,7 @@ export default function CoversView() {
     ...calibrationQuery(http),
     enabled: tasteRead.data !== undefined && picksDue(tasteRead.data),
   })
-  const offerPicks = inList && tab === 'decide' && picksOffered(tasteRead.data, readyRead.data)
+  const offerPicks = inList && tab === 'decide' && picksOffered(tasteRead.data, readySet(readyRead))
   const startRef = useRef<HTMLButtonElement>(null)
   // After picks end on To decide, focus stays on Start rather than the book
   // that opens beside the list; the next book the owner opens takes it.

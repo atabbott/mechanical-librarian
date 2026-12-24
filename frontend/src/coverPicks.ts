@@ -40,6 +40,14 @@ export const picksDue = (taste: TasteProfileView) =>
   taste.configured && taste.profile === null && taste.chosen < taste.required
 
 /**
+ * The ready set Start may be judged on: the last read's answer, only while
+ * that read succeeded. A failed re-read keeps the earlier answer in the
+ * query, which is no longer the set the picks would walk (#2384).
+ */
+export const readySet = <T>(read: { isSuccess: boolean; data?: T | undefined }) =>
+  read.isSuccess ? read.data : undefined
+
+/**
  * Whether Start is offered (#2384): picks are owed and enough works are ready
  * to finish them, so a session that starts can reach 25. Before the set has
  * been read, or when its read failed, nothing is offered.

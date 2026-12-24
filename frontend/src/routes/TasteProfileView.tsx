@@ -25,6 +25,7 @@ import {
   picksNotReady,
   picksOffered,
   picksSaved,
+  readySet,
   tasteQuery,
 } from '../coverPicks'
 import { focusAfterRetry } from '../focusAfterRetry'
@@ -107,18 +108,18 @@ function useWaitsUntil(retryAfter: number | null): boolean {
 // No profile yet: the picks saved so far, and the way to make the rest
 // (#1372 PR 3). Start is offered once enough works are ready to finish them,
 // and a line says so until then; while the set reads, or when its read
-// failed, neither shows (#2384).
+// failed, even after an earlier answer, neither shows (#2384).
 function EmptyLine({ view, onStart }: { view: TasteProfile; onStart: () => void }) {
   const { http } = useReviewContext()
-  const ready = useOptionalQuery(calibrationQuery(http))
+  const ready = readySet(useOptionalQuery(calibrationQuery(http)))
   return (
     <>
       {view.chosen > 0 ? <p>{picksSaved(view.chosen, view.required, view.since_upgrade)}</p> : null}
-      {picksOffered(view, ready.data) ? (
+      {picksOffered(view, ready) ? (
         <button type="button" className="button-primary" onClick={onStart}>
           Start 25 picks
         </button>
-      ) : ready.data ? (
+      ) : ready ? (
         <p>{picksNotReady(view.required - view.chosen)}</p>
       ) : null}
     </>

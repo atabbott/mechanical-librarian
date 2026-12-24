@@ -10,7 +10,7 @@ import { libraryRoute } from './router'
 export const audioMedia = (kind: string) => ['m4b', 'm4a', 'mp3', 'audio'].includes(kind)
 
 /** Whether Show keeps a switch: made under its taste profile version, or by its rule. */
-const kept = (work: CoverWorkView, show: string) =>
+export const showKeeps = (work: CoverWorkView, show: string) =>
   show.startsWith('taste-')
     ? `taste-${String(work.switched?.taste?.version)}` === show
     : work.switched?.reason === show
@@ -51,7 +51,7 @@ export function useSwitchedShow(
         delete next.cursor
         if (value === 'all') delete next.show
         else next.show = value
-        if (value !== 'all' && !(open && kept(open, value))) delete next.cover
+        if (value !== 'all' && !(open && showKeeps(open, value))) delete next.cover
         return next
       },
     })
