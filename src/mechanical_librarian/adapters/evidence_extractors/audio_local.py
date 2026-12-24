@@ -101,8 +101,15 @@ _XML_META_CONTENT = re.compile(r"\bcontent\s*=\s*\"([^\"]{0,512})\"", re.IGNOREC
 _MAX_XML_TAG_CHARACTERS = 4_096
 _MAX_XML_NAME_CHARACTERS = 64
 _MAX_XML_MATCHES = 64
-_NFO_LINE = re.compile(r"^\s*([A-Za-z][\w .-]{0,63})\s*:\s*(.{1,512})$")
-_CUE_LINE = re.compile(r"^\s*(REM\s+[A-Z_]{1,32}|PERFORMER|TITLE)\s+(.{1,512})$")
+# Each quantifier that borders another one able to match the same characters is
+# possessive, so a line is read in one pass however it is padded: a key and the
+# spaces after it, or the spaces and the value after a key, cannot be divided a
+# second way.  A value of nothing but spaces is the empty second alternative,
+# which is how the backtracking form read it.
+_NFO_LINE = re.compile(r"^\s*+([A-Za-z][\w .-]{0,63}+)\s*+:(?:\s*+(.{1,512})|\s++())$")
+_CUE_LINE = re.compile(
+    r"^\s*+(REM\s++[A-Z_]{1,32}+|PERFORMER|TITLE)(?:\s++(.{1,512})|\s{2,}+())$"
+)
 _XML_ENTITIES = (
     ("&lt;", "<"),
     ("&gt;", ">"),
@@ -1353,7 +1360,7 @@ def _line_sidecar_facts(
         if matched is None:
             continue
         key = " ".join(matched.group(1).split()).lower()
-        value = matched.group(2).strip().strip('"')
+        value = (matched.group(2) or "").strip().strip('"')
         if cue and disc_level:
             if key == "title":
                 text.name_title(value)
