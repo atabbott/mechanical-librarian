@@ -370,8 +370,9 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   recent write (ADR-0105), checks nothing: the choice is kept, Covers does
   not show it as chosen, nobody is asked, and the next reading that offers
   covers checks it. A cover compared while a source was still answering is
-  compared once more at the first library scan after no source is still
-  answering, even because it failed, which checks the choice then.
+  compared once more at the first library scan that finds no source
+  answering for that work, which checks the choice then. A source waiting
+  for its next retry after a failure is not answering.
 - Identity contradictions, unavailable artifacts and active searches are
   refused. Keep current stays available when every alternative is ineligible.
 - A choice can be revised until a cover effect is claimed. Each revision

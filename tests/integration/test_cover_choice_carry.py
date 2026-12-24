@@ -1878,3 +1878,28 @@ def test_a_chosen_cover_compared_while_a_source_answered_is_compared_once_it_end
         assert _settled_stage(later, again, replay)[:2] == ("complete", "complete")
         assert _cover_group(repository) == "chosen"
         assert _pending(repository) == [carried]
+
+
+def test_a_cover_compared_while_a_source_answered_owing_no_choice_is_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no chosen cover owed the check, a comparison made while a source
+    was answering is not compared again once the source ends: only a check
+    that waited on it costs the extra comparison (#2268).
+
+    Negative control: with `cover_answer_owed` left out of
+    `_cover_check_waits`, discovery projects the work again."""
+    with _chosen(tmp_path, monkeypatch, link=None) as prepared:
+        report = _without(prepared.report, _other_source(prepared))
+        later = _admitted_again(prepared, report, prepared.report)
+        answering = _service(later, fetching=True)
+        document = _reprepare(answering, later)
+        assert json.loads(document)["provider_fetching"] is True
+        assert not cover_answer_owed(
+            prepared.repository._connection, later.review_case_id
+        )
+        _service(later)
+        assert _settled_stage(later, document, answering.replay_reference)[:2] == (
+            "complete",
+            "complete",
+        )

@@ -1029,10 +1029,10 @@ brackets are GitHub issues.
   also had its cover compared before that source finished, and that
   comparison does not check your choice. If the source's retry then failed,
   no new reading came, and Covers kept showing Your choice until you pressed
-  Try again on the cover. Once no source is still answering, even because
-  one failed, the next library scan now compares that work's cover once
-  more, which keeps your choice or asks again. It does this once, not at
-  every scan (#2268).
+  Try again on the cover. A source waiting for its next retry is not
+  answering. The first library scan that finds no source answering for
+  that work now compares its cover once more, which keeps your choice or
+  asks again. It does this once, not at every scan (#2268).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its
