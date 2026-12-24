@@ -566,7 +566,7 @@ def test_the_edition_fields_are_the_ones_media_health_names() -> None:
     """Media health's other-edition sentence lists these four fields (#1795).
 
     `sidecarSetAsideSentence` in `frontend/src/labels.ts` says "its ASIN,
-    narrators, performance and language were not taken from it", so a field
+    narrators, performance and language were not used", so a field
     added to or removed from this set changes that sentence too.
     """
     assert _EDITION_FIELDS == {

@@ -320,7 +320,7 @@ describe('Library review ownership', () => {
     const items = within(section).getAllByRole('listitem')
     expect(items.map((item) => item.textContent)).toEqual([
       'Box set.opfNot used because it describes a collection that includes this audiobook.',
-      'Book.nfo and Book.opfNeither file was used for the narrators because the two disagree.',
+      'Book.nfo and Book.opfThe two files disagree on the narrators, so neither file’s value was used.',
     ])
   })
 

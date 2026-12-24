@@ -518,7 +518,7 @@ choice, offers no action
 ([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md))
 and appears only with something to report: in Recorded evidence, a case's
 Evidence, and beside a Library row whose latest preparation stopped, including
-Could not finish rows. The first two name each unused file beside the audio,
+Could not finish rows. The first two name each metadata file not fully used,
 and why.
 
 ## Policy

@@ -321,8 +321,8 @@ const sidecarSetAsideSentences = {
     'Not used because each CUE sheet names an audio file that is not part of this audiobook.',
   ],
   other_book: [
-    'Not used because it does not give this audiobook’s title and one of its authors or narrators.',
-    'Not used because none of them gives this audiobook’s title and one of its authors or narrators.',
+    'Not used because it does not give both this audiobook’s title and one of its authors or narrators.',
+    'Not used because none of them gives both this audiobook’s title and one of its authors or narrators.',
   ],
   initials_spelling: [
     'Not used because its authors or narrators differ from this audiobook’s only in how initials are spaced or dotted.',
@@ -346,8 +346,8 @@ export const sidecarSetAsideSentence = (entry: SidecarSetAsideView, count: numbe
   const field =
     entry.field === 'contributor' ? 'narrators' : inSentence(claimKindLabels[entry.field])
   return count > 2
-    ? `None of these files was used for the ${field} because they disagree.`
-    : `Neither file was used for the ${field} because the two disagree.`
+    ? `These files disagree on the ${field}, so no file’s value was used.`
+    : `The two files disagree on the ${field}, so neither file’s value was used.`
 }
 
 // A recorded performance claim's canonical value, as the screen says it (#2073).

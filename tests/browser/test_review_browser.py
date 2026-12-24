@@ -7255,8 +7255,8 @@ def test_recorded_evidence_names_the_files_set_aside_beside_the_audio() -> None:
                 expect(items.nth(9)).to_have_text(
                     "Recorded audiobook.metadata.json, Recorded audiobook.nfo, and"
                     " Recorded audiobook.opf"
-                    "None of these files was used for the description because"
-                    " they disagree."
+                    "These files disagree on the description, so no file’s value"
+                    " was used."
                 )
                 # Nothing was set aside from the file that only repeated the
                 # target, or from the one a byte-order mark hid a refusal in.

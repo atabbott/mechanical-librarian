@@ -525,7 +525,8 @@ brackets are GitHub issues.
 ## 0.35.0 — Library health findings (in progress)
 
 - An audiobook's Media health, in Recorded evidence and on its case, names
-  each metadata file beside the audio that was not used, and says why (#1795).
+  each metadata file beside the audio that was not fully used, and says why
+  (#1795).
 
 ## 0.33.0 — First library (in progress)
 

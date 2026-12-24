@@ -49,7 +49,7 @@ describe('MediaHealth set-aside files', () => {
       ],
       [
         'Interview.nfo',
-        'Not used because it does not give this audiobook’s title and one of its authors or narrators.',
+        'Not used because it does not give both this audiobook’s title and one of its authors or narrators.',
       ],
       [
         'R F Halloway.opf',
@@ -61,7 +61,7 @@ describe('MediaHealth set-aside files', () => {
         'Its ASIN is not in the audio files’ tags, so its ASIN, narrators, performance and language were not used.',
       ],
       // A dispute always has two files; one is read in the two-file form.
-      ['Book.nfo', 'Neither file was used for the series because the two disagree.'],
+      ['Book.nfo', 'The two files disagree on the series, so neither file’s value was used.'],
     ])
   })
 
@@ -93,7 +93,7 @@ describe('MediaHealth set-aside files', () => {
       ],
       [
         'A.opf and B.opf',
-        'Not used because none of them gives this audiobook’s title and one of its authors or narrators.',
+        'Not used because none of them gives both this audiobook’s title and one of its authors or narrators.',
       ],
       [
         'A.opf and B.opf',
@@ -109,7 +109,7 @@ describe('MediaHealth set-aside files', () => {
       ],
       [
         'A.nfo, A.opf, and B.opf',
-        'None of these files was used for the series because they disagree.',
+        'These files disagree on the series, so no file’s value was used.',
       ],
     ])
   })
