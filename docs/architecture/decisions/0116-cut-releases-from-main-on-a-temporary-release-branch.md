@@ -1,6 +1,6 @@
 # ADR-0116: Cut releases from main and tag them on a temporary release branch
 
-- Status: proposed
+- Status: accepted (2026-12-24, the owner's own answer), as drafted
 - Date: 2026-12-24
 - Owners: project maintainers
 - Issues: #1349 (release model), #1352 (release automation, decided here),
@@ -177,7 +177,8 @@ kept for 30 days, that the previous build can be started on
    source is the tagged source plus that FFmpeg release.
 
 8. **Qualification.**
-   - A minor or major passes everything
+   - A minor or major, and a patch that replaces a minor's unpublished
+     `vX.Y.0` (decision 5), passes everything
      `docs/development/release-engineering.md:36-40` lists, a fresh install
      from the bundle on a clean Docker host, and a report-only settle of its
      candidate on the always-on machine until the queue is quiet. For 1.0.0
