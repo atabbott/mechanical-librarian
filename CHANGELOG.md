@@ -1398,20 +1398,28 @@ brackets are GitHub issues.
 - A workspace link opened from another site, a local file or a chat opens
   signed in instead of asking for the password again; a change sent from
   another site is still refused (#2109).
-- A database under `/data` whose text describing its own tables is damaged
-  into unreadable bytes no longer stops the container start with a traceback.
-  The provider-response, reviewer-answer and cover-download databases are left
-  unused for that run, so requests are sent and covers downloaded again. The
-  catalogue, provider-recovery and session databases are refused, and the
-  application database gets the line saying it needs a clean rebuild (#2411).
+- The provider-response, reviewer-answer, cover-download, catalogue,
+  provider-recovery and session databases under `/data` no longer stop the
+  container start with a traceback when the text describing their own tables
+  is damaged into unreadable bytes. The first three are left unused for that
+  run, so requests are sent and covers downloaded again. The other three get
+  their usual refusal (#2411).
+- Damage to the text describing the application database's tables is now
+  refused the same way as records altered by hand or by another tool. Damage
+  that left the text readable used to get the start line saying the database
+  needs a clean rebuild. A clean rebuild discards the decisions, consents and
+  settings it holds, and the remedy for damage is to restore a backup (#2411).
 - Reading a kept original cover that is not in the cover store no longer
   leaves a file open each time, which could stop a long-running server opening
   files (#2411).
 - A named pipe where a cover file or kept original should be is now refused as
-  not a regular file. The read used to wait for ever (#2411).
+  not a regular file, including one put in place of a kept original after it
+  was checked and before it is kept again. The read used to wait for ever
+  (#2411).
 - A withdrawn cover download is no longer served again after a later write to
-  the same address that left it in place. It stays unused until it is removed
-  or replaced by a newer download (#2411).
+  the same address that left it in place, or after the same download is kept
+  again. It stays unused until it is removed or replaced by a download fetched
+  later (#2411).
 - Import identifiers no longer fails the whole preview on a row of thirteen
   digits with a matching check digit that do not start 978 or 979, such as
   `1234567890128`. That row alone is refused with "Needs an ISBN of 10 digits,
