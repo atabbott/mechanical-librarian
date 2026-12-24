@@ -645,6 +645,7 @@ def compose_continuous_guarded_application(
 ) -> ContinuousGuardedApplication:
     """Activate one configured Audiobookshelf instance across its libraries."""
     _bind_description_authority(repository, configuration.review)
+    repository.bind_consent_library_ids(configuration.libraries)
     configured = tuple(
         (library.connection, library.name) for library in configuration.libraries
     )
@@ -739,6 +740,7 @@ def compose_field_effect_activity_projection(
 ) -> ContinuousGuardedApplication:
     """Compose the shared Activity projection without write-capable adapters."""
     _bind_description_authority(repository, configuration.review)
+    repository.bind_consent_library_ids(configuration.libraries)
     configured = tuple(
         (library.connection, library.name) for library in configuration.libraries
     )

@@ -119,3 +119,70 @@ def test_permission_stays_behind_when_the_library_points_elsewhere(
     )
 
     assert not elsewhere.destinations_consented(CONNECTION, LIBRARY, DESTINATIONS)
+    activity = repository.field_effect_activity_data(1, include_events=False)
+    assert [] == activity["consented_libraries"]
+    assert [
+        {"connection": CONNECTION, "library": LIBRARY, "reason": "library_changed"}
+    ] == activity["lapsed_consents"]
+
+
+def test_a_new_address_for_the_same_library_keeps_permission(
+    environment: tuple[Path, SQLiteMetadataReportRepository],
+) -> None:
+    root, repository = environment
+    configuration = _pipeline_configuration()
+    _compose(root, repository, configuration)
+    repository.grant_field_effect_consents(CONNECTION, (LIBRARY,), DESTINATIONS, 10)
+
+    moved = _compose(
+        root, repository, _pointed(configuration, endpoint="https://nas.example.invalid")
+    )
+
+    assert moved.destinations_consented(CONNECTION, LIBRARY, DESTINATIONS)
+    activity = repository.field_effect_activity_data(1, include_events=False)
+    assert [] == activity["lapsed_consents"]
+
+
+def test_permission_given_again_binds_the_new_library_and_retires_the_old(
+    environment: tuple[Path, SQLiteMetadataReportRepository],
+) -> None:
+    root, repository = environment
+    configuration = _pipeline_configuration()
+    _compose(root, repository, configuration)
+    (before,) = repository.grant_field_effect_consents(
+        CONNECTION, (LIBRARY,), DESTINATIONS, 10
+    )
+    elsewhere = _pointed(configuration, library_id="library-2")
+    application = _compose(root, repository, elsewhere)
+
+    (after,) = repository.grant_field_effect_consents(
+        CONNECTION, (LIBRARY,), DESTINATIONS, 20
+    )
+
+    assert after.consent_id != before.consent_id
+    assert not repository.field_effect_consent_is_current(before)
+    assert repository.field_effect_consent_is_current(after)
+    assert application.destinations_consented(CONNECTION, LIBRARY, DESTINATIONS)
+    assert [(CONNECTION, LIBRARY, "library-2", 20)] == repository._connection.execute(
+        "SELECT connection_name,library_name,library_id,bound_at "
+        "FROM field_effect_consent_libraries"
+    ).fetchall()
+    # Pointing back at the first library now needs permission again too.
+    back = _compose(root, repository, configuration)
+    assert not back.destinations_consented(CONNECTION, LIBRARY, DESTINATIONS)
+
+
+def test_pointing_back_before_any_new_grant_finds_the_permission_again(
+    environment: tuple[Path, SQLiteMetadataReportRepository],
+) -> None:
+    """The permission was given for the first library, so it applies there
+    again: nothing was withdrawn, only read against another library."""
+    root, repository = environment
+    configuration = _pipeline_configuration()
+    _compose(root, repository, configuration)
+    repository.grant_field_effect_consents(CONNECTION, (LIBRARY,), DESTINATIONS, 10)
+    _compose(root, repository, _pointed(configuration, library_id="library-2"))
+
+    back = _compose(root, repository, configuration)
+
+    assert back.destinations_consented(CONNECTION, LIBRARY, DESTINATIONS)

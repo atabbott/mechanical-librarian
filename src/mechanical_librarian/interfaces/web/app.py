@@ -2840,7 +2840,7 @@ class _ActivityLapsedConsent(_ClosedModel):
 
     connection: str
     library: str
-    reason: Literal["library_unresolved", "policy_changed"]
+    reason: Literal["library_changed", "library_unresolved", "policy_changed"]
 
 
 class _ActivityPermissionReadiness(_ClosedModel):

@@ -2847,6 +2847,7 @@
           },
           "reason": {
             "enum": [
+              "library_changed",
               "library_unresolved",
               "policy_changed"
             ],

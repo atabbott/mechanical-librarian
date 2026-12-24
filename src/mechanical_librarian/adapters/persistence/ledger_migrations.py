@@ -257,6 +257,17 @@ def _consent_bases_admit_upgrades(_connection: sqlite3.Connection) -> None:
     """Change nothing; format 7 only admits the two upgrade bases."""
 
 
+# --- Format 7 -> 8: the library a write permission was given for (#ISSUE) ---
+# The table, frozen as format 8 creates it. It starts empty: a permission an
+# earlier build kept is bound to the library Settings names at its next write.
+V8_FIELD_EFFECT_CONSENT_LIBRARIES_SQL = "CREATE TABLE field_effect_consent_libraries (connection_name TEXT NOT NULL CHECK(length(connection_name) BETWEEN 1 AND 128), library_name TEXT NOT NULL CHECK(length(library_name) BETWEEN 1 AND 128), library_id TEXT NOT NULL CHECK(typeof(library_id)='text' AND length(library_id) BETWEEN 1 AND 128), bound_at INTEGER NOT NULL CHECK(typeof(bound_at)='integer' AND bound_at>=0), PRIMARY KEY(connection_name,library_name)) WITHOUT ROWID"
+
+
+def _create_field_effect_consent_libraries(connection: sqlite3.Connection) -> None:
+    """Create the empty consent library table; no row is written."""
+    connection.execute(V8_FIELD_EFFECT_CONSENT_LIBRARIES_SQL)
+
+
 # Each format's consent envelope inputs, frozen as that format's build had
 # them: (envelope schema, sorted destination set). A run reads the earlier
 # format's entry to know which consents were current before it, and which
@@ -290,6 +301,7 @@ CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
     5: _V1_CONSENT_ENVELOPE,
     6: _V1_CONSENT_ENVELOPE,
     7: _V1_CONSENT_ENVELOPE,
+    8: _V1_CONSENT_ENVELOPE,
 }
 
 
@@ -357,6 +369,11 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
         created=frozenset({("table", "field_effect_hold_steps")}),
     ),
     LedgerMigration(6, _consent_bases_admit_upgrades),
+    LedgerMigration(
+        7,
+        _create_field_effect_consent_libraries,
+        created=frozenset({("table", "field_effect_consent_libraries")}),
+    ),
 )
 
 
