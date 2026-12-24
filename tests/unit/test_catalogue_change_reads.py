@@ -323,7 +323,9 @@ def test_read_bookkeeping_is_validated(fields: dict[str, object]) -> None:
         )
 
 
-def test_discovery_reuses_only_entries_read_since_its_own_first_scan(tmp_path: Path) -> None:
+def test_discovery_reuses_only_entries_read_since_its_own_first_scan(
+    tmp_path: Path,
+) -> None:
     service = FakeAudiobookshelf(2)
     catalogue_path = tmp_path / "catalogue.sqlite3"
     times = iter([START, START + 300, START + 400])
