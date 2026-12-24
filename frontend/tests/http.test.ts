@@ -39,6 +39,7 @@ import unadmittedMissingCapture from './wire/get-review-cases-unadmitted-recordi
 import unadmittedTinyCapture from './wire/get-review-cases-unadmitted-recording-tiny-cover.200.json'
 import libraryProgressCapture from './wire/get-library-progress.200.json'
 import upgradeNoticeCapture from './wire/get-upgrade-notice.200.json'
+import upgradeNoticeResetCapture from './wire/get-upgrade-notice-reset.200.json'
 import upgradeNoticeSetAsideCapture from './wire/get-upgrade-notice-set-aside.200.json'
 import labsCapture from './wire/get-reviewer-access-labs.200.json'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
@@ -8363,13 +8364,15 @@ describe('the upgrade notice wire (#2039)', () => {
     writes_kept_for_readback: 1,
     added_destinations: ['isbn', 'narrators'],
     restore_point_kept: true,
+    reset: ['the test shelf and its labels'],
   }
 
   it('reads the notice, and nothing once there is none', async () => {
     for (const body of [
       upgradeNoticeCapture.body,
       upgradeNoticeSetAsideCapture.body,
-      { schema_version: 'upgrade-notice-v4', notice },
+      upgradeNoticeResetCapture.body,
+      { schema_version: 'upgrade-notice-v5', notice },
     ]) {
       const { client, fetchMock } = answering(body)
       await expect(client.getUpgradeNotice()).resolves.toEqual(body)
@@ -8380,7 +8383,7 @@ describe('the upgrade notice wire (#2039)', () => {
   it('refuses a notice with a negative count', async () => {
     await expect(
       answering({
-        schema_version: 'upgrade-notice-v4',
+        schema_version: 'upgrade-notice-v5',
         notice: { ...notice, kept: -1 },
       }).client.getUpgradeNotice(),
     ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
@@ -8391,21 +8394,26 @@ describe('the upgrade notice wire (#2039)', () => {
     async (added) => {
       await expect(
         answering({
-          schema_version: 'upgrade-notice-v4',
+          schema_version: 'upgrade-notice-v5',
           notice: { ...notice, added_destinations: added },
         }).client.getUpgradeNotice(),
       ).rejects.toMatchObject({ name: 'ResponseDecodeError' })
     },
   )
 
-  it('refuses a settled policy check as a listed work, a v3 notice, and no restore point answer', async () => {
+  it('refuses a settled policy check as a listed work, a v4 notice, no restore point answer, and no reset list or an empty word in it', async () => {
     const policy = { ...notice.set_aside[0], kind: 'policy_settled' }
     const unsaid: Partial<typeof notice> = { ...notice }
     delete unsaid.restore_point_kept
+    const noReset: Partial<typeof notice> = { ...notice }
+    delete noReset.reset
     for (const body of [
-      { schema_version: 'upgrade-notice-v4', notice: { ...notice, set_aside: [policy] } },
-      { schema_version: 'upgrade-notice-v3', notice },
-      { schema_version: 'upgrade-notice-v4', notice: unsaid },
+      { schema_version: 'upgrade-notice-v5', notice: { ...notice, set_aside: [policy] } },
+      { schema_version: 'upgrade-notice-v4', notice },
+      { schema_version: 'upgrade-notice-v5', notice: unsaid },
+      { schema_version: 'upgrade-notice-v5', notice: noReset },
+      { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset: [''] } },
+      { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset: [1] } },
     ])
       await expect(answering(body).client.getUpgradeNotice()).rejects.toMatchObject({
         name: 'ResponseDecodeError',

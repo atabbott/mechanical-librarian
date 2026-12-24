@@ -32,7 +32,11 @@ from scripts.verify_playwright_browser import verify_playwright_browser
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
+from mechanical_librarian.adapters.persistence import ledger_migrations, schema
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
+from mechanical_librarian.adapters.persistence.ledger_migrations import (
+    LedgerMigration,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -62,6 +66,7 @@ from tests.browser.test_review_browser import (
 )
 from tests.browser.text_size import set_root_text
 from tests.integration.test_owner_field_record import _regenerated
+from tests.integration.test_regeneration_notice import _confirmed_start
 from tests.integration.test_screens_across_regeneration import (
     _A,
     _AFTER,
@@ -75,6 +80,8 @@ from tests.integration.test_screens_across_regeneration import (
     _store,
 )
 from tests.support import consent_upgrade
+from tests.support.ledger_chain import chain
+from tests.support.ledger_fixture import FIXTURE
 from tests.support.ledger_partition import regenerate
 from tests.support.owner_field_record import request_resume
 from tests.support.ports import ReservedPort
@@ -1047,3 +1054,63 @@ def test_a_kept_cover_says_in_history_which_choice_it_kept(
             # A cover's values are internal ids, so the entry shows none (#2177).
             expect(entry).not_to_contain_text("cover_")
             expect(entry.locator(".diagnostic-value")).to_have_count(0)
+
+
+_RESET_WORDS = ("the test shelf and its labels", "notes you made on test items")
+
+
+@pytest.mark.parametrize("width", (1440, 390))
+def test_the_notice_lists_what_a_confirmed_reset_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, width: int
+) -> None:
+    """#2156: after the owner confirmed a start whose ledger migration reset
+    two test tables, Activity lists the step's words under "The upgrade
+    reset:", first, and the Attention rail counts them in one sentence
+    beside Dismiss, with no sideways scroll."""
+    root = tmp_path / "reset"
+    root.mkdir(mode=0o700)
+    database = root / "application.sqlite3"
+    database.write_bytes(FIXTURE.read_bytes())
+    database.chmod(0o600)
+    current = schema.LEDGER_FORMAT_VERSION
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        LedgerMigration(
+            current,
+            lambda _connection: None,
+            resets=("cover_taste_profile_versions", "cover_taste_builds"),
+            reset_words=_RESET_WORDS,
+        ),
+        current=current + 1,
+    )
+    _confirmed_start(database, _NOW - 60)
+    with (
+        _served(root, database_name=database.name) as origin,
+        _page(width) as page,
+    ):
+        _login(page, origin)
+        page.goto(f"{origin}/activity")
+        notice = page.locator(".cm-upgrade-notice")
+        expect(notice).to_have_count(1)
+        listed = notice.locator(".cm-upgrade-notice-reset")
+        expect(listed.locator("p")).to_have_text("The upgrade reset:")
+        expect(listed.locator("li")).to_have_text(list(_RESET_WORDS))
+        assert notice.evaluate(
+            "(notice) => notice.querySelector('div > *') === "
+            "notice.querySelector('.cm-upgrade-notice-reset')"
+        )
+        for size in ("", "200%"):
+            set_root_text(page, size)
+            assert page.evaluate(_NO_SIDEWAYS_SCROLL), (width, size)
+        set_root_text(page, "")
+
+        page.goto(f"{origin}/library?lens=all&attention=open")
+        rail = page.get_by_label("Attention queue", exact=True)
+        in_rail = rail.locator(".cm-upgrade-notice")
+        expect(in_rail.locator("p")).to_have_text(
+            "The upgrade reset 2 things. Activity lists them."
+        )
+        expect(in_rail.locator("li")).to_have_count(0)
+        assert in_rail.evaluate(_BESIDE_DISMISS), width
+        assert page.evaluate(_NO_SIDEWAYS_SCROLL), width

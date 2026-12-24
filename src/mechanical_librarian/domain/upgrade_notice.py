@@ -4,7 +4,8 @@ ADR-0108: Activity and Attention show the latest regeneration's notice,
 counting the owner's answers that were kept and those asked again, listing
 what every regeneration since the last dismissed notice set aside (#2155,
 #2195), and naming the fields the new build writes
-for the first time (#2184), until the owner dismisses it. The
+for the first time (#2184) and what its ledger migrations reset (#2156),
+until the owner dismisses it. The
 regeneration, what it set aside and its dismissal are recorded in the ledger
 (#2040, `RegenerationNoticeStore`); this module holds only the notice the
 browser is shown from that read.
@@ -15,10 +16,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final, Literal
 
-# v4: whether the restore point holds the upgrade's own copy, and the
-# dismissal's id names the run's finish too (#2195, #2232).
-UpgradeNoticeSchemaVersion = Literal["upgrade-notice-v4"]
-UPGRADE_NOTICE_SCHEMA: Final[UpgradeNoticeSchemaVersion] = "upgrade-notice-v4"
+# v5: what the upgrades' ledger migrations reset (#2156).
+UpgradeNoticeSchemaVersion = Literal["upgrade-notice-v5"]
+UPGRADE_NOTICE_SCHEMA: Final[UpgradeNoticeSchemaVersion] = "upgrade-notice-v5"
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +68,8 @@ class UpgradeNotice:
     notice writes for the first time in each library with write permission.
     `restore_point_kept` says the restore point still holds the copy this
     upgrade took before it changed the database (#2195).
+    `reset` lists, in the build's own words, what the ledger migrations of
+    the upgrades since the last dismissed notice reset (#2156).
     """
 
     regeneration_id: str
@@ -82,6 +84,7 @@ class UpgradeNotice:
     writes_kept_for_readback: int = 0
     added_destinations: tuple[str, ...] = ()
     restore_point_kept: bool = False
+    reset: tuple[str, ...] = ()
 
     def to_data(self) -> dict[str, object]:
         return {
@@ -97,4 +100,5 @@ class UpgradeNotice:
             "writes_kept_for_readback": self.writes_kept_for_readback,
             "added_destinations": list(self.added_destinations),
             "restore_point_kept": self.restore_point_kept,
+            "reset": list(self.reset),
         }

@@ -3069,6 +3069,10 @@ class _UpgradeNotice(_ClosedModel):
     ]
     # The restore point still holds the copy this upgrade took (#2195).
     restore_point_kept: bool
+    # What the upgrades' ledger migrations reset, in the build's own words,
+    # since the last dismissed notice (#2156).
+    # The steps bound it: each names at least one word (#2156).
+    reset: list[Annotated[StrictStr, Field(min_length=1)]]
 
 
 class _UpgradeNoticeResponse(_ClosedModel):
