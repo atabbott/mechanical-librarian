@@ -1,6 +1,6 @@
 # ADR-0117: Keep Activity facts in their own file
 
-- Status: proposed
+- Status: accepted (2026-12-24, the owner's own answer)
 - Date: 2026-12-24
 - Owners: project maintainers
 - Issues: #2108
