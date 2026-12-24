@@ -430,3 +430,13 @@ The container lifecycle (`scripts/qualify_container_lifecycle.py`) runs in
 the gate's `container-lifecycle` job. The
 [recoverability envelope](recoverability-qualification.md) has its own
 maintainer-manual qualifier.
+
+The backup and restore drill (`scripts/backup_restore_drill.py`) is
+maintainer-manual: it builds images of the candidate and, with
+`--previous-source-sha`, of the previous build, drives each through first
+run and the owner's answers, writes, consent, pauses and a pin against a
+disposable Audiobookshelf 2.26.0, then backs up, destroys, restores and rolls
+back an upgrade as the operations pages say. It compares ledger censuses
+(counts and digests, never values) and prints one `backup-restore-drill-v1`
+verdict. `tests/unit/test_backup_restore_drill.py` covers its census,
+comparison and backup check in the fast tier.

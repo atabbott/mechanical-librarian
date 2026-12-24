@@ -189,6 +189,7 @@ from it for a manual one, so the table can be checked against the workflow.
 | The built container image's lifecycle: an image built from an archive of the exact revision starts, restarts, recovers and completes first-run setup | gate | `scripts/qualify_container_lifecycle.py` in `container-lifecycle` |
 | Audiobookshelf field-effect qualification | maintainer-manual | `scripts/qualify_audiobookshelf_field_effect.py` |
 | Recoverability envelope | maintainer-manual | `scripts/recoverability_evaluator.py` |
+| Backup and restore drill: a backup taken and restored as the backups page says keeps every ledger row, and an upgrade rolls back through its restore point | maintainer-manual | `scripts/backup_restore_drill.py` |
 | Closing reference to an open issue, and the `tracking-exempt` exception | maintainer-manual | the trusted delivery controller, at preflight and again immediately before merge |
 | Documentation, changelog, ADR and security-review requirements | maintainer-manual | review |
 
@@ -209,6 +210,10 @@ The remaining maintainer-manual checks stay out of the gate for these reasons:
   Audiobookshelf release and fails when that release is not one it pins, so an
   upstream release would fail every pull request until it is qualified. Its
   continuous run uses a private batch of rights-verified EPUBs.
+- The backup and restore drill builds the candidate and the previous build
+  and runs each through first run, writes, a backup, a restore and an upgrade
+  rollback against a disposable Audiobookshelf, which takes longer than any
+  gate job. Its census, comparison and backup check run in the fast tier.
 - The recoverability envelope is measured on a private 50-book corpus. The
   evaluator and its public synthetic input are tested in the fast tier.
 

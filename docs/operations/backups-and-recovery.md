@@ -131,6 +131,50 @@ without changing the file. To recover:
 Every browser must sign in again and at most five minutes of failed-sign-in
 throttle history is lost. Do not edit the file in place.
 
+## Rehearsing a backup and restore
+
+The repository has a drill, `scripts/backup_restore_drill.py`, that rehearses
+this page and the upgrade restore point end to end. Release qualification runs
+it on each release candidate, and you can run it on any machine with Docker.
+It never touches an existing installation or its `/data` volume. It works only
+on a library it makes itself: a disposable Audiobookshelf 2.26.0 container
+with three invented ebooks, and fresh Docker volumes it labels and removes
+afterwards. It needs network access to pull the Audiobookshelf image and
+build the product images.
+
+Run it from a clean checkout of the build to test. It refuses uncommitted
+changes and a checkout whose commit differs from `--source-sha`:
+
+```text
+uv run python scripts/backup_restore_drill.py --source-sha "$(git rev-parse HEAD)" --previous-source-sha <previous release commit> --output drill.json
+```
+
+- **Backup and restore.** The drill sets the build up through first run,
+  prepares the library and uses it as you would: it accepts a value and a
+  sharper cover and lets both be written to Audiobookshelf, keeps one field as
+  it is, pins one, grants write permission, and pauses writes and preparation.
+  It follows [Taking a backup](#taking-a-backup) exactly, deletes the volume,
+  restores the copy as [Restoring](#restoring) says and starts the container.
+  Every answer, setting, permission, pause, pin, written value and written
+  cover must be back, and preparation, once resumed, must rebuild what it
+  makes.
+- **Upgrade rollback.** Only with `--previous-source-sha`. The drill uses the
+  previous build the same way, starts the build under test on its volume,
+  which regenerates and keeps the restore point, and answers one more
+  question. It goes back by the steps in
+  [The restore point](upgrades.md#the-restore-point). Everything from before
+  the upgrade must be back and the later answer gone, as that section says.
+
+The result is one JSON verdict on standard output and, with `--output`, in a
+new file only you can read; an existing file is not overwritten. It holds only
+step names, counts and digests, never a title, value, path or password. The
+command exits 0 when every case passed and 1 otherwise. A failure is named by
+a short code such as `ledger_rows_lost_after_rollback`. Each case takes about
+20 minutes on a small machine.
+
+The drill does not replace checking your own backups as
+[Taking a backup](#taking-a-backup) says.
+
 ## Guarded field-effect recovery
 
 A field effect is one planned write to Audiobookshelf. Restart reads each

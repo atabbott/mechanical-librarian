@@ -3,7 +3,9 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import sqlite3
+import stat
 import tempfile
 import threading
 from collections.abc import Mapping
@@ -189,6 +191,33 @@ def test_job_rejects_noncanonical_dispatch_types_with_domain_error(
 ) -> None:
     with pytest.raises(ProviderRecoveryError, match="job is invalid"):
         replace(_job("member"), **{field: value})
+
+
+def test_the_recovery_database_is_owner_only_whatever_the_umask() -> None:
+    previous = os.umask(0o022)
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "recovery.sqlite"
+            store = SQLiteProviderRecoveryStore.open(path)
+            try:
+                assert 1 == store.enqueue_jobs((_job("member"),), enqueued_at=3)
+            finally:
+                store.close()
+            assert 0o600 == stat.S_IMODE(path.stat().st_mode)
+            # A database an earlier build left readable is made owner-only on
+            # open; a read-only open changes nothing.
+            path.chmod(0o644)
+            SQLiteProviderRecoveryStore.open(path, read_only=True).close()
+            assert 0o644 == stat.S_IMODE(path.stat().st_mode)
+            SQLiteProviderRecoveryStore.open(path).close()
+            assert 0o600 == stat.S_IMODE(path.stat().st_mode)
+            store = SQLiteProviderRecoveryStore.open(path)
+            try:
+                assert 0 == store.enqueue_jobs((_job("member"),), enqueued_at=4)
+            finally:
+                store.close()
+    finally:
+        os.umask(previous)
 
 
 def test_enqueue_enrolls_an_unseen_member_and_health_before_its_job() -> None:
