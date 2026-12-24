@@ -57,7 +57,8 @@ ENTRY_POINTS = {
     # confinement moved into adapters/child_confinement.py; the cover child
     # shrank because its own network filter moved there.
     "audio_child.py": 269,
-    "cover_child.py": 116,
+    # Three lines answer pixels past the address-space limit as oversized.
+    "cover_child.py": 119,
     "epub_child.py": 653,
     "probe_shim.py": 70,
     # 107 since #2040 wired regenerate-derived, its upgrade notice and the
