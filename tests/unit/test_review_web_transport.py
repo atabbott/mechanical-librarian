@@ -3387,6 +3387,7 @@ def test_review_page_rotates_one_memory_only_csrf_token(
         "first_boot_works": None,
         "presentation": None,
         "provider_throttling": None,
+        "reviewer_pauses": [],
     }
     page = web.client.get(f"/review/{web.case.review_case_id}")
     assert page.status_code == 200, page.text

@@ -1531,6 +1531,8 @@ def _server(
         openrouter_key_configured=False,
         openrouter=ReviewerEngineStatus(engine="openrouter", state="unconfigured"),
     )
+    # No service is paused for credit (#2279).
+    unconfigured_reviewer.paused_services.return_value = ()
     # No lab key and no task on a lab, at the same revision (#2056).
     unconfigured_reviewer.read_labs.return_value = (
         ReviewerLabAccessView.model_validate_json(
@@ -7931,6 +7933,7 @@ def test_setup_to_library_preparation_handoff_focuses_and_announces_destination(
                                 "connections": [],
                                 "presentation": None,
                                 "provider_throttling": None,
+                                "reviewer_pauses": [],
                             }
                         )
                         return
@@ -7952,6 +7955,7 @@ def test_setup_to_library_preparation_handoff_focuses_and_announces_destination(
                             "libraries": [],
                             "connections": [],
                             "provider_throttling": None,
+                            "reviewer_pauses": [],
                             "presentation": {
                                 "run_id": expected_run_id,
                                 "state": state,

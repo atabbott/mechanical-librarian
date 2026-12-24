@@ -316,6 +316,7 @@ def test_actual_embedded_predecessor_refused_without_mutation(
         "DROP TABLE cover_taste_profile_versions;"
         "DROP TABLE cover_taste_builds;"
         "DROP TABLE reviewer_task_requests;"
+        "DROP TABLE reviewer_service_holds;"
     )
     rows = connection.execute(
         "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"

@@ -822,6 +822,8 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             "DROP TABLE cover_taste_judgements;"
             "DROP TABLE reviewer_task_requests;"
             "DROP TABLE reviewer_access;"
+            # A reviewer service's pause for credit came later (#2279).
+            "DROP TABLE reviewer_service_holds;"
             + schema._COVER_TASTE_TABLES["reviewer_task_requests"].replace(
                 "('cover_taste_build','cover_taste_judge')", "('cover_taste_build')"
             )
