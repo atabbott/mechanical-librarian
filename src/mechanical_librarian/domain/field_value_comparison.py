@@ -41,7 +41,24 @@ def canonical_text(destination: TargetDestination, value: str) -> str:
                 ),
             ).split()
         ).casefold()
-    return normalize_title(value).casefold()
+    return _comparison_title(value)
+
+
+def _comparison_title(value: str) -> str:
+    """A title-like value's comparison form.
+
+    A current value may hold format characters a source value never does,
+    such as the zero-width joiner inside an emoji or a soft hyphen; they show
+    nothing on their own, so they fold away here rather than make the
+    comparison refuse the value (#2359). A value of nothing else compares as
+    empty. Text without them reads exactly as before.
+    """
+    folded = "".join(
+        character for character in value if unicodedata.category(character) != "Cf"
+    )
+    if folded != value and not folded.split():
+        return ""
+    return normalize_title(folded).casefold()
 
 
 # A closed boilerplate heading a synopsis may open with, alone on its first

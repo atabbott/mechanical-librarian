@@ -307,3 +307,34 @@ def test_mostly_quoted_praise_reads_attributed_quote_blocks(
     value: object, praise: bool
 ) -> None:
     assert mostly_quoted_praise(value) is praise
+
+
+_FORMAT_CHARACTERS = {
+    "zero_width_joiner": "\U0001f469\u200d\U0001f4bb",
+    "soft_hyphen": "soft\u00adhyphen",
+    "word_joiner": "a\u2060b",
+    "byte_order_mark": "a\ufeffb",
+    "only_format": "\u200b",
+}
+
+
+@pytest.mark.parametrize(
+    "destination",
+    (TargetDestination.TAGS, TargetDestination.GENRES, TargetDestination.AUTHORS),
+    ids=("tags", "genres", "authors"),
+)
+@pytest.mark.parametrize(
+    "current", _FORMAT_CHARACTERS.values(), ids=_FORMAT_CHARACTERS.keys()
+)
+def test_a_current_value_with_format_characters_still_compares(
+    destination: TargetDestination, current: str
+) -> None:
+    """The target admits these characters, so comparing them never raises
+    (#2359): they fold away, and a value of nothing else matches no text."""
+    assert values_match(destination, (current,), (current,))
+    assert not values_match(destination, (current,), ("Espionage",))
+
+
+def test_format_characters_fold_away_for_comparison() -> None:
+    assert values_match(TargetDestination.TAGS, ("soft\u00adhyphen",), ("softhyphen",))
+    assert values_match(TargetDestination.TITLE, "A\u2060 Title", "a title")
