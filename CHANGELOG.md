@@ -1020,6 +1020,16 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A start on a database whose records were changed by hand or by another
+  tool no longer stops with a traceback. It says the records do not match
+  this build and nothing was changed, as `regenerate-derived` does. A start
+  that cannot read `/data/config.json`, or store mode's setup settings at
+  `/run/secrets/review-bootstrap.json`, also stops with one line (#2379).
+- `policy-preview`, `cover-review`, `review-activity` and `provider-recovery`
+  read their settings only from the `--config` file. Without that file, as
+  on a store-mode install, each now says it needs a configuration file,
+  names the path, says it runs only in file mode, and exits 3. They printed
+  "Review server failed safely." and exited 1 (#2386).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
