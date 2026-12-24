@@ -1078,3 +1078,40 @@ def test_another_catalogue_with_a_hot_journal_is_refused_unchanged(
     assert {
         name: (path.parent / name).read_bytes() for name in os.listdir(path.parent)
     } == before
+
+
+def test_a_catalogue_damaged_after_start_is_refused_when_attached(
+    tmp_path: Path,
+) -> None:
+    """One damaged bit in the schema's own text, after the start admitted the
+    catalogue: SQLite's complaint quotes bytes that are not UTF-8, and the
+    attachment refuses it as a catalogue that is unavailable."""
+    from mechanical_librarian.adapters.persistence.catalogue import (
+        CatalogueReadAdmission,
+    )
+
+    tmp_path.chmod(0o700)
+    path = tmp_path / "catalogue.sqlite3"
+    open_catalogue(path, create=True).close()
+    damaged = sqlite3.connect(path)
+    damaged.execute("PRAGMA journal_mode=DELETE")
+    (statement,) = damaged.execute(
+        "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid DESC"
+    ).fetchone()
+    damaged.close()
+    content = bytearray(path.read_bytes())
+    # Every copy, so the page SQLite reads is damaged whichever it is.
+    start = content.find(statement.encode())
+    while start >= 0:
+        content[start + len("CREATE ") + 1] ^= 0x80
+        start = content.find(statement.encode(), start + 1)
+    path.write_bytes(bytes(content))
+    connection = sqlite3.connect(":memory:", isolation_level=None)
+    admission = CatalogueReadAdmission(path, "a" * 64)
+
+    with pytest.raises(CatalogueError, match="unavailable"):
+        with admission.attach(connection):
+            pytest.fail("damaged catalogue attached")
+    assert connection.execute("PRAGMA database_list").fetchall() == [(0, "main", "")]
+    admission.close()
+    connection.close()
