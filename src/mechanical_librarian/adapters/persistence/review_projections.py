@@ -1403,10 +1403,12 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
     ) -> tuple[str, str, str] | None:
         """The kind, comparison and decision of one History cover choice.
 
-        Only what History itself shows (#2276): the case is current, the
-        comparison has a chosen or kept event with this decision, and the
-        decision is one History joins, the same decisions the case reads.
-        Anything else is None; a store fault raises.
+        Only an entry History names a picture for (#2276): the case is
+        current, the comparison has a chosen or kept event with this
+        decision, and the decision is one History joins, the same decisions
+        the case reads. History's newest-50 page is not a bound: an older
+        entry was shown when it was newer. Anything else is None; a store
+        fault raises.
         """
         with self._consistent_review_read():
             if (

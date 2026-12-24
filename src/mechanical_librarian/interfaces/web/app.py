@@ -6316,8 +6316,8 @@ def _register_cover_routes(
 
         The request names the case, comparison and decision of one entry. The
         server serves the cover that decision chose or kept in that
-        comparison while History shows the entry; anything else is not
-        found (#2276).
+        comparison while the case is current; anything else is not found
+        (#2276).
         """
         _require_session(sessions, ml_session)
         try:

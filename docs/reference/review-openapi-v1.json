@@ -18001,7 +18001,7 @@
     },
     "/api/v1/covers/history-choice": {
       "get": {
-        "description": "Read-only: the picture of the cover a History entry chose or kept.\n\nThe request names the case, comparison and decision of one entry. The\nserver serves the cover that decision chose or kept in that\ncomparison while History shows the entry; anything else is not\nfound (#2276).",
+        "description": "Read-only: the picture of the cover a History entry chose or kept.\n\nThe request names the case, comparison and decision of one entry. The\nserver serves the cover that decision chose or kept in that\ncomparison while the case is current; anything else is not found\n(#2276).",
         "operationId": "history_cover_choice_api_v1_covers_history_choice_get",
         "parameters": [
           {

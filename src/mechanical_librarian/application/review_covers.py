@@ -546,8 +546,8 @@ def history_choice_preview(
 ) -> str:
     """Name the preview of the cover one History entry chose or kept.
 
-    The store finds the case's chosen or kept event with this comparison and
-    decision while History shows it, and `history_cover_choice`, the rule
+    The store finds the current case's chosen or kept event with this
+    comparison and decision, and `history_cover_choice`, the rule
     History names its picture by, picks the candidate (#2276). Anything
     History shows no picture for, or a guessed id, is missing.
     """
