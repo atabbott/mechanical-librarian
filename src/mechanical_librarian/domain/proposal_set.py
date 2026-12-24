@@ -152,7 +152,7 @@ PROPOSAL_SCHEMA = "proposal-set-v8"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v52"
+POLICY_VERSION = "fixed-conservative-v53"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
@@ -325,6 +325,12 @@ EVIDENCE_LED_TITLE_REASON = "isbn_creator_supported_title"
 VERIFIED_MANIFESTATION_ISBN_REASON = "verified_manifestation_isbn"
 RECORDING_ASSOCIATED_ISBN_REASON = "recording_associated_isbn"
 MANIFESTATION_ISBN_VERIFICATION_REQUIRED_REASON = "manifestation_verification_required"
+# An empty ebook ISBN the file itself states, with a second witness: a record
+# of the same book stating it, or else the package and the copyright page
+# together. Each is a separate reason with its own qualification record
+# (ADR-0080 amendment, #2253).
+FILE_STATED_ISBN_REASON = "file_stated_isbn"
+FILE_PAGE_ISBN_REASON = "file_page_isbn"
 WORK_ALTERNATIVE_IMMATERIAL_REASON = "work_alternative_immaterial"
 # A populated description or genre list that passes the floor. Under a policy
 # option that only fills empty fields it stays choosable but is not queued; the
@@ -344,6 +350,8 @@ _OUTCOME_REASON_SETS: dict[ProposalOutcome, frozenset[tuple[str, ...]]] = {
             ("local_attested_subtitle",),
             (VERIFIED_MANIFESTATION_ISBN_REASON,),
             (RECORDING_ASSOCIATED_ISBN_REASON,),
+            (FILE_STATED_ISBN_REASON,),
+            (FILE_PAGE_ISBN_REASON,),
             *((reason,) for reason in PROVIDER_CONSENSUS_TITLE_REASONS),
             *((reason,) for reason in DECORATION_TIDY_TITLE_REASONS),
             (PROVIDER_CONSENSUS_CONTRIBUTOR_DISPLAY_REASON,),
@@ -7124,6 +7132,20 @@ def _verified_manifestation_isbn_election(
             ),
             result.dependencies,
         )
+    if not qualified and report.audio is None and len(result.alternatives) == 1:
+        alternative = result.alternatives[0]
+        witness = file_stated_isbn_witness(report, alternative)
+        if witness is not None:
+            if alternative.assessment is ProposalAssessment.PRESERVES_TARGET:
+                return result
+            return ProposalResult(
+                TargetDestination.ISBN,
+                ProposalOutcome.PROPOSE_CHANGE,
+                result.alternatives,
+                alternative.alternative_id,
+                (witness[0],),
+                result.dependencies,
+            )
     return ProposalResult(
         TargetDestination.ISBN,
         ProposalOutcome.UNRESOLVED_CHOICE,
@@ -7132,6 +7154,93 @@ def _verified_manifestation_isbn_election(
         (MANIFESTATION_ISBN_VERIFICATION_REQUIRED_REASON,),
         result.dependencies,
     )
+
+
+def file_stated_isbn_witness(
+    report: MetadataReport,
+    alternative: ProposalAlternative,
+) -> tuple[str, tuple[str, ...]] | None:
+    """The reason an ebook ISBN the file states is elected, and its witnesses.
+
+    The election and the owner's private sample list both read it, so the
+    list shows exactly the records the rule counted (ADR-0080 amendment,
+    #2253). It returns the reason and the providers whose same-book records
+    witness the ISBN (none for the page case), or ``None`` when any condition
+    fails: the file's own accepted claim of the family, no print or ambiguous
+    label of it in the file, no record of it that is unrelated, names another
+    book or cannot be compared with a complete work identity, and a second
+    witness. Owner-link-reached records may refuse but never witness. The
+    caller checks that the ISBN is the only family on offer for an ebook.
+    """
+    family = isbn_family(
+        alternative.value.value
+        if alternative.value.kind is ProposalValueKind.TEXT
+        and type(alternative.value.value) is str
+        else None
+    )
+    if family is None:
+        return None
+    evidence = {value.reference: value for value in report.identifier_evidence}
+    local = tuple(
+        claim
+        for claim in report.local_claims
+        if claim.kind is ClaimKind.ISBN
+        and claim.state is FieldState.VALID
+        and isbn_family(claim.canonical) == family
+    )
+    if not any(
+        claim.reference in alternative.evidence_references
+        and (bound := evidence.get(claim.reference)) is not None
+        and bound.relation is IdentifierRelation.ACCEPTED
+        for claim in local
+    ) or any(claim.applicability in {"print", "ambiguous"} for claim in local):
+        return None
+    context = target_work_identity_context(report.target)
+    witnesses: set[str] = set()
+    for provider in field_evidence_providers(report):
+        for candidate in provider.candidates:
+            claims = tuple(
+                claim
+                for claim in candidate.claims
+                if claim.kind is ClaimKind.ISBN
+                and claim.state is FieldState.VALID
+                and isbn_family(claim.value) == family
+            )
+            if not claims:
+                continue
+            if context is None or any(
+                (bound := evidence.get(claim.reference)) is not None
+                and bound.relation is IdentifierRelation.UNRELATED
+                for claim in claims
+            ):
+                return None
+            verdict = provider_candidate_work_identity_contradiction(
+                candidate, *context
+            )
+            if verdict is WorkIdentityContradiction.EXPLICIT:
+                return None
+            if (
+                verdict is WorkIdentityContradiction.NOT_CONTRADICTED
+                and owner_link_reached(report, provider, candidate) is None
+                and any(
+                    claim.scope is ClaimScope.EDITION
+                    and (bound := evidence.get(claim.reference)) is not None
+                    and bound.relation
+                    in {IdentifierRelation.ACCEPTED, IdentifierRelation.ASSOCIATED}
+                    and bound.provider == provider.provider
+                    and bound.candidate_identity == candidate.identity
+                    for claim in claims
+                )
+            ):
+                witnesses.add(provider.provider)
+    if witnesses:
+        return FILE_STATED_ISBN_REASON, tuple(sorted(witnesses))
+    if any(claim.basis == "package_metadata" for claim in local) and any(
+        claim.basis == "opening_matter" and claim.rear_provenance is None
+        for claim in local
+    ):
+        return FILE_PAGE_ISBN_REASON, ()
+    return None
 
 
 def _eligible_description(destination: TargetDestination, value: str) -> bool:
@@ -8038,6 +8147,8 @@ __all__ = [
     "DECORATION_EQUIVALENT_TITLE_REASONS",
     "DECORATION_TIDY_SERIES_UNPRESERVED_REASON",
     "DECORATION_TIDY_TITLE_REASONS",
+    "FILE_PAGE_ISBN_REASON",
+    "FILE_STATED_ISBN_REASON",
     "BibliographicCombination",
     "BibliographicSelection",
     "BibliographicSelectionKind",
@@ -8064,6 +8175,7 @@ __all__ = [
     "ProposalValueKind",
     "case_series_names",
     "evaluate_report",
+    "file_stated_isbn_witness",
     "mark_stripped_member",
     "provider_candidate_represents_target_work",
     "segment_corroboration",

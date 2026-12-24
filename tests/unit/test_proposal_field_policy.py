@@ -60,6 +60,7 @@ from tests.support.audiobook_reports import (
     manual_audiobook_observation,
 )
 from tests.support.proposal_evidence import (
+    FILE_STATED_ISBN,
     _claim,
     _exact_edition_cover,
     _explicit_local_ebook_isbn,
@@ -69,6 +70,7 @@ from tests.support.proposal_evidence import (
     _provider,
     _report,
     _result,
+    file_stated_isbn_report,
 )
 
 
@@ -2122,6 +2124,121 @@ def test_multiple_accepted_isbn_families_remain_an_owner_choice() -> None:
     assert ProposalOutcome.UNRESOLVED_CHOICE == result.outcome
     assert ("manifestation_verification_required",) == result.reasons
     assert 2 == len(result.alternatives)
+
+
+def _file_stated_isbn_result(report):
+    return _result(evaluate_report(report), TargetDestination.ISBN)
+
+
+@pytest.mark.parametrize(
+    ("case", "witness", "reason"),
+    (
+        ("source", None, "file_stated_isbn"),
+        ("page", False, "file_page_isbn"),
+        # A record of the same book is the stronger witness, so it names the
+        # reason when the copyright page states the ISBN as well.
+        ("page", True, "file_stated_isbn"),
+    ),
+    ids=("source", "page", "source_and_page"),
+)
+def test_empty_ebook_isbn_elects_the_isbn_its_file_states(case, witness, reason):
+    """The file's own ISBN with a second witness fills an empty ISBN (#2253)."""
+    report = file_stated_isbn_report(case, witness=witness)
+    result = _file_stated_isbn_result(report)
+
+    assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
+    assert (reason,) == result.reasons
+    (alternative,) = result.alternatives
+    assert alternative.alternative_id == result.selected_alternative_id
+    assert FILE_STATED_ISBN == alternative.value.value
+    if case == "page" and witness:
+        # An unlabelled file family makes the record's claim only associated,
+        # and an associated record still witnesses it.
+        relations = {
+            evidence.relation
+            for evidence in report.identifier_evidence
+            if evidence.provider is not None
+        }
+        assert {IdentifierRelation.ASSOCIATED} == relations
+
+
+@pytest.mark.parametrize(
+    "report",
+    (
+        pytest.param(lambda: file_stated_isbn_report("single"), id="one_witness"),
+        pytest.param(
+            lambda: file_stated_isbn_report("page", rear=True), id="rear_spine_page"
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("source", print_label="paperback"),
+            id="labelled_print",
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("source", print_label="ambiguous"),
+            id="labelled_ambiguous",
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("source", witness=False, other_book=True),
+            id="record_of_another_book",
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("source", other_book=True),
+            id="same_and_other_book",
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("page", other_book=True),
+            id="page_and_other_book",
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("source", authors=None),
+            id="record_without_work_identity",
+        ),
+    ),
+)
+def test_empty_ebook_isbn_refuses_a_file_isbn_without_both_witnesses(report):
+    """Each missing condition leaves the ISBN to the owner as before (#2253)."""
+    result = _file_stated_isbn_result(report())
+
+    assert ProposalOutcome.UNRESOLVED_CHOICE == result.outcome
+    assert ("manifestation_verification_required",) == result.reasons
+    assert result.selected_alternative_id is None
+
+
+def test_a_record_of_another_book_refuses_though_its_isbn_is_accepted():
+    """The record's ISBN is accepted; only its title and author refuse it."""
+    report = file_stated_isbn_report("source", witness=False, other_book=True)
+
+    assert {IdentifierRelation.ACCEPTED} == {
+        evidence.relation
+        for evidence in report.identifier_evidence
+        if evidence.provider is not None
+    }
+    assert ProposalOutcome.UNRESOLVED_CHOICE == _file_stated_isbn_result(report).outcome
+
+
+def test_a_page_isbn_elects_without_a_full_author_list_when_no_record_carries_it():
+    """With no record of the ISBN, an incomplete work identity does not refuse."""
+    result = _file_stated_isbn_result(file_stated_isbn_report("page", authors=None))
+
+    assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
+    assert ("file_page_isbn",) == result.reasons
+
+
+@pytest.mark.parametrize("case", ("source", "page"))
+def test_two_file_isbn_families_stay_an_owner_choice(case):
+    """With two ISBNs on offer the result is unchanged, witnesses or not."""
+    result = _file_stated_isbn_result(file_stated_isbn_report(case, second_family=True))
+
+    assert ProposalOutcome.UNRESOLVED_CHOICE == result.outcome
+    assert ("manifestation_verification_required",) == result.reasons
+    assert 2 == len(result.alternatives)
+
+
+@pytest.mark.parametrize("case", ("source", "page"))
+def test_a_file_isbn_never_replaces_a_current_isbn(case):
+    result = _file_stated_isbn_result(file_stated_isbn_report(case, populated=True))
+
+    assert not {"file_stated_isbn", "file_page_isbn"} & set(result.reasons)
 
 
 _RETAINED_DIGEST = "e" * 64
