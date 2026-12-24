@@ -743,7 +743,7 @@ export const reviewerStateLabels = {
 export const reviewerFailureCopy = {
   invalid_key: 'The reviewer’s API key was refused. Replace it in Settings → Reviewer, then retry.',
   quota_exhausted:
-    'The reviewer’s service is out of credit. This cover is compared again once it has credit.',
+    'The reviewer’s service is out of credit. This comparison is asked for again once the service has credit.',
   rate_limited: 'The reviewer is rate limited. Wait, then retry.',
   model_unavailable:
     'The reviewer model is unavailable. Choose another model in Settings → Reviewer.',
@@ -760,7 +760,7 @@ export const reviewerFailureCopy = {
   image_limit_exceeded:
     'The reviewer model accepts fewer images than this review sends. Choose another vision model in Settings → Reviewer.',
   spend_limit_reached:
-    'The reviewer’s service reached the spending limit set on its account. This cover is compared again once the limit allows it.',
+    'The reviewer’s service reached the spending limit set on your account. This comparison is asked for again once the limit is raised or resets.',
   request_refused:
-    'The reviewer refused this request. Retry later, or choose another model in Settings → Reviewer.',
+    'The reviewer’s service refused the request. Retry later, or choose another model in Settings → Reviewer.',
 } satisfies Record<ReviewerFailureCode, string>

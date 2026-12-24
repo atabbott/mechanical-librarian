@@ -7215,11 +7215,11 @@ describe('Library route', () => {
           image_limit_exceeded: /Choose another vision model in Settings → Reviewer\./u,
           timed_out: /Retry, or choose a faster model in Settings → Reviewer\./u,
           request_refused:
-            /^The reviewer refused this request\. Retry later, or choose another model in Settings → Reviewer\.$/u,
+            /^The reviewer’s service refused the request\. Retry later, or choose another model in Settings → Reviewer\.$/u,
           quota_exhausted:
-            /^The reviewer’s service is out of credit\. This cover is compared again once it has credit\.$/u,
+            /^The reviewer’s service is out of credit\. This comparison is asked for again once the service has credit\.$/u,
           spend_limit_reached:
-            /^The reviewer’s service reached the spending limit set on its account\. This cover is compared again once the limit allows it\.$/u,
+            /^The reviewer’s service reached the spending limit set on your account\. This comparison is asked for again once the limit is raised or resets\.$/u,
         } as const
         if (reviewerFailureCode) {
           // The remedy sits directly under the unavailable line it explains.

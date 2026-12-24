@@ -5895,7 +5895,7 @@ describe('owner language in Activity (#1286)', () => {
       'at its spending limit, retry due',
       [{ service: 'openai', reason: 'spend_limit_reached', next_check_at: 'past' }],
       'OpenAI reached its spending limit',
-      'Books are prepared without its advice until you raise the spending limit on your OpenAI account, or it resets. Retry due now.',
+      'Books are prepared without its advice until you raise the spending limit on your OpenAI account or the limit resets. Retry due now.',
       'Check OpenAI in Settings',
     ],
     [

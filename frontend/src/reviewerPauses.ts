@@ -54,7 +54,7 @@ export const activityPauseCopy = (pauses: readonly ReviewerPause[], now: Date) =
     : {
         heading: `${name} reached its spending limit`,
         paragraph: withRetry(
-          `Books are prepared without its advice until you raise the spending limit on your ${name} account, or it resets.`,
+          `Books are prepared without its advice until you raise the spending limit on your ${name} account or the limit resets.`,
           only,
           now,
         ),
