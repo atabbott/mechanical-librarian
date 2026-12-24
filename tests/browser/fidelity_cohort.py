@@ -2793,19 +2793,28 @@ def _cover_work(index: int) -> dict[str, object]:
 
 def _covers(query: dict[str, list[str]]) -> dict[str, object]:
     """`GET /api/v1/covers` (#1633, #2194): one page of a tab, in tab order,
-    filtered by title or author when searched. The cursor is this cohort's
-    own page token; the view only hands it back. Counts are the whole tabs'."""
-    assert set(query) <= {"view", "cursor", "q"}, query
+    filtered by title or author when searched, and by Switched's Show
+    (#2383). The cursor is this cohort's own page token; the view only hands
+    it back. Counts are the whole tabs'."""
+    assert set(query) <= {"view", "cursor", "q", "show"}, query
     view = query.get("view", ["decide"])[0]
     # The server echoes the search with its spaces folded, as it read it.
     search = " ".join(query.get("q", [""])[0].split())
     text = search.casefold()
+    show = query.get("show", [None])[0]
     works = [
         work
         for work in map(_cover_work, _COVER_TABS[view])
-        if not text
-        or text in str(work["title"]).casefold()
-        or any(text in author.casefold() for author in cast(list[str], work["authors"]))
+        if (
+            not text
+            or text in str(work["title"]).casefold()
+            or any(
+                text in author.casefold() for author in cast(list[str], work["authors"])
+            )
+        )
+        and (
+            show is None or cast(dict[str, object], work["switched"])["reason"] == show
+        )
     ]
     size = COVER_PAGE_SIZES[view]
     page = int(query.get("cursor", ["page-1"])[0].removeprefix("page-"))
@@ -2818,6 +2827,14 @@ def _covers(query: dict[str, list[str]]) -> dict[str, object]:
         "previous_cursor": f"page-{page - 1}" if page > 1 else None,
         "query": search or None,
         "schema_version": REVIEW_COVERS_SCHEMA,
+        # Switched's Show over the whole tab: its one measured reason, named
+        # with its newest switch's medium (#2383).
+        "show_options": {
+            "reasons": [{"media_kind": "m4b", "reason": "below_floor"}],
+            "versions": [],
+        }
+        if view == "switched"
+        else None,
         "view": view,
     }
 

@@ -41,6 +41,7 @@ from mechanical_librarian.application.review_web import (
     _report_facts,
     _review_search,
 )
+from mechanical_librarian.domain.cover_rules import STAGE_REASONS
 from mechanical_librarian.domain.review_browse import LibraryReportFacts
 
 # v2: a suggestion carries the taste judge's strength beside the measured
@@ -49,8 +50,10 @@ from mechanical_librarian.domain.review_browse import LibraryReportFacts
 # null for a measured switch or fill (#1372 PR 5, K10).
 # v4: a page names its number, the search it holds and a cursor back to the
 # page before (#2194).
-ReviewCoversSchemaVersion = Literal["review-covers-v4"]
-REVIEW_COVERS_SCHEMA: Final[ReviewCoversSchemaVersion] = "review-covers-v4"
+# v5: a page reads under Switched's Show, and a Switched page names Show's
+# options over the whole tab (#2383).
+ReviewCoversSchemaVersion = Literal["review-covers-v5"]
+REVIEW_COVERS_SCHEMA: Final[ReviewCoversSchemaVersion] = "review-covers-v5"
 ReviewCoverCalibrationSchemaVersion = Literal["review-cover-calibration-v3"]
 REVIEW_COVER_CALIBRATION_SCHEMA: Final[ReviewCoverCalibrationSchemaVersion] = (
     "review-cover-calibration-v3"
@@ -91,6 +94,11 @@ _KEY_TYPES: dict[CoverView, tuple[type, ...]] = {
     "all": (str, str, str),
 }
 _CASE_ID = re.compile(r"review_case_[0-9a-f]{64}")
+# Switched's Show: one taste profile version, or one recorded reason (#2383).
+_SHOW_VERSION = re.compile(r"taste-([1-9][0-9]{0,8})")
+_SHOW_LIMIT = 64
+# Show lists at most the newest 100 taste profile versions.
+SHOW_VERSIONS_LIMIT = 100
 # The largest key a cursor carries: a title key prefix of 256 code points
 # (4 UTF-8 bytes each, doubled for JSON escapes), an item id of up to 512
 # bytes (doubled), a case id, the binding and the integers: under 3,400
@@ -181,6 +189,11 @@ class CoverPageSnapshot:
     # The tab's works matching the search before this page, and in all.
     before: int = 0
     matched: int = 0
+    # Switched's Show options over the whole tab, whatever the search and
+    # Show: its taste profile versions, newest first, and each recorded
+    # reason with the media kind of its newest switch (#2383).
+    show_versions: tuple[int, ...] = ()
+    show_reasons: tuple[tuple[str, str], ...] = ()
 
 
 class CoverBrowseStore(Protocol):
@@ -193,6 +206,7 @@ class CoverBrowseStore(Protocol):
         *,
         before: CoverKey | None = None,
         search: str | None = None,
+        show: int | str | None = None,
     ) -> CoverPageSnapshot: ...
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]: ...
     def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None: ...
@@ -303,11 +317,21 @@ def _cover_item(
 CoverDirection = Literal["after", "before"]
 
 
+def _cover_binding(view: CoverView, query: str | None, show: str | None) -> str:
+    """A cursor's tab, search and Show. With no Show it is the binding cursors
+    carried before Show read on the server, so those still read (#2383)."""
+    return _cursor_binding("covers", view if show is None else f"{view}:{show}", query)
+
+
 def _encode_cover_cursor(
-    key: CoverKey, view: CoverView, query: str | None, direction: CoverDirection
+    key: CoverKey,
+    view: CoverView,
+    query: str | None,
+    show: str | None,
+    direction: CoverDirection,
 ) -> str:
     payload = json.dumps(
-        [_cursor_binding("covers", view, query), direction, *key],
+        [_cover_binding(view, query, show), direction, *key],
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")
@@ -318,10 +342,10 @@ def _encode_cover_cursor(
 
 
 def _decode_cover_cursor(
-    cursor: str | None, view: CoverView, query: str | None
+    cursor: str | None, view: CoverView, query: str | None, show: str | None
 ) -> tuple[CoverDirection, CoverKey] | None:
-    """A cursor's direction and row key. A cursor is bound to its tab and
-    search, so one minted under another search is refused."""
+    """A cursor's direction and row key. A cursor is bound to its tab, search
+    and Show, so one minted under another search or Show is refused."""
     if cursor is None:
         return None
     try:
@@ -340,7 +364,7 @@ def _decode_cover_cursor(
         if (
             type(raw) is not list
             or len(raw) != len(types) + 2
-            or raw[0] != _cursor_binding("covers", view, query)
+            or raw[0] != _cover_binding(view, query, show)
             or raw[1] not in ("after", "before")
             or any(
                 type(value) is not kind
@@ -353,6 +377,19 @@ def _decode_cover_cursor(
     return raw[1], tuple(raw[2:])
 
 
+def _switch_show(show: object) -> int | str:
+    """Switched's Show as the store reads it: a taste profile version's
+    number, or a reason a switch records (#2383)."""
+    if type(show) is not str or len(show) > _SHOW_LIMIT:
+        raise ReviewWebError("request")
+    version = _SHOW_VERSION.fullmatch(show)
+    if version is not None:
+        return int(version.group(1))
+    if show not in STAGE_REASONS:
+        raise ReviewWebError("request")
+    return show
+
+
 def cover_page(
     store: CoverBrowseStore,
     view: str,
@@ -360,13 +397,17 @@ def cover_page(
     cover: str | None = None,
     *,
     query: str | None = None,
+    show: str | None = None,
 ) -> dict[str, object]:
     """One page of a Covers tab, with every tab's count.
 
     ``cover`` reads only that book under the tab, so a link to a book past
-    the first page opens it on its own; it takes no cursor and no search.
-    ``query`` keeps the works whose title or an author holds it. A page names
-    its number and the cursors to the pages either side (#2194).
+    the first page opens it on its own; it takes no cursor, search or Show.
+    ``query`` keeps the works whose title or an author holds it, and
+    Switched's ``show`` the switches made under one taste profile version
+    (``taste-<n>``) or recording one reason (#2383). A page names its number
+    and the cursors to the pages either side (#2194); a Switched page also
+    names Show's options over the whole tab.
     """
     if view not in COVER_VIEWS:
         raise ReviewWebError("request")
@@ -374,12 +415,16 @@ def cover_page(
     if cover is not None and (
         cursor is not None
         or search is not None
+        or show is not None
         or type(cover) is not str
         or not _CASE_ID.fullmatch(cover)
     ):
         raise ReviewWebError("request")
+    if show is not None and view != "switched":
+        raise ReviewWebError("request")
+    shown = None if show is None else _switch_show(show)
     size = COVER_PAGE_SIZE[view]
-    decoded = _decode_cover_cursor(cursor, view, search)
+    decoded = _decode_cover_cursor(cursor, view, search, show)
     direction, key = decoded if decoded is not None else ("after", None)
     try:
         snapshot = store.read_review_covers(
@@ -389,11 +434,14 @@ def cover_page(
             cover,
             before=key if direction == "before" else None,
             search=search,
+            show=shown,
         )
         if direction == "before" and not snapshot.rows:
             # Every work before this page has left the tab since: Previous
             # starts again from the first page rather than an empty one.
-            snapshot = store.read_review_covers(view, size, None, None, search=search)
+            snapshot = store.read_review_covers(
+                view, size, None, None, search=search, show=shown
+            )
         page = snapshot.rows[:size]
         items = [_cover_item(row) for row in page]
     except ReviewWebError:
@@ -407,17 +455,28 @@ def cover_page(
     return {
         "counts": dict(snapshot.counts),
         "items": items,
-        "next_cursor": _encode_cover_cursor(page[-1].key, view, search, "after")
+        "next_cursor": _encode_cover_cursor(page[-1].key, view, search, show, "after")
         if paged and page and snapshot.matched - snapshot.before - len(page) > 0
         else None,
         # The page holding the works before this one; after decisions it may
         # hold fewer than a page (#1633 B1 keeps Next from skipping).
         "page": math.ceil(snapshot.before / size) + 1 if paged else 1,
-        "previous_cursor": _encode_cover_cursor(page[0].key, view, search, "before")
+        "previous_cursor": _encode_cover_cursor(
+            page[0].key, view, search, show, "before"
+        )
         if paged and page and snapshot.before > 0
         else None,
         "query": search,
         "schema_version": REVIEW_COVERS_SCHEMA,
+        "show_options": {
+            "reasons": [
+                {"media_kind": media_kind, "reason": reason}
+                for reason, media_kind in snapshot.show_reasons
+            ],
+            "versions": list(snapshot.show_versions[:SHOW_VERSIONS_LIMIT]),
+        }
+        if view == "switched" and paged
+        else None,
         "view": view,
     }
 

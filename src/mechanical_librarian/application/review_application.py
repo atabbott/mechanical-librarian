@@ -1890,15 +1890,18 @@ class ReviewApplication:
         cursor: str | None,
         cover: str | None = None,
         query: str | None = None,
+        show: str | None = None,
         check_active: Callable[[], None] | None = None,
     ) -> dict[str, object]:
         """Read one page of a Covers tab, or one book under it (#1633), with
-        an optional title or author search (#2194)."""
+        an optional title or author search (#2194) and Switched's Show
+        (#2383)."""
         store = self._cover_store
         if store is None:
             raise ReviewWebError("unavailable")
         return self._browse_serialized(
-            lambda: cover_page(store, view, cursor, cover, query=query), check_active
+            lambda: cover_page(store, view, cursor, cover, query=query, show=show),
+            check_active,
         )
 
     def cover_calibration(

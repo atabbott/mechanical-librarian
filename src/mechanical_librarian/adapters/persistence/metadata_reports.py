@@ -2017,11 +2017,18 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         *,
         before: CoverKey | None = None,
         search: str | None = None,
+        show: int | str | None = None,
     ) -> CoverPageSnapshot:
         try:
             with self.browse_observation():
                 return self._review_projections.read_review_covers(
-                    view, limit, after, review_case_id, before=before, search=search
+                    view,
+                    limit,
+                    after,
+                    review_case_id,
+                    before=before,
+                    search=search,
+                    show=show,
                 )
         except sqlite3.Error as error:
             raise MetadataReportError("review covers are unavailable") from error

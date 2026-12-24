@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery as useOptionalQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { SyntheticEvent } from 'react'
@@ -20,7 +20,13 @@ import type {
 import { Button } from '../components/Button'
 import { StatusPill } from '../components/StatusPill'
 import { formatClock, formatDay } from '../dates'
-import { picksSaved, tasteQuery } from '../coverPicks'
+import {
+  calibrationQuery,
+  picksNotReadyCopy,
+  picksOffered,
+  picksSaved,
+  tasteQuery,
+} from '../coverPicks'
 import { focusAfterRetry } from '../focusAfterRetry'
 import { useRequiredQuery as useQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
@@ -99,14 +105,22 @@ function useWaitsUntil(retryAfter: number | null): boolean {
 }
 
 // No profile yet: the picks saved so far, and the way to make the rest
-// (#1372 PR 3).
+// (#1372 PR 3). Start is offered once enough works are ready to finish them,
+// and a line says so until then; while the set reads, or when its read
+// failed, neither shows (#2384).
 function EmptyLine({ view, onStart }: { view: TasteProfile; onStart: () => void }) {
+  const { http } = useReviewContext()
+  const ready = useOptionalQuery(calibrationQuery(http))
   return (
     <>
       {view.chosen > 0 ? <p>{picksSaved(view.chosen, view.required, view.since_upgrade)}</p> : null}
-      <button type="button" className="button-primary" onClick={onStart}>
-        Start 25 picks
-      </button>
+      {picksOffered(view, ready.data) ? (
+        <button type="button" className="button-primary" onClick={onStart}>
+          Start 25 picks
+        </button>
+      ) : ready.data ? (
+        <p>{picksNotReadyCopy}</p>
+      ) : null}
     </>
   )
 }

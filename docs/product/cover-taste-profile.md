@@ -12,7 +12,9 @@ boundary](../architecture/ai-boundary.md#taste-profile-builder).
 Before the first profile, it reads "No taste profile yet" and says what is
 missing: "Set up the taste profile model in Settings.", linking to Settings →
 Reviewer (no model is chosen, or its service's key is not ready), or "{n} of 25 picks saved." once any count, then Start 25 picks, which
-opens Covers' [picks](#picks). A
+opens Covers' [picks](#picks). While too few works are ready for Start, the
+line "Start 25 picks appears once 25 works have different covers to pick
+from." stands in its place. A
 first profile needs 25 recorded choices and a later one 10 more; at most 4
 are scheduled a day. After an upgrade a profile can be built only from choices
 made since, so the count starts again and, while it leaves earlier picks out,
@@ -43,9 +45,11 @@ version, newest first, the one in use marked "(in use)": a build reads "Built
 
 ## Picks
 
-While the taste profile model is set up, no profile exists and fewer than 25
-choices count toward one, To decide's list starts with "Pick 25 covers to get
-suggestions", Start and Hide. Hide removes it from To decide in this browser;
+While the taste profile model is set up, no profile exists, fewer than 25
+choices count toward one and enough works are ready to make the rest, To
+decide's list starts with "Pick 25 covers to get suggestions", Start and Hide.
+Enough is the picks still owed: 25 for a first session, fewer after Stop, so a
+session that starts can be finished. With too few, To decide shows no entry. Hide removes it from To decide in this browser;
 Taste profile keeps Start 25 picks. On a first visit a four-step walkthrough explains
 Covers, with Next and Skip, then Start 25 picks and Later on the last step.
 Skip, Later, Escape and Start 25 picks each close it for good in this browser.
@@ -63,10 +67,9 @@ elsewhere meanwhile is passed over, and a work found later joins the end, so
 the open work never changes under you. A link to the picks while Start is not
 offered opens To decide instead.
 
-Stop returns to To decide with "{n} of 25 picks saved.". When no work has two
-different covers, Start says "No works have two different covers to pick
-from yet."; when the works run out first, it says how many picks are saved
-and that no more works have two different covers. After the 25th pick Covers
+Stop returns to To decide with "{n} of 25 picks saved.". When the works run
+out first, as when works are decided elsewhere, it says how many picks are
+saved and that no more works have two different covers. After the 25th pick Covers
 opens Taste profile, which reads "Writing your taste profile".
 
 ## Suggestions
@@ -132,8 +135,8 @@ once, without waiting for the preview; Not now closes it.
 A switch binds the version it was made under. After an edit or a rebuild, a
 switch not yet written is withdrawn, shows as a suggestion again and is
 compared again. Switched names each taste switch's version, "Taste profile
-version {n}", with its rules, and its Show menu narrows the list to one
-version. Put back, Keep and Others work as for any switch; while Others is open
+version {n}", with its rules, and its Show menu narrows the whole list, every
+page of it, to one version. Put back, Keep and Others work as for any switch; while Others is open
 a taste row hides its rules and reason line. Activity names only the version.
 
 ## Editing rules

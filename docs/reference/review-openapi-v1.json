@@ -5826,6 +5826,71 @@
         "title": "_CoverRuleReason",
         "type": "object"
       },
+      "_CoverShowOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/_CoverShowReason"
+            },
+            "maxItems": 8,
+            "title": "Reasons",
+            "type": "array"
+          },
+          "versions": {
+            "items": {
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 100,
+            "title": "Versions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "reasons",
+          "versions"
+        ],
+        "title": "_CoverShowOptions",
+        "type": "object"
+      },
+      "_CoverShowReason": {
+        "additionalProperties": false,
+        "properties": {
+          "media_kind": {
+            "enum": [
+              "epub",
+              "m4b",
+              "m4a",
+              "mp3",
+              "audio",
+              "unknown"
+            ],
+            "title": "Media Kind",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "title_names_other_work",
+              "current_contradicted",
+              "unreadable",
+              "wrong_shape",
+              "below_floor",
+              "edition_language",
+              "sharper_copy",
+              "edition_preference"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "media_kind",
+          "reason"
+        ],
+        "title": "_CoverShowReason",
+        "type": "object"
+      },
       "_CoverStage": {
         "additionalProperties": false,
         "properties": {
@@ -6446,9 +6511,19 @@
             "title": "Query"
           },
           "schema_version": {
-            "const": "review-covers-v4",
+            "const": "review-covers-v5",
             "title": "Schema Version",
             "type": "string"
+          },
+          "show_options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_CoverShowOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "view": {
             "enum": [
@@ -6469,6 +6544,7 @@
           "previous_cursor",
           "query",
           "schema_version",
+          "show_options",
           "view"
         ],
         "title": "_CoversResponse",
@@ -17734,7 +17810,7 @@
     },
     "/api/v1/covers": {
       "get": {
-        "description": "Read-only: one page under a Covers tab, with each tab's count: 25\nworks, or 50 under All, with cursors to the pages either side.\n\n``q`` keeps the works whose title or an author holds it. With\n``cover``, the page holds only that book, wherever it falls in the\ntab, so a link opens it without reading the pages before it.",
+        "description": "Read-only: one page under a Covers tab, with each tab's count: 25\nworks, or 50 under All, with cursors to the pages either side.\n\n``q`` keeps the works whose title or an author holds it. Under\nSwitched only, ``show`` keeps the switches made under one taste\nprofile version (``taste-<n>``) or recording one reason. With\n``cover``, the page holds only that book, wherever it falls in the\ntab, so a link opens it without reading the pages before it.",
         "operationId": "covers_api_v1_covers_get",
         "parameters": [
           {
@@ -17802,6 +17878,23 @@
                 }
               ],
               "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "show",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Show"
             }
           }
         ],
