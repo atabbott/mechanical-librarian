@@ -62,6 +62,7 @@ PINNED: dict[int, tuple[str, int]] = {
     16: ("e3b98592c9086cf0d30300d5a000135d21dd3a56f430d4a79c8c0ec5a9fd03cc", 2239),
     17: ("4ecb8fa2dcfc12bd1c54a882097c6cd8e8656bcd9d54f1af13e66c0f1f0649a4", 2251),
     18: ("2f0ce63bf7c04202a002c0519dc3554f561ffafbbb44043b42890bce8e584946", 2289),
+    19: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2364),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

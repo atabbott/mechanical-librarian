@@ -232,11 +232,15 @@ source's evidence and keeps the order given by the most distinct sources, where
 several records from one source count once; a tie takes the list whose canonical
 document sorts first. Numbers are compared as written, so `1` and `1.0` stay
 apart, and a list that names a series twice differs from one that names it once.
-A list that orders the current series differently is still a change. Provider
-series output with no name is not evidence. A named incomplete or unpositioned
-membership, a real competing alternative, or a failed ISBN, WORK or ASIN
-lookup that could have contributed keeps the field abstained, and the reason
-names the failed kind. A series may share its name with a preserved title
+A list with the same memberships as the current value, in any order, keeps the
+current value in its current order and is never offered as a reorder. A
+different number or a different set of series is still a change. Provider
+series output with no name is not evidence. A blank or whitespace-only position
+from Audible, Audnexus or AudioSilo is read as no number, so the rest of that
+source's list still counts. A named incomplete or unpositioned membership, a
+real competing alternative, or a failed ISBN, WORK or ASIN lookup that could
+have contributed keeps the field abstained, and the reason names the failed
+kind. A series may share its name with a preserved title
 (kept, held or set to Ignore) when it fills an empty series.
 
 ### Covers

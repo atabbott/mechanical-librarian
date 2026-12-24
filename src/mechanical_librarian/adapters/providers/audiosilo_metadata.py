@@ -697,6 +697,9 @@ def _series(
         sequence = item.get("sequence")
         if type(sequence) is int:
             sequence = str(sequence)
+        elif type(sequence) is str and not sequence.strip():
+            # A blank position is an unnumbered membership, as on Audible.
+            sequence = None
         elif sequence is not None and type(sequence) is not str:
             schema_rejections(1)
             sequence = _UNPROJECTABLE

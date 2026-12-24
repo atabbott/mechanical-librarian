@@ -377,13 +377,16 @@ is read back and settled like any interrupted write.
 ## Series
 
 Automatic series fills empty fields only and keeps existing memberships. One
-metadata source can tie the series to the work. A missing number stays missing.
+metadata source can tie the series to the work. A missing or blank number stays
+missing.
 Malformed chosen evidence, or a failed lookup it depends on, makes Automatic
 abstain. Unrelated sources cannot veto. When exactly one source's list contains
 each other proposal as a compatible subset, it may be chosen, also in Ask me,
 with its exact order and values. Sources that list the same series with the
 same numbers in different orders give one list, in the order most of them give;
-on a tie, the same order is kept on every read. Other lists are never merged.
+on a tie, the same order is kept on every read. A list that only reorders the
+current series and numbers keeps the current value. Other lists are never
+merged.
 Leading articles and a trailing `Series` or `Trilogy` follow the series name
 rules. Known positions must agree exactly or as unsigned decimals. Names are
 never fuzzy-matched, sources never ranked and numbers never guessed. The

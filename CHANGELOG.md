@@ -1020,6 +1020,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** Series no longer needs your choice again
+  when a source lists a work's current series, with the same numbers, in
+  another order. The current order is kept and a reorder is never offered. A
+  series that Audible, Audnexus or AudioSilo lists with a blank number now
+  counts, with its number missing, and that source's other series count too.
+  Works asked again because of the order settle by themselves (#2364).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
