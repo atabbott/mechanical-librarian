@@ -16,6 +16,7 @@ database rows, pointers or artifact files to force a store open.
 | --- | --- | --- |
 | Application database | `/data/application.sqlite3` | Reports, proposals, decisions, policy, consent, write history. In store mode also owner settings and secrets. |
 | Cover artifact store | `/data/artifacts/` | Must match the database. Files are named by the SHA-256 of their content. |
+| Kept cover originals | `/data/private/retained-covers/` | The original of a cover an automatic switch replaced, kept while you can put it back. Restore it from the same backup as the application database; Put back needs these files. Each is named by the SHA-256 of its content, then `.retained`. |
 | Provider-recovery database | `/data/private/provider-recovery.sqlite` | Restore it from the same backup as the application database. Startup refuses a recovery store whose generation is newer than the configuration. |
 | Provider-response database | `/data/private/provider-responses.sqlite` | Optional. Losing it means providers are asked again. Holds provider answers that name your books, so keep it as private as the rest. It may be [carried across a clean rebuild](upgrades.md#keeping-earlier-answers). |
 | Reviewer-answer database | `/data/private/reviewer-answers.sqlite` | Optional. Losing it means the reviewer is asked again, and paid again. Holds rewritten descriptions of your books, so keep it as private as the rest. It may be [carried across a clean rebuild](upgrades.md#keeping-earlier-answers). |
@@ -81,7 +82,8 @@ of them is a way to export credentials.
 ## Restoring
 
 1. Stop the container.
-2. Restore the application database and artifact store from the same backup.
+2. Restore the application database, the artifact store and the kept cover
+   originals (`private/retained-covers/`) from the same backup.
    Never pair a database with another backup's or another install's
    artifacts: on start the runtime deletes artifacts the database does not
    reference, apart from the files a kept restore point lists.
