@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,7 +40,6 @@ from playwright.sync_api import (
     sync_playwright,
 )
 from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from scripts.build_frontend import FrontendBuildError, build_frontend
 from tests.support.readme_demo import (
     AUDIOBOOKSHELF_KEY,
@@ -47,6 +47,7 @@ from tests.support.readme_demo import (
     GOOGLE_BOOKS_KEY,
     OUTSIDE_TITLE,
     OWNER_PASSWORD,
+    DemoStartError,
     RunningDemo,
     running_demo,
 )
@@ -64,8 +65,8 @@ THEMES = ("light", "dark")
 SHEET_BACKGROUND = {"light": (236, 233, 226), "dark": (24, 26, 27)}
 ACTIVITY = "/activity?eventType=review&rangeDays=30&page=1&pageSize=25"
 COVERS = "/library?lens=all&view=covers&tab=decide"
-# Each wait ends well inside the 180 s a browser-tier test may take, so a
-# stall stops the capture with a named reason instead of the tier's watchdog.
+# Each wait is bounded, so one stall stops the capture with a named reason.
+# A whole run in the browser tier takes about 80 s of the 180 s it may take.
 PREPARATION_SECONDS = 120
 WRITES_SECONDS = 60
 ATTENTION_SECONDS = 30
@@ -83,11 +84,12 @@ UNUSED_SOURCES = (
 
 
 class CaptureError(RuntimeError):
-    """A capture that cannot finish, said without paths or values.
+    """A capture that cannot finish, as a short reason. A browser failure adds
+    the first line of the browser's own message, which can name a page of the
+    local demo service.
 
-    `log` is the end of the demo service's log once the service was ready,
-    without the claim token and with the folders of paths it recognises
-    removed.
+    `log` is the end of the demo service's log, without the claim token and
+    with the folders of paths it recognises removed.
     """
 
     def __init__(self, reason: str, log: str = "") -> None:
@@ -107,6 +109,7 @@ class Shots:
         self.scratch = scratch
         self.state: StorageState | None = None
         self.errors: list[PlaywrightError] = []
+        self.written: list[Path] = []
 
     def context(self, viewport: ViewportSize, theme: str = "light") -> BrowserContext:
         context = self.browser.new_context(
@@ -132,6 +135,8 @@ class Shots:
 
     def save(self, page: Page, path: Path) -> None:
         page.screenshot(path=str(path), animations="disabled", caret="hide")
+        if path.parent == self.output:
+            self.written.append(path)
 
 
 def _scroll_to(locator: Locator, offset: int) -> None:
@@ -316,7 +321,9 @@ def shoot_after(shots: Shots, themes: Sequence[str]) -> None:
         for image in images:
             sheet.paste(image, (left, gap))
             left += image.width + gap
-        sheet.save(shots.output / f"phones-{theme}.png")
+        path = shots.output / f"phones-{theme}.png"
+        sheet.save(path)
+        shots.written.append(path)
 
 
 def capture(output: Path, assets: Path, themes: Sequence[str] = THEMES) -> list[Path]:
@@ -327,7 +334,13 @@ def capture(output: Path, assets: Path, themes: Sequence[str] = THEMES) -> list[
         work = Path(directory)
         scratch = work / "phone"
         scratch.mkdir()
-        with running_demo(work / "demo", assets) as demo, sync_playwright() as driver:
+        with ExitStack() as stack:
+            try:
+                demo = stack.enter_context(running_demo(work / "demo", assets))
+            except DemoStartError as error:
+                log = _service_log(error.log, (work, ROOT))
+                raise CaptureError("The demo service did not start", log) from None
+            driver = stack.enter_context(sync_playwright())
             browser = driver.chromium.launch(headless=True)
             try:
                 shots = Shots(browser, demo.origin, output, scratch)
@@ -361,19 +374,19 @@ def capture(output: Path, assets: Path, themes: Sequence[str] = THEMES) -> list[
                 raise CaptureError(str(error), log) from None
             finally:
                 browser.close()
-    return sorted(output.glob("*.png"))
+    return sorted(shots.written)
 
 
 def _step[**P, R](
     reason: str, function: Callable[P, R], *args: P.args, **kwargs: P.kwargs
 ) -> R:
-    """Run one part of the capture; a page that stops answering is named."""
+    """Run one part of the capture; a browser failure is named by its reason."""
 
     try:
         return function(*args, **kwargs)
-    except PlaywrightTimeoutError as error:
+    except PlaywrightError as error:
         first = error.message.splitlines()[0].rstrip(".") if error.message else ""
-        raise CaptureError(f"{reason} ({first})") from None
+        raise CaptureError(f"{reason} ({first})" if first else reason) from None
 
 
 # An absolute path's folders, wherever a path can start in a log line.

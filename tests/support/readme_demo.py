@@ -865,6 +865,18 @@ def _fixed_bootstrap(bootstrap: ReviewBootstrap, _path: Path) -> ReviewBootstrap
     return bootstrap
 
 
+class DemoStartError(RuntimeError):
+    """The demo service stopped or did not answer before its deadline.
+
+    The message holds the end of its log as written; `log` is the file, for a
+    caller that must show it cleaned.
+    """
+
+    def __init__(self, log: Path) -> None:
+        super().__init__(f"the demo service did not start:\n{_tail(log)}")
+        self.log = log
+
+
 @dataclass(slots=True)
 class RunningDemo:
     origin: str
@@ -873,9 +885,13 @@ class RunningDemo:
     log: Path = field(repr=False)
 
 
+# The service is on loopback, so no proxy from the environment applies.
+_LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _ready(origin: str) -> bool:
     try:
-        with urllib.request.urlopen(origin + "/health/ready", timeout=2) as response:
+        with _LOCAL.open(origin + "/health/ready", timeout=2) as response:
             return bool(response.status == 200)
     except (OSError, urllib.error.URLError):
         return False
@@ -924,7 +940,7 @@ def running_demo(root: Path, assets: Path | None = None) -> Iterator[RunningDemo
         deadline = time.monotonic() + 120
         while not (token.is_file() and _ready(origin)):
             if child.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError(f"the demo service did not start:\n{_tail(log)}")
+                raise DemoStartError(log)
             time.sleep(0.2)
         yield RunningDemo(origin, fake, token.read_text().strip(), log)
 
