@@ -196,6 +196,10 @@ class _LinuxDatabaseBinding:
         self.alias_path = Path(f"/proc/self/fd/{self.parent_descriptor}/{alias_name}")
         self.closed = False
         self._schema_validated = False
+        # Set by a caller whose transaction ended in a failure it could not
+        # settle: `close` then leaves a journal it finds, with the alias it
+        # belongs to, for the next opted-in open to roll back.
+        self.keep_journal = False
 
     @classmethod
     def create(
@@ -356,6 +360,7 @@ class _LinuxDatabaseBinding:
             return
         self.closed = True
         failure: OSError | None = None
+        kept = False
         for suffix in ("-journal", "-wal", "-shm"):
             name = f"{self.alias_name}{suffix}"
             try:
@@ -375,19 +380,25 @@ class _LinuxDatabaseBinding:
             ):
                 failure = failure or OSError("unsafe private database artifact")
                 continue
+            if suffix == "-journal" and self.keep_journal and information.st_size:
+                # A rollback that did not finish: deleting its journal would
+                # leave the database half rolled back.
+                kept = True
+                continue
             try:
                 os.unlink(name, dir_fd=self.parent_descriptor)
             except OSError as error:
                 failure = failure or error
-        try:
-            _require_named_identity(
-                self.parent_descriptor,
-                self.alias_name,
-                self.expected_identity,
-            )
-            os.unlink(self.alias_name, dir_fd=self.parent_descriptor)
-        except (OSError, MetadataReportError) as error:
-            failure = failure or OSError(str(error))
+        if not kept:
+            try:
+                _require_named_identity(
+                    self.parent_descriptor,
+                    self.alias_name,
+                    self.expected_identity,
+                )
+                os.unlink(self.alias_name, dir_fd=self.parent_descriptor)
+            except (OSError, MetadataReportError) as error:
+                failure = failure or OSError(str(error))
         try:
             os.close(self.descriptor)
         except OSError as error:

@@ -1200,7 +1200,9 @@ class SQLiteRegenerationSession:
         keeps. Every run's transaction changes the schema, so a schema
         cookie that differs from the one the transaction began with means
         the change is saved: the run goes on as saved and `close` reports
-        that it could not finish closing."""
+        that it could not finish closing. If that read fails too, the
+        rollback it started may be part done: `close` keeps the journal and
+        the next run rolls it back before anything else."""
         if self._backup_sha256 is None:
             raise MetadataReportError("regeneration has no verified backup")
         connection = self._connection
@@ -1227,6 +1229,11 @@ class SQLiteRegenerationSession:
                 if committing is not None and _saved(connection, committing[1]):
                     self._unfinished = True
                     return committing[0]
+                if committing is not None or unrolled is not None:
+                    # A journal still here after a failed commit or rollback
+                    # belongs to a rollback that did not finish: `close` keeps
+                    # it for the next run to roll back (`recover_private_bindings`).
+                    self._binding.keep_journal = True
                 if unrolled is not None:
                     raise unrolled from error
                 if _full(error):
