@@ -1889,3 +1889,67 @@ def test_a_pause_shows_its_check_only_for_the_cover_service_and_a_key_check_ends
     operations.configure_openrouter(expected_revision=revision, api_key="", model=None)
     assert operations.paused_services() == ()
     assert operations._repository.snapshot()[1]["openrouter"] == "openrouter-key"
+
+
+def test_a_question_that_fails_before_it_is_sent_leaves_the_check_untaken() -> None:
+    """A due check is taken only when its question is handed out built and
+    checked: a client that cannot be made, a change of access, or a
+    description question no longer the one its request expected is refused
+    and leaves the check for the next question, on a lab and on OpenRouter
+    (#2279).
+
+    Negative control: taking the check in `_admit`, before the question is
+    built, the first refused question spends it and the next is refused."""
+    operations, _calls, refusal, now = _paused_operations()
+    refusal[0] = "quota_exhausted"
+    with pytest.raises(OpenRouterReviewerError):
+        _ask(operations)
+    refusal[0] = None
+    now[0] = 4_600
+    lab_factory = operations._lab_factory
+
+    def unbuildable(*_args: object) -> object:
+        raise RuntimeError("synthetic client fault")
+
+    operations._lab_factory = cast("Any", unbuildable)
+    with pytest.raises(ReviewerAccessApplicationError, match="^unreachable$"):
+        operations.dispatch_cover_observation()
+    operations._lab_factory = lab_factory
+    store = operations._repository
+    current = store.revision_is_current
+    cast("Any", store).revision_is_current = lambda _revision: False
+    with pytest.raises(ReviewerAccessApplicationError, match="^access_changed$"):
+        operations.dispatch_cover_observation()
+    cast("Any", store).revision_is_current = current
+    identity = operations.current_description_rewrite_identity()
+    assert identity is not None
+    with pytest.raises(ReviewerAccessApplicationError, match="^access_changed$"):
+        operations.dispatch_description_rewrite((*identity[:3], b"other profile"))
+    assert operations.paused_services()[0]["next_check_at"] == 4_600
+    # The check is still there for the next question, and taken by it alone.
+    check = operations.dispatch_description_rewrite(identity)
+    with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
+        operations.dispatch_cover_observation()
+    assert check.runner(check.profile, b"i", b"{}", b"{}", ()) == "{}"
+    assert operations.paused_services() == ()
+
+    # The same on OpenRouter, here asked for descriptions.
+    revision = operations.configure_openrouter(
+        expected_revision=operations.read_labs().revision,
+        api_key="openrouter-key",
+        model="example/vision",
+        task="description_rewrite",
+    ).revision
+    store.record_refusal(
+        "openrouter", "quota_exhausted", revision, 1_000, checked=False
+    )
+    operations._openrouter_factory = cast("Any", unbuildable)
+    with pytest.raises(ReviewerAccessApplicationError, match="^unreachable$"):
+        operations.dispatch_description_rewrite()
+    assert [pause["service"] for pause in operations.paused_services()] == [
+        "openrouter"
+    ]
+    operations._openrouter_factory = lambda key, model: _OpenRouter(key, model, [])
+    operations.dispatch_description_rewrite().close()
+    with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
+        operations.dispatch_description_rewrite()

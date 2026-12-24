@@ -1235,12 +1235,14 @@ class ReviewerAccessOperations:
         return self._dispatch_cover_observation()
 
     def _dispatch_cover_observation(
-        self, task: ReviewerTask = "cover_observation"
+        self,
+        task: ReviewerTask = "cover_observation",
+        expected: tuple[int, str, str, bytes] | None = None,
     ) -> ReviewerDispatch:
         document, keys = self._keys()
         lab = _lab(getattr(document, task))
         if lab is not None:
-            return self._lab_dispatch(document.revision, keys, lab, task)
+            return self._lab_dispatch(document.revision, keys, lab, task, expected)
         selection = _openrouter(getattr(document, task))
         key = keys.get("openrouter")
         if selection is None:
@@ -1262,16 +1264,16 @@ class ReviewerAccessOperations:
             or document.description_metadata.model != selection.model
         ):
             raise ReviewerAccessApplicationError("model_unavailable", identity)
-        checked = self._admit("openrouter", document.revision, identity)
+        paused = self._admit("openrouter", identity)
+        checked = False
         try:
+            # The runner reads `checked` when it asks, after `_hand_out`.
             dispatch = self._openrouter_dispatch(
-                document.revision, key, selection.model, task, checked
+                document.revision, key, selection.model, task, lambda: checked
             )
         except Exception:
             raise ReviewerAccessApplicationError("unreachable", identity) from None
-        if not self._repository.revision_is_current(document.revision):
-            dispatch.close()
-            raise ReviewerAccessApplicationError("access_changed", identity)
+        checked = self._hand_out(identity, paused, dispatch.close, expected)
         return dispatch
 
     def _lab_dispatch(
@@ -1280,6 +1282,7 @@ class ReviewerAccessOperations:
         keys: dict[ReviewerEngine, str],
         selection: LabTaskSelection,
         task: ReviewerTask,
+        expected: tuple[int, str, str, bytes] | None,
     ) -> ReviewerDispatch:
         """One lab request for the task, on the family's pinned model, with
         the mapping and key from the caller's one snapshot."""
@@ -1289,7 +1292,8 @@ class ReviewerAccessOperations:
         key = keys.get(selection.engine)
         if key is None:
             raise ReviewerAccessApplicationError("credential_unavailable", identity)
-        checked = self._admit(selection.engine, revision, identity)
+        paused = self._admit(selection.engine, identity)
+        checked = False
         try:
             client = self._lab_client(selection.engine, key, model)
         except Exception:
@@ -1316,15 +1320,18 @@ class ReviewerAccessOperations:
             finally:
                 client.close()
 
-        if not self._repository.revision_is_current(revision):
-            client.close()
-            raise ReviewerAccessApplicationError("access_changed", identity)
+        # `run` reads `checked` when it asks, after `_hand_out`.
+        checked = self._hand_out(identity, paused, client.close, expected)
         return ReviewerDispatch(
             revision, selection.engine, model, profile, run, client.close
         )
 
-    def dispatch_description_rewrite(self) -> ReviewerDispatch:
-        return self._dispatch_cover_observation("description_rewrite")
+    def dispatch_description_rewrite(
+        self, expected: tuple[int, str, str, bytes] | None = None
+    ) -> ReviewerDispatch:
+        """The description question, refused unless it is still asked of
+        ``expected``, the identity its request was prepared for."""
+        return self._dispatch_cover_observation("description_rewrite", expected)
 
     def current_description_rewrite_identity(
         self,
@@ -1391,16 +1398,37 @@ class ReviewerAccessOperations:
             raise ReviewerAccessApplicationError(hold.reason)
 
     def _admit(
-        self,
-        engine: ReviewerEngine,
-        revision: int,
-        identity: tuple[int, str, str, bytes],
-    ) -> bool:
-        """Whether this question is a paused service's one due check; while
-        the service is paused and its check is not due, or another question
-        holds it, it is refused without being sent."""
+        self, engine: ReviewerEngine, identity: tuple[int, str, str, bytes]
+    ) -> CreditRefusal | None:
+        """Why the service is paused, while its check is due; None while it
+        is not paused. Before its check is due the question is refused
+        without being sent, and nothing is built for it."""
         hold = self._hold(engine)
         if hold is None:
+            return None
+        if hold.next_check_at > int(self._clock()):
+            raise ReviewerAccessApplicationError(hold.reason, identity)
+        return hold.reason
+
+    def _hand_out(
+        self,
+        identity: tuple[int, str, str, bytes],
+        paused: CreditRefusal | None,
+        close: Callable[[], None],
+        expected: tuple[int, str, str, bytes] | None,
+    ) -> bool:
+        """Hand out a question that is built: refused, and closed, if access
+        changed or it is not the question ``expected``; while its service is
+        paused, it takes the due check now, so one that fails before it is
+        sent never spends it, or is refused if another question took it.
+        Whether it is the check."""
+        revision, engine = identity[0], cast("ReviewerEngine", identity[1])
+        if not self._repository.revision_is_current(revision) or (
+            expected is not None and identity != expected
+        ):
+            close()
+            raise ReviewerAccessApplicationError("access_changed", identity)
+        if paused is None:
             return False
         now = int(self._clock())
         if cast(
@@ -1410,7 +1438,8 @@ class ReviewerAccessOperations:
             ),
         ):
             return True
-        raise ReviewerAccessApplicationError(hold.reason, identity)
+        close()
+        raise ReviewerAccessApplicationError(paused, identity)
 
     def _answer(
         self,
@@ -1534,7 +1563,7 @@ class ReviewerAccessOperations:
         key: str,
         model: str,
         task: ReviewerTask = "cover_observation",
-        checked: bool = False,
+        checked: Callable[[], bool] = lambda: False,
     ) -> ReviewerDispatch:
         client = self._openrouter_factory(key, model)
 
@@ -1549,7 +1578,7 @@ class ReviewerAccessOperations:
                 return self._answer(
                     "openrouter",
                     revision,
-                    checked,
+                    checked(),
                     lambda: (
                         client.run_description(profile, instruction, packet, schema)
                         if task == "description_rewrite"
