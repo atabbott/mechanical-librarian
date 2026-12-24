@@ -7,17 +7,21 @@ as the shipped stage, and copies the two files it writes into
 holds or can verify by hash: the installed Python environments, the browser
 bundle's notice list from the frontend build, the pinned FFmpeg source's
 licence, the Debian package database, the CPython source release the base
-image records (`PYTHON_SHA256`), and the Rust crate archives pydantic-core's
-own SBOM names with their SHA-256. Every component must come with a licence
-text or a reviewed reason why none is needed; anything else stops the build.
+image records (`PYTHON_SHA256`), the Rust crate archives pydantic-core's
+own SBOM names with their SHA-256, and the Rust standard library source of the
+reviewed toolchain that compiled it. Every component must come with a licence
+text or a reviewed reason why none is needed, and every file in the virtual
+environment must belong to a component; anything else stops the build.
 """
 
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import io
 import json
+import os
 import platform
 import re
 import subprocess
@@ -56,14 +60,17 @@ SECTION_INTROS = {
     ),
     "python": (
         "These Python packages are installed in the image: the application's "
-        "runtime dependencies, and pip from the base image."
+        "runtime dependencies, pip from the base image, and the scripts uv "
+        "writes into the virtual environment."
     ),
     "bundled": (
         "These components are compiled into the Python packages above. "
         "Pillow's own licence, above, carries the texts of the libraries it "
-        "bundles. Components marked as not in the image are named by a "
-        "package's own bill of materials but are only used to build it or are "
-        "built only for other platforms."
+        "bundles. pydantic-core is compiled Rust, so it also carries the Rust "
+        "standard library of the toolchain that built it. Components marked as "
+        "not in the image are named by a package's own bill of materials or "
+        "the standard library's lockfile but are only used to build or test "
+        "it, or are built only for other platforms."
     ),
     "interpreter": (
         "The Python interpreter comes from the official python image. The "
@@ -83,8 +90,8 @@ It is generated when the image is built, and the build fails if a component
 has no licence text. third-party-inventory.json, in the same folder, lists
 the same components with the name, version and licence of each and where its
 licence text came from. Mechanical Librarian itself is licensed under
-AGPL-3.0-or-later. Its licence and the licence of the Inter typeface
-(OFL-1.1) are in the installed package's metadata, not in this file.
+AGPL-3.0-or-later. Its licence is in the installed package's metadata, not in
+this file.
 """
 
 # Distributions that ship compiled code, and how the code compiled into them
@@ -103,27 +110,30 @@ SUPPLEMENTS = {
     "argon2-cffi-bindings": ("libargon2", "CC0-1.0 OR Apache-2.0", "libargon2.txt"),
     "cffi": ("libffi", "MIT", "libffi.txt"),
 }
-# Libraries auditwheel vendors into `<package>.libs/`, by file stem, and the
-# heading in that package's licence file that carries each one's notice.
-VENDORED_LIBRARY_HEADINGS = {
-    "libXau": "XAU",
-    "libavif": "LIBAVIF",
-    "libbrotlicommon": "BROTLI",
-    "libbrotlidec": "BROTLI",
-    "libfreetype": "FREETYPE2",
-    "libharfbuzz": "HARFBUZZ",
-    "libjpeg": "LIBJPEG",
-    "liblcms2": "LCMS2",
-    "liblzma": "LIBLZMA",
-    "libopenjp2": "OPENJPEG",
-    "libpng16": "LIBPNG",
-    "libsharpyuv": "LIBWEBP",
-    "libtiff": "LIBTIFF",
-    "libwebp": "LIBWEBP",
-    "libwebpdemux": "LIBWEBP",
-    "libwebpmux": "LIBWEBP",
-    "libxcb": "XCB",
-    "libzstd": "ZSTD",
+# Libraries auditwheel vendors into `<package>.libs/`, by package and file
+# stem, and the heading in that package's licence file that carries each one's
+# notice. Every native package is checked; one not listed may vendor nothing.
+VENDORED_LIBRARY_HEADINGS: dict[str, dict[str, str]] = {
+    "pillow": {
+        "libXau": "XAU",
+        "libavif": "LIBAVIF",
+        "libbrotlicommon": "BROTLI",
+        "libbrotlidec": "BROTLI",
+        "libfreetype": "FREETYPE2",
+        "libharfbuzz": "HARFBUZZ",
+        "libjpeg": "LIBJPEG",
+        "liblcms2": "LCMS2",
+        "liblzma": "LIBLZMA",
+        "libopenjp2": "OPENJPEG",
+        "libpng16": "LIBPNG",
+        "libsharpyuv": "LIBWEBP",
+        "libtiff": "LIBTIFF",
+        "libwebp": "LIBWEBP",
+        "libwebpdemux": "LIBWEBP",
+        "libwebpmux": "LIBWEBP",
+        "libxcb": "XCB",
+        "libzstd": "ZSTD",
+    },
 }
 VENDORED_LIBRARY = re.compile(r"(?P<stem>.+?)-[0-9a-f]{8}\.so(?:\.(?P<version>.+))?")
 # Crates in pydantic-core's SBOM that are only compiled for other targets and
@@ -132,6 +142,87 @@ CRATES_NOT_BUILT_FOR_LINUX = {
     "r-efi": "built only for UEFI targets",
     "wit-bindgen-rt": "built only for WebAssembly targets",
 }
+# Rust toolchains reviewed for pydantic-core, by the rustc commit its binary
+# names (`/rustc/<commit>/library/`): the release, and the SHA-256 of that
+# release's `rust-src` archive on static.rust-lang.org.
+RUST_TOOLCHAINS = {
+    "0ef1bc386059596dada8fb65b50425aab2ea637a": (
+        "1.100.0",
+        "107afa7819b500c573b21a160b08f1a20bc2dfd99550717e1ffbbdb09da7ec6e",
+    ),
+}
+RUST_LIBRARY = "rust-src/lib/rustlib/src/rust/library"
+# Path crates of the standard library's lockfile, and the licence file and
+# manifest under `library/` of each that has its own licence (None: the Rust
+# project's licence, given once for the standard library).
+RUST_STD_PATH_CRATES: dict[str, tuple[str, str] | None] = {
+    "alloc": None,
+    "compiler_builtins": (
+        "compiler-builtins/LICENSE.txt",
+        "compiler-builtins/compiler-builtins/Cargo.toml",
+    ),
+    "core": None,
+    "panic_abort": None,
+    "panic_unwind": None,
+    "rustc-std-workspace-alloc": None,
+    "rustc-std-workspace-core": None,
+    "std": None,
+    "std_detect": None,
+    "unwind": None,
+}
+# Crates in `std`'s dependency closure that an x86_64 Linux build does not
+# link, from the `cfg` and dependency kinds in the library manifests.
+RUST_STD_NOT_LINKED = {
+    "cc": "used only to build the standard library",
+    "dlmalloc": "built only for WebAssembly, Xous, VEXos and SGX targets",
+    "find-msvc-tools": "used only to build the standard library",
+    "foldhash": "a hashbrown feature the standard library does not enable",
+    "fortanix-sgx-abi": "built only for SGX targets",
+    "hermit-abi": "built only for Hermit targets",
+    "moto-rt": "built only for Motor OS targets",
+    "r-efi": "built only for UEFI targets",
+    "r-efi-alloc": "built only for UEFI targets",
+    "rand": "used only by the standard library's tests",
+    "rand_core": "used only by the standard library's tests",
+    "rand_xorshift": "used only by the standard library's tests",
+    "shlex": "used only to build the standard library",
+    "unwinding": "built only for Xous targets",
+    "vex-sdk": "built only for VEXos targets",
+    "wasip1": "built only for WASI targets",
+    "wasip2": "built only for WASI targets",
+    "wasip3": "built only for WASI targets",
+    "windows-link": "built only for Windows targets",
+    "windows-sys": "built only for Windows targets",
+    "wit-bindgen": "built only for WASI targets",
+}
+# A crate's source path, as Rust's panic locations keep it in the binary.
+CRATE_PATH = re.compile(
+    rb"/([A-Za-z0-9_-]+)-([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*)/src/"
+)
+RUSTC_COMMIT = re.compile(rb"/rustc/([0-9a-f]{40})/library/")
+# Files uv writes into the virtual environment that no RECORD lists. Those it
+# copies from virtualenv carry the text in `virtualenv.txt`; the rest hold no
+# code. Patterns are relative to the environment's root.
+VIRTUALENV_NOTICED = (
+    "bin/activate*",
+    "bin/deactivate.bat",
+    "bin/pydoc.bat",
+    "lib/python3.*/site-packages/_virtualenv.p*",
+)
+VIRTUALENV_PLAIN = (
+    ".gitignore",
+    ".lock",
+    "CACHEDIR.TAG",
+    "bin/python",
+    "bin/python3",
+    "bin/python3.*",
+    "lib64",
+    "pyvenv.cfg",
+)
+# Files in another scanned site-packages that no RECORD lists: the
+# interpreter's own placeholder, covered by its licence.
+SITE_PLAIN = ("README.txt",)
+BYTECODE = "*__pycache__/*.pyc"
 # Each package in CPython's `Misc/sbom.spdx.json`, whose licence fields say
 # NOASSERTION: its licence, and the source file or `Doc/license.rst` section
 # that carries its notice (None: not built on Linux).
@@ -326,7 +417,23 @@ class Distribution:
 
     @property
     def native(self) -> bool:
-        return any(re.search(r"\.so(\.|$)", path) for path in self.record)
+        """Whether it installs a shared library or any other ELF file."""
+        return any(
+            re.search(r"\.so(\.|$)", path) or _elf(self.site / path)
+            for path in self.record
+        )
+
+    def owned(self) -> set[str]:
+        """The normalised absolute paths its RECORD lists."""
+        return {os.path.normpath(self.site / path) for path in self.record}
+
+
+def _elf(path: Path) -> bool:
+    try:
+        with path.open("rb") as file:
+            return file.read(4) == b"\x7fELF"
+    except OSError:
+        return False
 
 
 def distributions(site: Path) -> Iterator[Distribution]:
@@ -375,6 +482,7 @@ def vendored_libraries(
     distribution: Distribution, texts: tuple[Text, ...]
 ) -> list[Component]:
     headings = {line.strip() for text in texts for line in text.text.splitlines()}
+    reviewed = VENDORED_LIBRARY_HEADINGS.get(distribution.name, {})
     components = []
     for path in distribution.record:
         directory, _, file = path.rpartition("/")
@@ -382,7 +490,7 @@ def vendored_libraries(
             continue
         matched = VENDORED_LIBRARY.fullmatch(file)
         stem = matched["stem"] if matched else file
-        heading = VENDORED_LIBRARY_HEADINGS.get(stem)
+        heading = reviewed.get(stem)
         if heading is None or heading not in headings:
             raise NoticeError(
                 f"{distribution.name} vendors {file}, and its licence has no "
@@ -412,7 +520,9 @@ def supplement(distribution: Distribution, texts_directory: Path) -> Component:
     )
 
 
-def cargo_components(distribution: Distribution, crates_url: str) -> list[Component]:
+def cargo_components(
+    distribution: Distribution, crates_url: str, rust_dist_url: str
+) -> list[Component]:
     sboms = sorted((distribution.info / "sboms").glob("*.json"))
     if not sboms:
         raise NoticeError(f"{distribution.name} has no SBOM to list its crates")
@@ -421,7 +531,188 @@ def cargo_components(distribution: Distribution, crates_url: str) -> list[Compon
         document = json.loads(sbom.read_text(encoding="utf-8"))
         for entry in document.get("components", []):
             components.append(crate_component(distribution, entry, crates_url))
+    binaries = [
+        (distribution.site / path).read_bytes()
+        for path in distribution.record
+        if re.search(r"\.so(\.|$)", path)
+    ]
+    components.extend(rust_std_components(distribution, binaries, rust_dist_url))
+    linked = {
+        (name, version)
+        for component in components
+        if component.in_image
+        for name, version in [_crate_identity(component)]
+    }
+    for binary in binaries:
+        for found in CRATE_PATH.finditer(binary):
+            crate = (found[1].decode(), found[2].decode())
+            if crate not in linked:
+                raise NoticeError(
+                    f"{distribution.name} contains code from crate {crate[0]} "
+                    f"{crate[1]}, which neither its SBOM nor the Rust standard "
+                    "library accounts for"
+                )
     return components
+
+
+def _crate_identity(component: Component) -> tuple[str, str]:
+    return component.name.split(" (", 1)[0], component.version
+
+
+def rust_std_components(
+    distribution: Distribution, binaries: list[bytes], rust_dist_url: str
+) -> list[Component]:
+    """The Rust standard library linked into `distribution`, and its crates."""
+    commits = {found for binary in binaries for found in RUSTC_COMMIT.findall(binary)}
+    if len(commits) != 1:
+        raise NoticeError(
+            f"{distribution.name} names {len(commits)} Rust toolchains, not one"
+        )
+    commit = commits.pop().decode()
+    if commit not in RUST_TOOLCHAINS:
+        raise NoticeError(
+            f"{distribution.name} was compiled by Rust {commit}, which is not "
+            "a reviewed toolchain"
+        )
+    version, sha256 = RUST_TOOLCHAINS[commit]
+    url = f"{rust_dist_url}/rust-src-{version}.tar.xz"
+    files = rust_source_files(fetch(url, sha256), f"rust-src-{version}")
+    if files.get("git-commit-hash", b"").decode().strip() != commit:
+        raise NoticeError(f"{url} is not the source of Rust {commit}")
+    owner = f"in {distribution.name}'s Rust standard library"
+    components = [
+        Component(
+            section="bundled",
+            name=f"Rust standard library (in {distribution.name})",
+            version=version,
+            licence="MIT OR Apache-2.0",
+            text_from=f"COPYRIGHT, LICENSE-MIT and LICENSE-APACHE in {url}",
+            texts=tuple(
+                Text(name, files[name].decode("utf-8"))
+                for name in ("COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT")
+            ),
+            details=(
+                f"Compiled by rustc {version} ({commit}).",
+                f"Source: {url}",
+                f"SHA-256 of that archive: {sha256}",
+            ),
+        )
+    ]
+    lock = tomllib.loads(files[f"{RUST_LIBRARY}/Cargo.lock"].decode("utf-8"))
+    for package in std_closure(lock["package"]):
+        name, crate_version = str(package["name"]), str(package["version"])
+        item = Component(
+            section="bundled",
+            name=f"{name} ({owner})",
+            version=crate_version,
+            licence="",
+            text_from="",
+        )
+        if name in RUST_STD_NOT_LINKED:
+            components.append(
+                replace(item, in_image=False, reason=RUST_STD_NOT_LINKED[name])
+            )
+        elif "source" not in package:
+            if name not in RUST_STD_PATH_CRATES:
+                raise NoticeError(f"the Rust standard library has unreviewed {name}")
+            own = RUST_STD_PATH_CRATES[name]
+            if own is not None:
+                notice, manifest = own
+                components.append(
+                    replace(
+                        item,
+                        licence=_crate_licence(files, f"{RUST_LIBRARY}/{manifest}"),
+                        text_from=f"library/{notice} in {url}",
+                        texts=(
+                            Text(notice, files[f"{RUST_LIBRARY}/{notice}"].decode()),
+                        ),
+                    )
+                )
+        else:
+            vendored = f"{RUST_LIBRARY}/vendor/{name}-{crate_version}"
+            texts = licence_texts(
+                (path.rsplit("/", 1)[1], data)
+                for path, data in files.items()
+                if path.rsplit("/", 1)[0] == vendored
+            )
+            if not texts:
+                raise NoticeError(f"crate {name} {crate_version} has no licence file")
+            components.append(
+                replace(
+                    item,
+                    licence=_crate_licence(files, f"{vendored}/Cargo.toml"),
+                    text_from=f"library/vendor/{name}-{crate_version} in {url}",
+                    texts=texts,
+                )
+            )
+    return components
+
+
+def rust_source_files(data: bytes, root: str) -> dict[str, bytes]:
+    """Read the files of a `rust-src` archive that the notices need."""
+    library = f"{root}/{RUST_LIBRARY}"
+    wanted = {f"{library}/Cargo.lock"}
+    wanted |= {
+        f"{library}/{path}"
+        for own in RUST_STD_PATH_CRATES.values()
+        if own is not None
+        for path in own
+    }
+    wanted |= {
+        f"{root}/{name}"
+        for name in ("COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT", "git-commit-hash")
+    }
+    files: dict[str, bytes] = {}
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        for member in archive:
+            directory, _, file = member.name.rpartition("/")
+            vendored = directory.startswith(f"{library}/vendor/") and (
+                directory.count("/") == library.count("/") + 2
+            )
+            if not member.isfile() or not (
+                member.name in wanted
+                or (vendored and (file == "Cargo.toml" or LICENCE_NAME.fullmatch(file)))
+            ):
+                continue
+            extracted = archive.extractfile(member)
+            if extracted is not None:
+                files[member.name.removeprefix(f"{root}/")] = extracted.read()
+    missing = {name.removeprefix(f"{root}/") for name in wanted} - set(files)
+    if missing:
+        raise NoticeError(f"the Rust source has no {', '.join(sorted(missing))}")
+    return files
+
+
+def std_closure(packages: list[dict[str, object]]) -> list[dict[str, object]]:
+    """`std` and every package its lockfile entry depends on, transitively."""
+    by_key = {f"{p['name']} {p['version']}": p for p in packages}
+    by_name: dict[str, list[str]] = {}
+    for key, package in by_key.items():
+        by_name.setdefault(str(package["name"]), []).append(key)
+
+    def key_of(dependency: str) -> str:
+        parts = dependency.split(" ")
+        if len(parts) > 1:
+            return f"{parts[0]} {parts[1]}"
+        (only,) = by_name[parts[0]]
+        return only
+
+    (start,) = by_name["std"]
+    seen: set[str] = set()
+    pending = [start]
+    while pending:
+        key = pending.pop()
+        if key not in seen:
+            seen.add(key)
+            dependencies = by_key[key].get("dependencies", [])
+            assert isinstance(dependencies, list)
+            pending.extend(key_of(str(item)) for item in dependencies)
+    return [by_key[key] for key in sorted(seen)]
+
+
+def _crate_licence(files: dict[str, bytes], manifest: str) -> str:
+    package = tomllib.loads(files[manifest].decode("utf-8")).get("package", {})
+    return str(package.get("license", "not declared"))
 
 
 def crate_component(
@@ -486,7 +777,10 @@ def crate_component(
 
 
 def python_components(
-    sites: Iterable[Path], texts_directory: Path, crates_url: str
+    sites: Iterable[Path],
+    texts_directory: Path,
+    crates_url: str,
+    rust_dist_url: str,
 ) -> list[Component]:
     components = []
     for site in sites:
@@ -506,11 +800,14 @@ def python_components(
             )
             if not distribution.native:
                 continue
+            components.extend(vendored_libraries(distribution, texts))
             handling = NATIVE_DISTRIBUTIONS.get(distribution.name)
             if handling == "vendored-libraries":
-                components.extend(vendored_libraries(distribution, texts))
+                pass
             elif handling == "cargo-sbom":
-                components.extend(cargo_components(distribution, crates_url))
+                components.extend(
+                    cargo_components(distribution, crates_url, rust_dist_url)
+                )
             elif handling == "supplement":
                 components.append(supplement(distribution, texts_directory))
             else:
@@ -519,6 +816,72 @@ def python_components(
                     "that no reviewed notice accounts for"
                 )
     return components
+
+
+def unaccounted(root: Path, owned: set[str], allowed: Iterable[str]) -> list[str]:
+    """Files and links under `root` that no RECORD lists and no pattern allows."""
+    patterns = (*allowed, BYTECODE, "*.dist-info/*")
+    found = []
+    for directory, subdirectories, files in os.walk(root):
+        links = [name for name in subdirectories if Path(directory, name).is_symlink()]
+        for name in sorted([*files, *links]):
+            path = os.path.normpath(Path(directory, name))
+            relative = Path(path).relative_to(root).as_posix()
+            if path not in owned and not any(
+                fnmatch.fnmatchcase(relative, pattern) for pattern in patterns
+            ):
+                found.append(relative)
+    return found
+
+
+def virtualenv_components(
+    environment: Path, sites: Iterable[Path], texts_directory: Path
+) -> list[Component]:
+    """Account for every file in the virtual environment and the other sites."""
+    sites = list(sites)
+    owned = {
+        path
+        for site in sites
+        for distribution in distributions(site)
+        for path in distribution.owned()
+    }
+    checks: list[tuple[Path, tuple[str, ...]]] = [
+        (environment, (*VIRTUALENV_NOTICED, *VIRTUALENV_PLAIN))
+    ]
+    checks += [
+        (site, SITE_PLAIN) for site in sites if not site.is_relative_to(environment)
+    ]
+    for root, allowed in checks:
+        stray = unaccounted(root, owned, allowed)
+        if stray:
+            raise NoticeError(
+                f"{root / stray[0]} belongs to no package and no reviewed component"
+            )
+    noticed = sorted(
+        path.relative_to(environment).as_posix()
+        for pattern in VIRTUALENV_NOTICED
+        for path in environment.glob(pattern)
+    )
+    if not noticed:
+        return []
+    configuration = (environment / "pyvenv.cfg").read_text(encoding="utf-8")
+    uv = re.search(r"^uv = (\S+)$", configuration, re.M)
+    return [
+        Component(
+            section="python",
+            name="virtualenv scripts (written by uv)",
+            version=uv[1] if uv else "",
+            licence="MIT",
+            text_from="scripts/third_party_notice_texts/virtualenv.txt",
+            texts=(
+                Text(
+                    "virtualenv.txt",
+                    (texts_directory / "virtualenv.txt").read_text(encoding="utf-8"),
+                ),
+            ),
+            details=tuple(f"In the image: {path}" for path in noticed),
+        )
+    ]
 
 
 # --- CPython ----------------------------------------------------------------
@@ -723,7 +1086,9 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--ffmpeg-dir", type=Path, required=True)
     parser.add_argument("--ffprobe", type=Path, required=True)
     parser.add_argument("--supplement-texts", type=Path, required=True)
+    parser.add_argument("--virtualenv", type=Path, required=True)
     parser.add_argument("--crates-url", default="https://static.crates.io/crates")
+    parser.add_argument("--rust-dist-url", default="https://static.rust-lang.org/dist")
     parser.add_argument("--cpython-source-url", required=True)
     parser.add_argument("--cpython-sha256", required=True)
     parser.add_argument("--cpython-version", required=True)
@@ -737,7 +1102,13 @@ def main(arguments: list[str] | None = None) -> int:
                 font_component(options.font_licence),
                 *browser_components(options.browser_notices),
                 *python_components(
-                    options.site_packages, options.supplement_texts, options.crates_url
+                    options.site_packages,
+                    options.supplement_texts,
+                    options.crates_url,
+                    options.rust_dist_url,
+                ),
+                *virtualenv_components(
+                    options.virtualenv, options.site_packages, options.supplement_texts
                 ),
                 *cpython_components(
                     options.cpython_source_url,

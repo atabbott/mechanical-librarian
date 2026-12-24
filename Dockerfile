@@ -81,9 +81,11 @@ RUN ML_FRONTEND_PREBUILT_DIR=/frontend-dist \
 # its licence text here (ADR-0116, decision 7). This stage starts from the
 # shipped stage's own base, so the Debian packages and the interpreter it reads
 # are the ones that ship. It downloads only what it can check by hash: the
-# CPython source release the base image records in `PYTHON_SHA256`, and the
-# Rust crates pydantic-core's own SBOM lists with their SHA-256. The script
-# stops the build when any component has no licence text.
+# CPython source release the base image records in `PYTHON_SHA256`, the Rust
+# crates pydantic-core's own SBOM lists with their SHA-256, and the reviewed
+# Rust toolchain's standard library source. The script stops the build when
+# any component has no licence text, or a file in the virtual environment
+# belongs to no component.
 FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c AS notices
 COPY --from=probe-build /usr/local/bin/ffprobe /usr/local/bin/ffprobe
 COPY --from=probe-build /licenses/ffmpeg /notices/ffmpeg
@@ -94,6 +96,7 @@ COPY scripts/write_third_party_notices.py /notices/write_third_party_notices.py
 COPY scripts/third_party_notice_texts /notices/texts
 RUN python3 -I /notices/write_third_party_notices.py \
         --output /licenses \
+        --virtualenv /opt/mechanical-librarian \
         --site-packages /opt/mechanical-librarian/lib/python3*/site-packages \
         --site-packages "$(python3 -I -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" \
         --browser-notices /notices/browser-packages.json \

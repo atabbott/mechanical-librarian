@@ -15,6 +15,33 @@ from scripts import write_third_party_notices as notices
 ROOT = Path(__file__).parents[2]
 MIT = "MIT License\n\nCopyright (c) Example Authors\n"
 APACHE = "Apache License\nVersion 2.0, January 2004\n"
+RUSTC = "1" * 40
+STD_LOCK = """
+version = 4
+
+[[package]]
+name = "std"
+version = "0.0.0"
+dependencies = ["core", "compiler_builtins", "gimli", "rand"]
+
+[[package]]
+name = "core"
+version = "0.0.0"
+
+[[package]]
+name = "compiler_builtins"
+version = "0.1.160"
+
+[[package]]
+name = "gimli"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "rand"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"""
 
 
 def _dist(
@@ -92,17 +119,53 @@ def _sbom_entry(
     return entry
 
 
-def _cargo_dist(site: Path, entries: list[dict[str, object]]) -> None:
-    info = _dist(
-        site,
-        "pydantic-core",
-        licences={"LICENSE": MIT},
-        record=("pydantic_core/_pydantic_core.cpython-315-x86_64-linux-gnu.so",),
-    )
+def _cargo_dist(
+    site: Path,
+    entries: list[dict[str, object]],
+    *,
+    linked: tuple[str, ...] = (),
+    rustc: str = RUSTC,
+) -> None:
+    binary = "pydantic_core/_pydantic_core.cpython-315-x86_64-linux-gnu.so"
+    info = _dist(site, "pydantic-core", licences={"LICENSE": MIT}, record=(binary,))
     (info / "sboms").mkdir()
     (info / "sboms" / "crates.cdx.json").write_text(
         json.dumps({"bomFormat": "CycloneDX", "components": entries})
     )
+    strings = [f"/rustc/{rustc}/library/core/src/lib.rs"]
+    strings += [f"/cargo/registry/0123/{crate}/src/lib.rs" for crate in linked]
+    (site / binary).parent.mkdir(parents=True)
+    (site / binary).write_bytes(b"\x7fELF\0" + "\0".join(strings).encode())
+
+
+@pytest.fixture(autouse=True)
+def _rust_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reviewed toolchain whose `rust-src` archive is in the test mirror."""
+    root, library = "rust-src-9.9.9", "rust-src-9.9.9/" + notices.RUST_LIBRARY
+    builtins = f"{library}/compiler-builtins"
+    files = {
+        f"{root}/COPYRIGHT": b"Rust copyright\n",
+        f"{root}/LICENSE-APACHE": APACHE.encode(),
+        f"{root}/LICENSE-MIT": b"Rust MIT\n",
+        f"{root}/git-commit-hash": RUSTC.encode(),
+        f"{library}/Cargo.lock": STD_LOCK.encode(),
+        f"{builtins}/LICENSE.txt": b"builtins licence\n",
+        f"{builtins}/compiler-builtins/Cargo.toml": (
+            b'[package]\nname = "compiler_builtins"\nlicense = "MIT AND Apache-2.0"\n'
+        ),
+        f"{library}/vendor/gimli-0.34.0/Cargo.toml": (
+            b'[package]\nname = "gimli"\nlicense = "MIT OR Apache-2.0"\n'
+        ),
+        f"{library}/vendor/gimli-0.34.0/LICENSE-MIT": b"gimli MIT\n",
+        f"{library}/vendor/gimli-0.34.0/src/LICENSE": b"nested\n",
+        f"{library}/vendor/rand-0.9.5/Cargo.toml": b'[package]\nname = "rand"\n',
+    }
+    data = _tar(files, "w:xz")
+    mirror = tmp_path / "mirror"
+    mirror.mkdir(exist_ok=True)
+    (mirror / "rust-src-9.9.9.tar.xz").write_bytes(data)
+    toolchains = {RUSTC: ("9.9.9", hashlib.sha256(data).hexdigest())}
+    monkeypatch.setattr(notices, "RUST_TOOLCHAINS", toolchains)
 
 
 def _texts(tmp_path: Path) -> Path:
@@ -110,6 +173,7 @@ def _texts(tmp_path: Path) -> Path:
     directory.mkdir()
     (directory / "libffi.txt").write_text("libffi notice\n")
     (directory / "libargon2.txt").write_text("libargon2 notice\n")
+    (directory / "virtualenv.txt").write_text("virtualenv notice\n")
     return directory
 
 
@@ -117,7 +181,7 @@ def _python(
     tmp_path: Path, site: Path, mirror: Path | None = None
 ) -> list[notices.Component]:
     crates = (mirror or tmp_path / "mirror").as_uri()
-    return notices.python_components([site], _texts(tmp_path), crates)
+    return notices.python_components([site], _texts(tmp_path), crates, crates)
 
 
 def test_pure_distributions_carry_every_licence_file(tmp_path: Path) -> None:
@@ -232,7 +296,7 @@ def test_crates_come_from_the_sbom_with_their_own_licence_files(tmp_path: Path) 
         ),
         _sbom_entry("autocfg", "1.3.0", None, scope="excluded"),
     ]
-    _cargo_dist(site, entries)
+    _cargo_dist(site, entries, linked=("serde-1.0.0", "gimli-0.34.0"))
     crates = {
         c.name: c for c in _python(tmp_path, site, mirror) if c.section == "bundled"
     }
@@ -277,6 +341,131 @@ def test_crate_licence_files_only_from_the_archive_root(tmp_path: Path) -> None:
         "w:gz",
     )
     assert notices.archive_members(data, "c-1") == {"LICENSE": b"root"}
+
+
+def test_rust_standard_library_comes_from_the_reviewed_toolchain(
+    tmp_path: Path,
+) -> None:
+    site = tmp_path / "site"
+    _cargo_dist(site, [], linked=("gimli-0.34.0",))
+    crates = {c.name: c for c in _python(tmp_path, site) if c.section == "bundled"}
+    std = crates["Rust standard library (in pydantic-core)"]
+    assert (std.version, std.licence) == ("9.9.9", "MIT OR Apache-2.0")
+    assert [t.name for t in std.texts] == ["COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT"]
+    owner = "in pydantic-core's Rust standard library"
+    builtins = crates[f"compiler_builtins ({owner})"]
+    assert (builtins.licence, builtins.texts[0].text) == (
+        "MIT AND Apache-2.0",
+        "builtins licence\n",
+    )
+    gimli = crates[f"gimli ({owner})"]
+    assert gimli.in_image and [t.text for t in gimli.texts] == ["gimli MIT\n"]
+    rand = crates[f"rand ({owner})"]
+    assert not rand.in_image
+    assert rand.reason == "used only by the standard library's tests"
+    # Path crates under the Rust project's own licence need no entry of their own.
+    assert f"core ({owner})" not in crates
+
+
+@pytest.mark.parametrize(
+    ("rustc", "linked", "message"),
+    [
+        ("2" * 40, (), "not a reviewed toolchain"),
+        (RUSTC, ("tokio-1.0.0",), "crate tokio 1.0.0, which neither its SBOM"),
+        (RUSTC, ("rand-0.9.5",), "crate rand 0.9.5, which neither its SBOM"),
+    ],
+    ids=["unreviewed_toolchain", "unlisted_crate", "crate_listed_as_not_linked"],
+)
+def test_rust_code_nothing_accounts_for_stops_the_build(
+    tmp_path: Path, rustc: str, linked: tuple[str, ...], message: str
+) -> None:
+    site = tmp_path / "site"
+    _cargo_dist(site, [], linked=linked, rustc=rustc)
+    with pytest.raises(notices.NoticeError, match=re.escape(message)):
+        _python(tmp_path, site)
+
+
+def test_unreviewed_standard_library_path_crate_stops_the_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reviewed = dict(notices.RUST_STD_PATH_CRATES)
+    del reviewed["core"]
+    monkeypatch.setattr(notices, "RUST_STD_PATH_CRATES", reviewed)
+    site = tmp_path / "site"
+    _cargo_dist(site, [])
+    with pytest.raises(notices.NoticeError, match="unreviewed core"):
+        _python(tmp_path, site)
+
+
+def test_every_native_distribution_is_checked_for_vendored_libraries(
+    tmp_path: Path,
+) -> None:
+    site = tmp_path / "site"
+    record = ("cffi/_x.abi3.so", "cffi.libs/libssl-0123abcd.so.3")
+    _dist(site, "cffi", licences={"LICENSE": MIT}, record=record)
+    with pytest.raises(notices.NoticeError, match="cffi vendors libssl-0123abcd"):
+        _python(tmp_path, site)
+
+
+def test_an_installed_executable_counts_as_compiled_code(tmp_path: Path) -> None:
+    site = tmp_path / "lib" / "python3.15" / "site-packages"
+    _dist(site, "fasttool", licences={"LICENSE": MIT}, record=("../../../bin/tool",))
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "tool").write_bytes(b"\x7fELF\2\1")
+    with pytest.raises(notices.NoticeError, match="fasttool ships compiled code"):
+        _python(tmp_path, site)
+
+
+def _venv(tmp_path: Path) -> tuple[Path, Path]:
+    environment = tmp_path / "venv"
+    site = environment / "lib" / "python3.15" / "site-packages"
+    _dist(site, "shared-one", licences={"LICENSE": MIT}, record=("shared_one/x.py",))
+    (site / "shared_one").mkdir()
+    (site / "shared_one" / "x.py").write_text("")
+    (site / "shared_one" / "__pycache__").mkdir()
+    (site / "shared_one" / "__pycache__" / "x.cpython-315.pyc").write_bytes(b"")
+    (site / "_virtualenv.py").write_text("")
+    (site / "_virtualenv.pth").write_text("import _virtualenv")
+    (environment / "bin").mkdir()
+    (environment / "bin" / "activate").write_text("")
+    (environment / "bin" / "python").symlink_to("/usr/local/bin/python3")
+    (environment / "lib64").symlink_to("lib")
+    (environment / "pyvenv.cfg").write_text("home = /usr/local/bin\nuv = 0.12.23\n")
+    return environment, site
+
+
+def test_virtualenv_files_get_virtualenvs_notice(tmp_path: Path) -> None:
+    environment, site = _venv(tmp_path)
+    system = tmp_path / "system"
+    system.mkdir()
+    (system / "README.txt").write_text("")
+    (component,) = notices.virtualenv_components(
+        environment, [site, system], _texts(tmp_path)
+    )
+    assert (component.name, component.version, component.licence) == (
+        "virtualenv scripts (written by uv)",
+        "0.12.23",
+        "MIT",
+    )
+    assert component.texts[0].text == "virtualenv notice\n"
+    assert component.details == (
+        "In the image: bin/activate",
+        "In the image: lib/python3.15/site-packages/_virtualenv.pth",
+        "In the image: lib/python3.15/site-packages/_virtualenv.py",
+    )
+
+
+@pytest.mark.parametrize(
+    "stray",
+    ["lib/python3.15/site-packages/vendored.py", "bin/helper", "share/x/data.bin"],
+)
+def test_file_no_package_owns_stops_the_build(tmp_path: Path, stray: str) -> None:
+    environment, site = _venv(tmp_path)
+    path = environment / stray
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    with pytest.raises(notices.NoticeError, match=re.escape(stray)):
+        notices.virtualenv_components(environment, [site], _texts(tmp_path))
 
 
 def _ffprobe(tmp_path: Path, *, version: str = "9.0.2", gpl: bool = False) -> Path:
@@ -453,9 +642,10 @@ def _browser(tmp_path: Path) -> Path:
 
 
 def _arguments(tmp_path: Path, output: Path) -> list[str]:
-    site = tmp_path / "site"
+    environment = tmp_path / "venv"
+    site = environment / "lib" / "python3.15" / "site-packages"
     if not site.exists():
-        _dist(site, "shared-one", licences={"LICENSE": MIT})
+        _venv(tmp_path)
         _dist(site, "shared-two", licences={"LICENSE": MIT})
         _dpkg(tmp_path / "root")
         _ffprobe(tmp_path)
@@ -467,6 +657,8 @@ def _arguments(tmp_path: Path, output: Path) -> list[str]:
     return [
         "--output",
         str(output),
+        "--virtualenv",
+        str(environment),
         "--site-packages",
         str(site),
         "--browser-notices",
@@ -480,6 +672,8 @@ def _arguments(tmp_path: Path, output: Path) -> list[str]:
         "--supplement-texts",
         str(tmp_path / "texts"),
         "--crates-url",
+        (tmp_path / "mirror").as_uri(),
+        "--rust-dist-url",
         (tmp_path / "mirror").as_uri(),
         "--cpython-source-url",
         url,
@@ -543,3 +737,4 @@ def test_dockerfile_notices_stage_reads_the_shipped_base() -> None:
     assert "apt-get" not in final
     assert dockerfile.count("ARG FFMPEG_VERSION=") == 1
     assert '--cpython-sha256 "${PYTHON_SHA256}"' in notices_stage
+    assert "--virtualenv /opt/mechanical-librarian \\\n" in notices_stage
