@@ -445,7 +445,10 @@ choose another. All is a wall of every cover with title and
 author. A cover you chose that is not yet written shows only under All, as
 Your choice, with the cover Audiobookshelf holds now. It stays your choice
 while each new reading offers the same cover and the cover in Audiobookshelf
-is unchanged. Otherwise it moves to To decide, and your choice is not written.
+is unchanged. Otherwise it moves to To decide, and your choice is not
+written. While the work's latest reading offers no covers, for example soon
+after the work was written to, it does not show as Your choice. The choice is
+kept, and the next reading that offers covers checks it.
 
 A suggested switch is a cover the measured cover rules would replace
 ([ADR-0093](../architecture/decisions/0093-measured-cover-rules-and-current-cover-protection.md))

@@ -1782,7 +1782,9 @@ def test_a_chosen_cover_on_a_case_that_takes_no_comparison_waits_for_one(
             kept.review_case_id, 50
         )
         assert _outcomes(repository) == []
-        assert _cover_group(repository) != "chosen"
+        # Listed as a work with no comparison is, by whether its case offers
+        # a choice (this one, admitted without being kept, does).
+        assert _cover_group(repository) == "kept"
         assert "cover" not in {item["destination"] for item in _attention(repository)}
         (selection,) = _selections(repository)
         assert selection["decision_id"] == decision.decision_id

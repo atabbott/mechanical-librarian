@@ -1977,8 +1977,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
 
         It stays complete while its current case or answer stands, is projected
         again for a pending description or a cover compared under another
-        policy, due again (`_COVER_DUE_SQL`) or asked again by the owner
-        (`cover_answer_due`) when its ProposalSet has
+        policy, due again (`_COVER_DUE_SQL`), asked again by the owner
+        (`cover_answer_due`) or owing a chosen cover a check that waited on
+        a source now ended (`_cover_check_waits`) when its ProposalSet has
         anything actionable (a kept case asks no advice), and is otherwise
         admitted again. Returns its stage, state, outcome and case.
         """
