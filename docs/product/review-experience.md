@@ -83,13 +83,14 @@ covers the claim token and container.
   could not find, each Found or Not found with what to do, and checks again.
   Setup never creates a mount.
 - Setup groups metadata sources as Books and ebooks, and Audiobooks. The
-  sources that suit the chosen libraries start ticked. Hardcover and Google Books need an API key while
+  sources that suit the chosen libraries start ticked, and each can be
+  unticked before Continue. Hardcover and Google Books need an API key while
   they are on. Without either, setup says most ebooks will wait for your
   review, and lets you continue.
 - The AI advice step takes one Anthropic, OpenAI or OpenRouter key, names
-  its service from the prefix, and on Check key points all four tasks at
-  its models. Then it shows the saved key, with Replace key. Other choices
-  wait for Settings.
+  its service from the prefix, and Check key points all four tasks at its
+  models, then shows the saved key with Replace key. Other choices wait for
+  Settings.
 - Secrets live only in their inputs, each with an accessible reveal control.
   A refused reviewer key stays in its input. An expired session keeps
   every recorded step.

@@ -2673,7 +2673,9 @@ const typeKey = async (value = 'sk-or-synthetic') => {
 const expectKeySaved = () => {
   const saved = document.querySelector('[data-reviewer-configured]')
   expect(saved).toBeVisible()
-  expect(saved?.parentElement?.firstElementChild).toBe(saved)
+  expect(saved).toHaveClass('confirmation')
+  // First in the form, after any alert that opens it.
+  expect(saved?.parentElement?.querySelector(':scope > :not(.error)')).toBe(saved)
   const replace = screen.getByRole('button', { name: 'Replace key' })
   expect(saved?.nextElementSibling).toBe(replace)
   expect(replace).not.toHaveClass('primary')
@@ -2894,6 +2896,11 @@ it('opens the key box from Replace key and closes it with Keep current key (#214
   expect(screen.queryByRole('button', { name: 'Replace key' })).toBeNull()
   const keep = screen.getByRole('button', { name: 'Keep current key' })
   expect(check.nextElementSibling).toBe(keep)
+  expect(screen.getByText('Get a key')).toBeVisible()
+  // OpenRouter's data use shows under the hint as before.
+  fireEvent.input(keyBox(), { target: { value: 'sk-or-synthetic' } })
+  expect(screen.getByText('Cover previews are sent to the selected provider.')).toBeVisible()
+  fireEvent.input(keyBox(), { target: { value: '' } })
   // The current key's line stays above the box.
   expect(screen.getByText('Anthropic key saved. All four tasks use Claude Sonnet.')).toBeVisible()
 
@@ -2944,6 +2951,30 @@ it('keeps a refused replacement key in its box until Keep current key (#2142)', 
   expect(keyBox()).not.toHaveAttribute('aria-invalid')
   expectKeySaved()
   expect(screen.getByRole('button', { name: 'Replace key' })).toHaveFocus()
+})
+
+it('draws the saved key again, not the open box, after another redraw of the step (#2142)', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof globalThis.fetch>(async (request, init) => {
+      const url = requestUrl(request)
+      if (url === '/api/setup/reviewer' && init?.method === 'POST')
+        return response({ detail: { error: 'csrf' } }, 403)
+      return reviewerRead(url, labAccess(sonnetEverywhere)) ?? response(setupState('reviewer'))
+    }),
+  )
+  runSetup()
+  await openReplace()
+  fireEvent.input(keyBox(), { target: { value: 'sk-ant-other' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Skip for now' }))
+  // Setup changed elsewhere: the fresh step shows the saved key, with the
+  // box closed and nothing typed kept.
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent(
+    'Setup changed in another tab. The latest recorded step has been restored.',
+  )
+  expectKeySaved()
+  expect(keyBox()).toHaveValue('')
 })
 
 it('keeps the open key box and its key when the form token rotated on a replacement (#2142)', async () => {
@@ -3048,11 +3079,14 @@ it.each([
     expect(alert.nextElementSibling).toBeNull()
     expect(pressed).toBeEnabled()
     expect(pressed).toHaveFocus()
-    if (mapped)
-      expect(
-        screen.getByText('Anthropic key saved. All four tasks use Claude Sonnet.'),
-      ).toBeVisible()
+    // A key that went away elsewhere is no longer shown as saved (#2142).
+    expect(document.querySelector('[data-reviewer-configured]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Replace key' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Keep current key' })).toBeNull()
+    expect(keyBox()).toBeVisible()
     expect(screen.getByRole('button', { name: 'Check key' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Check key' })).toHaveClass('primary')
+    expect(screen.getByRole('button', { name: 'Continue' })).not.toHaveClass('primary')
   },
 )
 
@@ -3205,7 +3239,7 @@ it.each([
     '/api/setup/reviewer',
     409,
     'reviewer_unconfigured',
-    'Replace key',
+    'Skip for now',
   ],
   ['Start', 'kick_off', 'Start', '/api/setup/kick-off', 503, 'activation_failed', null],
 ] as const)(
