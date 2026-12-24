@@ -39,14 +39,14 @@ offers Reload.
 ## On Activity
 
 While Library has works, Activity has a Library progress card after the status
-box and above the ledger. It shows the linked line for the whole library. With
+box and above Events. It shows the linked line for the whole library. With
 two or more libraries, "By library" repeats the line for each one under its
 name. "Fields that need you" lists each field with works that need you, most
 first, such as "Cover 120 works". These rows are plain text, because Library
 has no filter by library or field.
 
-At 760 pixels and narrower the ledger comes first, so the card follows the
-ledger and the status box, shown in full.
+At 760 pixels and narrower Events comes first, so the card follows Events
+and the status box, shown in full.
 
 While the counts load, the card says "Counting works…" and the line reads `…`.
 A failed read says "Library progress could not be loaded." with Try again, and

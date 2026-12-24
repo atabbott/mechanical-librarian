@@ -54,7 +54,7 @@ export function ActivityStatusCopy({
     <>
       <h2 id="activity-status-title">
         {recoveryCount
-          ? 'Some works are held'
+          ? 'Some writes or lookups are on hold'
           : ownerAction
             ? ownerAction === 1
               ? 'A stopped change needs you'
@@ -78,8 +78,8 @@ export function ActivityStatusCopy({
             ? 'Affected works are held until they can be checked again.'
             : ownerAction
               ? ownerAction === 1
-                ? `Its entry below, marked Closed, says why. Nothing retries it on its own: follow its advice, or choose the field again. If it is not listed, ${filtered ? 'widen the range or clear filters' : 'widen the range'}.`
-                : `Each one’s entry below, marked Closed, says why. Nothing retries them on their own: follow its advice, or choose the field again. If one is not listed, ${filtered ? 'widen the range or clear filters' : 'widen the range'}.`
+                ? `Its entry in Events, marked Closed, says why. Nothing retries it on its own: follow its advice, or choose the field again. If it is not listed, ${filtered ? 'widen the range or clear filters' : 'widen the range'}.`
+                : `Each one’s entry in Events, marked Closed, says why. Nothing retries them on their own: follow its advice, or choose the field again. If one is not listed, ${filtered ? 'widen the range or clear filters' : 'widen the range'}.`
               : throttled
                 ? throttleRemedy
                   ? 'A source needs its API key added or checked. Its lookups wait until then.'

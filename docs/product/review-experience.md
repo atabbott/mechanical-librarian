@@ -570,7 +570,7 @@ permission, and neither says no action is needed while no library has permission
 
 ### Events
 
-The ledger shows one row per change: the work or setting, the field, the exact
+Events shows one row per change: the work or setting, the field, the exact
 before and after, who chose it, and whether Audiobookshelf confirmed it.
 Categories are your choice, automatic choice, policy change, and hold or retry.
 Values come from the record made then. A write that stopped trying offers

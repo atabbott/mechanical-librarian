@@ -797,7 +797,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
             : connection?.state === 'paused'
               ? 'Connection failed'
               : recoveryCount
-                ? 'Works held'
+                ? 'On hold'
                 : ownerAction
                   ? 'Action needed'
                   : throttleRemedy
@@ -1061,7 +1061,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                   node?.querySelector<HTMLElement>('[data-activity-focus="page-size"]') ?? null
               }}
             >
-              <span>Events</span>
+              <span>Show</span>
               <Dropdown
                 compact
                 focusKey="page-size"
@@ -1336,7 +1336,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
               <dd>{reasons.held_for_recovery}</dd>
             </div>
             <div>
-              <dt>Works held</dt>
+              <dt>Holds</dt>
               <dd>{recoveryCount}</dd>
             </div>
           </dl>

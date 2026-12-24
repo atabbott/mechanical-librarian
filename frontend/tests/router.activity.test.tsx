@@ -1360,12 +1360,12 @@ describe('Activity route', () => {
     [
       1,
       'A stopped change needs you',
-      'Its entry below, marked Closed, says why. Nothing retries it on its own: follow its advice, or choose the field again. If it is not listed, widen the range.',
+      'Its entry in Events, marked Closed, says why. Nothing retries it on its own: follow its advice, or choose the field again. If it is not listed, widen the range.',
     ],
     [
       2,
       '2 stopped changes need you',
-      'Each one’s entry below, marked Closed, says why. Nothing retries them on their own: follow its advice, or choose the field again. If one is not listed, widen the range.',
+      'Each one’s entry in Events, marked Closed, says why. Nothing retries them on their own: follow its advice, or choose the field again. If one is not listed, widen the range.',
     ],
   ])(
     'never reads calm while %i changes wait on the owner',
@@ -1395,7 +1395,7 @@ describe('Activity route', () => {
     }
     renderRoute(path, http)
 
-    const detail = await screen.findByText(/^Its entry below, marked Closed/u)
+    const detail = await screen.findByText(/^Its entry in Events, marked Closed/u)
     expect(detail.textContent.endsWith(`If it is not listed, ${ending}`)).toBe(true)
   })
 
@@ -1507,7 +1507,9 @@ describe('Activity route', () => {
     }
     renderRoute('/activity', http)
 
-    expect(await screen.findByRole('heading', { name: 'Some works are held' })).toBeVisible()
+    expect(
+      await screen.findByRole('heading', { name: 'Some writes or lookups are on hold' }),
+    ).toBeVisible()
     await openActivityAuthority(user)
     // Each field hold names its field and says it lasts a day (#2188).
     expect(
@@ -5175,7 +5177,7 @@ describe('Activity checks rows and filter notice (#1281)', () => {
     renderRoute('/activity', http)
     await screen.findByText('Checked 2 fields, no changes')
     expect(screen.getByText('of 30 events').previousElementSibling).toHaveTextContent('1–25')
-    expect(screen.getByText('Events', { selector: '.cm-activity-page-size > span' })).toBeVisible()
+    expect(screen.getByText('Show', { selector: '.cm-activity-page-size > span' })).toBeVisible()
     await user.click(within(checksRow()).getByRole('button', { name: /^Details for /u }))
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByText('Checked 3 fields, no changes')
@@ -5990,7 +5992,9 @@ describe('owner language in Activity (#1286)', () => {
         ),
       }
       renderRoute('/activity', http)
-      expect(await screen.findByRole('heading', { name: 'Some works are held' })).toBeVisible()
+      expect(
+        await screen.findByRole('heading', { name: 'Some writes or lookups are on hold' }),
+      ).toBeVisible()
       const status = document.querySelector('.cm-activity-status')
       if (!(status instanceof HTMLElement)) throw new Error('the status panel renders')
       expect(within(status).getByText(paragraph)).toBeVisible()

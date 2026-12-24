@@ -102,7 +102,7 @@ export const WriteReadyNotice = () => {
           ? `${lapse}Writing ${String(consent.reasons.applying)} ${consent.reasons.applying === 1 ? 'change' : 'changes'}. ${String(consent.reasons.scheduled)} more ${consent.reasons.scheduled === 1 ? 'is' : 'are'} ready.`
           : consent.state === 'complete'
             ? lapse.trim()
-            : `${lapse}${String(consent.reasons.scheduled)} prepared ${consent.reasons.scheduled === 1 ? 'change is' : 'changes are'} ready to apply.`
+            : `${lapse}${String(consent.reasons.scheduled)} prepared ${consent.reasons.scheduled === 1 ? 'change is' : 'changes are'} ready to write.`
   return (
     <section
       className={`cm-library-handoff is-${consent.state}`}
