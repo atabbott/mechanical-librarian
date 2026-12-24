@@ -79,9 +79,9 @@ folder.
 
    When Audiobookshelf runs in Docker, the path it reports is the one inside
    its own container, not the folder's path on the host. Give each folder its
-   own name after `ML_MOUNT_`, in capital letters, digits and underscores,
-   such as `ML_MOUNT_AUDIOBOOKS`. Setup checks each library's folders against
-   these lines.
+   own name after `ML_MOUNT_`, starting with a letter, in capital letters,
+   digits and underscores, such as `ML_MOUNT_AUDIOBOOKS`. Setup checks each
+   library's folders against these lines.
    [Media mounts](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/deployment.md#media-mounts)
    has the rules.
 

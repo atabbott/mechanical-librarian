@@ -13,7 +13,7 @@ services:
     security_opt:
       - no-new-privileges:true
     # Loopback-only by default: reaching the review surface from another host
-    # is an explicit owner choice, made by overriding this line as described in
+    # is an explicit owner choice, made by changing this line as described in
     # docs/operations/deployment.md, not something the supported file does for
     # you.
     ports:
