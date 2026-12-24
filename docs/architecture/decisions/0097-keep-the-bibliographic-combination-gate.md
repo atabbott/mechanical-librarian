@@ -230,7 +230,7 @@ identifier-accepted record.
 
 ## Amendment: a subtitle that repeats the title leaves review alone (#2252)
 
-Status: proposed, awaiting the owner's acceptance (#2252)
+Status: accepted (accepted by the owner on 2026-12-24) (#2252)
 
 The Context says that when no combination survives, the three fields go to
 manual review. One subtitle row gives the owner nothing to answer: the

@@ -2539,6 +2539,7 @@ class InspectCurrentReviewCase:
             # The fields Book matching's level offer substitutes: the offer
             # `_read` composed and validated from this snapshot (#1355).
             substituted = level_offer_destinations(snapshot.level_offer_document)
+            offered_without_asking = {name for name, _ in snapshot.offer_rules}
             policy = ResolvedMetadataPolicy.from_data(
                 json.loads(snapshot.resolved_policy_document)
             )
@@ -2605,6 +2606,15 @@ class InspectCurrentReviewCase:
                     destination in substituted
                     and field["manual_required"] is True
                     and field["decision_actions"]
+                ):
+                    continue
+                # A field an offer rule names gives its one reason why it
+                # does not ask; why Automatic withheld a value would repeat it
+                # or contradict it (#2252). A paused field still asks, so it
+                # keeps the line.
+                if (
+                    destination in offered_without_asking
+                    and field["classification"] == "owner_choosable"
                 ):
                     continue
                 withheld, field["automatic_withheld_condition"] = _automatic_withheld(

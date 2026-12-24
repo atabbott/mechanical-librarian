@@ -386,6 +386,10 @@ def test_each_rule_leaves_attention_and_can_still_be_chosen(
     assert field["classification"] == "owner_choosable"
     assert field["classification_cause"] == "owner_choosable"
     assert field["classification_reason"] == OFFER_RULE_REASONS[rule]
+    # Its one reason stands alone: no line on why Automatic withheld a value
+    # (experience review finding 1).
+    assert field.get("automatic_withheld_reason") is None
+    assert field.get("automatic_withheld_condition") is None
     assert "accept" in field["decision_actions"]
     with closing(open_repository(database, create=False)) as repository:
         recorded = RecordHumanDecision(repository, clock=lambda: 10).run(
