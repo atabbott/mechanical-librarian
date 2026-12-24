@@ -2077,16 +2077,21 @@ _SCAN_REQUEST_CONTENTION_LOG = (
 )
 
 
-def test_scheduled_scan_request_blocked_by_a_writer_retries_on_a_later_pass(
+@pytest.mark.parametrize("holder", ("writer", "reader"))
+def test_scheduled_scan_request_blocked_by_another_connection_retries_on_a_later_pass(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    holder: str,
 ) -> None:
-    """#2463: a scheduled scan request that meets a held write lock waits a pass.
+    """#2463: a scheduled scan request that meets a held lock waits a pass.
 
-    A second connection holds RESERVED (BEGIN IMMEDIATE) from the scheduler's
-    first scan request, so the request's own BEGIN IMMEDIATE is plainly busy
-    with nothing begun. That is contention, not a persistence failure: start
+    From the scheduler's first scan request a second connection holds the
+    database. As a writer (BEGIN IMMEDIATE, RESERVED) it makes the request's
+    own BEGIN IMMEDIATE plainly busy with nothing begun. As a reader (an open
+    read transaction, SHARED, as a long Activity read holds), the request
+    begins and writes its rows, and its commit is busy, so the rows are rolled
+    back. Either is contention, not a persistence failure: start
     and later scheduling passes leave the stored scans exactly as they were and
     keep preparation running, and once the lock is released a later pass
     requests the scan. Negative control: without the scheduler's catch of
@@ -2141,8 +2146,15 @@ def test_scheduled_scan_request_blocked_by_a_writer_retries_on_a_later_pass(
     ) -> object:
         with blocking:
             if not blocked_attempts:
-                # A writer takes the lock just as the first scan is scheduled.
-                blocker.execute("BEGIN IMMEDIATE")
+                # Another connection takes the database just as the first
+                # scan is scheduled.
+                if holder == "writer":
+                    blocker.execute("BEGIN IMMEDIATE")
+                else:
+                    blocker.execute("BEGIN")
+                    blocker.execute(
+                        "SELECT count(*) FROM review_preparation_scans"
+                    ).fetchone()
             blocked_attempts.append(blocker.in_transaction)
         try:
             return short_timeout_while_blocked(
