@@ -484,13 +484,14 @@ evidence, not a content ISBN. Choosing an ISBN does not depend on a cover image
 ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
 
 An empty ebook ISBN has a second rule. It takes the ISBN the file itself
-states when a source record for the same book states the same ISBN, or when
-the file states it in both its package details and its copyright page. The
+states when a source record for the same book states it too. The same holds
+when the file states it in both its package details and copyright page. The
 ISBN must be the only one on offer once ISBN-10 and ISBN-13 forms are joined.
-The file must never label it print, hardcover, paperback or ambiguous. No
-source record carrying it may belong to another book, or go unchecked because
-this work lacks a title or a complete author list. The rule never replaces an
-ISBN and never covers an audiobook or an ASIN. Automatic does not write these
+The file must never label it print, hardcover or paperback, or label it
+unclearly. No source record carrying it may belong to another book, or go
+unchecked because this work lacks a title or a complete author list. The rule
+never replaces an ISBN and never covers an audiobook or an ASIN. Automatic
+does not write these
 fills until you have checked a
 [private random sample](../operations/owner-labels.md#file-stated-isbns) of
 about 40 of them and a

@@ -147,9 +147,9 @@ AI.
   An empty ebook ISBN may also be elected from the file's own `accepted` ISBN
   when it is the only ISBN family on offer and a second witness states that
   family. The reason is `file_stated_isbn` when the witness is an `accepted`
-  or `associated` edition claim on a source record that does not contradict
-  the work, and `file_page_isbn` when it is the package metadata and the
-  copyright page together. Nothing is elected when the file labels an ISBN of
+  or `associated` edition claim on a source record matched to this work, and
+  `file_page_isbn` when it is the package metadata and the copyright page
+  together. Nothing is elected when the file labels an ISBN of
   the family print or ambiguous, or when a source record carrying the family
   is `unrelated`, names another book, or cannot be compared because the work
   lacks a title or a complete author list. A record reached only through the
