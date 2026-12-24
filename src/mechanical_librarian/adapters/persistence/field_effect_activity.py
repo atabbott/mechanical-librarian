@@ -6573,8 +6573,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     member.library,
                 ):
                     raise FieldEffectError("consent")
-                # A permission an earlier build kept is bound to the library
-                # Settings names at its first write (#2418).
+                # Startup binds a permission an earlier build kept; this
+                # binds one it could not, at its first write (#2418).
                 bind_consent_library(
                     self._connection,
                     self._consent_library_ids(),

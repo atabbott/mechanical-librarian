@@ -148,7 +148,9 @@ CEILING = {
     # generations' provider recovery rows to status: one keyword each. 3390
     # since #2225 moved the description identity to application. 3391 since
     # #2289 passes the cover observer's readiness to the stages: one keyword.
-    "composition.py": 3391,
+    # 3398 since #2418 hands each library's Audiobookshelf ID to the consent
+    # check and marks the starting Settings: one call and one keyword each.
+    "composition.py": 3398,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -185,7 +187,9 @@ RESIDUAL: dict[str, int | None] = {
     _C + "_StoreRuntimeActivation": 119,
     # Builds each configured library's Audiobookshelf target, capability
     # observer and guarded application from adapters: construction only.
-    _C + "compose_continuous_guarded_application": 97,
+    # 103 since #2418 binds the configured library IDs for the consent check,
+    # with a keyword for the starting Settings: wiring, no decision added.
+    _C + "compose_continuous_guarded_application": 103,
     # Report composer shared by the CLI, run_batch and the review pipeline;
     # builds the target reader, artifact store and provider adapters per call.
     # 187 since #1064 binds each provider factory to the response store.
@@ -242,7 +246,8 @@ RESIDUAL: dict[str, int | None] = {
     # it, and closes it with the generation. 280 since #2187 asks it to delete
     # the restore point after 30 days: one keyword. 281 since #2208 hands
     # status the provider recovery rows: one keyword.
-    _C + "compose_store_runtime_generation": 281,
+    # 282 since #2418 passes whether it composes the starting Settings.
+    _C + "compose_store_runtime_generation": 282,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file-authority branch still duplicates
@@ -260,7 +265,8 @@ RESIDUAL: dict[str, int | None] = {
     # into _review_listener. 369 since #2187 asks file mode's generation to
     # delete the restore point after 30 days: one keyword. 370 since #2208
     # hands status the provider recovery rows: one keyword.
-    _C + "run_review_server": 370,
+    # 371 since #2418 marks its file Settings as the starting ones.
+    _C + "run_review_server": 371,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79

@@ -1043,13 +1043,21 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._field_effects.field_effect_consent_is_current(consent)
 
     def bind_consent_library_ids(
-        self, libraries: Iterable[LibraryConfiguration]
+        self,
+        libraries: Iterable[LibraryConfiguration],
+        adopted_at: int | None = None,
     ) -> None:
-        """Check write permission against the library Settings names (#2418)."""
+        """Check write permission against the library Settings names (#2418).
+
+        ``adopted_at`` is given only for the Settings a process starts with,
+        which bind any permission an earlier build kept.
+        """
         self._consent_library_ids = {
             (library.connection, library.name): library.library_id
             for library in libraries
         }
+        if adopted_at is not None:
+            self._field_effects.adopt_consent_libraries(adopted_at)
 
     def field_effect_consent_envelope_identity(self, library: str) -> str:
         return self._field_effect_activity.field_effect_consent_envelope_identity(

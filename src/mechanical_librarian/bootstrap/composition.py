@@ -642,10 +642,15 @@ def compose_continuous_guarded_application(
     private_root: Path | None = None,
     provider_recovery: SQLiteProviderRecoveryStore | None = None,
     credentials: dict[str, str] | None = None,
+    *,
+    startup: bool = False,
 ) -> ContinuousGuardedApplication:
     """Activate one configured Audiobookshelf instance across its libraries."""
     _bind_description_authority(repository, configuration.review)
-    repository.bind_consent_library_ids(configuration.libraries)
+    # Only the Settings the process starts with, never a Settings cutover's
+    # candidate, bind a write permission an earlier build kept (#2418).
+    adopted_at = int(time.time()) if startup else None
+    repository.bind_consent_library_ids(configuration.libraries, adopted_at)
     configured = tuple(
         (library.connection, library.name) for library in configuration.libraries
     )
@@ -2428,6 +2433,7 @@ def compose_store_runtime_generation(
                 private_root,
                 provider_recovery,
                 credentials=credentials,
+                startup=authority_snapshot is None,
             )
             if configuration.libraries
             else None
@@ -3042,6 +3048,7 @@ def run_review_server(
                     private_root,
                     provider_recovery,
                     credentials=credentials,
+                    startup=True,
                 )
                 if getattr(configuration, "libraries", ())
                 else None

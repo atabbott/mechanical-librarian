@@ -758,6 +758,41 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         )
 
     @local_operation
+    def adopt_consent_libraries(self, adopted_at: int) -> None:
+        """Bind each kept permission to the library it is running with.
+
+        A permission an earlier build kept has no binding. At startup the
+        Settings composed are the ones it ran under before the upgrade, so
+        binding them now makes a later change to another library read as a
+        lapse even where no write came first (#2418).
+        """
+        library_ids = self._consent_library_ids()
+        if library_ids is None:
+            return
+        transaction = self._transaction("adopt_consent_libraries")
+        try:
+            transaction.begin()
+            for connection, library in library_ids:
+                if self._connection.execute(
+                    "SELECT 1 FROM field_effect_consents WHERE current=1 "
+                    "AND json_extract(document,'$.consent.connection')=? "
+                    "AND json_extract(document,'$.consent.library')=? LIMIT 1",
+                    (connection, library),
+                ).fetchone():
+                    bind_consent_library(
+                        self._connection,
+                        library_ids,
+                        connection,
+                        library,
+                        adopted_at,
+                        granted=False,
+                    )
+            transaction.commit()
+        except sqlite3.Error as error:
+            transaction.rollback()
+            raise FieldEffectError("persistence") from error
+
+    @local_operation
     def revoke_library_field_effect_consents(
         self,
         connection: str,

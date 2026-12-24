@@ -8,9 +8,9 @@ gives it again, and a grant binds it to the library Settings names. A new
 address for the same library keeps it, as the owner's answers and pins do,
 since both follow the library's books.
 
-A permission an earlier build kept has no row until its next write binds it
-to the library Settings names then. A repository composed without the
-configured libraries checks nothing, as before.
+A permission an earlier build kept has no row until the Settings the process
+starts with bind it, or its next write does. A repository composed without
+the configured libraries checks nothing, as before.
 """
 
 from __future__ import annotations

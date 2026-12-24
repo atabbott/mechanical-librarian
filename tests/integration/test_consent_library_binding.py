@@ -62,6 +62,8 @@ def _compose(
     root: Path,
     repository: SQLiteMetadataReportRepository,
     configuration: ApplicationConfiguration,
+    *,
+    startup: bool = False,
 ) -> ContinuousGuardedApplication:
     recovery = composition.SQLiteProviderRecoveryStore.open(
         root / "guarded-provider-recovery.sqlite"
@@ -75,6 +77,7 @@ def _compose(
             Mock(),
             private_root=root / "private",
             provider_recovery=recovery,
+            startup=startup,
         )
     finally:
         recovery.close()
@@ -188,3 +191,27 @@ def test_pointing_back_before_any_new_grant_finds_the_permission_again(
     back = _compose(root, repository, configuration)
 
     assert back.destinations_consented(CONNECTION, LIBRARY, DESTINATIONS)
+
+
+def test_an_upgrade_keeps_permission_and_binds_it_to_the_library_it_ran_with(
+    environment: tuple[Path, SQLiteMetadataReportRepository],
+) -> None:
+    """A permission an earlier build kept has no binding. The first start of
+    this build binds it, so it keeps writing, and a later change to another
+    library lapses it even though nothing was written in between."""
+    root, repository = environment
+    configuration = _pipeline_configuration()
+    repository.grant_field_effect_consents(CONNECTION, (LIBRARY,), DESTINATIONS, 10)
+    repository._connection.execute("DELETE FROM field_effect_consent_libraries")
+
+    started = _compose(root, repository, configuration, startup=True)
+
+    assert started.destinations_consented(CONNECTION, LIBRARY, DESTINATIONS)
+    elsewhere = _compose(
+        root, repository, _pointed(configuration, library_id="library-2")
+    )
+    assert not elsewhere.destinations_consented(CONNECTION, LIBRARY, DESTINATIONS)
+    activity = repository.field_effect_activity_data(1, include_events=False)
+    assert [
+        {"connection": CONNECTION, "library": LIBRARY, "reason": "library_changed"}
+    ] == activity["lapsed_consents"]

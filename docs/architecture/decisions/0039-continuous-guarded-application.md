@@ -224,8 +224,15 @@ whichever Audiobookshelf library ID Settings later named for it.
    are superseded as under any replaced consent.
 5. Naming the original library ID again before a new grant makes the
    earlier consent current again, since nothing was withdrawn.
-6. A consent kept from a build before this one has no binding. Its next
-   claim binds it to the library ID named then.
+6. A consent kept from a build before this one has no binding. When the
+   process starts, the Settings it starts with, never a Settings change's
+   candidate, bind each such consent to the library ID they name, for
+   every configured library that holds a current consent. A claim still
+   binds an unbound consent as a backstop. Binding only at the next claim
+   would let a library with nothing to write keep its permission after
+   Settings point it at another library. One case remains: a
+   configuration file edited while the product is stopped across the
+   upgrade binds the edited ID, since nothing records the earlier one.
 7. The binding is per connection and library, not per consent, so a policy
    activation and an upgrade carry keep it.
 

@@ -259,7 +259,7 @@ def _consent_bases_admit_upgrades(_connection: sqlite3.Connection) -> None:
 
 # --- Format 7 -> 8: the library a write permission was given for (#2418) ---
 # The table, frozen as format 8 creates it. It starts empty: a permission an
-# earlier build kept is bound to the library Settings names at its next write.
+# earlier build kept is bound to the library the process starts with.
 V8_FIELD_EFFECT_CONSENT_LIBRARIES_SQL = "CREATE TABLE field_effect_consent_libraries (connection_name TEXT NOT NULL CHECK(length(connection_name) BETWEEN 1 AND 128), library_name TEXT NOT NULL CHECK(length(library_name) BETWEEN 1 AND 128), library_id TEXT NOT NULL CHECK(typeof(library_id)='text' AND length(library_id) BETWEEN 1 AND 128), bound_at INTEGER NOT NULL CHECK(typeof(bound_at)='integer' AND bound_at>=0), PRIMARY KEY(connection_name,library_name)) WITHOUT ROWID"
 
 

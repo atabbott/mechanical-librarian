@@ -4400,6 +4400,33 @@ def test_a_permission_kept_from_an_earlier_build_is_bound_at_its_first_write(
     assert [("primary", "books", "library-1")] == [row[:3] for row in rows]
 
 
+def test_a_permission_kept_from_an_earlier_build_is_bound_at_startup(
+    effects: _EffectEnvironment,
+) -> None:
+    """Startup binds a kept permission to the library it ran with, so a later
+    change to another library lapses it before any write (#2418)."""
+    (kept,) = effects.repository.grant_field_effect_consents(
+        "primary", ("books",), ("title",), 1
+    )
+    effects.repository._connection.execute("DELETE FROM field_effect_consent_libraries")
+    effects.repository.bind_consent_library_ids(
+        (
+            LibraryConfiguration("books", "primary", "library-1", "book", None, ()),
+            LibraryConfiguration("other", "primary", "library-9", "book", None, ()),
+        ),
+        7,
+    )
+    # Only the library holding a permission is bound.
+    assert [("primary", "books", "library-1", 7)] == _consent_library_rows(effects)
+    assert effects.repository.field_effect_consent_is_current(kept)
+
+    _consent_library(effects, "library-2")
+
+    assert not effects.repository.field_effect_consent_is_current(kept)
+    with pytest.raises(FieldEffectError, match="consent"):
+        effects.repository.current_field_effect_consent("primary", "books", "title")
+
+
 def test_a_library_pointed_elsewhere_loses_the_claim_race(
     effects: _EffectEnvironment,
 ) -> None:

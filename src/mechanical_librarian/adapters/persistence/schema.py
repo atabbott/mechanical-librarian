@@ -1439,8 +1439,8 @@ _FIELD_EFFECT_CONSENTS_SQL = (
     "document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 4096))"
 )
 # The Audiobookshelf library each library's write permission was given for
-# (ADR-0039, #2418): set when the owner grants it, or at the first write
-# after an upgrade from a build that kept none. Permission reads as lapsed
+# (ADR-0039, #2418): set when the owner grants it, or at the first start
+# (or write) after an upgrade from a build that kept none. Permission reads as lapsed
 # while Settings names another library id. Ledger.
 FIELD_EFFECT_CONSENT_LIBRARIES_SQL = (
     "CREATE TABLE field_effect_consent_libraries ("
