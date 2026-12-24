@@ -20,9 +20,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlencode
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
@@ -31,6 +33,7 @@ from mechanical_librarian.domain import cover_qualification_policy
 from mechanical_librarian.domain.cover_evidence import CoverSourceState
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.interfaces.web.app import _HistoryCoverItem
 from tests.integration import test_cover_choice_carry as covers
 from tests.integration.test_cover_rules_activation import (
     _UNDECODABLE,
@@ -430,3 +433,40 @@ def test_swapped_preview_bytes_are_refused_unread(
         assert response.headers["cache-control"] == "no-store, private"
         assert b"script" not in response.content
         assert b"synthetic" not in response.content
+
+
+def test_the_history_model_refuses_a_picture_that_is_not_its_own_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The response model passes a real entry's own picture and refuses one
+    naming another comparison, one on a declined change and one on an entry
+    with no decision, so a wrong join can't reach the browser."""
+    with _decided(tmp_path, monkeypatch) as decided:
+        items = _history(decided.client, decided.review_case_id)
+    (chosen, *_) = (item for item in items if item["picture_url"] is not None)
+    declined = next(item for item in items if item["kind"] == "no_action")
+    other = "cover_consideration_" + "0" * 64
+    _HistoryCoverItem.model_validate(chosen)
+    refused = (
+        {
+            **chosen,
+            "picture_url": chosen["picture_url"].replace(
+                chosen["consideration_id"], other
+            ),
+        },
+        {
+            **declined,
+            "picture_url": "/api/v1/covers/history-choice?"
+            + urlencode(
+                {
+                    "case": declined["review_case_id"],
+                    "consideration": declined["consideration_id"],
+                    "decision": declined["decision_id"],
+                }
+            ),
+        },
+        {**chosen, "decision": None},
+    )
+    for item in refused:
+        with pytest.raises(ValidationError, match="own cover choice"):
+            _HistoryCoverItem.model_validate(item)
