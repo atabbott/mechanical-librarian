@@ -1991,11 +1991,12 @@ def test_the_scratch_root_signs_in_with_its_access_token() -> None:
         )
         == "access-jwt"
     )
-    for login in (
+    logins: tuple[object, ...] = (
         {"user": {"token": "legacy"}},
         {"user": {"accessToken": ""}},
         {"user": None},
         [],
-    ):
+    )
+    for login in logins:
         with pytest.raises(QualificationError, match="root_login_invalid"):
             qualification._root_access_token(login)
