@@ -41,6 +41,9 @@ What works today:
 - The workspace you sign in to: Library (with Attention and work detail),
   Policy, Activity and Settings. Attention holds only the fields that need a
   decision.
+- Linking a work to the record that is its book, from Find this book on the
+  work in Library, or for many works at once from a file of ISBNs or ASINs in
+  Settings.
 - Automatic decisions for the options that a qualification record names.
   Mechanical Librarian records every outcome in History.
 - Writes to Audiobookshelf. Before each write, Mechanical Librarian checks that

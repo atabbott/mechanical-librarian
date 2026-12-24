@@ -39,10 +39,10 @@ incompatible build.
 
 0.37.0 Provider economy and 0.38.0 Owner-directed matching are delivered too.
 Mechanical Librarian keeps each source's answers and reuses them, so preparing
-a book again sends far fewer requests, and it searches every finished book
-again every 90 days. From a work in Library you can search one source and link
-the record that is its book, or link many works at once from a file of ISBNs
-or ASINs.
+a book again sends far fewer requests. It searches every finished book again
+every 90 days. From a work in Library you can search one source and link the
+record that is its book. Settings can link many works at once from a file of
+ISBNs or ASINs.
 
 The [changelog](../../CHANGELOG.md) lists each change you can see.
 
@@ -84,12 +84,14 @@ The [changelog](../../CHANGELOG.md) lists each change you can see.
 1.0.0 needs a measurement of a full library once every queued source lookup has
 finished. The measurement comes from a report-only deployment that runs
 continuously. Before the release candidate, the loosened admission rules and
-owner-directed matching are also qualified on a real library, and an upgrade
-that has to ask your answers again keeps your settings, keys and password.
+owner-directed matching are also qualified on a real library. A measurement
+shows how often a scheduled search drops a book it had matched. An upgrade that
+has to ask your answers again keeps your settings, keys and password.
 
 1.0.0 also needs the work in the Release readiness milestone: the release
-model, signed release artifacts, a release bundle with a fresh-install check, a
-backup and restore drill, the release audit and the closing documentation.
+model, signed release artifacts, a release bundle with a fresh-install check,
+the private benchmark run, the release audit and the closing documentation.
+Release engineering also requires a backup and restore drill.
 
 ## Later
 
