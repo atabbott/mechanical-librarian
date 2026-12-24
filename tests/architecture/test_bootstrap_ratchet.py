@@ -68,8 +68,10 @@ ENTRY_POINTS = {
     # dispatch (straight-line wiring). 113 since #2155 passes the command's
     # configuration callable to the run on start (one straight-line line).
     # 114 since #2202 sets stores of another schema aside after the upgrade:
-    # one import and one call (straight-line wiring).
-    "container.py": 114,
+    # one import and one call (straight-line wiring). 131 since #2379 prints
+    # one line for an unreadable configuration or setup settings: one import,
+    # two message constants and two except clauses (straight-line wiring).
+    "container.py": 131,
     "container_health.py": 110,
 }
 CEILING = {
@@ -148,7 +150,10 @@ CEILING = {
     # generations' provider recovery rows to status: one keyword each. 3390
     # since #2225 moved the description identity to application. 3391 since
     # #2289 passes the cover observer's readiness to the stages: one keyword.
-    "composition.py": 3391,
+    # 3403 since #2386's _file_mode_configuration names a missing file for
+    # the four by-hand commands, and #2380 opens review-activity's recovery
+    # store read-only: one helper, one keyword (straight-line wiring).
+    "composition.py": 3403,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -162,8 +167,9 @@ DEF_COUNT = {
     # _open_cover_taste_repository, one-call constructors. 103 since #2056
     # removed the Codex bindings, runners and lease. 105 since #2163's
     # _review_listener and serve_upgrade_waiting. 104 since #2225 moved the
-    # description identity to application.
-    "composition.py": 104,
+    # description identity to application. 105 since #2386's
+    # _file_mode_configuration, a one-call helper.
+    "composition.py": 105,
 }
 # Set to the measured size only by an owner review; lowered by a refactor
 # stage's own net change; raised only on the owner's instruction.
