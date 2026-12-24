@@ -82,8 +82,8 @@ a book with no audio or ebook file), `unreadable` (its details are not valid
 JSON or fail the media, metadata or author checks), `oversized` (its details exceed
 `target_response_bytes`), or `changed` (its identity or `updatedAt` moved
 between the list and the detail, or the detail answered 404). It is named from
-its detail's title, else the list's title, else `Untitled item requiring
-attention`. Every other item in the library is still read.
+its detail's title, else the list's title, else
+`Untitled work`. Every other item in the library is still read.
 
 A whole library fails only for conditions of the library itself, each with a
 closed code: `library_unavailable` (no such book library),

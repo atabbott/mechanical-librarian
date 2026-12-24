@@ -578,7 +578,7 @@ describe('Application shell', () => {
     const trigger = await screen.findByRole('button', { name: 'Preparation stopped' })
     await user.click(trigger)
     expect(screen.getByRole('heading', { name: 'Preparation stopped' })).toBeVisible()
-    expect(screen.getByText(/Restart the Mechanical Librarian service/)).toBeVisible()
+    expect(screen.getByText(/Restart Mechanical Librarian/)).toBeVisible()
     expect(screen.getByText('2 of 4 works checked')).toBeVisible()
     for (const name of ['Scan now', 'Retry', 'Pause']) {
       const control = screen.getByRole('button', { name })

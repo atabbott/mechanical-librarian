@@ -559,7 +559,7 @@ def _field(
         else "nothing_to_decide"
     )
     inferred_reason = (
-        "This field needs your review."
+        "This field needs your choice."
         if needs_attention
         else "Automatic decided this field. You can change it here."
         if automatic_decision is not None and (decision_actions or owner_control)
@@ -990,7 +990,7 @@ def _case(case_id: str) -> dict[str, object]:
             classification_reason=(
                 "Nothing to decide for this field."
                 if current_only
-                else "Your library service cannot change this field."
+                else "Audiobookshelf cannot change this field."
             ),
             editable=False,
             navigation_role="inspect",
@@ -1006,7 +1006,7 @@ def _case(case_id: str) -> dict[str, object]:
             ],
             classification="unsupported",
             classification_cause="unsupported",
-            classification_reason="Your library service cannot change this field.",
+            classification_reason="Audiobookshelf cannot change this field.",
             editable=False,
             navigation_role="inspect",
             inventory_role="primary",
@@ -1439,7 +1439,7 @@ def _attention() -> dict[str, object]:
                     "item": work["item"],
                     "detail_url": f"/review/{work['review_case_id']}?field={destination}",
                     "asked_again": None,
-                    "classification_reason": "This field needs your review.",
+                    "classification_reason": "This field needs your choice.",
                     "notices": ["Conflicting retained evidence"],
                     "provenance": [
                         "catalogue observation",

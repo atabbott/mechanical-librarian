@@ -7768,7 +7768,7 @@ def test_paused_or_category_suspended_actionless_tuple_stays_context_only() -> N
             assert title["decision_actions"] == []
             assert not title["needs_attention"]
             assert (
-                "Automatic is paused, so this field is waiting for you."
+                "Automatic is paused, so this field needs your choice."
                 == title["classification_reason"]
             )
             library = repository.read_review_library(None, 50, 0, "needs_attention")
@@ -7795,7 +7795,7 @@ def test_paused_or_category_suspended_actionless_tuple_stays_context_only() -> N
             )
             assert attention.total == projected["total"]
             assert ["subtitle"] == [item["destination"] for item in projected["items"]]
-            assert "Automatic is paused, so this field is waiting for you." == next(
+            assert "Automatic is paused, so this field needs your choice." == next(
                 item["classification_reason"]
                 for item in projected["items"]
                 if item["destination"] == "subtitle"

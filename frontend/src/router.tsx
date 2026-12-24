@@ -354,7 +354,7 @@ export const preparationQuery = (
 
 const routeTitle = (path: string) =>
   path.startsWith('/review/')
-    ? 'Review case'
+    ? 'Review'
     : path === '/library'
       ? 'Library'
       : path === '/policy'
@@ -494,7 +494,7 @@ export const ConnectionNotice = ({
         ? 'Library connection recovered'
         : 'Library connection failed'
   const copy = data?.recovery_required
-    ? 'Restart the Mechanical Librarian service to resume preparation. Prepared works can still be reviewed.'
+    ? 'Restart Mechanical Librarian to resume preparation. Prepared works can still be reviewed.'
     : condition.state === 'checking'
       ? 'Preparation is paused until the check finishes.'
       : condition.state === 'recovered'
@@ -1095,10 +1095,10 @@ const DiagnosticRouteComponent = () => {
   const backSearch = normalizeLibrarySearch({ ...search, preview: reviewCaseId })
   const problem =
     detail.error instanceof ApiError && detail.error.code === 'not_found'
-      ? 'This work has no review case.'
+      ? 'This work has nothing to review.'
       : detail.error instanceof ApiError && detail.error.code === 'stale'
-        ? 'This review case is out of date. Go back to the work to open the current one.'
-        : 'Reload the page. If it still fails, restart the Mechanical Librarian service.'
+        ? 'This review is out of date. Go back to the work to open the current one.'
+        : 'Reload the page. If it still fails, restart Mechanical Librarian.'
   return (
     <div className="diagnostic-route" aria-busy={detail.isPlaceholderData || undefined}>
       <Link className="diagnostic-back-to-work" to="/library" search={backSearch}>
@@ -1106,18 +1106,18 @@ const DiagnosticRouteComponent = () => {
       </Link>
       {detail.isPending ? (
         <section aria-busy="true" className="diagnostic-state" data-route-focus tabIndex={-1}>
-          <h1>Loading the review case…</h1>
+          <h1>Loading the review…</h1>
         </section>
       ) : detail.isError ? (
         <section className="diagnostic-state diagnostic-failure" data-route-focus tabIndex={-1}>
-          <h1>The review case could not be opened</h1>
+          <h1>The review could not be opened</h1>
           <p role="alert">{problem}</p>
         </section>
       ) : (
         <Suspense
           fallback={
             <section aria-busy="true" className="diagnostic-state" data-route-focus tabIndex={-1}>
-              <h1>Loading the review case…</h1>
+              <h1>Loading the review…</h1>
             </section>
           }
         >

@@ -31,8 +31,8 @@ const lensLabels = {
   all: 'All',
   new: 'New',
   flagged: 'Looks wrong',
-  needs_attention: 'Needs attention',
-  no_attention_needed: 'No attention needed',
+  needs_attention: 'Needs you',
+  no_attention_needed: 'Settled',
   not_matched: 'Not matched',
   preparation_failed: 'Could not finish',
 } satisfies Record<LibraryLens, string>
@@ -47,8 +47,8 @@ const lensMatching = {
   all: ['all', undefined],
   new: ['new', 'new since your last visit'],
   flagged: ['flagged', 'looking wrong'],
-  needs_attention: ['attention', 'needing attention'],
-  no_attention_needed: ['clear', 'needing no attention'],
+  needs_attention: ['attention', 'needing you'],
+  no_attention_needed: ['clear', 'settled'],
   not_matched: ['notMatched', 'not matched'],
   preparation_failed: ['failed', 'that could not finish'],
 } as const
@@ -83,7 +83,7 @@ const providerGroup = (work: LibraryWorkView) =>
     : work.attention === 'not_matched'
       ? 'Not matched'
       : work.attentionCount === 0
-        ? 'No attention needed'
+        ? 'Settled'
         : work.preparationOutcomes.some(
               // A cover-only lane never limits a work (#1779).
               (outcome) => !outcome.coverOnly && limitingProviderStatuses.has(outcome.status),
@@ -329,16 +329,16 @@ const LibraryWorkRow = ({
   const status =
     (work.summary && !work.preparation ? notMatchedReasons[work.summary.state] : undefined) ??
     (recorded
-      ? 'Recorded evidence available'
+      ? 'Recorded, nothing to decide'
       : work.preparation?.checkGivenUp
         ? 'Not checked'
         : work.preparation
           ? 'Could not finish'
           : needsAttention
             ? work.attentionCount === 1
-              ? '1 field needs attention'
-              : `${String(work.attentionCount)} fields need attention`
-            : 'No attention needed')
+              ? '1 field needs you'
+              : `${String(work.attentionCount)} fields need you`
+            : 'Settled')
   // The fields an owner pin holds on this work, in words (#1346).
   const pinned =
     work.pinnedCount > 0

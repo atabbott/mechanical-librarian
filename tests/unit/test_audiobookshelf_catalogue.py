@@ -241,8 +241,8 @@ def test_untrimmed_title_is_retained_as_attention_without_hiding_valid_sibling()
     assert [
         (entry.item_id, entry.title, entry.classification) for entry in entries
     ] == [
-        ("invalid", "Untitled item requiring attention", "needs-attention"),
-        ("surrogate", "Untitled item requiring attention", "needs-attention"),
+        ("invalid", "Untitled work", "needs-attention"),
+        ("surrogate", "Untitled work", "needs-attention"),
         ("untrimmed", "Needs attention", "needs-attention"),
         ("valid", "Title", "singular-supported"),
     ]
@@ -820,7 +820,7 @@ def test_an_unread_item_is_named_from_the_detail_then_the_listing() -> None:
     ] == [
         ("detail", "Detail title", ("Ada",), 4, "no_media"),
         ("listing", "Listing title", (), 0, "changed"),
-        ("unnamed", "Untitled item requiring attention", (), 1, "changed"),
+        ("unnamed", "Untitled work", (), 1, "changed"),
     ]
 
 

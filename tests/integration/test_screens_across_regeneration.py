@@ -528,7 +528,7 @@ def _asked_again_answers_say_why(
             None,
             {**document, "picture_url": None},
         ), key
-        assert after["attention"][key] == ("This field needs your review.", document)
+        assert after["attention"][key] == ("This field needs your choice.", document)
 
 
 def _resume_offers_follow_the_record(

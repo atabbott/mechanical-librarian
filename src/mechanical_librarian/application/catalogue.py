@@ -48,7 +48,7 @@ _LIBRARY_ERROR_MESSAGES = {
 UNREAD_CODES = frozenset(("no_media", "unreadable", "oversized", "changed"))
 # The title a listed item is catalogued under when the service gives none
 # usable; it names no work, so no two such items are the same one (#1342).
-UNTITLED_CATALOGUE_TITLE = "Untitled item requiring attention"
+UNTITLED_CATALOGUE_TITLE = "Untitled work"
 
 
 class CatalogueBusyError(CatalogueError):

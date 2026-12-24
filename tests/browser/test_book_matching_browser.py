@@ -28,7 +28,7 @@ _URL = "https://react-platform.invalid/library?lens=all&preview=case-1"
 _PROPOSED = "The Clockmaker's Cartography"
 _CHECKING = "Checking this work against the new Book matching setting."
 _OFFER_CHANGED = (
-    "Not recorded: Book matching changed what this field offers. Choose again."
+    "Not recorded. Book matching changed what this field offers. Choose again."
 )
 _WIDTHS = (1440, 390)
 _NO_SIDEWAYS_SCROLL = "() => document.documentElement.scrollWidth <= window.innerWidth"

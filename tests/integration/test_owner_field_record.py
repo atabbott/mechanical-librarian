@@ -1035,7 +1035,7 @@ def test_a_pin_taken_back_in_preview_reads_held_with_no_resume(
     ) == (
         "unsupported",
         "held_in_preview",
-        "Your earlier decision still holds this field, so turning on Automatic "
+        "Your earlier choice still holds this field, so turning on Automatic "
         "leaves it as it is.",
         None,
         False,

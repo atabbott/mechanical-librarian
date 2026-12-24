@@ -117,7 +117,7 @@ it('keeps a current authored choice available without treating it as a provider 
 
 it('answers a choice refused because Book matching changed without a generic refusal (#1355)', () => {
   expect(offerChangedCopy(new ApiError(409, 'offer_changed', 'digest_mismatch'))).toBe(
-    'Not recorded: Book matching changed what this field offers. Choose again.',
+    'Not recorded. Book matching changed what this field offers. Choose again.',
   )
   // A work waiting for its check says so on its case line; the field adds nothing.
   expect(offerChangedCopy(new ApiError(409, 'offer_changed', 'unreconciled_case'))).toBe('')
@@ -630,7 +630,7 @@ describe('a pin after a value command', () => {
       [new ApiError(503, 'persistence'), 'The pin was not recorded. Press the pin again.'],
       [
         new ApiError(409, 'offer_changed', 'digest_mismatch'),
-        'Not recorded: Book matching changed what this field offers. Choose again.',
+        'Not recorded. Book matching changed what this field offers. Choose again.',
       ],
     ])('stays put when the pin fails with %s', async (error, words) => {
       const { hook, moves } = await pressPin(() => error)
@@ -653,7 +653,7 @@ describe('a pin after a value command', () => {
       )
       await waitFor(() => expect(failed.hook.result.current.reloadRequired).toBe(true))
       expect(failed.hook.result.current.messageFor('title')).toBe(
-        'This work could not be reloaded after your choice. Choose Reload current case before choosing again.',
+        'This work could not be reloaded after your choice. Choose Reload this work before choosing again.',
       )
       // The reloaded case says whether it stands; nothing stays recording to
       // keep the pins busy once Reload lifts the lock.
@@ -666,15 +666,15 @@ describe('a pin after a value command', () => {
     [new ApiError(422, 'invalid_selection'), 'Your choice was not recorded. Choose again.'],
     [
       new ApiError(503, 'persistence'),
-      'Your choice could not be confirmed. Choose Try the same decision again to send it once more.',
+      'Your choice could not be confirmed. Choose Try the same choice again to send it once more.',
     ],
     [
       new ApiError(409, 'offer_changed', 'digest_mismatch'),
-      'Not recorded: Book matching changed what this field offers. Choose again.',
+      'Not recorded. Book matching changed what this field offers. Choose again.',
     ],
     [
       new ApiError(409, 'already_decided'),
-      'This field was already decided. The page shows that decision.',
+      'This field was already decided. The page shows that choice.',
     ],
   ])('says every failure of a choice as an alert (%#)', async (error, words) => {
     const { http } = store(ordinary, () => error)
@@ -688,7 +688,7 @@ describe('a pin after a value command', () => {
 
   it('says a withdrawal refused over a pin in the owner’s words', () => {
     expect(ownerRefusalCopy(new ApiError(409, 'pinned'), offered)).toBe(
-      'This field is pinned. Unpin it to withdraw the decision.',
+      'This field is pinned. Unpin it to withdraw your choice.',
     )
   })
 
@@ -696,13 +696,13 @@ describe('a pin after a value command', () => {
   // read and the press; the page never offers Withdraw in that state (W1).
   it('says a withdrawal refused by a Resume asked meanwhile in the owner’s words', () => {
     expect(ownerRefusalCopy(new ApiError(409, 'automatic_hold'), offered)).toBe(
-      'You asked to resume automatic handling for this field, so this choice can’t be withdrawn.',
+      'You asked to resume automatic handling for this field, so this choice cannot be withdrawn.',
     )
   })
 
   it('says why a keep of a description with formatting is refused (#1424)', () => {
     expect(ownerRefusalCopy(new ApiError(409, 'restore_unavailable'), offered)).toBe(
-      'The earlier description has a link or formatting Mechanical Librarian can’t write, so restore it in Audiobookshelf.',
+      'The earlier description has a link or formatting Mechanical Librarian cannot write, so restore it in Audiobookshelf.',
     )
   })
 })

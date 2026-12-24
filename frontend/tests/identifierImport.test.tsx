@@ -520,7 +520,7 @@ describe('Withdraw this import in Activity', () => {
   })
 
   it.each([
-    [new AmbiguousMutationError(), /^No answer came back\. The ledger below/u],
+    [new AmbiguousMutationError(), /^No answer came back\. The list below/u],
     [new ApiError(409, 'nothing_to_withdraw'), /^No links from this import remain\.$/u],
   ])('reads a refused or lost withdrawal: %s', async (error, line) => {
     const http = createHttp()

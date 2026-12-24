@@ -111,8 +111,7 @@ const materialReasonLabels = {
   field_policy_conflict:
     'Your policy for this field and the sources point different ways. Choose the value yourself',
   insufficient_independent_corroboration: 'Not enough independent sources agree on this value',
-  no_safe_bibliographic_combination:
-    'No combination of these details is safe to apply automatically',
+  no_safe_bibliographic_combination: 'No combination of these details can be chosen for you',
   populated_subjective_field: 'This field already has a value of yours, so a change needs you',
   provider_consensus_title_bracket_source_tag:
     'Independent sources agree once the tag in square brackets is removed',
@@ -254,11 +253,11 @@ export const sourceLookupLabel = (source: {
 export const sourceStatusLabels = {
   candidates: 'Matches found',
   no_match: 'No match',
-  disabled: 'Not enabled',
+  disabled: 'Turned off',
   insufficient_input: 'Too little to search with',
-  authentication: 'Credentials refused',
+  authentication: 'API key refused',
   authorization: 'Access denied',
-  rate_limited: 'Rate limited',
+  rate_limited: 'Limiting requests',
   unavailable: 'Unavailable',
   incomplete: 'Incomplete answer',
   malformed: 'Unreadable answer',
@@ -356,9 +355,9 @@ export const audioSurfaceLabels = {
 
 export const preparationStatusLabels = {
   provider: 'A source failed',
-  configuration: 'Source settings need attention',
-  authentication: 'Source credentials need attention',
-  stale: 'The item changed during preparation',
+  configuration: 'A source’s settings need a change',
+  authentication: 'A source refused its API key',
+  stale: 'The work changed during preparation',
   transient: 'Retries ran out',
   projection: 'The review could not be prepared',
   failed: 'Preparation failed',
@@ -726,7 +725,7 @@ export const reviewerStateLabels = {
   unconfigured: 'not configured',
   invalid_key: 'API key refused',
   quota_exhausted: 'quota used up',
-  rate_limited: 'rate limited',
+  rate_limited: 'limiting requests',
   model_unavailable: 'model unavailable',
   model_text_only: 'model reads text only',
   malformed_response: 'unreadable response',
@@ -741,7 +740,7 @@ export const reviewerStateLabels = {
 export const reviewerFailureCopy = {
   invalid_key: 'The reviewer’s API key was refused. Replace it in Settings → Reviewer, then retry.',
   quota_exhausted: 'The reviewer has no quota left. Add quota, then retry.',
-  rate_limited: 'The reviewer is rate limited. Wait, then retry.',
+  rate_limited: 'The reviewer’s service is limiting requests. Wait, then retry.',
   model_unavailable:
     'The reviewer model is unavailable. Choose another model in Settings → Reviewer.',
   model_text_only:

@@ -1156,9 +1156,9 @@ def test_a_value_only_the_link_supports_asks_as_it_does_inside_the_tight_band(
         assert close[name][:2] == ("manual_fallback", "This field needs your choice.")
     # No field says both that nothing is asked and that a value is left over.
     for _, reason, withheld in close.values():
-        assert "No review is needed" not in str(reason) or "left to you" not in str(
-            withheld
-        )
+        assert "Nothing to decide. You can still" not in str(
+            reason
+        ) or "left to you" not in str(withheld)
 
 
 _FALLBACK = "No value was chosen for you, and no more specific reason is known."
@@ -1196,7 +1196,9 @@ def test_a_value_more_than_the_link_supports_names_the_running_time(
     )
     for field in fields.values():
         if "left to you" in str(field["automatic_withheld_reason"]):
-            assert "No review is needed" not in field["classification_reason"]
+            assert (
+                "Nothing to decide. You can still" not in field["classification_reason"]
+            )
     # Nothing else held them: the same outcome decides them all where the
     # recording may.
     with (
@@ -1510,7 +1512,7 @@ def test_only_a_better_cover_beside_a_close_link_names_the_running_time(
         "owner_choosable" if optional else "needs_attention"
     )
     assert cover["automatic_withheld_reason"] == reason
-    assert ("No review is needed" in cover["classification_reason"]) is (
+    assert ("Nothing to decide. You can still" in cover["classification_reason"]) is (
         optional and reason == _FALLBACK
     )
 
