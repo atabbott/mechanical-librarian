@@ -30,7 +30,7 @@
   [a chosen cover is checked on every new
   case](#amendment-a-chosen-cover-is-checked-on-every-new-case-2246-2240)
   (#2246, #2240, accepted); [the reset step is built before its first
-  use](#amendment-the-reset-step-is-built-before-its-first-use-2156) (#2156, proposed)
+  use](#amendment-the-reset-step-is-built-before-its-first-use-2156) (#2156, accepted)
 
 ## Owner answers this record rests on
 
@@ -1621,13 +1621,13 @@ cannot tell apart.
 
 ## Amendment: the reset step is built before its first use (#2156)
 
-- Status: proposed (2026-12-24). The owner chose "Build it now" that day,
-  which approves building the mechanism before a change needs it. This text
-  awaits the owner's acceptance.
+- Status: accepted (2026-12-24, the owner's own answer), as drafted. The
+  owner chose "Build it now" that day, which approved building the
+  mechanism before a change needs it, then accepted this text.
 - Issues: #2156 (the reset step), #2155 (upgrade on start, whose decisions
   4 and 8 this amends), #2184 (consent kept across upgrades).
 
-It replaces three parts of decision 8 of the
+It replaces four parts of decision 8 of the
 [upgrade-on-start amendment](#amendment-upgrade-on-start-2155): "after the
 revocation", "the signed-in owner … with the session, Host, Origin, CSRF
 token, an idempotency key and the digest of the report shown", "**Clean
@@ -1648,6 +1648,7 @@ passages now read as this amendment has them, each with a link here.
 | When a change cannot keep answers, keep settings and reset only the answers? | Yes, keep settings (as recorded for #2155, 2026-12-09 to 10) |
 | May an upgrade make the owner grant write permission again? | No: no upgrade lapses write consent (the decision the #2184 amendment records, accepted 2026-12-14) |
 | Build the settings-keeping reset (#2156) now, or with its first real use? | Build it now (2026-12-24) |
+| Accept the reset step's ADR amendment, rule exception and wording? | Accept as drafted (2026-12-24) |
 
 ### Context
 
