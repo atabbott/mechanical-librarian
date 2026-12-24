@@ -247,8 +247,7 @@ def test_damaged_schema_text_refuses_whatever_bytes_it_leaves(
     connection = sqlite3.connect(store)
     try:
         (statement,) = connection.execute(
-            "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL "
-            "ORDER BY rowid DESC"
+            "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid DESC"
         ).fetchone()
     finally:
         connection.close()
