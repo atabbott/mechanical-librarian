@@ -131,7 +131,8 @@ never a publication date.
 
 ## Identifiers and editions
 
-- ISBN checksums are validated and ISBN-10 stays ISBN-10.
+- ISBN checksums are validated and ISBN-10 stays ISBN-10. Only ASCII digits
+  make an ISBN.
 - Each ISBN keeps its exact text, an excerpt around it, its checksum result
   and whether it is for the ebook, print, unknown or ambiguous. A label applies
   only to the ISBN it labels, never to its neighbour.
@@ -198,8 +199,9 @@ back-pass values are in
 `src/mechanical_librarian/adapters/evidence_extractors/epub_local.py`. No
 setting or command changes them.
 
-Every EPUB is treated as untrusted. The extractor refuses absolute paths and
-paths that leave the archive. It limits entries, compression ratio, nesting,
+Every EPUB is treated as untrusted. The extractor refuses absolute paths,
+paths that leave the archive and member names with control or direction
+characters. It limits entries, compression ratio, nesting,
 nodes and time. It turns off external entities, DTD retrieval, network access,
 scripts and remote resources. It parses only allowlisted local resource types
 and never rewrites or repairs the file. Active elements stay inert in XHTML,

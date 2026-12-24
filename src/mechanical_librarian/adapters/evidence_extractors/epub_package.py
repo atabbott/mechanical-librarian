@@ -48,6 +48,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_code,
     validate_projection_text,
+    validate_text,
 )
 from mechanical_librarian.domain.identifiers import (
     CompatibilityVersion,
@@ -267,6 +268,11 @@ def _valid_member_name(raw: bytes, flags: int, limits: EpubPackageLimits) -> str
         raise _Rejected(EpubInspectionOutcome.MALFORMED) from None
     if unicodedata.normalize("NFC", name) != name:
         raise _Rejected(EpubInspectionOutcome.MALFORMED)
+    try:
+        # The text rule every member's resource identity applies later.
+        validate_text(name, "member name", 1_024)
+    except EvidenceValueError:
+        raise _Rejected(EpubInspectionOutcome.MALFORMED) from None
     parts = name[:-1].split("/") if name.endswith("/") else name.split("/")
     if (
         not name
@@ -901,7 +907,8 @@ def _valid_language(value: str) -> bool:
 
 
 def _valid_group_position(value: str) -> bool:
-    return re.fullmatch(r"[0-9]+", value) is not None and int(value) >= 1
+    # At least 1, read from the digits: `int` refuses past 4,300 of them.
+    return re.fullmatch(r"[0-9]+", value) is not None and value.strip("0") != ""
 
 
 def _compatibility(version: str) -> CompatibilityVersion:
