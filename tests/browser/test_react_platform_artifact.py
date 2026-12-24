@@ -7079,22 +7079,27 @@ def test_library_progress_run_box_never_cuts_a_focus_ring() -> None:
                 return
         raise AssertionError("the keyboard never reached it")
 
-    def failing_then_held() -> Callable[[Route], None]:
-        reads: list[Route] = []
+    def failing_until_pressed(pressed: list[bool]) -> Callable[[Route], None]:
+        # The cohort polls preparation, and the page reads the counts again in
+        # the background a second or so after load. Every read refuses until
+        # Try again is pressed, so that re-read cannot leave the line waiting
+        # before the keyboard reaches the button; only the press's read waits.
+        held: list[Route] = []
 
         def fulfill(route: Route) -> None:
-            reads.append(route)
-            if len(reads) == 1:
-                route.fulfill(
-                    status=503,
-                    content_type="application/json",
-                    body=json.dumps(
-                        {
-                            "error": {"code": "unavailable"},
-                            "schema_version": "review-error-v1",
-                        }
-                    ),
-                )
+            if pressed:
+                held.append(route)
+                return
+            route.fulfill(
+                status=503,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "error": {"code": "unavailable"},
+                        "schema_version": "review-error-v1",
+                    }
+                ),
+            )
 
         return fulfill
 
@@ -7127,11 +7132,13 @@ def test_library_progress_run_box_never_cuts_a_focus_ring() -> None:
             page = browser.new_page(
                 viewport={"width": width, "height": 844}, locale="en-US"
             )
-            _serve_run_box(page, failing_then_held())
+            pressed: list[bool] = []
+            _serve_run_box(page, failing_until_pressed(pressed))
             page.goto(library)
             retry = page.get_by_role("button", name="Try again")
             expect(retry).to_be_visible()
             tab_to(page, retry)
+            pressed.append(True)
             page.keyboard.press("Enter")
             line = page.locator(".preparation-summary-progress")
             expect(line).to_be_focused()
