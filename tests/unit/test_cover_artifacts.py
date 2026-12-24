@@ -19,6 +19,7 @@ from PIL import Image, ImageDraw, PngImagePlugin, features
 
 from mechanical_librarian.adapters import cover_artifacts
 from mechanical_librarian.adapters.cover_artifacts import (
+    CoverDecodeError,
     CoverDecodeRejected,
     decode_cover,
 )
@@ -551,3 +552,27 @@ def test_the_perceptual_hash_matches_imagehash_on_ordinary_images(seed: int) -> 
     image = Image.frombytes("RGB", image.size, noisy)
 
     assert _phash(image) == _reference_phash(image)
+
+
+def test_a_reader_that_cannot_start_leaves_no_child_or_descriptor() -> None:
+    script = "import time\ntime.sleep(60)\n"
+    start = subprocess.Popen
+    children: list[subprocess.Popen[bytes]] = []
+
+    def stand_in(_: object, **options: Any) -> subprocess.Popen[bytes]:
+        children.append(start([sys.executable, "-I", "-c", script], **options))
+        return children[-1]
+
+    before = len(os.listdir("/dev/fd"))
+    with (
+        patch.object(cover_artifacts.subprocess, "Popen", side_effect=stand_in),
+        patch.object(
+            cover_artifacts.threading.Thread,
+            "start",
+            side_effect=RuntimeError("can't start new thread"),
+        ),
+        pytest.raises(CoverDecodeError),
+    ):
+        decode_cover(_gradient(), deadline=time.monotonic() + 10.0)
+    assert [child.poll() is not None for child in children] == [True]
+    assert before == len(os.listdir("/dev/fd"))

@@ -830,3 +830,29 @@ def test_a_cover_child_that_answers_without_end_is_stopped_at_the_bound() -> Non
     spawn.assert_called_once()
     assert result.state is CoverSourceState.INVALID_DECLARATION
     assert time.monotonic() - started < 20
+
+
+def test_an_answer_reader_that_cannot_start_leaves_no_child_or_descriptor() -> None:
+    script = "import time\ntime.sleep(60)\n"
+    start = subprocess.Popen
+    children: list[subprocess.Popen[bytes]] = []
+
+    def stand_in(_: object, **options: Any) -> subprocess.Popen[bytes]:
+        children.append(start([sys.executable, "-I", "-c", script], **options))
+        return children[-1]
+
+    with tempfile.TemporaryFile() as source:
+        before = len(os.listdir("/dev/fd"))
+        with (
+            patch.object(epub_cover.subprocess, "Popen", side_effect=stand_in),
+            patch.object(
+                epub_cover.threading.Thread,
+                "start",
+                side_effect=RuntimeError("can't start new thread"),
+            ),
+            pytest.raises(RuntimeError),
+        ):
+            read_declared_cover(source.fileno(), "0" * 64)
+        after = len(os.listdir("/dev/fd"))
+    assert [child.poll() is not None for child in children] == [True]
+    assert before == after
