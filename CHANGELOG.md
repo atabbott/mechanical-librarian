@@ -148,8 +148,6 @@ brackets are GitHub issues.
   answers kept and asked again until you dismiss it. A failed Resume automatic
   handling is said even where Resume is not offered, and Retry failed works
   shows only while failed works remain (#2039).
-  Automatic offers while Automatic is on. Withdraw works beside Automatic's
-  decision (#2038).
 - **Clean rebuild required.** After this rebuild, an upgrade that changes only
   what preparation rebuilds keeps your settings, consents and write history,
   and each answer and cover choice as its report lists. Startup says when one
@@ -1025,6 +1023,11 @@ brackets are GitHub issues.
   make a choice, not a decision. A work is an entry in your library, and a
   book is the published book it is matched to. Messages spell out `cannot`
   and `could not` (#2424).
+- An automatic cover replacement keeps the original only while there is room
+  for it. A restore point's list names only the originals its copy can still
+  put back, and a released original it holds takes no room. Put back reaches
+  the newest 1,000 automatic switches whose originals fit in 1.5 GiB. A
+  removal that failed three times is tried again once a day (#1418).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
@@ -1037,6 +1040,9 @@ brackets are GitHub issues.
   reviewer save, at Scan now, or by itself 1, 2, 4, 8 and 16 hours on. Kept
   or left covers stay decided; an unwritten choice stays if its picture is
   offered again, but a larger copy or Put back is asked again (#2289).
+- Covers lists a work whose comparison recommends no cover under Choose,
+  as the opened work shows it, not under Switch suggested. An audiobook whose
+  recording is not admitted and whose cover is missing was listed there (#2281).
 - Pressing Scan now or Retry a third time on a library with a cover whose
   reviewer answer failed no longer stops preparation for every library, a
   stop that a restart did not clear. Each press scans that library afresh,
