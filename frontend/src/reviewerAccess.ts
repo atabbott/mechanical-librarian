@@ -39,7 +39,7 @@ export const labsKey = ['reviewer-access', 'labs'] as const
 export const tasteProfileKey = ['covers', 'taste'] as const
 
 export const failureCopy: Readonly<Record<string, string>> = {
-  invalid_key: 'OpenRouter rejected this key. Replace it and validate again.',
+  invalid_key: 'OpenRouter rejected this key. Paste another key, then check it again.',
   quota_exhausted: 'OpenRouter credits are used up. Add credits, then refresh the status.',
   rate_limited: 'OpenRouter is rate limited. Wait, then refresh the status.',
   model_unavailable: 'That model is unavailable. Choose another vision model and validate again.',
@@ -62,7 +62,7 @@ export const failureCopy: Readonly<Record<string, string>> = {
 // model, the family that was checked.
 const labFailureCopy = (code: string, service: string, family: string) =>
   ({
-    invalid_key: `${service} rejected this key. Replace it and check it again.`,
+    invalid_key: `${service} rejected this key. Paste another key, then check it again.`,
     quota_exhausted: `${service} credits are used up. Add credits, then check the key again.`,
     rate_limited: `${service} is rate limited. Wait, then try again.`,
     model_unavailable: `${service} does not offer ${family} to this key. Choose another model.`,
