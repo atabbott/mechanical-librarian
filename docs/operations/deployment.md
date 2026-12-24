@@ -14,8 +14,10 @@ the threat model is in [security](../architecture/security.md).
 
 ## Requirements
 
-- Docker Engine 25 or newer and Docker Compose v2.20 or newer. The health
-  checks use `start_interval`, which needs those versions.
+- Docker Engine 25 or newer and Docker Compose v2.24.4 or newer. The health
+  checks use `start_interval`, which needs Docker Engine 25. Changing the
+  published port uses `ports: !override` in `compose.override.yaml`, which
+  needs Compose v2.24.4.
 - An Audiobookshelf server and an API key for it.
 - Your ebook and audiobook folders, readable on the Docker host.
 

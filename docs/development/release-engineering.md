@@ -38,8 +38,9 @@ folder, against a throwaway Audiobookshelf at the oldest supported version. It
 completes setup with no metadata source or reviewer, so nothing is sent to a
 source or an AI service, and prints a JSON verdict: the book was prepared and
 nothing was written, health answers, the container runs with Compose's
-hardening, and the image carries the licences the bundle ships. It needs root, a free `127.0.0.1:8080`
-and Docker's containerd image store, and removes what it created.
+hardening, and the image carries the licences the bundle ships. It needs root,
+a free `127.0.0.1:8080` and Docker's containerd image store, and removes what
+it created.
 
 ## Upgrades
 

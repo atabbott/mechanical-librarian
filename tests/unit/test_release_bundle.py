@@ -124,6 +124,7 @@ def test_install_notes_are_rendered_for_the_release(tmp_path: Path) -> None:
 
 def test_the_check_runs_exactly_the_commands_of_the_install_notes() -> None:
     notes = (ROOT / bundle.INSTALL_SOURCE).read_text(encoding="utf-8")
+    assert set(re.findall(r"```(\w*)\n", notes)) <= {"text", "yaml", "json", ""}
     blocks = re.findall(r"```text\n(.*?)```", notes, flags=re.DOTALL)
     commands = tuple(
         line.strip() for block in blocks for line in block.splitlines() if line.strip()
@@ -376,11 +377,22 @@ def test_a_report_passes_only_when_every_check_ran_and_passed() -> None:
         ("29.10.2", (25, 0), True),
         ("25.0.0", (25, 0), True),
         ("24.9.9", (25, 0), False),
-        ("v2.20.0", (2, 20), True),
-        ("2.19.9-desktop.1", (2, 20), False),
-        ("unknown", (2, 20), False),
+        ("v2.24.4", (2, 24, 4), True),
+        ("2.24.3-desktop.1", (2, 24, 4), False),
+        ("2.25", (2, 24, 4), True),
+        ("5.8.1", (2, 24, 4), True),
+        ("unknown", (2, 24, 4), False),
     ],
-    ids=["new", "exact", "old", "prefixed", "old_desktop", "unreadable"],
+    ids=[
+        "new",
+        "exact",
+        "old",
+        "prefixed",
+        "old_desktop",
+        "no_patch",
+        "major",
+        "unreadable",
+    ],
 )
 def test_engine_and_compose_versions_are_compared_by_number(
     value: str, minimum: tuple[int, ...], supported: bool

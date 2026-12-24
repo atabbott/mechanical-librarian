@@ -142,10 +142,10 @@ def run(
 
 
 def version_at_least(value: str, minimum: tuple[int, ...]) -> bool:
-    match = re.match(r"v?([0-9]+)\.([0-9]+)", value)
+    match = re.match(r"v?([0-9]+)\.([0-9]+)(?:\.([0-9]+))?", value)
     if match is None:
         return False
-    return tuple(int(part) for part in match.groups()) >= minimum
+    return tuple(int(part or 0) for part in match.groups()) >= minimum
 
 
 def port_answers(host: str, port: int) -> bool:
@@ -697,7 +697,7 @@ def preflight(report: Report) -> None:
     report.facts["docker_compose"] = compose
     report.record("docker_engine_supported", version_at_least(engine, (25, 0)), engine)
     report.record(
-        "docker_compose_supported", version_at_least(compose, (2, 20)), compose
+        "docker_compose_supported", version_at_least(compose, (2, 24, 4)), compose
     )
     if port_answers("127.0.0.1", 8080):
         raise CheckError("port_8080_in_use")
