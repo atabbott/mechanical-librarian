@@ -457,45 +457,6 @@ _ANSWER_HOLD_SQL = (
 _CHECKED_ANSWER_SQL = (
     "consideration.consideration_id IN (SELECT value FROM json_each(:checks))"
 )
-# The current failed answers the owner has not decided, on a service paused
-# at the live access revision `:ready`, oldest first (#2279).
-_PAUSED_ANSWERS_SQL = (
-    "SELECT json_extract(consideration.document,'$.reviewer_engine'),"
-    "consideration.consideration_id FROM current_cover_considerations pointer "
-    "JOIN cover_considerations consideration "
-    "ON consideration.consideration_id=pointer.consideration_id "
-    "JOIN reviewer_service_holds hold "
-    "ON hold.engine=json_extract(consideration.document,'$.reviewer_engine') "
-    "AND hold.access_revision=:ready WHERE "
-    + _FAILED_ANSWER_SQL
-    + " ORDER BY consideration.occurred_at,consideration.consideration_id"
-)
-
-
-def paused_answer_checks(
-    connection: sqlite3.Connection, ready_revision: int | None
-) -> str:
-    """The failed answer each paused service's check asks (#2279): its
-    oldest current one the owner has not decided, as the JSON array
-    `_FAILED_ANSWER_DUE_SQL` reads as `:checks`. Read once for a discovery
-    pass, a reviewer save or a projection, not once per comparison."""
-    if (
-        ready_revision is None
-        or connection.execute(
-            "SELECT 1 FROM reviewer_service_holds WHERE access_revision=?",
-            (ready_revision,),
-        ).fetchone()
-        is None
-    ):
-        return "[]"
-    checks: dict[str, str] = {}
-    for engine, consideration_id in connection.execute(
-        _PAUSED_ANSWERS_SQL, {"ready": ready_revision}
-    ):
-        checks.setdefault(engine, consideration_id)
-    return json.dumps(sorted(checks.values()))
-
-
 # Whether a current case's cover comparison `consideration` is due to be
 # compared again (#2289): it was made under another replay reference than the
 # live `:replay` (another cover policy, observer, contract or Book matching
@@ -536,12 +497,16 @@ _CURRENT_COVER_WORK_SQL = (
 # read afresh is left to its next discovery, which extracts the written
 # cover before it projects: projected now, it would ask about the picture
 # from before the write.
+_COVER_COMPARISON_WORK_CONDITION_SQL = (
+    "((w.state='complete' AND w.stage='complete' AND w.outcome='case') "
+    "OR (w.stage='projection' AND w.state IN ('failed','stale'))) "
+    "AND w.refresh_requested=0 "
+)
 _COVER_COMPARISON_WORK_SQL = (
     "SELECT DISTINCT w.work_id,w.scan_id,w.proposal_set_id "
     + _CURRENT_COVER_WORK_SQL
-    + "WHERE ((w.state='complete' AND w.stage='complete' AND w.outcome='case') "
-    "OR (w.stage='projection' AND w.state IN ('failed','stale'))) "
-    "AND w.refresh_requested=0 "
+    + "WHERE "
+    + _COVER_COMPARISON_WORK_CONDITION_SQL
 )
 
 
@@ -559,6 +524,51 @@ def _proposal_actionable(
         (proposal_set_id,),
     ).fetchone()
     return row is not None and is_actionable(ProposalSet.from_json(row[0]))
+
+
+# The failed answers a paused service's check may ask (#2279): each current
+# case's, on a service paused at the live access revision `:ready`, that the
+# owner has not decided and whose work discovery or a reviewer save projects
+# again (`_COVER_COMPARISON_WORK_SQL`) or is projecting now, oldest first.
+_PAUSED_ANSWERS_SQL = (
+    "SELECT json_extract(consideration.document,'$.reviewer_engine'),"
+    "consideration.consideration_id,w.proposal_set_id "
+    + _CURRENT_COVER_WORK_SQL
+    + "JOIN reviewer_service_holds hold "
+    "ON hold.engine=json_extract(consideration.document,'$.reviewer_engine') "
+    "AND hold.access_revision=:ready WHERE ("
+    + _COVER_COMPARISON_WORK_CONDITION_SQL
+    + "OR (w.stage='projection' AND w.state IN ('queued','running'))) AND "
+    + _FAILED_ANSWER_SQL
+    + " ORDER BY consideration.occurred_at,consideration.consideration_id"
+)
+
+
+def paused_answer_checks(
+    connection: sqlite3.Connection, ready_revision: int | None
+) -> str:
+    """The failed answer each paused service's check asks (#2279), as the
+    JSON array `_FAILED_ANSWER_DUE_SQL` reads as `:checks`: its oldest that
+    a projection will reach (`_PAUSED_ANSWERS_SQL`, of a case whose
+    ProposalSet has anything actionable), so an answer of a case no longer
+    current, or kept, never holds the check. Read once for a discovery pass,
+    a reviewer save or a projection, not once per comparison."""
+    if (
+        ready_revision is None
+        or connection.execute(
+            "SELECT 1 FROM reviewer_service_holds WHERE access_revision=?",
+            (ready_revision,),
+        ).fetchone()
+        is None
+    ):
+        return "[]"
+    checks: dict[str, str] = {}
+    for engine, consideration_id, proposal_set_id in connection.execute(
+        _PAUSED_ANSWERS_SQL, {"ready": ready_revision}
+    ).fetchall():
+        if engine not in checks and _proposal_actionable(connection, proposal_set_id):
+            checks[engine] = consideration_id
+    return json.dumps(sorted(checks.values()))
 
 
 def _requeue_cover_comparisons(

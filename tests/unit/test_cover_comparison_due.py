@@ -3,7 +3,9 @@
 `_COVER_DUE_SQL` is read here over the columns it names alone, so a failed
 comparison can carry what preparation does not store today: a failure with
 no access revision while a cover reviewer is ready. A paused reviewer service
-(#2279) is read from its pause.
+(#2279) is read from its pause, and its check from the current cases whose
+works a projection reaches, each case on its own item unless a test names
+one.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import review_preparation
 from mechanical_librarian.adapters.persistence.cover_considerations import (
     SQLiteCoverConsiderationRepository,
 )
@@ -46,7 +49,82 @@ def _store() -> sqlite3.Connection:
         "CREATE TABLE reviewer_service_holds(engine TEXT PRIMARY KEY,"
         "access_revision INTEGER,next_check_at INTEGER)"
     )
+    connection.execute(
+        "CREATE TABLE review_preparation_work(work_id TEXT PRIMARY KEY,scan_id TEXT,"
+        "connection_name TEXT,library_name TEXT,item_id TEXT,file_identity TEXT,"
+        "report_id TEXT,proposal_set_id TEXT,review_case_id TEXT,stage TEXT,"
+        "state TEXT,outcome TEXT,refresh_requested INTEGER)"
+    )
+    connection.execute(
+        "CREATE TABLE current_metadata_report_lineages(connection_name TEXT,"
+        "library_name TEXT,item_id TEXT PRIMARY KEY,report_id TEXT)"
+    )
+    connection.execute(
+        "CREATE TABLE current_metadata_reports(connection_name TEXT,"
+        "library_name TEXT,item_id TEXT PRIMARY KEY,file_identity TEXT,report_id TEXT)"
+    )
+    for table in ("current_review_case_lineages", "current_review_packages"):
+        connection.execute(
+            f"CREATE TABLE {table}(connection_name TEXT,library_name TEXT,"
+            "item_id TEXT PRIMARY KEY,report_id TEXT,proposal_set_id TEXT,"
+            "review_case_id TEXT,checkpoint INTEGER,outcome TEXT)"
+        )
     return connection
+
+
+@pytest.fixture(autouse=True)
+def _kept_cases(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    """The cases whose ProposalSet has nothing actionable, which a
+    projection never reaches; read by ProposalSet id."""
+    kept: set[str] = set()
+    monkeypatch.setattr(
+        review_preparation,
+        "_proposal_actionable",
+        lambda _connection, proposal_set_id: proposal_set_id not in kept,
+    )
+    return kept
+
+
+def _work(
+    connection: sqlite3.Connection,
+    case: str,
+    item: str,
+    *,
+    stage: str = "complete",
+    state: str = "complete",
+) -> None:
+    """Make ``case`` the current case of ``item``, as its work last left it."""
+    report = f"report-{item}-{case}"
+    connection.execute(
+        "INSERT OR REPLACE INTO review_preparation_work VALUES"
+        "(?,'scan','primary','ebooks',?,'file',?,?,?,?,?,?,0)",
+        (
+            item,
+            item,
+            report,
+            f"proposal-{case}",
+            case,
+            stage,
+            state,
+            "case" if state == "complete" else None,
+        ),
+    )
+    connection.execute(
+        "INSERT OR REPLACE INTO current_metadata_report_lineages "
+        "VALUES('primary','ebooks',?,?)",
+        (item, report),
+    )
+    connection.execute(
+        "INSERT OR REPLACE INTO current_metadata_reports "
+        "VALUES('primary','ebooks',?,'file',?)",
+        (item, report),
+    )
+    for table in ("current_review_case_lineages", "current_review_packages"):
+        connection.execute(
+            f"INSERT OR REPLACE INTO {table} "  # noqa: S608 - fixed table names
+            "VALUES('primary','ebooks',?,?,?,?,1,'admitted')",
+            (item, report, f"proposal-{case}", case),
+        )
 
 
 def _fail(
@@ -58,9 +136,11 @@ def _fail(
     code: str = "unavailable",
     engine: str = "openrouter",
     case: str = "case-0",
+    item: str | None = None,
 ) -> str:
     """Record a failed comparison by `model` superseding the case's latest
-    one, and make it the case's current comparison."""
+    one, and make it the case's current comparison and the case its item's
+    current case."""
     (count,) = connection.execute(
         "SELECT count(*) FROM cover_considerations"
     ).fetchone()
@@ -91,6 +171,7 @@ def _fail(
         "INSERT OR REPLACE INTO current_cover_considerations VALUES(?,?)",
         (case, consideration_id),
     )
+    _work(connection, case, case if item is None else item)
     return consideration_id
 
 
@@ -222,8 +303,8 @@ def test_while_a_service_is_paused_only_its_oldest_failed_answer_is_due_at_its_c
     decided is due. Another service's answers keep their own rule, and a
     pause at another revision is no pause.
 
-    Negative control: without the oldest-answer term every failed answer on
-    the paused service is due at the check."""
+    Negative control: without the check term every failed answer on the
+    paused service is due at the check."""
     connection = _store()
     decided = _fail(connection, 900, 7, code="quota_exhausted", case="case-a")
     connection.execute(
@@ -251,3 +332,99 @@ def test_while_a_service_is_paused_only_its_oldest_failed_answer_is_due_at_its_c
     assert not _due(connection, decided, 5_000)
     connection.execute("UPDATE reviewer_service_holds SET access_revision=6")
     assert [_due(connection, value, 1_300) for value in paused] == [True] * 3
+
+
+_ITEM = "item-earlier"
+_UNREACHED = "UPDATE review_preparation_work SET "
+
+
+@pytest.mark.parametrize(
+    ("change", "reached"),
+    [
+        (lambda connection, _kept: _work(connection, "new-case", _ITEM), False),
+        (
+            lambda connection, _kept: connection.execute(
+                "UPDATE current_review_case_lineages SET outcome='retired' "
+                "WHERE item_id=?",
+                (_ITEM,),
+            ),
+            False,
+        ),
+        (lambda _connection, kept: kept.add("proposal-earlier-case"), False),
+        (
+            lambda connection, _kept: connection.execute(
+                _UNREACHED + "refresh_requested=1 WHERE item_id=?", (_ITEM,)
+            ),
+            False,
+        ),
+        (
+            lambda connection, _kept: connection.execute(
+                _UNREACHED + "stage='extraction',state='failed' WHERE item_id=?",
+                (_ITEM,),
+            ),
+            False,
+        ),
+        (
+            lambda connection, _kept: connection.execute(
+                "UPDATE current_review_case_lineages SET outcome='superseded' "
+                "WHERE item_id=?",
+                (_ITEM,),
+            ),
+            True,
+        ),
+        (
+            lambda connection, _kept: connection.execute(
+                _UNREACHED + "stage='projection',state='running' WHERE item_id=?",
+                (_ITEM,),
+            ),
+            True,
+        ),
+        (
+            lambda connection, _kept: connection.execute(
+                _UNREACHED + "stage='projection',state='failed' WHERE item_id=?",
+                (_ITEM,),
+            ),
+            True,
+        ),
+    ],
+    ids=[
+        "item_has_a_new_case",
+        "case_retired",
+        "case_kept",
+        "awaiting_a_fresh_read",
+        "failed_before_projection",
+        "case_superseded",
+        "projecting",
+        "projection_failed",
+    ],
+)
+def test_a_paused_service_checks_its_oldest_answer_a_projection_reaches(
+    _kept_cases: set[str],
+    change: Any,
+    reached: bool,
+) -> None:
+    """A paused service's check is its oldest failed answer of a current
+    case (admitted or superseded) whose work a projection reaches: complete,
+    or projecting, or whose projection failed. An answer of an item's
+    earlier case, whose comparison pointer stays after the item gets a new
+    case, of a retired case, of a case kept with nothing actionable, or of
+    a work waiting to be read afresh or failed before projection, never
+    holds the check, so the newer answer of a current case is asked.
+
+    Negative control: with every current comparison a candidate, as
+    before, the first five cases fail: the unreached answer keeps the
+    check and the current case's answer is never due."""
+    connection = _store()
+    earlier = _fail(
+        connection, 500, 6, code="timed_out", case="earlier-case", item=_ITEM
+    )
+    current = _fail(connection, 1_000, 7, code="quota_exhausted", case="current-case")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds VALUES('openrouter',7,5_000)"
+    )
+    change(connection, _kept_cases)
+    assert not _due(connection, current, 4_999)
+    assert [_due(connection, value, 5_000) for value in (earlier, current)] == [
+        reached,
+        not reached,
+    ]

@@ -1050,11 +1050,14 @@ def test_a_reviewer_out_of_credit_is_asked_nothing_more_until_its_check_answers(
 ) -> None:
     """#2279 criteria 2 and 4: the first credit refusal pauses the service,
     so the other questions are never sent and the books still finish; no
-    question is sent before the check is due, and then only one; once the
+    question is sent before the check is due, Scan now's included, and then
+    only one, which reaches its projection unasked for by the owner; once the
     check is answered, each refused cover and description is asked once.
 
-    Negative control: with the pause gate (`_admit`) disabled, every
-    question of the first read is sent and refused."""
+    Negative controls: with the pause gate (`_admit`) disabled, every
+    question of the first read is sent and refused; without the projecting
+    work among the check's candidates (`_PAUSED_ANSWERS_SQL`), the check is
+    never asked."""
     for task in ("description_rewrite", "cover_observation"):
         library.save(api_key=KEY, model=_OTHER_MODEL, task=task)
     library.taken()
@@ -1076,7 +1079,7 @@ def test_a_reviewer_out_of_credit_is_asked_nothing_more_until_its_check_answers(
 
     # Nothing is sent at the polls before the check is due.
     library.now = refused_at + _HOUR - 60
-    library.read(scan_now=True)
+    library.read()
     assert sum(library.taken().values()) == 0
     # At the check, one cover question goes through, and is refused again.
     library.now = check_at
@@ -1088,6 +1091,11 @@ def test_a_reviewer_out_of_credit_is_asked_nothing_more_until_its_check_answers(
     }
     [(_engine, _reason, refusals, check_at)] = _held(library)
     assert (refusals, check_at) == (2, library.now + 2 * _HOUR)
+    # Scan now asks the refused questions again, but sends none before the
+    # next check is due.
+    library.now = check_at - 60
+    library.read(scan_now=True)
+    assert sum(library.taken().values()) == 0
 
     # Credit is back: the next check is answered, which ends the pause; the
     # refused questions are then asked once each.
