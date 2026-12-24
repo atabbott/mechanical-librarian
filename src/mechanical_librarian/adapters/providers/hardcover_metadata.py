@@ -234,6 +234,58 @@ _EDITION_COVERS_QUERY = (
     f"editions(where:{{book_id:{{_eq:$book}}}},order_by:{{id:asc}},limit:{_EDITION_PAGE},offset:$offset)"
     "{id book_id image{url width height} language{code2 code3}}}"
 )
+
+
+def _top_level_fields(document: str) -> int:
+    """Count a constant query document's top-level fields.
+
+    Hardcover counts each top-level field of a request against its rate
+    limits, aliases separately (Getting Started, Rate Limits). Arguments in
+    parentheses are skipped, and a name followed by `:` is an alias, so only
+    the field it names counts.
+    """
+    braces = parens = count = 0
+    index = 0
+    while index < len(document):
+        character = document[index]
+        if character == "(":
+            parens += 1
+        elif character == ")":
+            parens -= 1
+        elif parens:
+            pass
+        elif character == "{":
+            braces += 1
+        elif character == "}":
+            braces -= 1
+        elif braces == 1 and (character.isalpha() or character == "_"):
+            end = index
+            while end < len(document) and (
+                document[end].isalnum() or document[end] == "_"
+            ):
+                end += 1
+            if not document[end:].lstrip().startswith(":"):
+                count += 1
+            index = end
+            continue
+        index += 1
+    if braces or parens or not count:
+        raise ValueError("query document is malformed")
+    return count
+
+
+# What each constant document costs on Hardcover's per-minute limit and the
+# shared pacer: one per top-level field.
+_PACING_COST = {
+    document: _top_level_fields(document)
+    for document in (
+        _ISBN_QUERY,
+        _BOOKS_QUERY,
+        _BOOK_BY_ID_QUERY,
+        _AUDIO_EDITIONS_QUERY,
+        _EDITION_COVERS_QUERY,
+    )
+}
 # Every Hardcover cover is served from this one host, on port 443, with no
 # redirect (`docs/architecture/security.md` › Provider cover admission).
 _HARDCOVER_ASSET_HOST = "assets.hardcover.app"
@@ -259,7 +311,9 @@ class _OptionalRejections:
 class HardcoverPacer(ProviderRequestPacer):
     """Hardcover's shared request pacer, with a second one for its asset host.
 
-    API requests start at most once a second on the inherited clock. Cover
+    API requests start at most once a second on the inherited clock, and a
+    request of n top-level fields holds the next start for n seconds:
+    Hardcover counts each field against its 60 a minute (#2300). Cover
     fetches from `assets.hardcover.app` keep their own one-second clock, so a
     gallery of edition covers never crowds the API (#1380).
     """
@@ -276,6 +330,10 @@ class HardcoverPacer(ProviderRequestPacer):
 
     def asset_wait(self, deadline: float | None = None) -> bool:
         return self._assets.wait(deadline)
+
+    def owner_search_cost(self, lane: str) -> int:
+        """The price of the one document an owner search in `lane` sends."""
+        return _PACING_COST[_BOOKS_QUERY if lane == "title_authors" else _ISBN_QUERY]
 
 
 class HardcoverMetadataProvider(SchemaRejections):
@@ -1142,6 +1200,8 @@ class HardcoverMetadataProvider(SchemaRejections):
                 }
             if len(canonical_json(body).encode()) > _MAX_REQUEST_BODY_BYTES:
                 return owner_search_failure("query_limit_exceeded", "")
+            # The search service's one wait reserved the document's price
+            # (HardcoverPacer.owner_search_cost).
             payload = self._request(body, deadline=deadline, session=session)
             if _has_graphql_errors(payload):
                 raise ProviderFailure(ProviderStatus.UNAVAILABLE)
@@ -1179,6 +1239,7 @@ class HardcoverMetadataProvider(SchemaRejections):
             HARDCOVER_URL,
             method="POST",
             content=canonical_json(body).encode(),
+            pacing_cost=_PACING_COST[cast(str, body["query"])],
             headers={
                 "Accept": "application/json",
                 "Content-Type": "application/json",

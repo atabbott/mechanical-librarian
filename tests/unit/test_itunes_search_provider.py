@@ -22,6 +22,9 @@ from mechanical_librarian.application.metadata_report import (
     audiobook_discovery_plan,
     observe_provider,
 )
+from mechanical_librarian.application.provider_recovery_policy import (
+    provider_recovery_decision,
+)
 from mechanical_librarian.domain import metadata_report as d
 from mechanical_librarian.domain.cover_evidence import (
     CoverDesignation,
@@ -328,10 +331,9 @@ def test_the_javascript_media_type_is_admitted_and_nothing_adjacent_is() -> None
     (
         (404, ProviderStatus.NO_MATCH),
         (401, ProviderStatus.AUTHENTICATION),
-        (403, ProviderStatus.AUTHORIZATION),
         (500, ProviderStatus.UNAVAILABLE),
     ),
-    ids=("not_found", "unauthenticated", "forbidden", "unclassified"),
+    ids=("not_found", "unauthenticated", "unclassified"),
 )
 def test_the_stores_status_vocabulary_reaches_one_terminal_outcome(
     status_code: int, expected: ProviderStatus
@@ -354,6 +356,67 @@ def test_a_throttled_search_retries_on_the_stated_delay() -> None:
 
     assert ProviderStatus.CANDIDATES is observation.status
     assert [4.0] == delays
+
+
+def _paced() -> tuple[ITunesSearchPacer, list[float]]:
+    now = [0.0]
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    return ITunesSearchPacer(clock=lambda: now[0], sleep=sleep), slept
+
+
+def test_a_forbidden_answer_is_a_throttle_retried_after_backoff() -> None:
+    # The store throttles with an empty 403 that clears within seconds
+    # (probe of 24 Dec 2026); it sends no credential, so nothing is refused.
+    pacer, slept = _paced()
+    delays: list[float] = []
+    answers = [
+        httpx.Response(403, content=b""),
+        _store(payload("itunes_search")),
+    ]
+    observation = (
+        _provider(lambda _: answers.pop(0), delays=delays, pacer=pacer)
+        .observe(work_plan())
+        .observation
+    )
+
+    assert ProviderStatus.CANDIDATES is observation.status
+    assert [1.0] == delays
+    # The retry starts on the search pacer too, three seconds after the first.
+    assert [3.0] == slept
+
+
+def test_a_search_that_stays_forbidden_is_rate_limited_not_refused() -> None:
+    result = _provider(lambda _: httpx.Response(403, content=b"")).observe(work_plan())
+
+    assert ProviderStatus.RATE_LIMITED is result.observation.status
+    records = result.evidence.attempt_records
+    assert records is not None
+    assert {"http_403_throttled"} == {record.category for record in records}
+    assert 3 == len(records)
+    # Recovery waits on the rate-limit schedule instead of going dormant.
+    assert ("rate_limited", None) == provider_recovery_decision(
+        result.observation, now=0
+    )
+
+
+def test_searches_start_three_seconds_apart_and_covers_keep_their_own_clock() -> None:
+    pacer, slept = _paced()
+    _seen, handle = _recorder()
+    result = _provider(handle, pacer=pacer).observe(work_plan())
+    descriptor = result.cover_descriptors[0]
+    assert descriptor.wait is not None
+
+    # The search started the three-second clock; covers wait on their own.
+    assert descriptor.wait(None)
+    assert descriptor.wait(None)
+    assert [1.0] == slept
+    assert pacer.wait()
+    assert [1.0, 2.0] == slept
 
 
 def test_too_many_results_exceed_the_candidate_limit() -> None:

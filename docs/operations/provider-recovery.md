@@ -45,8 +45,32 @@ Provider specifics:
   next midnight Pacific time.
 - **Hardcover.** A depleted burst bucket waits at most 60 seconds; a depleted
   daily bucket waits until the next midnight UTC.
-- **Pacing.** Google Books, Hardcover, Inventaire and Open Library each start
-  at most one request per second, shared by normal preparation and recovery.
+- **iTunes Search.** The store throttles with an empty 403 that clears within
+  seconds. It is a rate limit, retried after a short backoff and, for an
+  ebook, then on the rate-limit schedule above, never a refused key: iTunes
+  sends none. An upgrade does not change an iTunes lookup that an earlier
+  build made dormant on this 403. Press **Retry now** once, and from then on
+  it is retried as a rate limit.
+- **Pacing.** Each source has one pacer, shared by normal preparation,
+  recovery and owner searches, set inside the source's published limit:
+  - iTunes Search starts at most one search every 3 seconds, since Apple
+    allows about 20 a minute
+    ([Search API](https://performance-partners.apple.com/search-api)). Its
+    covers come from Apple's image hosts and keep their own one-second clock.
+  - Hardcover counts each top-level field of a request against 60 a minute
+    with a burst of 10
+    ([rate limits](https://github.com/hardcoverapp/hardcover-docs/blob/main/src/content/docs/api/Getting-Started.mdx#rate-limits)),
+    so a request of n fields holds the next one for n seconds: 3 for an ISBN
+    search, 2 for a title search or a linked book, 1 for an edition page.
+  - Open Library starts at most one request a second, its limit for
+    unidentified clients (three for identified ones)
+    ([API usage](https://openlibrary.org/developers/api)).
+  - Google Books, Inventaire, Audible, Audnexus and AudioSilo start at most
+    one request a second. None publishes a lower limit: Google sets quota per
+    Cloud project, Inventaire states none, Audible's catalog API is
+    undocumented, and the Audnexus and AudioSilo servers default to 100 a
+    minute and 100 a second per client.
+
   The pacer and an uncommitted Google hold are in memory and are lost on
   restart; a recorded wait survives restart.
 
@@ -110,7 +134,13 @@ provider and scope) it:
    completed item.
 3. Publishes each result as a new immutable report through the normal proposal,
    admission and review-package steps. The previous package stays visible
-   until the new one replaces it.
+   until the new one replaces it. If ordinary preparation takes a step of that
+   work first, recovery waits up to five minutes for it to finish; past that
+   the retry is counted as failed, though preparation still finishes the item.
+   If a rescan is still finding the library's items, or the service stops,
+   before the steps run, the item is kept as it was and a later try (after
+   restart, if the service stopped) finishes them without asking the provider
+   again.
 
 A failure shared by the whole scope creates no new report and does not retry
 the other items; the scope waits under the schedule above. A no-match is a
