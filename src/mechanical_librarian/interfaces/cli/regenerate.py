@@ -1,4 +1,5 @@
-"""The container's argument vectors and `regenerate-derived`'s words.
+"""The container's argument vectors and start lines, and `regenerate-derived`'s
+words.
 
 The entrypoint accepts exactly three argument vectors (ADR-0108): none (the
 server), `regenerate-derived` and `regenerate-derived --retire-pending`.
@@ -60,6 +61,29 @@ REFUSALS = {
         "changed. Start the build that made it, or restore your backup of /data."
     ),
 }
+# The lines a start prints instead of a traceback (#2379). The reason stays
+# out of them, as for every other startup refusal. Settings it cannot read:
+CONFIGURATION_UNREADABLE = (
+    "Mechanical Librarian could not read its settings from /data/config.json "
+    "and did not start. Correct the file, then restart Mechanical Librarian."
+)
+SETUP_SETTINGS_UNREADABLE = (
+    "Mechanical Librarian could not read the settings it needs to start and "
+    "did not start. Check the file mounted at /run/secrets/review-bootstrap.json, "
+    "then restart Mechanical Librarian."
+)
+# A store-mode volume that is no install, setup or clean rebuild first boot
+# knows, and a /data that is not a folder the container's user owns:
+VOLUME_UNRECOGNISED = (
+    "Mechanical Librarian could not use what is in /data and did not start. "
+    "Restore your backup of /data, or on a new install empty /data, then "
+    "restart Mechanical Librarian."
+)
+VOLUME_UNUSABLE = (
+    "Mechanical Librarian did not start and changed nothing, because /data is "
+    "not a folder owned by user {uid}. Give that user the folder mounted at "
+    "/data, then restart Mechanical Librarian."
+)
 # Any other stop with nothing changed; nothing internal is ever printed.
 FAILED = (
     "Regeneration could not continue, so nothing was changed. Run "

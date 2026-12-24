@@ -68,10 +68,12 @@ ENTRY_POINTS = {
     # dispatch (straight-line wiring). 113 since #2155 passes the command's
     # configuration callable to the run on start (one straight-line line).
     # 114 since #2202 sets stores of another schema aside after the upgrade:
-    # one import and one call (straight-line wiring). 131 since #2379 prints
-    # one line for an unreadable configuration or setup settings: one import,
-    # two message constants and two except clauses (straight-line wiring).
-    "container.py": 131,
+    # one import and one call (straight-line wiring). 138 since #2379 prints
+    # one line instead of a traceback for unreadable settings, an unrecognised
+    # volume and a /data the container's user does not own: imports, four
+    # except clauses, one exception class and the volume check's try (the
+    # lines themselves live in interfaces/cli/regenerate.py).
+    "container.py": 138,
     "container_health.py": 110,
 }
 CEILING = {

@@ -29,8 +29,15 @@ from mechanical_librarian.bootstrap.composition import (
     serve_upgrade_waiting,
 )
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
-from mechanical_librarian.infrastructure.first_boot import select_first_boot_mode
+from mechanical_librarian.infrastructure.first_boot import (
+    FirstBootError,
+    select_first_boot_mode,
+)
 from mechanical_librarian.interfaces.cli.regenerate import (
+    CONFIGURATION_UNREADABLE,
+    SETUP_SETTINGS_UNREADABLE,
+    VOLUME_UNRECOGNISED,
+    VOLUME_UNUSABLE,
     parse_container_arguments,
     render,
 )
@@ -48,17 +55,10 @@ PORT = 8443
 # Compose's `stop_grace_period`: how long a start waits for another holder of
 # /data to stop before it shows the waiting page.
 STOP_GRACE_SECONDS = 610
-# The line a start prints when it cannot read its settings (#2379); the
-# reason stays out of it, as for every other startup refusal.
-CONFIGURATION_UNREADABLE = (
-    "Mechanical Librarian could not read its settings from /data/config.json "
-    "and did not start. Correct the file, then restart Mechanical Librarian."
-)
-SETUP_SETTINGS_UNREADABLE = (
-    "Mechanical Librarian could not read the settings it needs to start and "
-    "did not start. Check the file mounted at /run/secrets/review-bootstrap.json, "
-    "then restart Mechanical Librarian."
-)
+
+
+class _VolumeUnusable(RuntimeError):
+    """/data is missing, not a folder, or owned by another user."""
 
 
 def _exit_on_container_stop(_signal_number: int, _frame: object) -> None:
@@ -87,12 +87,19 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(CONFIGURATION_UNREADABLE) from None
     except ReviewBootstrapUnavailable:
         raise SystemExit(SETUP_SETTINGS_UNREADABLE) from None
+    except FirstBootError:
+        raise SystemExit(VOLUME_UNRECOGNISED) from None
+    except _VolumeUnusable:
+        raise SystemExit(VOLUME_UNUSABLE.format(uid=os.geteuid())) from None
 
 
 def _data_volume() -> None:
-    information = DATA.lstat()
+    try:
+        information = DATA.lstat()
+    except OSError:
+        raise _VolumeUnusable("container data volume is unavailable") from None
     if not stat.S_ISDIR(information.st_mode) or information.st_uid != os.geteuid():
-        raise RuntimeError("container data volume is unavailable")
+        raise _VolumeUnusable("container data volume is unavailable")
     os.chmod(DATA, 0o700)
 
 

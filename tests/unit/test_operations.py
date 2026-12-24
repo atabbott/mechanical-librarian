@@ -626,6 +626,61 @@ def test_container_start_without_readable_setup_settings_prints_one_line(
     assert raised.value.__suppress_context__
 
 
+@pytest.mark.parametrize(
+    "contents",
+    ["stray_file", "reviewer_folder_mode"],
+    ids=["stray_file", "reviewer_folder_mode"],
+)
+def test_container_start_on_an_unrecognised_volume_prints_one_line(
+    tmp_path: Path, contents: str
+) -> None:
+    """A store-mode volume that is neither empty, a clean rebuild's kept
+    stores, a complete install nor a setup in progress stops with one line,
+    not a traceback (fuzz history question 1)."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    if contents == "stray_file":
+        (root / "lost+found").mkdir()
+    else:
+        (root / "reviewer").mkdir(mode=0o755)
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "run_review_server") as serve,
+        pytest.raises(SystemExit) as raised,
+    ):
+        container.main([])
+    assert raised.value.code == container.VOLUME_UNRECOGNISED
+    assert raised.value.__suppress_context__
+    serve.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("vector", "kind"),
+    [([], "file"), ([], "missing"), (["regenerate-derived"], "file")],
+    ids=["start_on_a_file", "start_without_a_volume", "command_on_a_file"],
+)
+def test_container_on_an_unusable_data_volume_prints_one_line(
+    tmp_path: Path, vector: list[str], kind: str
+) -> None:
+    """/data that is not a folder the container's user owns stops with one
+    line naming that user, before anything is changed."""
+    root = tmp_path / "data"
+    if kind == "file":
+        root.write_bytes(b"")
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "run_review_server") as serve,
+        pytest.raises(SystemExit) as raised,
+    ):
+        container.main(vector)
+    assert raised.value.code == container.VOLUME_UNUSABLE.format(uid=os.geteuid())
+    assert raised.value.__suppress_context__
+    serve.assert_not_called()
+    assert (root.read_bytes() == b"") if kind == "file" else not root.exists()
+
+
 def test_container_lets_another_configuration_failure_propagate(
     tmp_path: Path,
 ) -> None:
@@ -1686,12 +1741,9 @@ def test_container_entrypoint_preserves_retained_reviewer_authority(
     ):
         for _ in range(2):
             if credential and not resumable:
-                from mechanical_librarian.infrastructure.first_boot import (
-                    FirstBootError,
-                )
-
-                with pytest.raises(FirstBootError):
+                with pytest.raises(SystemExit) as refused:
                     container.main([])
+                assert refused.value.code == container.VOLUME_UNRECOGNISED
                 serve.assert_not_called()
                 assert not (auth.parent / "jobs").exists()
             else:
