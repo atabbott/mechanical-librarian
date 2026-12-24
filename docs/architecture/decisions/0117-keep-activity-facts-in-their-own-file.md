@@ -1,4 +1,4 @@
-# ADR-0116: Keep Activity facts in their own file
+# ADR-0117: Keep Activity facts in their own file
 
 - Status: proposed
 - Date: 2026-12-24
@@ -93,12 +93,16 @@ recovery stop on a busy error (#2122).
    database. It is created owner-only (`0600`) in the private directory,
    read by no report, diagnostic or support bundle, and left out of backups.
    It is not one of the files a clean rebuild may carry.
-10. **No schema change.** The application database's schema, ledger format
-    and `DERIVED_VERSION` do not change, so this needs no clean rebuild and
-    no `regenerate-derived`. The first start of the new build writes the
-    file in the background. A later change to how Activity words an event
-    needs no `DERIVED_VERSION` step: the build in the header no longer
-    matches, and the file is rebuilt.
+10. **Upgrades.** The application database's schema, ledger format and
+    `DERIVED_VERSION` do not change, so this needs no clean rebuild and no
+    `regenerate-derived`, and fits a patch under ADR-0116. Today's store is
+    only in memory, so there is nothing to carry over: the first start of
+    the new build finds no file and writes one in the background while
+    Activity answers as it does today. Every later upgrade works the same
+    way: a build whose header does not match, including one that changes
+    how Activity words an event or the file's own tables, discards the file
+    and writes a new one. No upgrade of this file ever needs a clean
+    rebuild, a migration or the owner.
 
 ## Consequences
 
