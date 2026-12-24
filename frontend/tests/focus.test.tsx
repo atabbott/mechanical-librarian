@@ -209,5 +209,6 @@ it('hands focus on when a control kept during a search is removed', async () => 
   expect(other).toHaveFocus()
   other.remove()
   await Promise.resolve()
+  runFrames()
   expect(target).toHaveFocus()
 })

@@ -32,6 +32,7 @@ export const useRouteReadyFocus = (
       held !== document.body &&
       held.isConnected
     let keptRemoval: MutationObserver | null = null
+    let handOn = 0
     const frame = requestAnimationFrame(() => {
       if (main?.dataset.routeFocusIdentity === focusIdentity) return
       if (movedDuringSearch && document.activeElement === held) {
@@ -42,11 +43,15 @@ export const useRouteReadyFocus = (
           if (document.activeElement === held) return
           keptRemoval?.disconnect()
           if (held.isConnected) return
-          const active = document.activeElement
-          if (active !== null && active !== document.body) return
-          document
-            .querySelector<HTMLElement>('#main-content [data-route-focus]')
-            ?.focus({ preventScroll: true })
+          // A frame later, so a page's own effect that places dropped focus
+          // (Try again, the first row Load more added) acts first.
+          handOn = requestAnimationFrame(() => {
+            const active = document.activeElement
+            if (active !== null && active !== document.body) return
+            document
+              .querySelector<HTMLElement>('#main-content [data-route-focus]')
+              ?.focus({ preventScroll: true })
+          })
         })
         keptRemoval.observe(main ?? document.body, { childList: true, subtree: true })
         return
@@ -64,6 +69,7 @@ export const useRouteReadyFocus = (
     return () => {
       cancelAnimationFrame(frame)
       keptRemoval?.disconnect()
+      cancelAnimationFrame(handOn)
     }
   }, [identity, preserveFocusedSearch, searchRequestedFromRef])
 }
