@@ -3105,8 +3105,10 @@ def test_a_report_whose_release_fails_prints_failed_and_shows_again(
 # already have rolled it back); once it has written the database, unable to
 # delete the journal, which a later read then finds hot and rolls back, as
 # SQLite does when that delete fails; or after the change is saved and the
-# journal is gone.
+# journal is gone. With the journal left, the read after it can fail too,
+# so the rollback it starts may not finish (second review of #2416).
 _BEFORE, _JOURNAL_LEFT, _SAVED = "before", "journal_left", "saved"
+_REREAD_FAILS = "reread_fails"
 
 
 class _CommitFails:
@@ -3120,11 +3122,12 @@ class _CommitFails:
         self._journal = journal
         self._failure = failure
         self.failed = False
+        self.reread = False
 
     def execute(self, statement: str, *parameters: Any) -> sqlite3.Cursor:
         if statement == "COMMIT" and not self.failed:
             self.failed = True
-            if self._failure == _JOURNAL_LEFT:
+            if self._failure in {_JOURNAL_LEFT, _REREAD_FAILS}:
                 # A second name keeps the journal through the commit's delete.
                 kept = self._journal.with_name(self._journal.name + "-kept")
                 os.link(self._journal, kept)
@@ -3132,6 +3135,11 @@ class _CommitFails:
                 os.rename(kept, self._journal)
             elif self._failure == _SAVED:
                 self._connection.execute(statement)
+            raise sqlite3.OperationalError("disk I/O error")
+        if self._failure == _REREAD_FAILS and self.failed and not self.reread:
+            # The read that would roll the hot journal back fails before it
+            # writes a page; a real one can fail part way through.
+            self.reread = True
             raise sqlite3.OperationalError("disk I/O error")
         return self._connection.execute(statement, *parameters)
 
@@ -3262,5 +3270,71 @@ def test_a_start_whose_commit_fails_waits_only_if_nothing_was_saved(
     )
     assert _run(path, retire_pending=True)[2].kind == (
         "regenerated" if waits else "nothing_to_do"
+    )
+    assert opens(path)
+
+
+def test_a_rollback_that_could_not_finish_is_finished_by_the_next_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The commit leaves its journal and the read that would roll it back
+    fails too. Deleting that journal at close left the file with the change,
+    or half rolled back, while the run said it was unchanged (second review
+    of #2416). The journal is kept with its alias, an ordinary open refuses
+    the folder, and the next run rolls it back before anything else, so the
+    database is the one the run said it kept; then it does the work."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    before = _sha(path)
+    _contained(path, monkeypatch)
+    with monkeypatch.context() as patched:
+        wrapped = _commit_fails(patched, _REREAD_FAILS)
+        assert _command() == 1
+    (connection,) = wrapped
+    assert connection.failed and connection.reread
+    printed = capsys.readouterr()
+    assert printed.out == cli.REFUSALS[regeneration.Refusal.ROLLED_BACK] + "\n"
+    assert "Traceback" not in printed.err
+    kept = sorted(path.parent.glob(".metadata-report-binding-*"))
+    assert [name.name.endswith("-journal") for name in kept] == [False, True]
+    assert not opens(path)
+    SQLiteRegenerationStore(path, lambda: 1_700_000_001).admit().close()
+    assert _sha(path) == before
+    assert not list(path.parent.glob(".metadata-report-*"))
+    assert _command() == 0
+    assert cli.REGENERATED + "\n" in capsys.readouterr().out
+    assert opens(path)
+
+
+def test_a_start_whose_rollback_could_not_finish_waits_and_the_next_start_serves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The waiting page says nothing was changed, which holds once the next
+    run rolls the kept journal back; the next start then brings the
+    database to this build."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    before = _sha(path)
+    with monkeypatch.context() as patched:
+        wrapped = _commit_fails(patched, _REREAD_FAILS)
+        waiting = upgrade_on_start(
+            SQLiteRegenerationStore(path, lambda: 1_700_000_000),
+            configuration=_store_mode,
+            grace_seconds=0,
+        )
+    (connection,) = wrapped
+    assert connection.failed and connection.reread
+    assert waiting is Waiting.STOPPED
+    SQLiteRegenerationStore(path, lambda: 1_700_000_001).admit().close()
+    assert _sha(path) == before
+    assert (
+        upgrade_on_start(
+            SQLiteRegenerationStore(path, lambda: 1_700_000_001),
+            configuration=_store_mode,
+            grace_seconds=0,
+        )
+        is None
     )
     assert opens(path)
