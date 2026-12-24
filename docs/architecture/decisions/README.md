@@ -126,3 +126,4 @@ status line that says who accepted it and when.
 | [0113](0113-keep-downloaded-covers.md) | accepted; amended by 0108 | Keep downloaded covers and reuse them, checked like live ones |
 | [0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md) | accepted | Tell an outside monitor when work waits on the owner |
 | [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted | Let Automatic write the chosen adviser's descriptions without per-model approval |
+| [0116](0116-cut-releases-from-main-on-a-temporary-release-branch.md) | accepted | Cut releases from main and tag them on a temporary release branch |
