@@ -188,6 +188,23 @@ def _full(error: BaseException | None) -> bool:
     return False
 
 
+def _schema_cookie(connection: sqlite3.Connection) -> int:
+    (cookie,) = connection.execute("PRAGMA schema_version").fetchone()
+    return int(cookie)
+
+
+def _saved(connection: sqlite3.Connection, began: int) -> bool:
+    """The failed transaction's change is in the database: its schema
+    cookie, read outside any transaction, is not the one it began with.
+    False when the database cannot be read."""
+    if connection.in_transaction:
+        return False
+    try:
+        return _schema_cookie(connection) != began
+    except sqlite3.Error:
+        return False
+
+
 def _space(parent: int, database: int) -> tuple[int, int]:
     """Bytes free on the volume and the reserve the run needs."""
     volume = os.fstatvfs(parent)
@@ -799,12 +816,17 @@ class SQLiteRegenerationSession:
         self._backup_sha256: str | None = None
         # The retained copy's name while earlier copies are kept beside it.
         self._kept_beside: str | None = None
+        # A `COMMIT` that failed after the change was saved.
+        self._unfinished = False
 
     def close(self) -> None:
         try:
             self._connection.close()
         finally:
             self._binding.close()
+        if self._unfinished:
+            # The change is saved; the error came after it (`_exclusive`).
+            raise MetadataReportError("the saved run's commit did not finish")
 
     def _named_failures(self) -> AbstractContextManager[None]:
         return _named_failures(
@@ -1170,19 +1192,43 @@ class SQLiteRegenerationSession:
     def _exclusive(self, work: Callable[[], _Result]) -> _Result:
         """Run `work` in one `BEGIN EXCLUSIVE` transaction after the verified
         backup; any failure rolls it back, and a full volume is the
-        free-space refusal."""
+        free-space refusal.
+
+        A `COMMIT` can fail after it wrote the database, when deleting the
+        journal failed. The run then reads the database again, which rolls
+        a journal left behind back, so what it reports is what the file
+        keeps. Every run's transaction changes the schema, so a schema
+        cookie that differs from the one the transaction began with means
+        the change is saved: the run goes on as saved and `close` reports
+        that it could not finish closing."""
         if self._backup_sha256 is None:
             raise MetadataReportError("regeneration has no verified backup")
         connection = self._connection
+        # The finished work and the cookie it began with, once it reaches
+        # `COMMIT`.
+        committing: tuple[_Result, int] | None = None
         with self._named_failures():
             try:
                 connection.execute("PRAGMA secure_delete=FAST")
                 connection.execute("BEGIN EXCLUSIVE")
+                began = _schema_cookie(connection)
                 result = work()
+                committing = (result, began)
                 connection.execute("COMMIT")
             except Exception as error:
-                if connection.in_transaction:
-                    connection.execute("ROLLBACK")
+                unrolled: sqlite3.Error | None = None
+                try:
+                    if connection.in_transaction:
+                        connection.execute("ROLLBACK")
+                except sqlite3.Error as rollback:
+                    unrolled = rollback
+                # Read after the rollback, so the cookie is the one the
+                # file keeps.
+                if committing is not None and _saved(connection, committing[1]):
+                    self._unfinished = True
+                    return committing[0]
+                if unrolled is not None:
+                    raise unrolled from error
                 if _full(error):
                     # Rolled back; the retained copy is kept (step 5).
                     raise _no_space(
