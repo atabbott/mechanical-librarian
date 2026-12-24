@@ -353,6 +353,9 @@ brackets are GitHub issues.
   recommended model. A preflight prints the requests and the most the run can
   cost before anything is sent, and the run stops under a spending cap
   (ADR-0110, #2092, #2094).
+- The model qualifier can score a model that llama.cpp serves on your own Mac.
+  It reaches that server only on the same machine, and each result records the
+  server build and the model files. The app cannot use a local model (#2365).
 - **Ledger migration.** Through the reviewer access API, each AI task can use
   a pinned Claude or GPT model family directly, with a write-only key per
   service; OpenRouter choices stay and a saved Codex choice turns off (#2097).
