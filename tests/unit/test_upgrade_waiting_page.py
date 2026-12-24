@@ -635,6 +635,30 @@ def test_a_wrong_password_is_not_accepted() -> None:
     assert (finish.confirmed, stopped) == (None, [])
 
 
+def test_a_verifier_that_raises_answers_with_a_fixed_code_and_no_traceback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A wrong password is `False`; a raise is a fault no password can
+    satisfy. The route answers `500 runtime` with the security headers, as
+    sign-in does, logs no traceback and confirms nothing."""
+
+    def broken(_password: str) -> bool:
+        raise RuntimeError("hasher fault")
+
+    stopped: list[None] = []
+    finish = FinishUpdate(
+        _PENDING, broken, None, stop=lambda: stopped.append(None), clock=_Clock()
+    )
+    with caplog.at_level(logging.DEBUG):
+        answer = _post(_reset_client(finish), _form(finish))
+    assert answer.status_code == 500
+    assert answer.json()["error"] == {"code": "runtime"}
+    _secured(answer.headers, hsts=True)
+    assert "hasher fault" not in answer.text
+    assert [record for record in caplog.records if record.exc_info] == []
+    assert (finish.confirmed, stopped) == (None, [])
+
+
 def test_attempts_are_throttled_per_client_before_the_password() -> None:
     """Five attempts from one client in five minutes, then 429 without
     checking the password; a password outside its bounds is still refused

@@ -388,7 +388,14 @@ def _finish_route(
             return page(429, "throttled")
         verifier = finish.verifier
         assert verifier is not None
-        if not await run_in_threadpool(verifier, password):
+        try:
+            verified = await run_in_threadpool(verifier, password)
+        except Exception:
+            # As at sign-in: a wrong password is `False`, so a raise is a
+            # fault in the hasher or the verifier no password can satisfy.
+            # The fixed code says so, with no traceback in the log.
+            return _secured_error(500, "runtime", hsts=hsts)
+        if not verified:
             return page(401, "wrong_password")
         finish.confirm()
         return Response(finishing_html(), media_type="text/html")

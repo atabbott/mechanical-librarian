@@ -1762,7 +1762,9 @@ not be built as written:
    attempt); a password of 1 to 1,024 UTF-8 bytes (`400`, not counted, since
    it is never verified); the attempt limit, five from one client and 100
    in all in 300 seconds, counted in the process's memory (`429`); and the
-   password against the owner's Argon2 verifier (`401`). The verifier is the hash file's in file mode and the stored
+   password against the owner's Argon2 verifier (`401`; a verifier that
+   raises instead gets `500` with the code `runtime`, as at sign-in). The
+   verifier is the hash file's in file mode and the stored
    one, read at admission, in store mode. Without a usable verifier the
    page has no form and no such route, and says why. On success the route
    answers the "Upgrading" page, the waiting server stops and the start
