@@ -239,7 +239,10 @@ def test_the_reset_page_reads_and_finishes_with_the_owner_password(
     stopped: list[None] = []
     finish = FinishUpdate(
         ResetPending(
-            ("Cover taste profiles", "Links to sources in /data/regeneration-backup"),
+            (
+                "the test shelf and its labels",
+                "Links to sources in /data/regeneration-backup",
+            ),
             "d" * 64,
         ),
         lambda password: password == _PASSWORD,

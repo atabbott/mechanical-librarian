@@ -3108,7 +3108,7 @@ def test_a_report_whose_release_fails_prints_failed_and_shows_again(
 # --- A pending reset (#2156) ----------------------------------------------------
 
 
-_RESET_WORDS = ("Cover taste profiles", "Their builds")
+_RESET_WORDS = ("the test shelf and its labels", "notes you made on test items")
 
 
 def test_the_reset_outcome_names_what_it_resets_and_where_to_finish() -> None:
@@ -3116,11 +3116,12 @@ def test_the_reset_outcome_names_what_it_resets_and_where_to_finish() -> None:
     outcome = Outcome("reset", reset=ResetPending(_RESET_WORDS, "d" * 64))
     assert cli.render(outcome, out.write) == 1
     assert out.getvalue().splitlines() == [
-        cli.RESETS,
-        "  Cover taste profiles",
-        "  Their builds",
-        cli.RESET_KEEPS,
-        cli.RESET_FINISH,
+        "Nothing was changed. This upgrade resets what it cannot keep:",
+        "  the test shelf and its labels",
+        "  notes you made on test items",
+        "Your settings, write permissions, API keys and owner password are kept.",
+        "Start the container, then finish the upgrade on its page with the owner "
+        "password. To keep everything as it is, start the previous build.",
     ]
 
 

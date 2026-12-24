@@ -218,6 +218,7 @@ def test_plain_http_sends_no_hsts() -> None:
 _RESET_WORDS = (
     "reset_kept",
     "reset_copy",
+    "reset_previous",
     "password",
     "finish",
     "enter_password",
@@ -232,7 +233,9 @@ _RESET_WORDS = (
 )
 _PASSWORD = "correct horse battery"
 _DIGEST = "d" * 64
-_PENDING = ResetPending(("Cover taste profiles", "Links <b>to</b> sources"), _DIGEST)
+_PENDING = ResetPending(
+    ("the test shelf and its labels", "Links <b>to</b> sources"), _DIGEST
+)
 
 
 class _Clock:
@@ -324,11 +327,19 @@ def test_the_reset_page_names_what_it_resets_and_asks_for_the_password() -> None
     assert page.count("<h1") == 1
     assert '<meta name="referrer" content="same-origin">' in page
     assert re.findall(r"<li>(.*?)</li>", page) == [
-        "Cover taste profiles",
+        "the test shelf and its labels",
         "Links &lt;b&gt;to&lt;/b&gt; sources",
     ]
-    for key in (Waiting.RESET, "reset_kept", "reset_copy", "password", "finish"):
-        assert html.escape(COPY[key]) in page
+    # The lead, then the list, what is kept, the restore point and the way
+    # back, all before the field.
+    before, form = page.split("<form", 1)
+    assert re.findall(r"<p>(.*?)</p>", before) == [
+        html.escape(COPY[key])
+        for key in (Waiting.RESET, "reset_kept", "reset_copy", "reset_previous")
+    ]
+    assert before.index("</ul>") < before.index(html.escape(COPY["reset_kept"]))
+    for key in ("password", "finish"):
+        assert html.escape(COPY[key]) in form
     assert '<form method="post" action="/finish-update">' in page
     assert re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', page) == [
         ("token", finish.token),
@@ -356,6 +367,7 @@ def test_without_a_verifier_the_page_offers_no_form(unavailable: str) -> None:
     assert re.findall(r'<p role="alert">(.*?)</p>', page) == [
         html.escape(COPY[unavailable])
     ]
+    assert page.index(html.escape(COPY["reset_previous"])) < page.index('role="alert"')
     assert _post(client, _form(finish)).status_code == 405
     assert finish.confirmed is None
 

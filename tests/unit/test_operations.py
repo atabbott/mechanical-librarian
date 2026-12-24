@@ -1661,7 +1661,7 @@ def test_a_start_waits_for_a_reset_and_runs_it_once_confirmed(
             current,
             lambda _connection: None,
             resets=_COVER_TASTE,
-            reset_words=("Cover taste profiles",),
+            reset_words=("the test shelf and its labels",),
         ),
         current=current + 1,
     )
@@ -1685,7 +1685,7 @@ def test_a_start_waits_for_a_reset_and_runs_it_once_confirmed(
         container.main([])
     (pending,) = pages
     assert type(pending) is ResetPending
-    assert pending.words == ("Cover taste profiles",)
+    assert pending.words == ("the test shelf and its labels",)
     events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
     waiting = {"event": "upgrade_waiting", "reason": "reset"}
     if not confirmed:

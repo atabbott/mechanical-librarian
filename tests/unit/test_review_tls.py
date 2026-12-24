@@ -798,7 +798,7 @@ def test_a_confirmed_reset_stops_the_waiting_server_and_returns_its_digest(
                 "127.0.0.1",
                 port,
                 ResetPending(
-                    ("Cover taste profiles",),
+                    ("the test shelf and its labels",),
                     digest,
                     owner_verifier=None if mode == "file" else verifier,
                 ),

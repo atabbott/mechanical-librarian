@@ -1603,7 +1603,7 @@ _DECISIONS = (
 def _resetting(
     tables: tuple[str, ...],
     migrate: Callable[[sqlite3.Connection], None] = lambda _connection: None,
-    words: tuple[str, ...] = ("Cover taste profiles",),
+    words: tuple[str, ...] = ("the test shelf and its labels",),
 ) -> LedgerMigration:
     return LedgerMigration(7, migrate, resets=tables, reset_words=words)
 

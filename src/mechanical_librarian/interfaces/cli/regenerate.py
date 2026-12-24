@@ -154,13 +154,11 @@ INDEXES_UPDATED = (
 )
 # A pending migration resets what it cannot keep (#2156): the command names
 # what, and the owner finishes the upgrade on the waiting page.
-RESETS = "Nothing was changed. To finish, this upgrade resets:"
-RESET_KEEPS = (
-    "Your settings, write permission, source keys, reviewer keys and owner "
-    "password are kept."
-)
+RESETS = "Nothing was changed. This upgrade resets what it cannot keep:"
+RESET_KEEPS = "Your settings, write permissions, API keys and owner password are kept."
 RESET_FINISH = (
-    "Start the container, then finish the upgrade on its page with the owner password."
+    "Start the container, then finish the upgrade on its page with the owner "
+    "password. To keep everything as it is, start the previous build."
 )
 # After a saved run's own line, when it could not release the database: the
 # server's open recovers what is left (#2180).

@@ -84,12 +84,17 @@ COPY: dict[str, str] = {
     ),
     "guide": "Upgrades",
     # A reset (#2156): the steps' own words are listed after the first line.
-    Waiting.RESET: "To finish, this upgrade resets:",
-    "reset_kept": (
-        "Your settings, write permission, source keys, reviewer keys and owner "
-        "password are kept."
+    Waiting.RESET: (
+        "Nothing has been changed yet. This upgrade resets what it cannot keep:"
     ),
-    "reset_copy": "A copy of the database from before the upgrade is kept.",
+    "reset_kept": (
+        "Your settings, write permissions, API keys and owner password are kept."
+    ),
+    "reset_copy": (
+        "A copy of the database as it is now is kept as the restore point. "
+        "Delete it in Settings once you are satisfied."
+    ),
+    "reset_previous": "To keep everything as it is, start the previous build again.",
     "password": "Owner password",
     "finish": "Finish upgrade",
     "enter_password": "Enter the owner password.",
@@ -98,21 +103,25 @@ COPY: dict[str, str] = {
         "Too many password attempts from this device. Wait five minutes, then "
         "try again."
     ),
+    # The line sits by the field, under the list.
     "out_of_date": (
-        "This page was out of date, so nothing was reset. Read it again, then "
-        "finish the upgrade."
+        "The database changed after this page was shown, so nothing was reset. "
+        "Check the list above, then finish the upgrade."
     ),
     "no_password": (
-        "This database has no owner password yet, so the upgrade cannot finish "
-        "here. Start the previous build and finish setup first."
+        "This database has no owner password yet, so the upgrade cannot finish. "
+        "Start the previous build, finish setup, then start this build again."
     ),
     "hash_unreadable": (
-        "The owner password hash file could not be read. Fix it, then restart "
-        "the container."
+        "The owner password hash file could not be read, so the password cannot "
+        "be checked. Check the file's path and permissions, then restart the "
+        "container."
     ),
     "finishing_title": "Upgrading · Mechanical Librarian",
     "finishing_heading": "Upgrading",
-    "finishing": "Reload this page in a few minutes.",
+    "finishing": (
+        "Mechanical Librarian starts in a few minutes. Reload this page then."
+    ),
 }
 # The refusals end by naming the upgrades guide; on the page that name links
 # to it, as the sign-in page links its guide.
@@ -258,7 +267,8 @@ def reset_html(finish: FinishUpdate, status: str | None = None) -> str:
     items = "".join(f"<li>{html.escape(word)}</li>" for word in finish.pending.words)
     body = (
         f"<p>{words[Waiting.RESET]}</p>\n      <ul>{items}</ul>\n"
-        f"      <p>{words['reset_kept']}</p>\n      <p>{words['reset_copy']}</p>"
+        f"      <p>{words['reset_kept']}</p>\n      <p>{words['reset_copy']}</p>\n"
+        f"      <p>{words['reset_previous']}</p>"
     )
     if finish.verifier is None:
         assert finish.unavailable is not None
