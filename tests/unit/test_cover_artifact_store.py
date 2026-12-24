@@ -1,5 +1,7 @@
+import hashlib
 import os
 import tempfile
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -46,6 +48,33 @@ def test_a_read_that_opens_no_file_leaves_no_descriptor_open(found: str) -> None
             with pytest.raises(MetadataReportError):
                 store.read_original_digest(artifact.original_digest)
         assert before == len(os.listdir("/dev/fd"))
+
+
+def test_a_pipe_under_an_artifact_name_is_refused_without_waiting() -> None:
+    """Only a regular file is an artifact; a pipe has no writer to wait for."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        store = CoverArtifactStore(root)
+        digest = hashlib.sha256(b"source").hexdigest()
+        os.mkfifo(root / digest, 0o600)
+        refused: list[MetadataReportError] = []
+
+        def read() -> None:
+            try:
+                store.read_original_digest(digest)
+            except MetadataReportError as error:
+                refused.append(error)
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(5)
+        waiting = reader.is_alive()
+        if waiting:
+            # A writer that comes and goes ends the read this test left waiting.
+            os.close(os.open(root / digest, os.O_WRONLY | os.O_NONBLOCK))
+            reader.join()
+        assert not waiting
+        assert 1 == len(refused)
 
 
 def test_require_artifact_uses_the_cover_pipeline_bound() -> None:
