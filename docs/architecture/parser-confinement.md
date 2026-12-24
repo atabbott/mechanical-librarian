@@ -87,11 +87,13 @@ other processes, writing opens, truncation and metadata changes stay refused,
 and so does exec for the Python children; the probe can then execute other
 programs, which still run under the filter and limits. Reading files is then
 guarded only by ordinary permissions: a compromised helper could read what the
-container user can, including the memory of another same-user process that is
-still dumpable (the container's init, a health check, a helper not yet
-confined) where the kernel has no Yama ptrace scope, but not the server's
-memory, environment or descriptors. It can still rename or remove what the
-container user can. Nothing in the product reports this state.
+container user can, including the environment and descriptors of another
+same-user process that is still dumpable (the container's init, a health
+check, a helper not yet confined) and, where the kernel has no Yama ptrace
+scope, its memory; the server's own `/proc` entries stay closed to it. It
+writes no file content, but it can still rename, link or remove what the
+container user can, and create empty files, directories and links. Nothing in
+the product reports this state.
 
 Any Landlock failure after the kernel reports support stops the helper rather
 than leaving it half confined. The filter itself is required: on an

@@ -11,9 +11,13 @@ its shim) calls one entry point here first. Two kernel mechanisms do the work:
   it, such as the server.
 - seccomp: a filter that first checks the architecture (a foreign or x32
   system call kills the process), then refuses sockets, io_uring, new
-  processes, namespace changes, cross-process access, and the truncate,
-  permission, owner, timestamp and extended-attribute changes Landlock does
-  not cover. Threads still work.
+  processes, namespace changes, cross-process access, signals to any other
+  process, every open that could write, create or truncate, and the
+  truncate, permission, owner, timestamp and extended-attribute changes
+  Landlock does not cover. Threads still work.
+
+The process that starts a child first calls `protect_spawning_process`, so its
+own `/proc` entries are closed to the child whether or not Landlock is there.
 
 Landlock is best effort by kernel: where the kernel has none, or the
 container's profile refuses it, the child keeps the seccomp filter and its

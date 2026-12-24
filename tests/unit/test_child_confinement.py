@@ -441,7 +441,9 @@ os.write(2, json.dumps(result).encode() + b"\\n")
 
 @linux_only
 @pytest.mark.parametrize("parent", ("protected", "unprotected"))
-def test_without_landlock_a_child_cannot_reach_a_protected_parent(parent: str) -> None:
+def test_without_landlock_only_an_unprotected_parent_is_open_to_a_child(
+    parent: str,
+) -> None:
     """Without Landlock, file permissions alone guard `/proc`. The server is
     not dumpable before it starts a child, so a child running as the same
     user cannot read the server's memory, environment or descriptors; the
