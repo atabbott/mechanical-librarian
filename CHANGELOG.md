@@ -148,8 +148,6 @@ brackets are GitHub issues.
   answers kept and asked again until you dismiss it. A failed Resume automatic
   handling is said even where Resume is not offered, and Retry failed works
   shows only while failed works remain (#2039).
-  Automatic offers while Automatic is on. Withdraw works beside Automatic's
-  decision (#2038).
 - **Clean rebuild required.** After this rebuild, an upgrade that changes only
   what preparation rebuilds keeps your settings, consents and write history,
   and each answer and cover choice as its report lists. Startup says when one
@@ -1037,6 +1035,17 @@ brackets are GitHub issues.
   a cover reviewer that can't be reached or that fails is tried once, then at
   the usual 1, 2, 4, 8 and 16 hour pace, instead of at every library check,
   and a reviewer save made during a check no longer asks it twice (#2292).
+- Covers lists a work whose comparison recommends no cover under Choose,
+  as the opened work shows it, not under Switch suggested. An audiobook whose
+  recording is not admitted and whose cover is missing was listed there (#2281).
+- Pressing Scan now or Retry a third time on a library with a cover whose
+  reviewer answer failed no longer stops preparation for every library, a
+  stop that a restart did not clear. Each press scans that library afresh,
+  and an install that had stopped prepares again by itself on this build.
+  After a reviewer save, such as a new cover reviewer model, where storing
+  some answers failed once, the retry an hour later no longer leaves the app
+  reporting its database as unavailable or incompatible at the next start;
+  it opens normally (#2350).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
