@@ -5656,7 +5656,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
         The start-up check and its pending projection each take their bounded
         steps here, one read transaction apiece; steps stop once the store is
-        serving, released, or no longer moving (#1225, ADR-0117).
+        serving, released, or its pending projection is no longer moving
+        (#1225, ADR-0117). Every check step moves the check on through the
+        stored rows without moving the version, so only checked steps count
+        towards a stall.
         """
         with self._activity_page_cache_lock:
             store = self._activity_facts
@@ -5670,8 +5673,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 head = self._activity_fact_status(store)
                 if head is None or (head.checked and not head.pending):
                     return
-                progress = (head.version, head.pending, head.checked)
-                stalls = stalls + 1 if progress == seen else 0
+                progress = (head.version, head.pending)
+                stalls = stalls + 1 if head.checked and progress == seen else 0
                 seen = progress
 
     def run_activity_fact_projector(
