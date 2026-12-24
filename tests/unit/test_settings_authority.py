@@ -875,6 +875,7 @@ def test_a_mount_variable_with_a_name_outside_the_rule_is_told_the_rule(
 @pytest.mark.parametrize(
     "suffix",
     ["BOOKS-2", "MOUNT_B\u00c9", "A B", "A\nB", "A=B", "\x1b[31mSECRET", "\u0661"],
+    ids=["hyphen", "accent", "space", "newline", "equals", "escape", "arabic_digit"],
 )
 def test_a_name_that_cannot_be_printed_is_refused_without_it(
     tmp_path: Path, suffix: str
