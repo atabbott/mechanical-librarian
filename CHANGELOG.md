@@ -1032,6 +1032,11 @@ brackets are GitHub issues.
   reviewer save, at Scan now, or by itself 1, 2, 4, 8 and 16 hours on. Kept
   or left covers stay decided; an unwritten choice stays if its picture is
   offered again, but a larger copy or Put back is asked again (#2289).
+- **Derived regeneration required.** A failed cover answer copied to a new
+  Book matching level no longer delays its next try. After Scan now or Retry,
+  a cover reviewer that can't be reached or that fails is tried once, then at
+  the usual 1, 2, 4, 8 and 16 hour pace, instead of at every library check,
+  and a reviewer save made during a check no longer asks it twice (#2292).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as

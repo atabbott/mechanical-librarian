@@ -357,9 +357,10 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   compares no cover whose answer was given. A cover the owner kept or left
   stays decided. A
   comparison whose reviewer answer failed is compared again after a reviewer
-  save while the cover reviewer has its key, at Scan now or Retry, and by
-  itself 1, 2, 4, 8 and 16 hours after each failure in a row under the same
-  model, then no more.
+  save while the cover reviewer has its key, once at Scan now or Retry, and
+  by itself 1, 2, 4, 8 and 16 hours after each failed attempt in a row under
+  the same model, then no more. A failure copied to a new Book matching
+  level is not a new attempt, and the wait runs from the attempt itself.
   A comparison the owner decided is not compared again for a failed answer,
   and an answer the reviewer has kept is used before it is asked.
 - A cover the owner chose and has not had written is checked against its

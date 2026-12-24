@@ -6,7 +6,7 @@ import re
 import time
 from _thread import RLock
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from threading import Condition
 from typing import TYPE_CHECKING, Final, Literal, Protocol, TypeVar, cast
@@ -2660,13 +2660,18 @@ def prepare_cover_consideration(
     snapshot: Callable[[], tuple[str, str, bool] | None] | None = None,
     finalize: SerializedGate | None = None,
     reask_failed: bool = False,
+    dispatch_fault: Callable[[], None] | None = None,
 ) -> dict[str, object]:
     """Prepare one exact-current advisory cover consideration.
 
     Web/CLI requests and ordinary preparation share this operation. Its sole
     retry authority remains the explicit owner retry path. Preparation passes
     ``reask_failed``, so a current comparison whose reviewer answer failed,
-    with no owner decision on it, is compared again (#2289).
+    with no owner decision on it, is compared again (#2289). When observing
+    reached the reviewer's dispatch and no comparison is then recorded,
+    ``dispatch_fault`` is called before the error is raised, so preparation
+    can meet the owner's request to ask again with that attempt (#2292); a
+    failure inside it leaves the original error to be raised.
     """
     if cover_considerations is None:
         raise ReviewApplicationError("unavailable")
@@ -2735,7 +2740,6 @@ def prepare_cover_consideration(
         if existing is not None:
             return existing
         assert request is not None
-        evidence = cover_considerations.observe(request)
 
         def persist() -> dict[str, object]:
             if snapshot is None:
@@ -2784,7 +2788,14 @@ def prepare_cover_consideration(
                 reask_failed=reask_failed,
             )
 
-        return (serialized if finalize is None else finalize)(persist)
+        try:
+            evidence = cover_considerations.observe(request)
+            return (serialized if finalize is None else finalize)(persist)
+        except Exception:
+            if request.dispatching and dispatch_fault is not None:
+                with suppress(Exception):
+                    dispatch_fault()
+            raise
     except CoverConsiderationError as error:
         raise ReviewApplicationError(error.code) from error
 

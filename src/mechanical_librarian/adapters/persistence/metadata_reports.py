@@ -2848,6 +2848,23 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         except sqlite3.Error as error:
             raise MetadataReportError("cover answer check failed") from error
 
+    def meet_cover_reask(self, action: PipelineAction) -> None:
+        """Meet the owner's request to ask this work's failed cover answer
+        again (#2292), for a dispatch that recorded no comparison, in a
+        transaction of its own."""
+        transaction = self._transaction("meet_cover_reask")
+        try:
+            transaction.begin()
+            self._connection.execute(
+                "UPDATE review_preparation_work SET cover_reask=0 "
+                "WHERE work_id=? AND cover_reask=1",
+                (action.action_id,),
+            )
+            transaction.commit()
+        except sqlite3.Error as error:
+            transaction.rollback()
+            raise MetadataReportError("cover re-ask update failed") from error
+
     def current_cover_consideration_level(self, review_case_id: str) -> str | None:
         return self._cover_considerations.current_cover_consideration_level(
             review_case_id
