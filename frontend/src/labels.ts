@@ -317,8 +317,8 @@ const sidecarSetAsideSentences = {
     'Not used because Audiobookshelf does not list every audio or ebook file in this folder as part of this audiobook.',
   ],
   other_file: [
-    'Not used because this CUE sheet names an audio file that is not part of this audiobook.',
-    'Not used because each CUE sheet names an audio file that is not part of this audiobook.',
+    'Not used because the file name this CUE sheet gives does not match an audio file in this audiobook.',
+    'Not used because the file name each CUE sheet gives does not match an audio file in this audiobook.',
   ],
   other_book: [
     'Not used because it does not give both this audiobook’s title and one of its authors or narrators.',

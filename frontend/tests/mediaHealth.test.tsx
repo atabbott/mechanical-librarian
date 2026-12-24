@@ -45,7 +45,7 @@ describe('MediaHealth set-aside files', () => {
       ],
       [
         'Book.cue',
-        'Not used because this CUE sheet names an audio file that is not part of this audiobook.',
+        'Not used because the file name this CUE sheet gives does not match an audio file in this audiobook.',
       ],
       [
         'Interview.nfo',
@@ -89,7 +89,7 @@ describe('MediaHealth set-aside files', () => {
       ],
       [
         'A.cue and B.cue',
-        'Not used because each CUE sheet names an audio file that is not part of this audiobook.',
+        'Not used because the file name each CUE sheet gives does not match an audio file in this audiobook.',
       ],
       [
         'A.opf and B.opf',
