@@ -4857,6 +4857,11 @@ def test_browser_transport_hsts_in_early_failures(mode: str, failure: str) -> No
             ("x-forwarded-proto", "https"),
             ("forwarded", "proto=https"),
         ],
+        [
+            ("host", "review.test"),
+            ("x-forwarded-host", "review.test"),
+            ("x-forwarded-proto", "http"),
+        ],
     ],
 )
 def test_raw_proxy_admission_is_exact(

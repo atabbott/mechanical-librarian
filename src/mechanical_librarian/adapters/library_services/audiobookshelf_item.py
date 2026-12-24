@@ -78,8 +78,8 @@ def visible_stored_description(value: str) -> object:
     """Read one stored Audiobookshelf description as the text it shows (#1424).
 
     Audiobookshelf keeps a description as sanitised HTML. Through the supported
-    item read, 2.26.0, 2.36.0, 2.37.1, 2.37.2 and 2.39.0 all store a bare `&`,
-    `<` and `>` as `&amp;`, `&lt;` and `&gt;`, keep `&amp;`, quotes and `<b>`,
+    item read, 2.26.0, 2.36.0, 2.37.1, 2.37.2, 2.39.0 and 3.0.1 all store a
+    bare `&`, `<` and `>` as `&amp;`, `&lt;` and `&gt;`, keep `&amp;`, quotes and `<b>`,
     and drop `<script>` with its content. Mechanical Librarian works in visible
     text, so the stored value is read by the one reading every provider and local
     description passes through, and text without markup keeps its paragraphs

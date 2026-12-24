@@ -293,7 +293,10 @@ To decide still never shows it and is never switched. A cover answer given
 before the latest regeneration and not written is checked on each new case,
 at its first complete comparison, and skipped once that case has an outcome
 row for it (#2154): when that
-comparison offers a candidate with the same transport digest, the server
+comparison offers a candidate with the same transport digest, over the cover
+Audiobookshelf held when the owner chose (by the bytes it served for the
+reading they chose on, decoded or not, and by its cover file where neither
+reading was served any or a regeneration has dropped that reading), the server
 records a carried owner decision for it on the new case, with its own
 selection, and moves the pointer there; otherwise the cover is asked again,
 the pointer stays and settles nothing on that case, and the outcome is a
@@ -1367,7 +1370,8 @@ cleanup.
    The waiting page and setup delete nothing. Settings shows the day, and
    so does the upgrade notice.
 2. **Cleanup beside the copy.** Each copy has `epoch-<n>.files`, the names
-   in the artifact store and the retained-cover store when it was taken,
+   in the artifact store and, of the retained-cover store, only the originals
+   the copy can still put back (ADR-0093's #1418 amendment), when it was taken,
    written after the copy's rename and deleted before the copy. While a
    restore point is held, the sweep keeps what any held copy's list names
    and retained-cover removals skip those originals; anything else follows

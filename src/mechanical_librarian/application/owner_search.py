@@ -112,7 +112,7 @@ class OwnerSearchSource(Protocol):
 
 
 class OwnerSearchPacer(Protocol):
-    def wait(self, deadline: float | None = None) -> bool: ...
+    def wait(self, deadline: float | None = None, *, cost: int = 1) -> bool: ...
 
 
 class OwnerSearchWorks(Protocol):
@@ -459,7 +459,7 @@ class OwnerSearchService:
         requested = False
         try:
             self._require_not_deferred(subject.library, adapter)
-            self._wait_for_pacer(adapter)
+            self._wait_for_pacer(adapter, query.lane)
             answer = self._send(source, query)
             requested = answer.requested
         finally:
@@ -487,17 +487,21 @@ class OwnerSearchService:
                         "provider_deferred", reason=reason, retry_at=due
                     )
 
-    def _wait_for_pacer(self, adapter: str) -> None:
+    def _wait_for_pacer(self, adapter: str, lane: str) -> None:
         """Steps 9 and 10: the shared pacer's one wait (S12, L8).
 
         A burst hold the pacer raises is a deferral with its own wait; a wait
         that cannot start the request within ten seconds is `provider_busy`.
+        A pacer that prices a lane's request (Hardcover counts each top-level
+        field, #2300) reserves the whole price in this one wait.
         """
         pacer = cast("OwnerSearchPacer | None", self._pacers.get(adapter))
         if pacer is None:
             return
+        price = getattr(pacer, "owner_search_cost", None)
+        cost = cast("Callable[[str], int]", price)(lane) if price else 1
         try:
-            started = pacer.wait(self._monotonic() + PACER_WAIT_SECONDS)
+            started = pacer.wait(self._monotonic() + PACER_WAIT_SECONDS, cost=cost)
         except Exception as error:
             retry_after = getattr(error, "retry_after", None)
             if getattr(error, "status", None) is not ProviderStatus.RATE_LIMITED or (
