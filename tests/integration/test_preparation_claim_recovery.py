@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import cast
+from typing import TypeVar, cast
 
 import pytest
 
@@ -25,6 +25,7 @@ from mechanical_librarian.application.review_pipeline import (
 from tests.support.review_cases import _report
 
 _PRODUCER = "f" * 64
+_T = TypeVar("_T")
 
 
 @pytest.fixture
@@ -2068,3 +2069,245 @@ def test_guard_busy_retries_without_unknown_and_every_other_failure_settles_unkn
     for lane in lanes:
         lane.close()
     root.close()
+
+
+_SCAN_REQUEST_CONTENTION_LOG = (
+    '{"code":"contention","event":"preparation_scan_request_contended",'
+    '"level":"warning"}'
+)
+
+
+def test_scheduled_scan_request_blocked_by_a_writer_retries_on_a_later_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#2463: a scheduled scan request that meets a held write lock waits a pass.
+
+    A second connection holds RESERVED (BEGIN IMMEDIATE) from the scheduler's
+    first scan request, so the request's own BEGIN IMMEDIATE is plainly busy
+    with nothing begun. That is contention, not a persistence failure: start
+    and later scheduling passes leave the stored scans exactly as they were and
+    keep preparation running, and once the lock is released a later pass
+    requests the scan. Negative control: without the scheduler's catch of
+    ReviewPipelineScanRequestContention in `_schedule_due`, `start()` raises
+    and latches `recovery_required`, so this test fails at `start()`.
+    """
+    import threading
+    import time
+
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPreparationSupervisor,
+        pipeline_scan_id,
+    )
+
+    path = tmp_path / "application.sqlite3"
+    root = open_repository(path)
+    admission = OperationAdmission()
+    pipeline = _pipeline(root, path, admission=admission)
+    pipeline._discover = lambda *_: (1, "a" * 64, ())
+    pipeline._observation_repository_factory = lambda: open_repository(
+        path, authority=root.authority, cross_thread=True
+    )
+    blocker = sqlite3.connect(
+        path, timeout=0, isolation_level=None, check_same_thread=False
+    )
+    blocking = threading.Lock()
+    attempts = threading.Semaphore(0)
+    blocked_attempts: list[bool] = []
+    original_request = SQLiteMetadataReportRepository.request_review_scan
+    original_claim = SQLiteMetadataReportRepository.claim_review_pipeline_action
+
+    def short_timeout_while_blocked(
+        repository: SQLiteMetadataReportRepository, call: Callable[[], _T]
+    ) -> tuple[bool, _T]:
+        with blocking:
+            blocked = blocker.in_transaction
+        connection = repository._connection
+        (timeout,) = connection.execute("PRAGMA busy_timeout").fetchone()
+        # Only an attempt the blocker holds waits 1 ms instead of the production
+        # busy timeout, so it contends at once.
+        if blocked:
+            connection.execute("PRAGMA busy_timeout=1")
+        try:
+            return blocked, call()
+        finally:
+            connection.execute(f"PRAGMA busy_timeout={timeout}")
+
+    def request(
+        repository: SQLiteMetadataReportRepository,
+        *args: object,
+        **kwargs: object,
+    ) -> object:
+        with blocking:
+            if not blocked_attempts:
+                # A writer takes the lock just as the first scan is scheduled.
+                blocker.execute("BEGIN IMMEDIATE")
+            blocked_attempts.append(blocker.in_transaction)
+        try:
+            return short_timeout_while_blocked(
+                repository,
+                lambda: original_request(repository, *args, **kwargs),  # type: ignore[arg-type]
+            )[1]
+        finally:
+            attempts.release()
+
+    def claim(
+        repository: SQLiteMetadataReportRepository, claimed_at: int
+    ) -> PipelineAction | None:
+        return short_timeout_while_blocked(
+            repository, lambda: original_claim(repository, claimed_at)
+        )[1]
+
+    monkeypatch.setattr(SQLiteMetadataReportRepository, "request_review_scan", request)
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "claim_review_pipeline_action", claim
+    )
+    before = _preparation_rows(root)
+    assert before[0] == ()  # no scan yet, so the library is due at once
+    supervisor = ReviewPreparationSupervisor(
+        pipeline, polling_interval_seconds=60, clock=lambda: int(time.time())
+    )
+    released = False
+    try:
+        supervisor.start()
+        # The start pass and at least one `_run` pass both met the lock.
+        for _ in range(2):
+            assert attempts.acquire(timeout=10)
+        assert blocked_attempts[:2] == [True, True]
+        assert not pipeline.recovery_required
+        assert pipeline.recovery_incidents == ()
+        with blocking:
+            # The failed attempts left the stored scans exactly as they were.
+            assert _preparation_rows(root) == before
+            blocker.execute("ROLLBACK")
+            released = True
+        scan_id = pipeline_scan_id("primary", "fiction")
+        deadline = time.monotonic() + 10
+        while not root._connection.execute(
+            "SELECT 1 FROM review_preparation_scans WHERE scan_id=?", (scan_id,)
+        ).fetchone():
+            assert time.monotonic() < deadline, "the scan was never requested"
+            assert not pipeline.recovery_required
+            time.sleep(0.05)
+        assert not pipeline.recovery_required
+        assert pipeline.recovery_incidents == ()
+    finally:
+        if not released:
+            with blocking:
+                blocker.execute("ROLLBACK")
+        supervisor.stop()
+        blocker.close()
+        root.close()
+    assert False in blocked_attempts
+    lines = capsys.readouterr().err.splitlines()
+    assert lines.count(_SCAN_REQUEST_CONTENTION_LOG) >= 2
+    assert set(lines) <= {_SCAN_REQUEST_CONTENTION_LOG, _CONTENTION_LOG}
+
+
+_SCAN_REQUEST_FAULTS = (
+    "busy",
+    "busy_snapshot",
+    "locked",
+    "ioerr",
+    "busy_unreleased_scope",
+    "busy_open_connection_transaction",
+)
+
+
+@pytest.mark.parametrize("fault", _SCAN_REQUEST_FAULTS, ids=_SCAN_REQUEST_FAULTS)
+def test_only_released_plain_busy_scan_request_skips_and_every_other_failure_latches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fault: str,
+) -> None:
+    """#2463: only a released plain SQLITE_BUSY scheduled request is contention.
+
+    Every other failure of the scheduler's scan request, or one whose rollback
+    cannot be proven released, still stops preparation for recovery at start.
+    Negative control: with the busy case also latching, the ``busy`` case fails.
+    """
+    from mechanical_librarian.adapters.persistence.transactions import (
+        TransactionScope,
+    )
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPreparationSupervisor,
+    )
+
+    codes = {
+        "busy_snapshot": sqlite3.SQLITE_BUSY_SNAPSHOT,
+        "locked": sqlite3.SQLITE_LOCKED,
+        "ioerr": sqlite3.SQLITE_IOERR,
+    }
+    contended = fault == "busy"
+    path = tmp_path / "application.sqlite3"
+    root = open_repository(path)
+    pipeline = _pipeline(root, path)
+    pipeline._observation_repository_factory = lambda: open_repository(
+        path, authority=root.authority, cross_thread=True
+    )
+
+    def request_scope(scope: TransactionScope) -> bool:
+        return scope._savepoint.startswith("request_review_scan_")
+
+    def failure() -> sqlite3.OperationalError:
+        error = sqlite3.OperationalError("database is locked")
+        error.sqlite_errorcode = codes.get(fault, sqlite3.SQLITE_BUSY)
+        return error
+
+    original_begin = TransactionScope.begin
+    started = TransactionScope.started
+
+    def begin(scope: TransactionScope) -> None:
+        if request_scope(scope):
+            if fault == "busy_open_connection_transaction":
+                # The scope never started, but its connection is still inside
+                # a transaction, so the release cannot be proven.
+                scope._connection.execute("BEGIN")
+                raise failure()
+            if fault != "busy_unreleased_scope":
+                raise failure()
+        original_begin(scope)
+
+    def unreleased(scope: TransactionScope) -> bool:
+        return True if request_scope(scope) else started.fget(scope)
+
+    original_request = SQLiteMetadataReportRepository.request_review_scan
+
+    def request(
+        repository: SQLiteMetadataReportRepository, *args: object, **kwargs: object
+    ) -> object:
+        if fault == "busy_unreleased_scope":
+            # The request itself fails busy after its scope began, and the
+            # rollback cannot be shown to have released it.
+            def raise_busy(*_: object, **__: object) -> None:
+                raise failure()
+
+            monkeypatch.setattr(
+                type(repository._review_scans),
+                "_request_review_scan_unpaused",
+                raise_busy,
+            )
+        return original_request(repository, *args, **kwargs)  # type: ignore[arg-type]
+
+    before = _preparation_rows(root)
+    monkeypatch.setattr(TransactionScope, "begin", begin)
+    monkeypatch.setattr(SQLiteMetadataReportRepository, "request_review_scan", request)
+    if fault == "busy_unreleased_scope":
+        monkeypatch.setattr(TransactionScope, "started", property(unreleased))
+    supervisor = ReviewPreparationSupervisor(pipeline, polling_interval_seconds=60)
+    try:
+        if contended:
+            supervisor.start()
+        else:
+            with pytest.raises(ReviewPipelineError):
+                supervisor.start()
+        assert pipeline.recovery_required is not contended
+    finally:
+        supervisor.stop()
+        monkeypatch.undo()
+        assert _preparation_rows(root) == before
+        root.close()
+    err = capsys.readouterr().err
+    assert (_SCAN_REQUEST_CONTENTION_LOG in err) is contended
