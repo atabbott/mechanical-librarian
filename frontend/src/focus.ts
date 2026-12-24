@@ -1,6 +1,12 @@
 import { useEffect } from 'react'
+import type { RefObject } from 'react'
 
-export const useRouteReadyFocus = (identity: string, preserveFocusedSearch = false) => {
+export const useRouteReadyFocus = (
+  identity: string,
+  preserveFocusedSearch = false,
+  /** Where focus was when a debounced search that readies this route was asked for. */
+  searchRequestedFromRef?: RefObject<Element | null>,
+) => {
   useEffect(() => {
     // Whoever holds focus at the moment the route becomes ready. The move is
     // deferred a frame so the new content is laid out first, and in that gap a
@@ -14,8 +20,20 @@ export const useRouteReadyFocus = (identity: string, preserveFocusedSearch = fal
     if (main && main.dataset.routeFocusIdentity !== focusIdentity)
       delete main.dataset.routeFocusIdentity
     const held = document.activeElement
+    // A debounced search lands a moment after it was asked for. A control the
+    // owner moved to in that gap keeps focus; the control that asked, or a
+    // page that dropped focus as it redrew, still hands it on (#2287).
+    const requestedFrom = searchRequestedFromRef?.current ?? null
+    if (searchRequestedFromRef) searchRequestedFromRef.current = null
+    const movedDuringSearch =
+      requestedFrom !== null &&
+      held !== null &&
+      held !== requestedFrom &&
+      held !== document.body &&
+      held.isConnected
     const frame = requestAnimationFrame(() => {
       if (main?.dataset.routeFocusIdentity === focusIdentity) return
+      if (movedDuringSearch && document.activeElement === held) return
       const target = document.querySelector<HTMLElement>('#main-content [data-route-focus]')
       if (document.activeElement !== held && document.activeElement !== target) return
       // Library's debounced search updates its URL while the owner is typing.
@@ -27,7 +45,7 @@ export const useRouteReadyFocus = (identity: string, preserveFocusedSearch = fal
       if (main) main.dataset.routeFocusIdentity = focusIdentity
     })
     return () => cancelAnimationFrame(frame)
-  }, [identity, preserveFocusedSearch])
+  }, [identity, preserveFocusedSearch, searchRequestedFromRef])
 }
 // The open field's heading, the place focus returns to when the control that
 // was used is gone.

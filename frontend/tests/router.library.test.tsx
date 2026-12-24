@@ -16555,10 +16555,10 @@ describe('an empty Attention queue', () => {
     )
   })
 
-  // The owner may move on before the clear lands; the rail then does not take
-  // focus back to its heading. Where focus goes when the route lands is
-  // Library's own route-ready focus, the same for every search navigation.
-  it('does not take focus back to its heading when the owner moves on before the clear lands', async () => {
+  // The owner may move on before the clear lands; neither the rail nor
+  // Library's route-ready focus then takes focus from where they put it
+  // (#2287).
+  it('leaves focus where the owner moved it before the clear lands', async () => {
     const http = createHttp()
     http.getAttention = vi.fn<ReviewHttp['getAttention']>(async ({ q }) =>
       q === 'none' ? { total: 0, items: [] } : { total: 1, items: [emptyItem] },
@@ -16583,6 +16583,7 @@ describe('an empty Attention queue', () => {
       await new Promise((resolve) => setTimeout(resolve, 200))
     })
     expect(within(rail).getByRole('heading', { name: 'Attention' })).not.toHaveFocus()
+    expect(next).toHaveFocus()
   })
 
   it('says no work needs a decision, with nothing to clear, without a search', async () => {
