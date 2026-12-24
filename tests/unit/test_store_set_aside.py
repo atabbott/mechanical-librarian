@@ -71,6 +71,11 @@ DAY = 86400
 REFUSED = (CatalogueError, ProviderRecoveryStoreError, MetadataReportError, OSError)
 # The provider-response, reviewer-answer and cover-download stores (#2244).
 CACHES = [store for store in PATHS if store not in COPIED]
+# Each store's own refusal; every other store's is a `MetadataReportError`.
+_REFUSAL: dict[str, type[Exception]] = {
+    "catalogue": CatalogueError,
+    "provider_recovery": ProviderRecoveryStoreError,
+}
 
 
 def _open(store: str, path: Path) -> None:
@@ -253,11 +258,12 @@ def test_a_store_whose_schema_text_is_not_utf8_is_left_and_refused(
     assert set_aside_stores(data, clock=lambda: NOW) is None
     assert _snapshot(data) == before
     assert _events(capsys) == []
-    if store in CACHES:
-        # A cache's opener refuses it, so the server degrades to live requests.
-        with pytest.raises(MetadataReportError):
-            _open(store, path)
-        assert _snapshot(data) == before
+    # Its opener refuses it as it refuses any damage it can read: a cache's
+    # refusal degrades the server to live requests, any other store's is the
+    # refusal Upgrades documents for it.
+    with pytest.raises(_REFUSAL.get(store, MetadataReportError)):
+        _open(store, path)
+    assert _snapshot(data) == before
 
 
 # A table of each store's file with a CHECK constraint: one row fails it, one

@@ -237,6 +237,40 @@ def test_an_extra_or_altered_object_refuses_as_today(store: Path, change: str) -
     assert str(refusal) == _TODAY
 
 
+@pytest.mark.parametrize("mask", [0x01, 0x80], ids=["readable", "not_utf8"])
+def test_damaged_schema_text_refuses_whatever_bytes_it_leaves(
+    store: Path, mask: int
+) -> None:
+    """One damaged bit in the schema's own text. SQLite's complaint quotes
+    it, and a complaint whose bytes are not UTF-8 refuses at the start's
+    upgrade step and at the open as the same damage in readable bytes does."""
+    connection = sqlite3.connect(store)
+    try:
+        (statement,) = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL "
+            "ORDER BY rowid DESC"
+        ).fetchone()
+    finally:
+        connection.close()
+    content = bytearray(store.read_bytes())
+    content[content.index(statement.encode()) + len("CREATE ") + 1] ^= mask
+    store.write_bytes(bytes(content))
+    before = _state(store)
+
+    assert (
+        upgrade_on_start(
+            SQLiteRegenerationStore(store, lambda: 1_800_000_000),
+            configuration=_no_configuration_file,
+            grace_seconds=0,
+        )
+        is None
+    )
+    assert _state(store) == before
+    refusal = _refusal(store)
+    assert type(refusal) is LedgerRebuildRequired
+    assert str(refusal) == _REBUILD
+
+
 @pytest.mark.parametrize(
     "change",
     [
