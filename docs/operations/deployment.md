@@ -38,8 +38,8 @@ From a clone of the repository:
    docker compose up --build -d
    ```
 
-4. Read the setup claim token from the log and open `http://localhost:8080`.
-   See [first-run setup](#first-run-setup).
+4. Read the setup claim token from the log and open the address you set in
+   step 1. See [first-run setup](#first-run-setup).
 
 Stop with `docker compose down`. Do not add `-v` unless you mean to delete all
 application state.
@@ -52,6 +52,59 @@ creates the container again with the new values; `docker compose restart`
 keeps the old ones. If a variable is misspelt or its value cannot be used, the
 container does not start, and `docker compose logs mechanical-librarian` names
 the variable.
+
+## Media mounts
+
+The container reads media through read-only bind mounts and never writes to
+them. Each mount needs two things in `compose.yaml`:
+
+1. A read-only volume:
+
+   ```yaml
+   volumes:
+     - mechanical-librarian-data:/data
+     - /srv/media/books:/media/books:ro
+   ```
+
+2. A variable that maps the path Audiobookshelf reports to the path inside
+   the container:
+
+   ```yaml
+   environment:
+     MECHANICAL_LIBRARIAN_ORIGIN: http://localhost:8080
+     MECHANICAL_LIBRARIAN_MOUNT_BOOKS: /library/books:/media/books
+   ```
+
+   Audiobookshelf lists each library's folders in its library settings. When
+   Audiobookshelf runs in Docker, that path is the one inside its own
+   container, not the folder's path on the host.
+
+   The mount is named after the end of the variable's name, in lower case:
+   here, `books`. On a new install the name is yours to choose. When you move
+   from the bootstrap file, use the name the mount has in the file. When both
+   paths are the same, write the path once.
+
+With the [bootstrap file](#the-bootstrap-file), the mapping is an entry in its
+`mounts` list in place of the variable:
+
+```json
+"mounts": [
+  {
+    "name": "books",
+    "container_path": "/media/books",
+    "service_path": "/library/books",
+    "read_only": true
+  }
+]
+```
+
+Add both before setup: the setup wizard compares each library's folders with
+these mappings. To add a mount later, add both and run `docker compose up -d`.
+A book in a library without a mount is not prepared; see
+[mounts and media](../reference/configuration.md#mounts-and-media).
+
+Never mount media writable and never mount the Docker socket. All library
+changes go through Audiobookshelf's API.
 
 ## The bootstrap file
 
@@ -85,53 +138,6 @@ Mechanical Librarian does not start while the file is mounted and a
 them. `!reset` needs Docker Compose 2.24.4 or later. The file is read at start: restart after an edit. It may still carry a
 reviewer profile path from an earlier build, which
 [has no effect](../reference/configuration.md#retired-reviewer-profile).
-
-## Media mounts
-
-The container reads media through read-only bind mounts and never writes to
-them. Each mount needs two things in `compose.yaml`:
-
-1. A read-only volume:
-
-   ```yaml
-   volumes:
-     - mechanical-librarian-data:/data
-     - /srv/media/books:/media/books:ro
-   ```
-
-2. A variable that maps the path Audiobookshelf reports to the path inside
-   the container:
-
-   ```yaml
-   environment:
-     MECHANICAL_LIBRARIAN_ORIGIN: http://localhost:8080
-     MECHANICAL_LIBRARIAN_MOUNT_BOOKS: /library/books:/media/books
-   ```
-
-   The mount is named after the end of the variable's name, in lower case:
-   here, `books`. When both paths are the same, write the path once.
-
-With the [bootstrap file](#the-bootstrap-file), the mapping is an entry in its
-`mounts` list in place of the variable:
-
-```json
-"mounts": [
-  {
-    "name": "books",
-    "container_path": "/media/books",
-    "service_path": "/library/books",
-    "read_only": true
-  }
-]
-```
-
-Add both before setup: the setup wizard compares each library's folders with
-these mappings. To add a mount later, add both and run `docker compose up -d`.
-A book in a library without a mount is not prepared; see
-[mounts and media](../reference/configuration.md#mounts-and-media).
-
-Never mount media writable and never mount the Docker socket. All library
-changes go through Audiobookshelf's API.
 
 ## Network access
 

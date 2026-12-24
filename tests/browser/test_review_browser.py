@@ -9375,7 +9375,7 @@ def test_setup_checks_folders_and_asks_only_for_the_one_not_found() -> None:
                 expect(line).to_have_count(1)
                 expect(line).to_contain_text("Listening Room: Not found")
                 expect(
-                    line.get_by_role(
+                    page.locator("p.mount-remedy").get_by_role(
                         "link", name="Media mounts in the deployment guide"
                     )
                 ).to_have_attribute("rel", "noreferrer")
@@ -10431,14 +10431,20 @@ def test_first_run_installed_semantics_responsiveness_and_handoff() -> None:
                 expect(books_path).to_have_value("/library/books")
                 lines = page.locator(".mount-line")
                 expect(lines).to_have_count(2)
-                expect(lines.first).to_contain_text("Books: Not found")
-                expect(lines.first).to_contain_text(
-                    "Add it to the container as a read-only volume, with its "
-                    "MECHANICAL_LIBRARIAN_MOUNT_ variable or bootstrap file entry, "
-                    "then recreate the container and check again."
+                expect(lines.first).to_have_text("Books: Not found")
+                remedy = page.locator("p.mount-remedy")
+                expect(remedy).to_have_count(1)
+                expect(remedy).to_contain_text(
+                    "Mechanical Librarian cannot see the folder for Books. In "
+                    "compose.yaml, add it as a read-only volume with a "
+                    "MECHANICAL_LIBRARIAN_MOUNT_ variable, then run this command "
+                    "and check again."
+                )
+                expect(remedy.locator("code.command")).to_have_text(
+                    "docker compose up -d"
                 )
                 expect(
-                    lines.first.get_by_role(
+                    remedy.get_by_role(
                         "link", name="Media mounts in the deployment guide"
                     )
                 ).to_be_visible()

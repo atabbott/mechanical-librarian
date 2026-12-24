@@ -37,6 +37,9 @@ from mechanical_librarian.domain.owner_settings import (
 from mechanical_librarian.domain.validation import OWNER_PASSWORD_MINIMUM_CHARACTERS
 from mechanical_librarian.infrastructure.settings_authority import (
     BOTH_SOURCES,
+    HTTPS_WITHOUT_PROXY_OR_TLS,
+    INVALID_MOUNT_NAME,
+    INVALID_MOUNT_VALUE,
     INVALID_TRANSPORT,
     INVALID_VARIABLE,
     MISSING_ORIGIN,
@@ -811,7 +814,14 @@ def test_a_path_that_cannot_be_looked_up_is_not_absence(tmp_path: Path) -> None:
     assert str(refusal.value) == UNCHECKED_PATH.format(
         variable=ORIGIN_VARIABLE, path=path
     )
+    assert str(refusal.value) == (
+        f"{ORIGIN_VARIABLE} is set, but Mechanical Librarian cannot tell whether "
+        f"a file is mounted at {path}. Remove what is mounted there, or correct "
+        "that mount and remove the variables."
+    )
     assert f"{path} is mounted" not in str(refusal.value)
+    assert "review.test" not in str(refusal.value)
+    assert refusal.value.__cause__ is None
     assert list(tmp_path.iterdir()) == [parent]
 
 
@@ -819,19 +829,46 @@ def test_a_path_that_cannot_be_looked_up_is_not_absence(tmp_path: Path) -> None:
     "name",
     [
         VARIABLE_PREFIX,
-        MOUNT_VARIABLE_PREFIX,
-        f"{MOUNT_VARIABLE_PREFIX}books",
-        f"{MOUNT_VARIABLE_PREFIX}1BOOKS",
-        f"{MOUNT_VARIABLE_PREFIX}{'B' * 65}",
+        f"{VARIABLE_PREFIX}MOUNT",
         f"{VARIABLE_PREFIX}COVER_REVIEWER_PROFILE_FILE",
         f"{VARIABLE_PREFIX}ORIGINS",
     ],
 )
 def test_an_unknown_variable_under_the_prefix_is_refused(name: str) -> None:
-    environment = {ORIGIN_VARIABLE: "http://review.test", name: "/value"}
+    environment = {ORIGIN_VARIABLE: "http://review.test", name: "/secret"}
     with pytest.raises(ConfigurationError) as refusal:
         review_bootstrap_from_environment(environment)
     assert str(refusal.value) == UNKNOWN_VARIABLE.format(variable=name)
+    assert "secret" not in str(refusal.value)
+    assert refusal.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        MOUNT_VARIABLE_PREFIX,
+        f"{MOUNT_VARIABLE_PREFIX}books",
+        f"{MOUNT_VARIABLE_PREFIX}Books",
+        f"{MOUNT_VARIABLE_PREFIX}1BOOKS",
+        f"{MOUNT_VARIABLE_PREFIX}_BOOKS",
+        f"{MOUNT_VARIABLE_PREFIX}{'B' * 65}",
+    ],
+)
+def test_a_mount_variable_with_a_name_outside_the_rule_is_told_the_rule(
+    name: str,
+) -> None:
+    environment = {ORIGIN_VARIABLE: "http://review.test", name: "/secret"}
+    with pytest.raises(ConfigurationError) as refusal:
+        review_bootstrap_from_environment(environment)
+    assert str(refusal.value) == INVALID_MOUNT_NAME.format(
+        variable=name, prefix=MOUNT_VARIABLE_PREFIX
+    )
+    assert str(refusal.value) == (
+        f"Rename {name}. After MECHANICAL_LIBRARIAN_MOUNT_, write up to 64 "
+        "capital letters, digits and underscores, starting with a letter, such "
+        "as MECHANICAL_LIBRARIAN_MOUNT_BOOKS."
+    )
+    assert "secret" not in str(refusal.value)
     assert refusal.value.__cause__ is None
 
 
@@ -855,6 +892,12 @@ def test_a_name_that_cannot_be_printed_is_refused_without_it(
         with pytest.raises(ConfigurationError) as refusal:
             resolve()
         assert str(refusal.value) == UNPRINTABLE_VARIABLE
+        assert str(refusal.value) == (
+            "A MECHANICAL_LIBRARIAN_ variable name has a character other than "
+            "A to Z, 0 to 9 or an underscore. Correct the name or remove the "
+            "variable."
+        )
+        assert "/value" not in str(refusal.value)
         assert suffix not in str(refusal.value)
         assert refusal.value.__cause__ is None
 
@@ -885,6 +928,32 @@ _SEVENTEEN = ",".join(f"10.0.0.{index}" for index in range(17))
         ),
         (
             {ORIGIN_VARIABLE: "https://secret-host.test"},
+            HTTPS_WITHOUT_PROXY_OR_TLS.format(
+                origin=ORIGIN_VARIABLE,
+                proxies=TRUSTED_PROXIES_VARIABLE,
+                certificate=TLS_CERTIFICATE_VARIABLE,
+                key=TLS_PRIVATE_KEY_VARIABLE,
+            ),
+        ),
+        (
+            {
+                ORIGIN_VARIABLE: "https://secret-host.test",
+                TRUSTED_PROXIES_VARIABLE: " ",
+            },
+            HTTPS_WITHOUT_PROXY_OR_TLS.format(
+                origin=ORIGIN_VARIABLE,
+                proxies=TRUSTED_PROXIES_VARIABLE,
+                certificate=TLS_CERTIFICATE_VARIABLE,
+                key=TLS_PRIVATE_KEY_VARIABLE,
+            ),
+        ),
+        # An https address that is itself unusable is still the one refused.
+        (
+            {ORIGIN_VARIABLE: "https://secret-host.test/"},
+            INVALID_VARIABLE.format(variable=ORIGIN_VARIABLE),
+        ),
+        (
+            {ORIGIN_VARIABLE: "https://secret-host.test/secret"},
             INVALID_VARIABLE.format(variable=ORIGIN_VARIABLE),
         ),
         (
@@ -913,6 +982,37 @@ _SEVENTEEN = ",".join(f"10.0.0.{index}" for index in range(17))
                 ORIGIN_VARIABLE: "http://secret-host.test",
                 TRUSTED_PROXIES_VARIABLE: "secret-proxy",
             },
+            INVALID_VARIABLE.format(variable=TRUSTED_PROXIES_VARIABLE),
+        ),
+        (
+            {
+                ORIGIN_VARIABLE: "http://secret-host.test",
+                TRUSTED_PROXIES_VARIABLE: "10.9.8.7,10.9.8.7",
+            },
+            INVALID_VARIABLE.format(variable=TRUSTED_PROXIES_VARIABLE),
+        ),
+        (
+            {
+                ORIGIN_VARIABLE: "https://secret-host.test",
+                TRUSTED_PROXIES_VARIABLE: "10.9.8.7;10.9.8.6",
+            },
+            INVALID_VARIABLE.format(variable=TRUSTED_PROXIES_VARIABLE),
+        ),
+        (
+            {
+                ORIGIN_VARIABLE: "https://secret-host.test",
+                TRUSTED_PROXIES_VARIABLE: "10.9.8.7;10.9.8.6",
+                TLS_CERTIFICATE_VARIABLE: "/secret/review.crt",
+                TLS_PRIVATE_KEY_VARIABLE: "/secret/review.key",
+            },
+            INVALID_VARIABLE.format(variable=TRUSTED_PROXIES_VARIABLE),
+        ),
+        # When the address is unusable too, the proxies are not singled out.
+        (
+            {
+                ORIGIN_VARIABLE: "http://secret-host.test/",
+                TRUSTED_PROXIES_VARIABLE: "secret-proxy",
+            },
             INVALID_TRANSPORT.format(
                 variables=f"{ORIGIN_VARIABLE}, {TRUSTED_PROXIES_VARIABLE}"
             ),
@@ -920,10 +1020,14 @@ _SEVENTEEN = ",".join(f"10.0.0.{index}" for index in range(17))
         (
             {
                 ORIGIN_VARIABLE: "http://secret-host.test",
-                TRUSTED_PROXIES_VARIABLE: "10.9.8.7,10.9.8.7",
+                TLS_CERTIFICATE_VARIABLE: "/secret/review.crt",
+                TLS_PRIVATE_KEY_VARIABLE: "/secret/review.key",
             },
             INVALID_TRANSPORT.format(
-                variables=f"{ORIGIN_VARIABLE}, {TRUSTED_PROXIES_VARIABLE}"
+                variables=(
+                    f"{ORIGIN_VARIABLE}, {TLS_CERTIFICATE_VARIABLE}, "
+                    f"{TLS_PRIVATE_KEY_VARIABLE}"
+                )
             ),
         ),
         (
@@ -946,12 +1050,20 @@ _SEVENTEEN = ",".join(f"10.0.0.{index}" for index in range(17))
                 f"{MOUNT_VARIABLE_PREFIX}A": "/secret/a",
                 f"{MOUNT_VARIABLE_PREFIX}B": ":/secret/b",
             },
-            INVALID_VARIABLE.format(variable=f"{MOUNT_VARIABLE_PREFIX}B"),
+            INVALID_MOUNT_VALUE.format(variable=f"{MOUNT_VARIABLE_PREFIX}B"),
         ),
         (
             {
                 ORIGIN_VARIABLE: "http://secret-host.test",
                 f"{MOUNT_VARIABLE_PREFIX}A": "/secret/a:",
+            },
+            INVALID_MOUNT_VALUE.format(variable=f"{MOUNT_VARIABLE_PREFIX}A"),
+        ),
+        # A path too long for the model is not a question of shape.
+        (
+            {
+                ORIGIN_VARIABLE: "http://secret-host.test",
+                f"{MOUNT_VARIABLE_PREFIX}A": "/secret" + "a" * 1024,
             },
             INVALID_VARIABLE.format(variable=f"{MOUNT_VARIABLE_PREFIX}A"),
         ),
@@ -971,7 +1083,7 @@ _SEVENTEEN = ",".join(f"10.0.0.{index}" for index in range(17))
                     f"{MOUNT_VARIABLE_PREFIX}A": "/secret/a",
                     f"{MOUNT_VARIABLE_PREFIX}B": value,
                 },
-                INVALID_VARIABLE.format(variable=f"{MOUNT_VARIABLE_PREFIX}B"),
+                INVALID_MOUNT_VALUE.format(variable=f"{MOUNT_VARIABLE_PREFIX}B"),
             )
             for value in (
                 "/library/secret:/media/books:ro",
@@ -993,6 +1105,49 @@ def test_a_refused_variable_is_named_without_its_value(
     assert refusal.value.__cause__ is None
     # Nothing that quotes the value is chained or shown.
     assert refusal.value.__context__ is None or refusal.value.__suppress_context__
+
+
+def test_the_fixed_refusals_read_as_written() -> None:
+    """The owner reads these in the container log; none carries a value."""
+    with pytest.raises(ConfigurationError) as refusal:
+        review_bootstrap_from_environment(
+            {
+                ORIGIN_VARIABLE: "http://review.test",
+                f"{MOUNT_VARIABLE_PREFIX}BOOKS": "/library/secret:/media/secret:ro",
+            }
+        )
+    assert str(refusal.value) == (
+        "Write MECHANICAL_LIBRARIAN_MOUNT_BOOKS as the path Audiobookshelf "
+        "reports, a colon, then the path in the container, such as "
+        "/library/books:/media/books. Leave :ro off."
+    )
+    assert "secret" not in str(refusal.value)
+    assert refusal.value.__cause__ is None
+    with pytest.raises(ConfigurationError) as refusal:
+        review_bootstrap_from_environment({ORIGIN_VARIABLE: "https://secret.test"})
+    assert str(refusal.value) == (
+        "MECHANICAL_LIBRARIAN_ORIGIN is an https:// address. Also set "
+        "MECHANICAL_LIBRARIAN_TRUSTED_PROXIES for a reverse proxy, or both "
+        "MECHANICAL_LIBRARIAN_TLS_CERTIFICATE_FILE and "
+        "MECHANICAL_LIBRARIAN_TLS_PRIVATE_KEY_FILE for direct HTTPS."
+    )
+    assert "secret" not in str(refusal.value)
+    assert refusal.value.__cause__ is None
+    with pytest.raises(ConfigurationError) as refusal:
+        review_bootstrap_from_environment(
+            {
+                ORIGIN_VARIABLE: "https://secret.test",
+                TRUSTED_PROXIES_VARIABLE: "10.9.8.7;10.9.8.6",
+            }
+        )
+    assert str(refusal.value) == (
+        "Mechanical Librarian cannot use the value of "
+        "MECHANICAL_LIBRARIAN_TRUSTED_PROXIES, so check it against "
+        "docs/reference/configuration.md."
+    )
+    assert ORIGIN_VARIABLE not in str(refusal.value)
+    assert "10.9.8" not in str(refusal.value)
+    assert refusal.value.__cause__ is None
 
 
 def test_the_absolute_mount_rule_is_the_variables_alone(tmp_path: Path) -> None:
@@ -1043,8 +1198,29 @@ def test_refusals_follow_one_precedence(tmp_path: Path) -> None:
         review_bootstrap_from_environment(
             {f"{MOUNT_VARIABLE_PREFIX}BOOKS": "/library/books:/media/books:ro"}
         )
-    assert str(refusal.value) == INVALID_VARIABLE.format(
+    assert str(refusal.value) == INVALID_MOUNT_VALUE.format(
         variable=f"{MOUNT_VARIABLE_PREFIX}BOOKS"
+    )
+    # A name outside the rule is refused before any value is read, in name
+    # order with the names the prefix does not hold.
+    with pytest.raises(ConfigurationError) as refusal:
+        review_bootstrap_from_environment(
+            {
+                f"{MOUNT_VARIABLE_PREFIX}books": "",
+                f"{MOUNT_VARIABLE_PREFIX}BOOKS": "/library/books:/media/books:ro",
+                unknown: "",
+            }
+        )
+    assert str(refusal.value) == INVALID_MOUNT_NAME.format(
+        variable=f"{MOUNT_VARIABLE_PREFIX}books", prefix=MOUNT_VARIABLE_PREFIX
+    )
+    # The proxies are singled out before the https address is asked for more.
+    with pytest.raises(ConfigurationError) as refusal:
+        review_bootstrap_from_environment(
+            {ORIGIN_VARIABLE: "https://review.test", TRUSTED_PROXIES_VARIABLE: "x"}
+        )
+    assert str(refusal.value) == INVALID_VARIABLE.format(
+        variable=TRUSTED_PROXIES_VARIABLE
     )
 
 

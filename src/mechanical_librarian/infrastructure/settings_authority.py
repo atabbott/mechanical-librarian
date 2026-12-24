@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Final, Literal, TypeVar
 
@@ -66,9 +66,37 @@ _FIELD_VARIABLES: Final = {
 
 # Each names a variable and never its value: pydantic's own text quotes the
 # input, so it is never shown or chained.
+#
+# One refusal is raised, the first of these that applies:
+#   1. a name under the prefix that cannot be printed (UNPRINTABLE_VARIABLE);
+#   2. a variable beside the bootstrap path (BOTH_SOURCES, or UNCHECKED_PATH
+#      when the path could not be looked up);
+#   3. in name order, a name the prefix does not hold (INVALID_MOUNT_NAME
+#      under the mount prefix, UNKNOWN_VARIABLE otherwise);
+#   4. in mount-name order, a mount value that is not one or two absolute
+#      paths (INVALID_MOUNT_VALUE);
+#   5. the model's first complaint about one field (MISSING_ORIGIN,
+#      TOO_MANY_MOUNTS or INVALID_VARIABLE);
+#   6. the transport rule across the address variables: the proxies alone
+#      when the address is usable and they are not (INVALID_VARIABLE), an
+#      https address with neither proxies nor TLS files (HTTPS_WITHOUT_PROXY_OR_TLS),
+#      then the only variable present (INVALID_VARIABLE) or all of them
+#      (INVALID_TRANSPORT).
 UNKNOWN_VARIABLE: Final = (
     "{variable} is not a setting Mechanical Librarian reads, so correct its "
     "name or remove it."
+)
+INVALID_MOUNT_NAME: Final = (
+    "Rename {variable}. After {prefix}, write up to 64 capital letters, digits "
+    "and underscores, starting with a letter, such as {prefix}BOOKS."
+)
+INVALID_MOUNT_VALUE: Final = (
+    "Write {variable} as the path Audiobookshelf reports, a colon, then the "
+    "path in the container, such as /library/books:/media/books. Leave :ro off."
+)
+HTTPS_WITHOUT_PROXY_OR_TLS: Final = (
+    "{origin} is an https:// address. Also set {proxies} for a reverse proxy, "
+    "or both {certificate} and {key} for direct HTTPS."
 )
 MISSING_ORIGIN: Final = (
     "Set {variable} in compose.yaml to the exact address your browser uses for "
@@ -89,14 +117,13 @@ BOTH_SOURCES: Final = (
 )
 UNCHECKED_PATH: Final = (
     "{variable} is set, but Mechanical Librarian cannot tell whether a file is "
-    "mounted at {path}, so keep the variables and remove what is mounted there, "
-    "or correct that mount and remove the variables."
+    "mounted at {path}. Remove what is mounted there, or correct that mount and "
+    "remove the variables."
 )
 # Fixed, because a name that cannot be printed is not echoed.
 UNPRINTABLE_VARIABLE: Final = (
-    f"A variable whose name starts with {VARIABLE_PREFIX} has a character "
-    "other than A to Z, 0 to 9 or an underscore in its name, so correct the "
-    "name or remove the variable."
+    f"A {VARIABLE_PREFIX} variable name has a character other than A to Z, "
+    "0 to 9 or an underscore. Correct the name or remove the variable."
 )
 
 _Configuration = TypeVar("_Configuration")
@@ -165,6 +192,50 @@ def _prefixed_names(environment: Mapping[str, str]) -> list[str]:
     return names
 
 
+def _transport_accepts(origin: str, proxies: tuple[str, ...]) -> bool:
+    """Whether the transport rule takes this address behind these proxies."""
+    try:
+        ReviewWebConfiguration(
+            canonical_origin=origin,
+            owner_password_hash_file="/data/.owner-verifier-store",
+            trusted_proxy_ips=proxies,
+        )
+    except ConfigurationError:
+        return False
+    return True
+
+
+def _transport_refusal(
+    environment: Mapping[str, str], proxies: Sequence[str], present: Sequence[str]
+) -> str:
+    """Which address variable the transport rule refused, as far as one is.
+
+    Decided by asking the rule about the address and the proxies apart, never
+    from the text of its refusal.
+    """
+    origin = environment[ORIGIN_VARIABLE]
+    if _transport_accepts(origin, ("127.0.0.1",)):
+        if proxies and not _transport_accepts(
+            "http://localhost", tuple(sorted(proxies))
+        ):
+            return INVALID_VARIABLE.format(variable=TRUSTED_PROXIES_VARIABLE)
+        if (
+            origin.startswith("https://")
+            and not proxies
+            and TLS_CERTIFICATE_VARIABLE not in present
+            and TLS_PRIVATE_KEY_VARIABLE not in present
+        ):
+            return HTTPS_WITHOUT_PROXY_OR_TLS.format(
+                origin=ORIGIN_VARIABLE,
+                proxies=TRUSTED_PROXIES_VARIABLE,
+                certificate=TLS_CERTIFICATE_VARIABLE,
+                key=TLS_PRIVATE_KEY_VARIABLE,
+            )
+    if len(present) == 1:
+        return INVALID_VARIABLE.format(variable=present[0])
+    return INVALID_TRANSPORT.format(variables=", ".join(present))
+
+
 def review_bootstrap_from_environment(
     environment: Mapping[str, str],
 ) -> ReviewBootstrap:
@@ -187,25 +258,29 @@ def review_bootstrap_from_environment(
         key=str.lower,
     )
     for name in names:
-        if name not in _TRANSPORT_VARIABLES and name not in mounts:
-            raise ConfigurationError(UNKNOWN_VARIABLE.format(variable=name))
+        if name in _TRANSPORT_VARIABLES or name in mounts:
+            continue
+        if name.startswith(MOUNT_VARIABLE_PREFIX):
+            raise ConfigurationError(
+                INVALID_MOUNT_NAME.format(variable=name, prefix=MOUNT_VARIABLE_PREFIX)
+            )
+        raise ConfigurationError(UNKNOWN_VARIABLE.format(variable=name))
     source: dict[str, object] = {"schema_version": REVIEW_BOOTSTRAP_SCHEMA}
     for field, name in _FIELD_VARIABLES.items():
         if name in environment:
             source[field] = environment[name]
     # The proxies are one comma-separated value; only a blank one is none.
-    proxies = environment.get(TRUSTED_PROXIES_VARIABLE)
-    if proxies is not None:
-        source["trusted_proxy_ips"] = (
-            [item.strip() for item in proxies.split(",")] if proxies.strip() else []
-        )
+    stated = environment.get(TRUSTED_PROXIES_VARIABLE, "")
+    proxies = [item.strip() for item in stated.split(",")] if stated.strip() else []
+    if TRUSTED_PROXIES_VARIABLE in environment:
+        source["trusted_proxy_ips"] = proxies
     entries = []
     for name in mounts:
         service_path, separator, container_path = environment[name].rpartition(":")
         if not separator:
             service_path = container_path
         if not (service_path.startswith("/") and container_path.startswith("/")):
-            raise ConfigurationError(INVALID_VARIABLE.format(variable=name))
+            raise ConfigurationError(INVALID_MOUNT_VALUE.format(variable=name))
         entries.append(
             {
                 "name": name.removeprefix(MOUNT_VARIABLE_PREFIX).lower(),
@@ -222,10 +297,8 @@ def review_bootstrap_from_environment(
         first = error.errors()[0]
         location = first["loc"]
         present = [name for name in _TRANSPORT_VARIABLES if name in names]
-        if not location and len(present) == 1:
-            message = INVALID_VARIABLE.format(variable=present[0])
-        elif not location:
-            message = INVALID_TRANSPORT.format(variables=", ".join(present))
+        if not location:
+            message = _transport_refusal(environment, proxies, present)
         elif location == ("mounts",):
             message = TOO_MANY_MOUNTS.format(prefix=MOUNT_VARIABLE_PREFIX)
         elif location[0] == "mounts":

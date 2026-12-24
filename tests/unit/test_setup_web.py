@@ -2028,11 +2028,32 @@ def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes()
     assert "mountDraft=draft;" in SETUP_JS
     assert "if(state.next_step!=='mounts')mountDraft=null" in SETUP_JS
     assert "the path inside that service" not in SETUP_JS
+    # The folders that are not mounted share one remedy, the guide's own
+    # command and one guide link, after the folder fields.
     assert (
-        "Mechanical Librarian cannot see this library’s folder. Add it to the "
-        "container as a read-only volume, with its MECHANICAL_LIBRARIAN_MOUNT_ "
-        "variable or bootstrap file entry, then recreate the container and "
-        "check again." in SETUP_JS
+        "const mountMissing=names=>[`Mechanical Librarian cannot see the "
+        "${names.length>1?'folders':'folder'} for "
+        "${names.length>1?`${names.slice(0,-1).join(', ')} and "
+        "${names.at(-1)}`:names[0]}. In compose.yaml, add "
+        "${names.length>1?'each':'it'} as a read-only volume with a `,"
+        "' variable, then run this command and check again.'];" in SETUP_JS
+    )
+    assert "const mountCommand='docker compose up -d';" in SETUP_JS
+    assert (
+        "for(const part of ['MECHANICAL_','LIBRARIAN_','MOUNT_'])"
+        "variable.append(part,document.createElement('wbr'));" in SETUP_JS
+    )
+    assert "remedy.append(before,variable,after,command,guide);" in SETUP_JS
+    assert SETUP_JS.count("guide.href=mountGuide") == 1
+    for retired in ("bootstrap file entry", "recreate the container", "innerHTML"):
+        assert retired not in SETUP_JS
+    assert (
+        "ambiguous:'More than one read-only volume matches this library’s "
+        "folders. Keep one, then check again.'" in SETUP_JS
+    )
+    assert (
+        "unavailable:'Audiobookshelf reported no folder for this library. "
+        "Enter its folder, then check again.'" in SETUP_JS
     )
     assert "guide.textContent='Media mounts in the deployment guide'" in SETUP_JS
     assert "Audiobookshelf reported no folder for this library." in SETUP_JS
