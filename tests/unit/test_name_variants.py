@@ -57,7 +57,7 @@ GROUPED: tuple[tuple[str, tuple[str, ...], tuple[CreatorFold, ...]], ...] = (
     # S4: `str.casefold` joins a ligature to its letters, under case.
     ("ligature", ("\ufb01ona Family", "fiona Family"), (CASE,)),
     ("spacing_run", ("Given  Family", "Given Family"), (SPACING,)),
-    ("no_break_space", ("Given\u00a0Family", "Given Family"), (PUNCTUATION,)),
+    ("no_break_space", ("Given\u00a0Family", "Given Family"), (SPACING,)),
     (
         "double_quotes",
         ("Given \u201cNick\u201d Family", 'Given "Nick" Family'),

@@ -8256,6 +8256,9 @@ _TYPOGRAPHIC_TRANSLATION = str.maketrans(
         "\u2014": "-",
     }
 )
+# The translation with the no-break space left as it is: what the creator
+# comparison reads when a listing leaves the spacing fold out (#1522).
+_TYPOGRAPHIC_SPACED_TRANSLATION = str.maketrans({"\u2013": "-", "\u2014": "-"})
 _NAME_SUFFIX = re.compile(
     r"^(?:jr|sr|i{2,3}|iv|v|esq|mbe|obe|cbe|kbe|qc|kc|ph\.?d|m\.?d|dphil|dsc)$",
     re.IGNORECASE,
@@ -8891,8 +8894,15 @@ def _comparison_text(value: str, *, skip: CreatorFold | None = None) -> str:
 
 
 def _typographic_text(value: str, *, skip: CreatorFold | None = None) -> str | None:
+    # A no-break space reads as a space under the spacing fold, not under
+    # quotation marks and dashes, so each group names the difference it has.
     if skip is CreatorFold.PUNCTUATION:
-        return _comparison_text(value, skip=skip)
+        return _comparison_text(value.replace("\u00a0", " "), skip=skip)
+    translation = (
+        _TYPOGRAPHIC_SPACED_TRANSLATION
+        if skip is CreatorFold.SPACING
+        else _TYPOGRAPHIC_TRANSLATION
+    )
     paired = {
         "\u2018": ("'", True),
         "\u2019": ("'", False),
@@ -8906,7 +8916,7 @@ def _typographic_text(value: str, *, skip: CreatorFold | None = None) -> str | N
     for character in fold_lone_apostrophes(value):
         quote = paired.get(character)
         if quote is None:
-            translated.append(character.translate(_TYPOGRAPHIC_TRANSLATION))
+            translated.append(character.translate(translation))
             continue
         mark, opening = quote
         if opening:
