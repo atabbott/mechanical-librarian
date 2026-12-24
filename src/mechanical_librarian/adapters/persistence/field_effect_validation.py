@@ -922,9 +922,10 @@ def _cover_automatic_decision_value(
 class _Documents:
     """One validation's parsers, each holding the last document it parsed.
 
-    The no-change rows are read a report at a time, so a work's case, report,
-    proposal set and outcome set are each parsed once however many of its rows
-    name them. A refusal is never held: the same text refuses again exactly as
+    The no-change rows are read a report at a time, so a work's case, report
+    and proposal set are parsed once however many of its rows name them, and
+    an outcome set once for each run of rows that names it. A refusal is never
+    held: the same text refuses again exactly as
     before. ``report`` is the root's own parser where one is given, so the
     reports validated here are the ones the later walks find (#1231).
     """

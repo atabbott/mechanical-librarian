@@ -1393,7 +1393,7 @@ brackets are GitHub issues.
   at start no longer reads a work's stored report, case, proposals and outcomes
   again for each field left unchanged. Every check still runs, and a damaged
   database is refused as before. On a synthetic library of 10,000 works the
-  server was live in about 145 seconds instead of 207 to 236 (#2368).
+  server was live in about 155 seconds instead of about 220 (#2368).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
