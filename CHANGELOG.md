@@ -1044,6 +1044,12 @@ brackets are GitHub issues.
   put back, and a released original it holds takes no room. Put back reaches
   the newest 1,000 automatic switches whose originals fit in 1.5 GiB. A
   removal that failed three times is tried again once a day (#1418).
+- `regenerate-derived` stops with nothing changed when the database's
+  reviewer access record is one the server would refuse, instead of
+  regenerating a database that then cannot be opened (#2415).
+- When only the last step of an upgrade's commit fails, the upgrade reports
+  what the database keeps: rolled back and unchanged, or saved and not
+  finished closing, as a saved run is (#2415).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
