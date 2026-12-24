@@ -312,8 +312,10 @@ generation no longer decides its field. Confirming Automatic requeues every
 complete current work to projection, so the field is decided again from what
 Preview showed, and so is a work first prepared in Preview.
 A queued write whose authority is withdrawn only for now waits rather than
-going stale: an automatic write waits outside Automatic, and an owner's write
-waits while its case is retired by that reactivation and not yet returned.
+going stale, and a waiting write holds no other write back. An automatic write
+waits outside Automatic and while automatic decisions are paused or suspended
+for its field, and an owner's write waits while its case is retired by that
+reactivation and not yet returned.
 A write waiting for Audiobookshelf to come back closes when it could never be
 written: on a change of policy, whose case does not return, and for an
 automatic field write when leaving Automatic, whose earlier-generation decision

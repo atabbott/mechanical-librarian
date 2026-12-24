@@ -1020,6 +1020,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A value you accepted is now written while automatic decisions are paused or
+  suspended, even when an automatic write was already queued. That write used
+  to be tried first and refused, and nothing behind it went out. It now waits
+  until Automatic is resumed or recovered, holds no other write back, and is
+  not counted among the writes Activity shows as ready (#2338).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
