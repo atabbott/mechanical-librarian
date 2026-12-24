@@ -12,7 +12,9 @@ from mechanical_librarian.adapters.persistence.description_advice import (
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.transactions import ConnectionScoped
 from mechanical_librarian.application.reviewer_access import (
+    CreditRefusal,
     ReviewerAccessRepositoryError,
+    ReviewerHold,
 )
 from mechanical_librarian.domain.reviewer_access import (
     REVIEWER_ACCESS_SCHEMA,
@@ -35,6 +37,14 @@ _TASKS = (
     "cover_taste_judge",
 )
 ReviewerKeys = dict[ReviewerEngine, str]
+# The live access revision; a pause at any other is no pause (#2279).
+_LIVE_REVISION = "COALESCE((SELECT revision FROM reviewer_access WHERE singleton=1),1)"
+
+
+def _hold_pace(refusals: int) -> int:
+    """Seconds until a paused service's next question: 1, 2, 4, 8 and 16
+    hours after successive refusals, then a day (#2279)."""
+    return 86_400 if refusals > 5 else 3_600 << (refusals - 1)
 
 
 class ReviewerAccessStoreError(ReviewerAccessRepositoryError):
@@ -173,6 +183,147 @@ class ReviewerAccessStore(ConnectionScoped):
         except BaseException as error:
             transaction.rollback()
             raise error from None
+
+    def holds(self) -> tuple[ReviewerHold, ...]:
+        """Each paused service at the live access revision (#2279)."""
+
+        def read() -> tuple[ReviewerHold, ...]:
+            rows = self._paused(
+                "SELECT engine,reason,refusals,next_check_at "
+                "FROM reviewer_service_holds WHERE access_revision="
+                + _LIVE_REVISION
+                + " ORDER BY engine",
+                (),
+            ).fetchall()
+            return tuple(ReviewerHold(*row) for row in rows)
+
+        return self._serialized(read)
+
+    def claim_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool:
+        """Take the paused service's one due question, moving its next check
+        on by its pace, so no other question goes through meanwhile."""
+
+        def claim() -> bool:
+            transaction = self._transaction("claim_reviewer_hold")
+            try:
+                transaction.begin()
+                row = self._paused(
+                    "SELECT refusals FROM reviewer_service_holds WHERE engine=? "
+                    "AND access_revision=? AND access_revision="
+                    + _LIVE_REVISION
+                    + " AND next_check_at<=?",
+                    (engine, revision, now),
+                ).fetchone()
+                if row is not None:
+                    self._paused(
+                        "UPDATE reviewer_service_holds SET next_check_at=? "
+                        "WHERE engine=?",
+                        (now + _hold_pace(row[0]), engine),
+                    )
+                transaction.commit()
+                return row is not None
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        return self._serialized(claim)
+
+    def record_refusal(
+        self,
+        engine: ReviewerEngine,
+        reason: CreditRefusal,
+        revision: int,
+        now: int,
+        *,
+        checked: bool,
+    ) -> None:
+        """Pause the service at ``revision``, or, for the checked question,
+        count one more refusal. A refusal at an older revision, or of a
+        question sent before the pause began, changes nothing."""
+
+        def record() -> None:
+            transaction = self._transaction("record_reviewer_refusal")
+            try:
+                transaction.begin()
+                live = self._paused("SELECT " + _LIVE_REVISION, ()).fetchone()[0]
+                row = self._paused(
+                    "SELECT access_revision,refusals FROM reviewer_service_holds "
+                    "WHERE engine=?",
+                    (engine,),
+                ).fetchone()
+                paused = row is not None and row[0] == live
+                if revision == live and (not paused or checked):
+                    refusals = row[1] + 1 if paused else 1
+                    self._paused(
+                        "INSERT INTO reviewer_service_holds(engine,reason,"
+                        "access_revision,refusals,next_check_at) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(engine) DO UPDATE SET reason=excluded.reason,"
+                        "access_revision=excluded.access_revision,"
+                        "refusals=excluded.refusals,"
+                        "next_check_at=excluded.next_check_at",
+                        (
+                            engine,
+                            reason,
+                            revision,
+                            refusals,
+                            now + _hold_pace(refusals),
+                        ),
+                    )
+                transaction.commit()
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        self._serialized(record)
+
+    def release_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool:
+        """End the service's pause after an answer at ``revision``, and ask
+        once more each current case whose description failed on it (#2279);
+        whether a pause ended."""
+
+        def release() -> bool:
+            transaction = self._transaction("release_reviewer_hold")
+            try:
+                transaction.begin()
+                released = (
+                    self._paused(
+                        "DELETE FROM reviewer_service_holds WHERE engine=? "
+                        "AND access_revision=? AND access_revision=" + _LIVE_REVISION,
+                        (engine, revision),
+                    ).rowcount
+                    == 1
+                )
+                failed = (
+                    self._paused(
+                        "SELECT p.review_case_id FROM current_description_advice p "
+                        "JOIN description_advice_attempts a "
+                        "ON a.attempt_id=p.attempt_id WHERE a.engine=? "
+                        "AND a.state='failed' AND a.failure='unavailable' "
+                        "ORDER BY p.review_case_id",
+                        (engine,),
+                    ).fetchall()
+                    if released
+                    else []
+                )
+                for (case_id,) in failed:
+                    request_description_preparation(
+                        self._connection, now, review_case_id=case_id, retry=True
+                    )
+                transaction.commit()
+                return released
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        return self._serialized(release)
+
+    def _paused(
+        self, statement: str, parameters: tuple[object, ...] | dict[str, object]
+    ) -> sqlite3.Cursor:
+        try:
+            return self._connection.execute(statement, parameters)
+        except sqlite3.Error as error:
+            raise ReviewerAccessStoreError("reviewer access is unavailable") from error
 
     def _snapshot(self) -> tuple[ReviewerAccessDocument, ReviewerKeys]:
         """Read the document and every key row from one SQLite statement."""

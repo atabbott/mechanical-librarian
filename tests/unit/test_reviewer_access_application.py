@@ -368,6 +368,9 @@ def test_lab_rejection_precedence_is_body_credential_revision_check_then_write(
         ("transport", "unreachable"),
         ("model_unavailable", "model_unavailable"),
         ("rate_limited", "rate_limited"),
+        ("quota_exhausted", "quota_exhausted"),
+        ("spend_limit_reached", "spend_limit_reached"),
+        ("request_refused", "request_refused"),
     ):
         mapped, _, _ = _lab_operations(cast("OpenRouterFailure", code))
         with pytest.raises(ReviewerAccessApplicationError) as refused:
@@ -1691,3 +1694,178 @@ def test_the_labs_view_recommends_only_measured_families() -> None:
         "cover_taste_build": "claude_sonnet",
         "cover_taste_judge": "gpt_luna",
     }
+
+
+class _Refusing(_Lab):
+    """A lab whose questions are refused with ``refusal[0]`` while it is set."""
+
+    refusal: list[OpenRouterFailure | None]
+
+    def _ask(self, kind: str, profile: bytes) -> str:
+        self.calls.append((kind, self.engine, profile.decode()))
+        if self.refusal[0] is not None:
+            raise OpenRouterReviewerError(self.refusal[0])
+        return "{}"
+
+    def run(self, profile: bytes, *_args: object) -> str:
+        return self._ask("run", profile)
+
+    def run_description(self, profile: bytes, *_args: object) -> str:
+        return self._ask("describe", profile)
+
+
+def _paused_operations() -> tuple[
+    ReviewerAccessOperations,
+    list[tuple[str, str, str]],
+    list[OpenRouterFailure | None],
+    list[int],
+]:
+    """Covers and descriptions on Anthropic, descriptions' taste on OpenAI;
+    the refusal and the clock are the test's to move."""
+    from mechanical_librarian.adapters.persistence.schema import _create_schema
+
+    connection = sqlite3.connect(":memory:", isolation_level=None)
+    _create_schema(connection)
+    calls: list[tuple[str, str, str]] = []
+    refusal: list[OpenRouterFailure | None] = [None]
+    now = [1_000]
+
+    def lab(engine: str, key: str, model: str) -> _Refusing:
+        client = _Refusing(engine, key, model, calls)
+        client.refusal = refusal
+        return client
+
+    operations = ReviewerAccessOperations(
+        ReviewerAccessStore(connection),
+        openrouter_factory=lambda key, model: _OpenRouter(key, model, []),
+        lab_factory=cast("Any", lab),
+        clock=lambda: now[0],
+    )
+    revision = 1
+    for engine, family, task in (
+        ("anthropic", "claude_sonnet", "cover_observation"),
+        ("anthropic", "claude_sonnet", "description_rewrite"),
+        ("anthropic", "claude_sonnet", "cover_taste_build"),
+        ("openai", "gpt_luna", "cover_taste_judge"),
+    ):
+        revision = operations.configure_lab(
+            cast("Any", engine),
+            revision,
+            f"{engine}-key",
+            cast("Any", family),
+            cast("Any", task),
+        ).revision
+    calls.clear()
+    return operations, calls, refusal, now
+
+
+def _ask(operations: ReviewerAccessOperations, task: str = "cover") -> str:
+    dispatch = (
+        operations.dispatch_cover_observation()
+        if task == "cover"
+        else operations.dispatch_description_rewrite()
+    )
+    return dispatch.runner(dispatch.profile, b"i", b"{}", b"{}", ())
+
+
+def test_a_credit_refusal_pauses_its_service_for_every_task_until_it_answers() -> None:
+    """S4: one refusal stops every question to that service; one check is let
+    through when due, at most one at a time; a refusal of a question already
+    in flight changes nothing; taste work waits and never takes the check;
+    any answer ends the pause (#2279)."""
+    operations, calls, refusal, now = _paused_operations()
+    # Two questions are in flight when the service runs out.
+    first = operations.dispatch_cover_observation()
+    second = operations.dispatch_description_rewrite()
+    refusal[0] = "quota_exhausted"
+    for dispatch in (first, second):
+        with pytest.raises(OpenRouterReviewerError, match="^quota_exhausted$"):
+            dispatch.runner(dispatch.profile, b"i", b"{}", b"{}", ())
+    pause = {
+        "service": "anthropic",
+        "reason": "quota_exhausted",
+        "next_check_at": 4_600,
+    }
+    assert operations.paused_services() == (pause,)
+    # Nothing is sent while the pause lasts, whichever task asks.
+    for task in ("cover", "description"):
+        with pytest.raises(ReviewerAccessApplicationError) as refused:
+            _ask(operations, task)
+        assert refused.value.code == "quota_exhausted"
+        assert refused.value.identity is not None
+        assert refused.value.identity[1] == "anthropic"
+    with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
+        operations.open_taste_build()
+    # Another service is not paused.
+    operations.open_taste_judge()[3].close()
+    sent_questions = [call for call in calls if call[0] in {"run", "describe"}]
+    assert len(sent_questions) == 2
+    # When the check is due, taste work still waits and leaves it untaken.
+    now[0] = 4_600
+    with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
+        operations.open_taste_build()
+    check = operations.dispatch_cover_observation()
+    # One question at a time: the next is refused while the check is out.
+    with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
+        operations.dispatch_description_rewrite()
+    refusal[0] = "spend_limit_reached"
+    with pytest.raises(OpenRouterReviewerError, match="^spend_limit_reached$"):
+        check.runner(check.profile, b"i", b"{}", b"{}", ())
+    assert operations.paused_services() == (
+        {
+            "service": "anthropic",
+            "reason": "spend_limit_reached",
+            "next_check_at": 11_800,
+        },
+    )
+    # A non-credit failure of the check keeps the pause at its pace.
+    now[0] = 11_800
+    refusal[0] = "timed_out"
+    with pytest.raises(OpenRouterReviewerError, match="^timed_out$"):
+        _ask(operations, "description")
+    with pytest.raises(ReviewerAccessApplicationError, match="^spend_limit_reached$"):
+        _ask(operations)
+    now[0] = 11_800 + 7_200
+    refusal[0] = None
+    assert _ask(operations) == "{}"
+    assert operations.paused_services() == ()
+    assert _ask(operations, "description") == "{}"
+    operations.open_taste_build()[2].close()
+
+
+def test_a_pause_shows_its_check_only_for_the_cover_service_and_a_key_check_ends_it() -> (
+    None
+):
+    """S9: a paused service that asks about no cover has no next check; an
+    empty-key check of the saved key, the Settings "Check again", is a save
+    and so ends the pause, on a lab and on OpenRouter (#2279)."""
+    operations, _calls, refusal, now = _paused_operations()
+    refusal[0] = "quota_exhausted"
+    with pytest.raises(OpenRouterReviewerError):
+        _ask(operations)
+    revision = operations.read_labs().revision
+    operations._repository.record_refusal(
+        "openai", "spend_limit_reached", revision, now[0], checked=False
+    )
+    assert operations.paused_services() == (
+        {"service": "anthropic", "reason": "quota_exhausted", "next_check_at": 4_600},
+        {"service": "openai", "reason": "spend_limit_reached", "next_check_at": None},
+    )
+    operations.configure_lab("anthropic", revision, "")
+    assert operations.paused_services() == ()
+    assert operations._repository.snapshot()[1]["anthropic"] == "anthropic-key"
+    revision = operations.configure_openrouter(
+        expected_revision=operations.read_labs().revision,
+        api_key="openrouter-key",
+        model="example/vision",
+        task="description_rewrite",
+    ).revision
+    operations._repository.record_refusal(
+        "openrouter", "quota_exhausted", revision, now[0], checked=False
+    )
+    assert [pause["service"] for pause in operations.paused_services()] == [
+        "openrouter"
+    ]
+    operations.configure_openrouter(expected_revision=revision, api_key="", model=None)
+    assert operations.paused_services() == ()
+    assert operations._repository.snapshot()[1]["openrouter"] == "openrouter-key"
