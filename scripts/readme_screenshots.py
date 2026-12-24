@@ -154,10 +154,9 @@ def _case_id(page: Page, origin: str, item: str) -> str:
     raise CaptureError(f"Attention did not list {item}")
 
 
-# Preparation states that end without every demo work prepared, and the reason
-# each one gives.
+# Preparation ends other than a clean one, and the reason each gives. Blocked
+# is not an end: a pause or a connection check clears and the run goes on.
 _UNCLEAN_ENDS: Mapping[str, str] = {
-    PreparationRunState.BLOCKED: "Preparation was blocked",
     PreparationRunState.COMPLETED_WITH_FAILURES: "Preparation finished with failures",
     PreparationRunState.DISMISSED: "Preparation was dismissed",
 }
@@ -381,6 +380,16 @@ def _step[**P, R](
 _FOLDERS = re.compile(r"""(?<![^\s"'(=])/(?:[^\s/"']+/)+""")
 
 
+def _root_pattern(root: Path) -> re.Pattern[str]:
+    """Match the folder itself, or a path inside it, but not a longer name."""
+
+    return re.compile(re.escape(str(root)) + r"(?:/|(?![\w.-]))")
+
+
+def _relative(match: re.Match[str]) -> str:
+    return "" if match.group().endswith("/") else "."
+
+
 def _service_log(log: Path, roots: Sequence[Path]) -> str:
     """The end of the service's log without the claim token, the run's own
     folders, or the folders of any other absolute path it recognises."""
@@ -394,7 +403,7 @@ def _service_log(log: Path, roots: Sequence[Path]) -> str:
         if "claim token" in line:
             continue
         for root in roots:
-            line = line.replace(str(root) + "/", "").replace(str(root), ".")
+            line = _root_pattern(root).sub(_relative, line)
         kept.append(_FOLDERS.sub("", line))
     return "\n".join(kept[-LOG_LINES:])
 
