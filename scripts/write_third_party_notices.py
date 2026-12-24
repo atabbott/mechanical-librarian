@@ -152,14 +152,16 @@ RUST_TOOLCHAINS = {
     ),
 }
 RUST_LIBRARY = "rust-src/lib/rustlib/src/rust/library"
-# Path crates of the standard library's lockfile, and the licence file and
-# manifest under `library/` of each that has its own licence (None: the Rust
-# project's licence, given once for the standard library).
-RUST_STD_PATH_CRATES: dict[str, tuple[str, str] | None] = {
+# Path crates of the standard library's lockfile, and the manifest and
+# licence files under `library/` of each that has its own licence (None: the
+# Rust project's licence, given once for the standard library).
+# compiler_builtins compiles in libm's musl-derived maths by path, so libm's
+# notices are its too.
+RUST_STD_PATH_CRATES: dict[str, tuple[str, tuple[str, ...]] | None] = {
     "alloc": None,
     "compiler_builtins": (
-        "compiler-builtins/LICENSE.txt",
         "compiler-builtins/compiler-builtins/Cargo.toml",
+        ("compiler-builtins/LICENSE.txt", "compiler-builtins/libm/LICENSE.txt"),
     ),
     "core": None,
     "panic_abort": None,
@@ -617,14 +619,16 @@ def rust_std_components(
                 raise NoticeError(f"the Rust standard library has unreviewed {name}")
             own = RUST_STD_PATH_CRATES[name]
             if own is not None:
-                notice, manifest = own
+                manifest, notices = own
                 components.append(
                     replace(
                         item,
                         licence=_crate_licence(files, f"{RUST_LIBRARY}/{manifest}"),
-                        text_from=f"library/{notice} in {url}",
-                        texts=(
-                            Text(notice, files[f"{RUST_LIBRARY}/{notice}"].decode()),
+                        text_from=" and ".join(f"library/{n}" for n in notices)
+                        + f" in {url}",
+                        texts=tuple(
+                            Text(n, files[f"{RUST_LIBRARY}/{n}"].decode())
+                            for n in notices
                         ),
                     )
                 )
@@ -656,7 +660,7 @@ def rust_source_files(data: bytes, root: str) -> dict[str, bytes]:
         f"{library}/{path}"
         for own in RUST_STD_PATH_CRATES.values()
         if own is not None
-        for path in own
+        for path in (own[0], *own[1])
     }
     wanted |= {
         f"{root}/{name}"
@@ -823,6 +827,7 @@ def unaccounted(root: Path, owned: set[str], allowed: Iterable[str]) -> list[str
     patterns = (*allowed, BYTECODE, "*.dist-info/*")
     found = []
     for directory, subdirectories, files in os.walk(root):
+        subdirectories.sort()
         links = [name for name in subdirectories if Path(directory, name).is_symlink()]
         for name in sorted([*files, *links]):
             path = os.path.normpath(Path(directory, name))

@@ -223,7 +223,8 @@ give the same bytes. The sections, in order:
   contains the Rust standard library. The rustc commit it names must be in a
   reviewed table giving the Rust release and its `rust-src` archive's SHA-256;
   the archive, from static.rust-lang.org, is checked against both. The library
-  gets the Rust project's `COPYRIGHT`, `LICENSE-MIT` and `LICENSE-APACHE`;
+  gets the Rust project's `COPYRIGHT`, `LICENSE-MIT` and `LICENSE-APACHE`,
+  and compiler_builtins also libm's musl-derived notices;
   each crate `std` depends on in its `Cargo.lock` gets its own licence files
   from `library/vendor/`, unless a reviewed table says why x86_64 Linux does
   not link it. Every crate path the binary names must belong to a crate listed

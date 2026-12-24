@@ -150,6 +150,7 @@ def _rust_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         f"{root}/git-commit-hash": RUSTC.encode(),
         f"{library}/Cargo.lock": STD_LOCK.encode(),
         f"{builtins}/LICENSE.txt": b"builtins licence\n",
+        f"{builtins}/libm/LICENSE.txt": b"musl copyright\n",
         f"{builtins}/compiler-builtins/Cargo.toml": (
             b'[package]\nname = "compiler_builtins"\nlicense = "MIT AND Apache-2.0"\n'
         ),
@@ -354,10 +355,12 @@ def test_rust_standard_library_comes_from_the_reviewed_toolchain(
     assert [t.name for t in std.texts] == ["COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT"]
     owner = "in pydantic-core's Rust standard library"
     builtins = crates[f"compiler_builtins ({owner})"]
-    assert (builtins.licence, builtins.texts[0].text) == (
-        "MIT AND Apache-2.0",
-        "builtins licence\n",
-    )
+    assert builtins.licence == "MIT AND Apache-2.0"
+    # libm's musl-derived maths is compiled in by path and carries its notices.
+    assert [(t.name, t.text) for t in builtins.texts] == [
+        ("compiler-builtins/LICENSE.txt", "builtins licence\n"),
+        ("compiler-builtins/libm/LICENSE.txt", "musl copyright\n"),
+    ]
     gimli = crates[f"gimli ({owner})"]
     assert gimli.in_image and [t.text for t in gimli.texts] == ["gimli MIT\n"]
     rand = crates[f"rand ({owner})"]
