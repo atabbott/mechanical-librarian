@@ -3484,11 +3484,19 @@ _BRACKETED_SEGMENT = re.compile(r"[(\[]([^()\[\]]+)[)\]]")
 
 def _dropped_brackets(current: str, key: str) -> tuple[str, ...]:
     """The bracketed segments of the current title the agreed title leaves
-    out."""
+    out: its words occur fewer times, as whole words, in the agreed title
+    than in the current one, so "Mission (I)" drops "I" and "Example Title
+    (Title)" drops "Title"."""
+    current_key = title_key(current)
+
+    def count(words: str, text: str) -> int:
+        return len(re.findall(rf"(?<!\w){re.escape(words)}(?!\w)", text))
+
     return tuple(
         segment
         for segment in _BRACKETED_SEGMENT.findall(current)
-        if title_key(segment) and title_key(segment) not in key
+        if (words := title_key(segment))
+        and count(words, key) < count(words, current_key)
     )
 
 

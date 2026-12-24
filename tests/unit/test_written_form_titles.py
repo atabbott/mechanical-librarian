@@ -601,9 +601,20 @@ def test_rule_2_does_not_keep_over_a_bracket_that_is_not_series_text(titles):
         ("Example Title: A Novel (Penguin Classics)", None),
         ("Saga 05 - Example Title (Unabridged)", None),
         ("Example Title (Penguin Classics) (Saga, #2)", None),
+        ("Example Title [Unabridged]", None),
+        ("Example Title (Title)", None),
+        ("Example Title: A Novel (Le)", None),
         ("Example Title (Saga, #2): A Novel", "decoration_tidy_series_unpreserved"),
     ),
-    ids=("tail_and_imprint", "prefix_and_unabridged", "two_brackets", "unkept"),
+    ids=(
+        "tail_and_imprint",
+        "prefix_and_unabridged",
+        "two_brackets",
+        "square_brackets",
+        "word_also_in_title",
+        "short_word",
+        "unkept",
+    ),
 )
 def test_rule_3_keeps_brackets_it_would_drop_with_other_text(current, reason):
     result = _title(
@@ -632,3 +643,26 @@ def test_rule_3_drops_a_kept_series_bracket_with_other_text() -> None:
         ProposalOutcome.PROPOSE_CHANGE,
         ("sources_agree_title",),
     )
+
+
+def test_rule_3_never_drops_a_volume_letter() -> None:
+    result = _title(
+        current="Mission (I)",
+        titles=("Mission", "Mission"),
+        content_title="Mission (I)",
+    )
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert "sources_agree_title" not in result.reasons
+
+
+def test_rule_3_takes_a_title_that_keeps_the_bracketed_words() -> None:
+    current = "Example Title (Part One)"
+    result = _title(
+        current=current,
+        titles=("Example Title: Part One", "Example Title: Part One"),
+        content_title=current,
+    )
+
+    assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
+    assert _selected(result) == "Example Title: Part One"
