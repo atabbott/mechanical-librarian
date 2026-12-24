@@ -1768,7 +1768,9 @@ class AudioInspection:
                 tuple(value["creators"]),
                 sidecars,
             )
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, RecursionError, TypeError, ValueError):
+            # An answer nested past what the decoder will follow is as far
+            # outside the protocol as one it cannot parse.
             raise ValueError("audio inspection protocol is invalid") from None
         if result.to_json() != serialized:
             raise ValueError("audio inspection protocol is not canonical")
