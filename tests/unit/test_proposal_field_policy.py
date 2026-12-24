@@ -2194,6 +2194,14 @@ def test_empty_ebook_isbn_elects_the_isbn_its_file_states(case, witness, reason)
             lambda: file_stated_isbn_report("source", authors=None),
             id="record_without_work_identity",
         ),
+        pytest.param(
+            lambda: file_stated_isbn_report("page", witness=True, authors=None),
+            id="page_with_uncomparable_record",
+        ),
+        pytest.param(
+            lambda: file_stated_isbn_report("source", record_creators=False),
+            id="record_comparison_unavailable",
+        ),
     ),
 )
 def test_empty_ebook_isbn_refuses_a_file_isbn_without_both_witnesses(report):

@@ -1008,6 +1008,7 @@ def file_stated_isbn_report(
     second_family: bool = False,
     populated: bool = False,
     authors: tuple[str, ...] | None = ("Mick Herron",),
+    record_creators: bool = True,
 ) -> MetadataReport:
     """An ebook with an empty ISBN whose own file states one (#2253).
 
@@ -1020,7 +1021,9 @@ def file_stated_isbn_report(
     moves the copyright page to the back of the book; ``print_label`` adds the
     same ISBN labelled ``paperback`` or ``ambiguous``; ``second_family`` adds
     another ISBN the package names as the ebook's; ``populated`` gives the
-    book an ISBN already; ``authors=None`` leaves the author list empty.
+    book an ISBN already; ``authors=None`` leaves the author list empty;
+    ``record_creators=False`` drops the same-book record's creators, so it
+    cannot be compared with the work.
     """
     if case == "source":
         claims = [_file_isbn("package_metadata", label="ebook")]
@@ -1041,9 +1044,17 @@ def file_stated_isbn_report(
         )
     candidates: list[ProviderCandidate] = []
     if case == "source" if witness is None else witness:
-        candidates.append(
-            _target_work_candidate("catalogue", "edition-1", "catalogue-work")
-        )
+        candidate = _target_work_candidate("catalogue", "edition-1", "catalogue-work")
+        if not record_creators:
+            candidate = replace(
+                candidate,
+                claims=tuple(
+                    claim
+                    for claim in candidate.claims
+                    if claim.kind is not ClaimKind.CREATOR
+                ),
+            )
+        candidates.append(candidate)
     if other_book:
         candidates.append(_other_book_candidate("edition-2"))
     if case == "page":
