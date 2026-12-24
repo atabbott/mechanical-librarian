@@ -238,10 +238,14 @@ meaning a redirect or server error. The pause is derived state, bound to the
 access revision it was refused at, so any reviewer save ends it. While it
 lasts no question is sent, and preparation goes on without the advice. One
 question is let through 1, 2, 4, 8 and 16 hours after successive refusals,
-then once a day, never two at once. Any answer ends the pause. Each cover
+then once a day, never two at once. That question is the oldest cover
+comparison waiting on that service, or, with none waiting, the next question
+the service is asked. Any answer ends the pause. Each cover
 comparison left without an answer is then asked once more, and so is each
 failed description on that service. Credit refusals do not count toward a
-cover answer's 1-16 hour pace. Taste profile builds and suggestions wait while
+cover answer's 1-16 hour pace. A pause holds back only the cover answers of the
+service covers use now; failed answers from a service covers have left are
+asked of the current one. Taste profile builds and suggestions wait while
 the pause lasts but do not end it. The pause retries by itself, so it is not
 an owner stop under
 [ADR-0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md).
