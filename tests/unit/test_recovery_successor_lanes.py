@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from types import TracebackType
@@ -24,6 +24,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
 )
+from mechanical_librarian.application import review_pipeline
 from mechanical_librarian.application.review_pipeline import (
     PipelineAction,
     ReviewPipelineDraining,
@@ -91,8 +92,8 @@ class _Staged:
             title="Recovered successor", content_digest="a", file_identity="b"
         )
         self.proposals: list[str] = []
-        self.on_propose: list[object] = []
-        self.on_providers: list[object] = []
+        self.on_propose: list[Callable[[], None]] = []
+        self.on_providers: list[Callable[[], None]] = []
         # Every lane opens its own connection under the one binding the
         # process holds, as the composition's repository factory does.
         self.owner = open_repository(reports_path)
@@ -138,14 +139,14 @@ class _Staged:
         def propose(bound, _: str) -> str:
             self.proposals.append(report.report_id)
             for hook in self.on_propose:
-                hook()  # type: ignore[operator]
+                hook()
             bound.publish_proposal(proposal)
             return proposal.proposal_set_id
 
         def providers(_bound, report_id: str) -> tuple[()]:
             if report_id == self.successor.report_id:
                 for hook in self.on_providers:
-                    hook()  # type: ignore[operator]
+                    hook()
             return ()
 
         def admit(bound, _: str) -> tuple[str, str | None]:
@@ -207,24 +208,34 @@ def test_successor_finishes_when_another_lane_holds_the_gate_at_an_advance(
 
 @pytest.mark.parametrize("draining", [False, True], ids=("finishes", "draining"))
 def test_successor_waits_for_the_lane_that_claimed_it_first(
-    staged: _Staged, draining: bool
+    staged: _Staged, draining: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(review_pipeline, "_SUCCESSOR_HANDOVER_HEARTBEAT_SECONDS", 0.0)
     pipeline = staged.pipeline_for(staged.successor, 30)
     waiting = threading.Event()
     results: list[bool | BaseException] = []
+    beats: list[None] = []
+    beats_at_waits: list[int] = []
 
     def handover_wait() -> None:
+        beats_at_waits.append(len(beats))
         if draining:
             # The service starts stopping while lane 1 still owns the work.
             pipeline.begin_drain()
-        waiting.set()
+        if draining or len(beats_at_waits) > 1:
+            # Lane 1 goes on only once lane 0 has waited twice.
+            waiting.set()
         time.sleep(0.01)
 
     pipeline._handover_wait = handover_wait
 
     def recover() -> None:
         try:
-            results.append(pipeline.run_recovery_successor(staged.successor.report_id))
+            results.append(
+                pipeline.run_recovery_successor(
+                    staged.successor.report_id, lambda: beats.append(None)
+                )
+            )
         except BaseException as error:  # noqa: BLE001 - reported below
             results.append(error)
 
@@ -261,6 +272,42 @@ def test_successor_waits_for_the_lane_that_claimed_it_first(
         assert restarted.run_recovery_successor(staged.successor.report_id)
     else:
         assert results == [True]
+        # The member's lease is renewed while lane 0 waits.
+        assert len(beats_at_waits) >= 2
+        assert beats_at_waits[1] > beats_at_waits[0]
+    assert staged.proposals.count(staged.successor.report_id) == 1
+    assert staged.package_is_successor()
+
+
+def test_successor_stops_waiting_after_the_handover_wait(
+    staged: _Staged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(review_pipeline, "_SUCCESSOR_HANDOVER_SECONDS", 0.2)
+    pipeline = staged.pipeline_for(staged.successor, 30)
+    pipeline._handover_wait = lambda: time.sleep(0.01)
+    results: list[bool | BaseException] = []
+
+    def recover() -> None:
+        try:
+            results.append(pipeline.run_recovery_successor(staged.successor.report_id))
+        except BaseException as error:  # noqa: BLE001 - reported below
+            results.append(error)
+
+    recovery_lane = threading.Thread(target=recover)
+
+    def lane_one_keeps_the_work() -> None:
+        # Lane 1 owns the provider stage until lane 0 has stopped waiting.
+        recovery_lane.start()
+        recovery_lane.join(10)
+
+    staged.on_providers.append(lane_one_keeps_the_work)
+    while pipeline.run_next(1):
+        pass
+
+    assert not recovery_lane.is_alive()
+    assert results == [False]
+    assert not pipeline.owned_claims
+    # Lane 1 still finished the work it owned.
     assert staged.proposals.count(staged.successor.report_id) == 1
     assert staged.package_is_successor()
 

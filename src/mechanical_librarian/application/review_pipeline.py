@@ -56,10 +56,12 @@ _STAGES = (
 
 _COOPERATIVE_ACTION_DWELL_SECONDS = 0.01
 # How long a recovery successor waits, and how often it looks, while the other
-# preparation lane settles the staged work it claimed first (#2301). The
-# recovery member's lease is renewed on each look.
+# preparation lane settles the staged work it claimed first (#2301). Past the
+# wait the retry is not complete. The recovery member's lease is renewed every
+# few seconds while it waits, well inside the store's lease.
 _SUCCESSOR_HANDOVER_SECONDS = 300.0
 _SUCCESSOR_HANDOVER_DWELL_SECONDS = 0.25
+_SUCCESSOR_HANDOVER_HEARTBEAT_SECONDS = 5.0
 
 # Seconds from an unavailable connection's last change to its next automatic
 # check, by how many automatic checks this process has made; the last repeats
@@ -131,8 +133,9 @@ class ReviewPipelineGuardContention(ReviewPipelineError):
 class ReviewPipelineDraining(ReviewPipelineError):
     """The pipeline stopped admitting claims before a staged successor finished.
 
-    This lane holds no claim: the staged work stays queued, at whichever stage
-    it reached, for the next process, so its recovery member is held rather
+    This lane holds no claim. The staged work stays where it is, queued at the
+    stage it reached or still with the other lane, until claims are admitted
+    again or the next process starts, so its recovery member is held rather
     than settled.
     """
 
@@ -1464,13 +1467,17 @@ class ReviewPreparationPipeline:
             # empty claim is looked at again a few times.
             stages, looks = 4, 4
             handover_ends = time.monotonic() + _SUCCESSOR_HANDOVER_SECONDS
+            renewed = time.monotonic()
             while True:
                 if self._claimed_elsewhere(work_id):
                     if self._draining.is_set():
                         raise ReviewPipelineDraining()
-                    if time.monotonic() >= handover_ends:
+                    now = time.monotonic()
+                    if now >= handover_ends:
                         return False
-                    heartbeat()
+                    if now - renewed >= _SUCCESSOR_HANDOVER_HEARTBEAT_SECONDS:
+                        heartbeat()
+                        renewed = now
                     self._handover_wait()
                     continue
                 if stages <= 0 or looks <= 0:
