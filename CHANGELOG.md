@@ -1020,14 +1020,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
-- An automatic cover replacement needs room to keep the original: fewer than
-  2,000 originals and under 2 GiB, counting those that can still be put back,
-  writes in progress and removals that ran out of attempts. A restore point's
-  list names only the originals its copy can still put back. A released
-  original it holds takes no room and is removed when the restore point goes,
-  so the store can use about 4 GiB while one is kept. Put back reaches the
-  newest 1,000 automatic switches whose originals fit in 1.5 GiB. A removal
-  that failed three times is tried again once a day (#1418).
+- An automatic cover replacement keeps the original only while there is room
+  for it. A restore point's list names only the originals its copy can still
+  put back, and a released original it holds takes no room. Put back reaches
+  the newest 1,000 automatic switches whose originals fit in 1.5 GiB. A
+  removal that failed three times is tried again once a day (#1418).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a

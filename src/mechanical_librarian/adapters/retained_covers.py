@@ -230,8 +230,11 @@ class ContentAddressedOriginals:
 
 
 __all__ = [
+    "MAXIMUM_ORIGINAL_BYTES",
     "MAXIMUM_RETAINED_BYTES",
     "MAXIMUM_RETAINED_ENTRIES",
+    "MAXIMUM_STORED_BYTES",
+    "MAXIMUM_STORED_ENTRIES",
     "ContentAddressedOriginals",
     "RetainedCoverFull",
     "RetainedCoverStore",

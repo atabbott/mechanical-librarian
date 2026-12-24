@@ -973,7 +973,7 @@ def test_originals_a_restore_point_holds_leave_room_to_keep_switching(
 def test_a_removal_out_of_attempts_still_takes_its_place(
     effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A stuck removal holds its file, so it counts as in use (#1418)."""
+    """A stuck removal holds its file, so it takes room (#1418)."""
     monkeypatch.setattr(retained_covers, "MAXIMUM_RETAINED_ENTRIES", 1)
     store = RetainedCoverStore(_root(effects))
     service = _service(effects, store)
@@ -996,7 +996,9 @@ def test_a_removal_out_of_attempts_still_takes_its_place(
         assert _removals(effects) == [
             (planned.plan.plan_id, "unverified", "pending", 3)
         ]
-        assert retained_covers.retained_covers_in_use(connection) == {OLD_DIGEST}
+        # Not named by a restore point's list, so its daily retry can reach
+        # it while one is held, but it still takes its place.
+        assert retained_covers.retained_covers_in_use(connection) == frozenset()
         assert not retained_covers.retained_cover_store_has_room(connection)
     finally:
         connection.close()
@@ -1099,6 +1101,77 @@ def test_a_restore_point_without_a_list_still_turns_switches_into_suggestions(
         _switch_many(effects, service, range(3, 4))
         assert len(list(_root(effects).glob("*.retained"))) == 4
         assert len(retained_covers.retained_covers_in_use(connection)) == 2
+        assert not retained_covers.retained_cover_store_has_room(connection)
+    finally:
+        connection.close()
+
+
+def test_a_stuck_removal_is_retried_while_a_restore_point_is_held(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A removal out of attempts is not named by the list a copy takes then,
+    so its daily retry removes it while that copy is still held (#1418)."""
+    store = RetainedCoverStore(_root(effects))
+    service = _service(effects, store)
+    planned = _automatic_plan(effects, service)
+    effects.preclaim.callback = lambda plan: effects.target.drift(
+        plan, "cover_" + "8" * 64
+    )
+    real_remove = store.remove
+    failing = [True]
+
+    def remove(digest: str) -> None:
+        if failing[0]:
+            raise OSError("synthetic removal failure")
+        real_remove(digest)
+
+    monkeypatch.setattr(store, "remove", remove)
+    assert service.apply(planned.plan.plan_id).state == "stale"
+    for _ in range(4):
+        service.run_pending_cleanups()
+    connection = sqlite3.connect(effects.database_path)
+    try:
+        listed = sorted(retained_covers.retained_covers_in_use(connection))
+    finally:
+        connection.close()
+    # The list an upgrade would take now.
+    _hold_restore_point(effects, listed)
+    failing[0] = False
+    effects.clock.value += retained_covers.STUCK_REMOVAL_RETRY_SECONDS
+    assert service.run_pending_cleanups() == 1
+    assert not (_root(effects) / f"{OLD_DIGEST}.retained").exists()
+
+
+def test_the_folder_guard_also_bounds_bytes_at_admission(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Held originals' bytes count against the folder's own byte guard, as
+    their number does against its entries (#1418)."""
+    size = len(b"original-book-0")
+    monkeypatch.setattr(retained_covers, "MAXIMUM_LISTED_SWITCHES", 1)
+    monkeypatch.setattr(
+        retained_covers,
+        "MAXIMUM_STORED_BYTES",
+        retained_covers.MAXIMUM_ORIGINAL_BYTES + 3 * size,
+    )
+    effects.recovery = PrivateCoverRecoveryStore(
+        Path(effects.temporary.name) / "bytes-recovery",
+        lambda plan: f"original-{plan.work_id}".encode(),
+    )
+    store = RetainedCoverStore(_root(effects))
+    service = _service(effects, store)
+    _switch_many(effects, service, range(1))
+    backup = effects.database_path.parent / "regeneration-backup"
+    backup.mkdir(mode=0o700)
+    (backup / "epoch-0.sqlite3").write_bytes(b"restore point")
+    (backup / "epoch-0.sqlite3").chmod(0o600)
+    connection = sqlite3.connect(effects.database_path)
+    try:
+        _switch_many(effects, service, range(1, 3))
+        # Three held or kept originals: exactly at the byte guard's room.
+        assert len(retained_covers.retained_covers_in_use(connection)) == 1
+        assert retained_covers.retained_cover_store_has_room(connection)
+        _switch_many(effects, service, range(3, 4))
         assert not retained_covers.retained_cover_store_has_room(connection)
     finally:
         connection.close()

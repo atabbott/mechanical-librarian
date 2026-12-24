@@ -92,7 +92,8 @@ def release_unlisted_retained_covers(
     # Newest first, a switch stays listed while it is among the newest
     # `MAXIMUM_LISTED_SWITCHES` and the originals up to it fit in
     # `MAXIMUM_LISTED_BYTES`; the newest always stays, as one original is at
-    # most 8 MiB.
+    # most 8 MiB. An original two switches share counts once per switch, so
+    # the budget errs toward releasing sooner.
     connection.execute(
         "INSERT INTO retained_cover_removals(plan_id,reason,state,attempt,updated_at) "
         "SELECT plan_id,'released','pending',0,? FROM (SELECT listing.plan_id,"
@@ -184,16 +185,19 @@ def live_retained_cover(
 
 
 # A binding with no removal can still be put back, or belongs to a write
-# still in progress. A removal that ran out of attempts holds its file until
-# it is retried, so it counts too.
+# still in progress: a restore point's list names only these.
+_IN_USE_SQL = (
+    "SELECT binding.original_digest FROM retained_cover_bindings binding "
+    "WHERE NOT EXISTS (SELECT 1 FROM retained_cover_removals removal "
+    "WHERE removal.plan_id=binding.plan_id) GROUP BY binding.original_digest"
+)
+# What takes room: those, and a removal that ran out of attempts, which holds
+# its file until its daily retry succeeds. A list never names that one, so
+# the retry can reach it while a restore point is held.
 _BINDING_IN_USE_SQL = (
     "NOT EXISTS (SELECT 1 FROM retained_cover_removals removal "
     "WHERE removal.plan_id=binding.plan_id "
     "AND NOT (removal.state='pending' AND removal.attempt>=3))"
-)
-_IN_USE_SQL = (
-    "SELECT binding.original_digest FROM retained_cover_bindings binding "
-    "WHERE " + _BINDING_IN_USE_SQL + " GROUP BY binding.original_digest"
 )
 # Each digest not yet removed, once, with its size and whether it is in use:
 # what the folder holds as far as the database knows.
@@ -207,10 +211,11 @@ _STORED_SQL = (
 
 
 def retained_covers_in_use(connection: sqlite3.Connection) -> frozenset[str]:
-    """The digests of originals the database still needs.
+    """The digests of originals the database can still put back, or that a
+    write in progress needs.
 
     A restore point's list names only these, so a copy never holds an
-    original it has already released (#1418). A database that cannot answer
+    original it has already released, whose removal it holds too (#1418). A database that cannot answer
     raises `OSError`, which leaves the copy without a list, keeping every
     file.
     """
