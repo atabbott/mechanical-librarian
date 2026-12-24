@@ -145,7 +145,7 @@ const ledger=document.querySelector('#setup-ledger');
 const status=document.querySelector('#setup-status');
 const steps=[['claim','Create your password'],['connect','Connect Audiobookshelf'],['libraries','Choose libraries'],['mounts','Find library folders'],['providers','Choose metadata sources'],['reviewer','AI advice (optional)'],['kick_off','Start']];
 const mountState={matched:'Found',missing:'Not found',ambiguous:'Not found',unavailable:'Not found'};
-const mountRemedy={missing:'Mechanical Librarian can’t see this library’s folder. Add it to the container as a read-only volume, then check again.',ambiguous:'More than one read-only volume matches this library’s folders. Keep one, then check again.',unavailable:'Audiobookshelf reported no folder for this library. Enter its folder, then check again.'};
+const mountRemedy={missing:'Mechanical Librarian cannot see this library’s folder. Add it to the container as a read-only volume, with its MECHANICAL_LIBRARIAN_MOUNT_ variable or bootstrap file entry, then recreate the container and check again.',ambiguous:'More than one read-only volume matches this library’s folders. Keep one, then check again.',unavailable:'Audiobookshelf reported no folder for this library. Enter its folder, then check again.'};
 const mountGuide='https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/deployment.md#media-mounts';
 const insecureTransport=()=>location.protocol!=='https:';
 let csrf=null;

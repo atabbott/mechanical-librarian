@@ -63,9 +63,8 @@ The [deployment guide](docs/operations/deployment.md) has the details. In
 short, from a clone of this repository:
 
 ```text
-cp docs/examples/review-bootstrap.json review-bootstrap.json
-sudo chown 65532:65532 review-bootstrap.json && sudo chmod 600 review-bootstrap.json
-# add your media folders as read-only mounts (see the deployment guide)
+# in compose.yaml, add each media folder as a read-only volume with its
+# MECHANICAL_LIBRARIAN_MOUNT_ variable (see the deployment guide)
 docker compose up --build -d
 docker compose logs mechanical-librarian   # shows the setup claim token
 ```

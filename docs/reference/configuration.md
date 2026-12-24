@@ -7,7 +7,8 @@ Settings come from one of two places, never both:
   described below.
 - **Store mode.** When that file is absent, settings live in
   `/data/application.sqlite3` and the owner edits them on the Settings page.
-  The deployment supplies a small bootstrap document instead.
+  The deployment supplies a few [startup settings](#startup-variables), as
+  environment variables in `compose.yaml` or as a bootstrap file.
 
 The rules for choosing between them, first boot and secrets are in
 [ADR-0058](../architecture/decisions/0058-settings-authority-and-first-boot.md).
@@ -17,20 +18,73 @@ in [compatibility](compatibility.md).
 
 ## Store mode
 
-`review-serve` needs the owner-only bootstrap document
-`/run/secrets/review-bootstrap.json` and one exact-current owner-settings
-document and owner verifier in `/data/application.sqlite3`. An empty `/data`
-volume, or one holding only
+`review-serve` needs its [startup settings](#startup-variables) and one
+exact-current owner-settings document and owner verifier in
+`/data/application.sqlite3`. An empty `/data` volume, or one holding only
 [kept answers and covers](../operations/upgrades.md#keeping-earlier-answers),
-starts guided setup instead, and an incomplete setup store bound to the same
-bootstrap resumes it. Any other missing, malformed, mixed or orphaned
-state stops startup without fallback, import, migration or repair.
+starts guided setup instead, and an incomplete setup store resumes it. Any
+other missing, malformed, mixed or orphaned state stops startup without
+fallback, import, migration or repair.
 
 Creating the owner password needs the one-time setup claim token, which is
 runtime state, not configuration
 ([ADR-0086](../architecture/decisions/0086-deployment-held-setup-claim-token.md)).
 
-The bootstrap is a closed `review-bootstrap-v2` document
+Owners edit settings on `/settings` (`GET` and `PATCH /api/v1/settings`). A
+stale revision is refused. A secret can be set, replaced or cleared, never read
+back; reads show only an indicator such as `Configured · ····1a2b`. A saved
+change applies to the next operation. If the new runtime cannot be prepared,
+the saved revision and the running runtime both stay as they were.
+
+Ports, volumes, owner-password recovery, TLS, the canonical origin, trusted
+proxies and mounts are deployment settings. Settings does not change them.
+After changing one in `compose.yaml`, run `docker compose up -d`, which
+creates the container again; `docker compose restart` does not apply a
+`compose.yaml` change. An edit to a mounted bootstrap file needs a restart.
+
+### Startup variables
+
+The startup settings are the address, its TLS files and trusted proxies, and
+the media mounts. They come from one of two sources, never both:
+
+- the environment variables below, set in `compose.yaml`, when no file is
+  mounted at `/run/secrets/review-bootstrap.json`;
+- that [bootstrap file](#bootstrap-file), when it is mounted.
+
+| Variable | Bootstrap field | Value |
+| --- | --- | --- |
+| `MECHANICAL_LIBRARIAN_ORIGIN` | `canonical_origin` | Required. The exact address the browser uses, as [`review.canonical_origin`](#origin-tls-and-proxies) |
+| `MECHANICAL_LIBRARIAN_TRUSTED_PROXIES` | `trusted_proxy_ips` | Up to 16 exact IP addresses, separated by commas. Blank means none |
+| `MECHANICAL_LIBRARIAN_TLS_CERTIFICATE_FILE`, `MECHANICAL_LIBRARIAN_TLS_PRIVATE_KEY_FILE` | `tls_certificate_file`, `tls_private_key_file` | Optional pair of paths in the container, as in [origin, TLS and proxies](#origin-tls-and-proxies) |
+| `MECHANICAL_LIBRARIAN_MOUNT_<NAME>` | One entry of `mounts` | One for each media folder, up to 32 |
+
+A mount variable's value is the path Audiobookshelf reports for the folder, a
+colon, then the folder's path in this container, such as
+`/library/books:/media/books`. When the two are the same, write the path once.
+The value is split at its last colon. `<NAME>` starts with a capital letter and
+holds up to 64 capital letters, digits and underscores. The mount's name is
+`<NAME>` in lower case: `MECHANICAL_LIBRARIAN_MOUNT_BOOKS` is the mount
+`books`. Every mount is read-only, as in [`mounts`](#mounts).
+
+- Names are case-exact. A name that starts with `MECHANICAL_LIBRARIAN_` and is
+  not in the table stops startup, and so does a value that breaks its rule.
+  The message names the variable and never its value.
+- A name that does not start with exactly `MECHANICAL_LIBRARIAN_`, such as one
+  in lower case, is not read.
+- When the bootstrap file is mounted, any `MECHANICAL_LIBRARIAN_` variable
+  beside it stops startup, an empty one included.
+- No variable holds a secret or an owner credential.
+- [File mode](#file-mode) reads none of them.
+
+### Bootstrap file
+
+A deployment can mount `/run/secrets/review-bootstrap.json` in place of the
+variables. A mount name with a hyphen, such as `audio-books`, cannot be
+written as a variable, so an install that has one keeps the file. Keeping the
+file under the supplied `compose.yaml` needs
+[an override](../operations/deployment.md#the-bootstrap-file).
+
+The file is a closed `review-bootstrap-v2` document
 ([example](../examples/review-bootstrap.json)). It holds only:
 
 | Field | Rule |
@@ -44,23 +98,13 @@ The bootstrap is a closed `review-bootstrap-v2` document
 
 It holds no owner credential.
 
-Owners edit settings on `/settings` (`GET` and `PATCH /api/v1/settings`). A
-stale revision is refused. A secret can be set, replaced or cleared, never read
-back; reads show only an indicator such as `Configured · ····1a2b`. A saved
-change applies to the next operation. If the new runtime cannot be prepared,
-the saved revision and the running runtime both stay as they were.
-
-Ports, volumes, owner-password recovery, TLS, the canonical origin, trusted
-proxies and mounts are deployment settings. Settings does not change them;
-changing them needs a restart.
-
 ## File mode
 
 While `/data/config.json` exists, every covered Settings write returns
 `409 settings_managed_by_file`, and the browser shows those settings
 read-only. The file alone supplies the TLS identity, canonical origin and
-trusted proxy IPs; no bootstrap is read. The file is read once at start:
-restart after an edit.
+trusted proxy IPs; neither the bootstrap file nor any `MECHANICAL_LIBRARIAN_`
+variable is read. The file is read once at start: restart after an edit.
 
 The document:
 
@@ -512,8 +556,8 @@ no work values and are advisory, not an audit record. The stages are listed in
 
 `cover_reviewer_profile_file` named the profile of the contained Codex
 reviewer that earlier builds ran. Codex is gone, so the field is still
-accepted, in the bootstrap and in `review`, but has no effect: nothing reads
-the path. You may delete the field and the file it names, and the
+accepted, in the bootstrap file and in `review`, but has no effect: nothing
+reads the path. No variable sets it. You may delete the field and the file it names, and the
 `/data/reviewer` directory those builds used; no reviewer uses it now.
 
 ### Reviewer access

@@ -25,7 +25,7 @@ database rows, pointers or artifact files to force a store open.
 | Regeneration restore point | `/data/regeneration-backup/` | Present after a start or a `regenerate-derived` run that regenerated or migrated, until the next regeneration replaces it, you delete it in Settings, or 30 days after it was taken: a verified copy of the application database from before the run, secrets included in store mode. Beside each copy is a list of the cover files that existed then, which are kept while it is. See [the restore point](upgrades.md#the-restore-point). |
 | Set-aside stores | `/data/set-aside/` | Optional. Databases other than the application database that the container moved aside after a schema change. Each is deleted at a later start once 30 days old. A cover-download copy holds up to 8 GiB of covers; delete it to free the space sooner. |
 | Retired reviewer directory | `/data/reviewer/` | Left by builds that ran the contained Codex reviewer, and may hold its sign-in. No reviewer uses it now; delete it rather than back it up. |
-| Deploy-side files | outside `/data` | Store mode: `review-bootstrap.json` and its TLS files. File mode: `/data/config.json` and every secret, password-hash and TLS file it names. |
+| Deploy-side files | outside `/data` | Store mode: your `compose.yaml` with its variables, or `review-bootstrap.json`, and the TLS files they name. File mode: `/data/config.json` and every secret, password-hash and TLS file it names. |
 
 Where each store's schema and recovery rules are defined is in
 [SQLite topology](../architecture/sqlite-topology.md).

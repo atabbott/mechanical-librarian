@@ -419,9 +419,9 @@ def test_an_unreadable_environment_file_names_the_variable(
 
     assert code == 1
     assert printed.splitlines()[0] == (
-        "Did not write cold-start-report.json: This checkout cannot read the "
-        "--environment file. MECHANICAL_LIBRARIAN_X is not a setting this "
-        "version reads."
+        "Did not write cold-start-report.json: The --environment file has a "
+        "setting this checkout refuses. MECHANICAL_LIBRARIAN_X is not a setting "
+        "Mechanical Librarian reads, so correct its name or remove it."
     )
     assert printed.splitlines()[4] == (
         "Did not write hardcover-series-sample.txt: this checkout cannot read "

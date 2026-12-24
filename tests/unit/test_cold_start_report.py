@@ -1194,9 +1194,10 @@ def _refusal_arguments(case: str, root: Path) -> list[str]:
         ),
         (
             "C2",
-            "Give --config a copy of config.json or, if settings are saved in "
-            "the app, --environment the container's variables or --bootstrap a "
-            "copy of review-bootstrap.json.",
+            "Give --config a copy of config.json. If settings are saved in the "
+            "app, give --environment a file of the container's variables "
+            "instead, or --bootstrap a copy of review-bootstrap.json if the "
+            "install mounts one.",
         ),
         (
             "C3",
@@ -1235,15 +1236,23 @@ def _refusal_arguments(case: str, root: Path) -> list[str]:
         ),
         (
             "C11",
-            "No file at the --environment path. Give it the container's variables "
-            "as docker inspect prints them.",
+            "No file at the --environment path. Save the container's variables "
+            "there with the docker inspect command in "
+            "docs/operations/cold-start-report.md.",
         ),
         (
             "C12",
-            "This checkout cannot read the --environment file. These settings do "
-            f"not work together: {ORIGIN_VARIABLE}.",
+            "The --environment file has a setting this checkout refuses. "
+            "Mechanical Librarian cannot use its address settings as they are, "
+            "so check each of these against docs/reference/configuration.md: "
+            f"{ORIGIN_VARIABLE}.",
         ),
-        ("C13", "This checkout cannot read the --environment file."),
+        (
+            "C13",
+            "This checkout cannot read the --environment file. Save the "
+            "container's variables there with the docker inspect command in "
+            "docs/operations/cold-start-report.md.",
+        ),
         (
             "C14",
             "Give only one of --config, --environment and --bootstrap. An install "

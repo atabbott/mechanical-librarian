@@ -1970,9 +1970,9 @@ _BOTH_SETTINGS = (
     "config.json reads its settings from that file alone."
 )
 _NO_SETTINGS = (
-    "Give --config a copy of config.json or, if settings are saved in the app, "
-    "--environment the container's variables or --bootstrap a copy of "
-    "review-bootstrap.json."
+    "Give --config a copy of config.json. If settings are saved in the app, "
+    "give --environment a file of the container's variables instead, or "
+    "--bootstrap a copy of review-bootstrap.json if the install mounts one."
 )
 _NO_DATABASE = "No file at the --database path. Give it a copy of application.sqlite3."
 _NO_CONFIG = "No file at the --config path. Give it a copy of config.json."
@@ -1987,11 +1987,15 @@ _UNREADABLE_BOOTSTRAP = (
     "This checkout cannot read the --bootstrap file. Give it a copy of the "
     "review-bootstrap.json this install starts with."
 )
-_NO_ENVIRONMENT = (
-    "No file at the --environment path. Give it the container's variables as "
-    "docker inspect prints them."
+_SAVE_ENVIRONMENT = (
+    "Save the container's variables there with the docker inspect command in "
+    "docs/operations/cold-start-report.md."
 )
-_UNREADABLE_ENVIRONMENT = "This checkout cannot read the --environment file."
+_NO_ENVIRONMENT = f"No file at the --environment path. {_SAVE_ENVIRONMENT}"
+_UNREADABLE_ENVIRONMENT = (
+    f"This checkout cannot read the --environment file. {_SAVE_ENVIRONMENT}"
+)
+_REFUSED_ENVIRONMENT = "The --environment file has a setting this checkout refuses."
 _NO_SAVED_SETTINGS = (
     "The --database copy holds no saved settings. Finish setup in the app "
     "first, or give --config if the install uses config.json."
@@ -2049,7 +2053,7 @@ def _environment_bootstrap(path: Path) -> ReviewBootstrap:
     try:
         return environment_bootstrap(path)
     except ConfigurationError as error:
-        raise SystemExit(f"{_UNREADABLE_ENVIRONMENT} {error}") from None
+        raise SystemExit(f"{_REFUSED_ENVIRONMENT} {error}") from None
     except (OSError, UnicodeError) as error:
         raise SystemExit(_UNREADABLE_ENVIRONMENT) from error
 
@@ -2091,7 +2095,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
     parser.add_argument(
         "--environment",
         type=Path,
-        help="the container's variables, when settings are saved in the app",
+        help="a file of the container's variables, when settings are saved in the app",
     )
     parser.add_argument(
         "--bootstrap",

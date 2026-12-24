@@ -984,10 +984,6 @@ def test_the_shipped_compose_file_sets_the_origin_variable() -> None:
     assert f"{ORIGIN_VARIABLE}: http://localhost:8080" in compose
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="configuration.md documents the variables in the documentation pass",
-)
 def test_every_variable_is_documented() -> None:
     """No hidden environment-variable behaviour (AGENTS.md)."""
     reference = (

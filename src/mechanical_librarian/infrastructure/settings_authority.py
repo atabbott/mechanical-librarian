@@ -63,14 +63,29 @@ _FIELD_VARIABLES: Final = {
     "tls_private_key_file": TLS_PRIVATE_KEY_VARIABLE,
 }
 
-# Draft wording. Each names a variable and never its value: pydantic's own
-# text quotes the input, so it is never shown or chained.
-UNKNOWN_VARIABLE: Final = "{variable} is not a setting this version reads."
-MISSING_ORIGIN: Final = "{variable} is not set."
-INVALID_VARIABLE: Final = "{variable} is not valid."
-INVALID_TRANSPORT: Final = "These settings do not work together: {variables}."
+# Each names a variable and never its value: pydantic's own text quotes the
+# input, so it is never shown or chained.
+UNKNOWN_VARIABLE: Final = (
+    "{variable} is not a setting Mechanical Librarian reads, so correct its "
+    "name or remove it."
+)
+MISSING_ORIGIN: Final = (
+    "Set {variable} in compose.yaml to the exact address your browser uses for "
+    "Mechanical Librarian."
+)
+INVALID_VARIABLE: Final = (
+    "Mechanical Librarian cannot use the value of {variable}, so check it "
+    "against docs/reference/configuration.md."
+)
+INVALID_TRANSPORT: Final = (
+    "Mechanical Librarian cannot use its address settings as they are, so "
+    "check each of these against docs/reference/configuration.md: {variables}."
+)
 TOO_MANY_MOUNTS: Final = "Set at most 32 {prefix}<NAME> variables."
-BOTH_SOURCES: Final = "{variable} is set, but {path} is mounted too. Use one."
+BOTH_SOURCES: Final = (
+    "{variable} is set and {path} is mounted, so keep the variables or the "
+    "file and remove the other."
+)
 
 _Configuration = TypeVar("_Configuration")
 

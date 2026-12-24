@@ -2029,8 +2029,10 @@ def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes()
     assert "if(state.next_step!=='mounts')mountDraft=null" in SETUP_JS
     assert "the path inside that service" not in SETUP_JS
     assert (
-        "Mechanical Librarian can’t see this library’s folder. Add it to the "
-        "container as a read-only volume, then check again." in SETUP_JS
+        "Mechanical Librarian cannot see this library’s folder. Add it to the "
+        "container as a read-only volume, with its MECHANICAL_LIBRARIAN_MOUNT_ "
+        "variable or bootstrap file entry, then recreate the container and "
+        "check again." in SETUP_JS
     )
     assert "guide.textContent='Media mounts in the deployment guide'" in SETUP_JS
     assert "Audiobookshelf reported no folder for this library." in SETUP_JS

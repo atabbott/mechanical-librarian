@@ -10433,7 +10433,9 @@ def test_first_run_installed_semantics_responsiveness_and_handoff() -> None:
                 expect(lines).to_have_count(2)
                 expect(lines.first).to_contain_text("Books: Not found")
                 expect(lines.first).to_contain_text(
-                    "Add it to the container as a read-only volume, then check again."
+                    "Add it to the container as a read-only volume, with its "
+                    "MECHANICAL_LIBRARIAN_MOUNT_ variable or bootstrap file entry, "
+                    "then recreate the container and check again."
                 )
                 expect(
                     lines.first.get_by_role(
