@@ -1125,6 +1125,83 @@ def test_scans_asked_for_during_a_run_rediscover_the_library_at_most_three_times
 
 
 @pytest.mark.parametrize(
+    "cause", ("matching", "policy", "stranded"), ids=("matching", "policy", "stranded")
+)
+def test_scan_now_rediscovers_a_closed_scan_opened_again_for_requeued_work(
+    tmp_path: Path, cause: str
+) -> None:
+    """A closed scan opened again for requeued work has made none of the
+    three rediscoveries a run may make (#2062): those were its closed
+    run's. So a Scan now asked for while it is open queues it for
+    discovery once the work is done, wherever the reopen came from: a
+    Book matching check (`_reopen_latest_scan`), a policy activation, or
+    the claim pass taking over stranded work. It was absorbed instead: the
+    scan completed with no discovery.
+
+    Negative control: with `refresh_count=0` dropped from
+    `_REOPEN_LATEST_SCAN_SQL` (matching), from the activation's reopen in
+    `metadata_policy.py` (policy) or from `recover_stranded_preparation_work`
+    (stranded), that case's scan completes."""
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    repository = library.repository
+    connection = repository._connection
+    repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
+    _discover_b(library, 31)
+    _item_2_waits(library)
+    assert repository.claim_review_pipeline_action(33) is None
+    # B's run rediscovered the library three times before it closed.
+    connection.execute("UPDATE review_preparation_scans SET refresh_count=3")
+    connection.commit()
+    assert _scan_states(library)[SCAN_B] == "completed"
+    if cause == "matching":
+        _change_matching(library, 35)
+    elif cause == "policy":
+        _activate_policy(library, 35)
+    else:
+        connection.execute(
+            "UPDATE review_preparation_work SET stage='projection',state='queued',"
+            "outcome=NULL WHERE item_id='item-1'"
+        )
+        connection.commit()
+    action = _claim(library, 40)
+    assert action.scan_id == SCAN_B
+    assert _scan_states(library)[SCAN_B] == "processing"
+    repository.request_review_scan(
+        "primary",
+        "ebooks",
+        "lib-1",
+        PRODUCER,
+        41,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+    if cause == "policy":
+        current = repository.current_resolved_metadata_policy("ebooks")
+        assert current is not None
+        successor = evaluate_report(
+            library.report, current.resolved_id, dict(current.destinations)
+        )
+        repository.publish_proposal(successor)
+        repository.advance_review_pipeline_action(action, successor.proposal_set_id, 42)
+        action = _claim(library, 43)
+        admitted = json.loads(repository.admit_review_case(successor))
+        repository.advance_review_pipeline_action(
+            action, admitted["review_case_id"], 44
+        )
+        action = _claim(library, 45)
+    assert action.stage == "projection"
+    repository.advance_review_pipeline_action(action, None, 46)
+    assert repository.claim_review_pipeline_action(48) is None
+    assert connection.execute(
+        "SELECT state,refresh_count,rescan_requested "
+        "FROM review_preparation_scans WHERE scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == ("queued", 0, 0)
+    _discover_b(library, 50)
+    library.reopen()
+    library.repository.close()
+
+
+@pytest.mark.parametrize(
     "absent_on", ("third_discovery", "none"), ids=("third_discovery", "none")
 )
 def test_a_book_missing_only_at_the_runs_last_rediscovery_is_not_retired(
