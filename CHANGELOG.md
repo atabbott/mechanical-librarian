@@ -1026,6 +1026,12 @@ brackets are GitHub issues.
   series that Audible, Audnexus or AudioSilo lists with a blank number now
   counts, with its number missing, and that source's other series count too.
   Works asked again because of the order settle by themselves (#2364).
+- Setup's AI advice step no longer shows an empty key box after a key is
+  saved. It leads with the result, for example
+  `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
+  which opens the key box. Keep current key closes it again (#2142).
+- Pressing Enter in the key box of setup's AI advice step now checks the key,
+  as Check key does (#2142).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
