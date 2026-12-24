@@ -181,8 +181,8 @@ Decisions 1 to 4 stand as written.
    how many are waiting, up to 64. A kept original that a held restore point
    names is not removed until that restore point is deleted or lapses. If
    its removal has failed three times, it stays listed until then.
-3. **Not counted.** It retries by itself, so decision 1 already excludes
-   it. `/health/owner` and `summary.needs_owner` do not count it. Activity
+3. **Not counted.** It retries by itself, so ADR decision 1 already
+   excludes it. `/health/owner` and `summary.needs_owner` do not count it. Activity
    does not show it.
 4. **No version moves.** The status stays `operational-status-v4`: `cause`
    was already an open code, and no existing value changes meaning.

@@ -5397,6 +5397,35 @@ def test_a_restart_does_not_try_an_exhausted_cleanup_sooner(
     assert not effects.recovery.exists(cover.plan.plan_id)
 
 
+def test_status_lists_at_most_64_exhausted_cleanups(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: the status read of cleanups tried again daily is bounded, so a
+    store with more of them lists 64 and keeps the snapshot under the
+    aggregate's signal cap. The status read joins nothing, so bare rows with
+    foreign keys off stand in for 65 exhausted cleanups."""
+    connection = effects.repository._connection
+    connection.execute("PRAGMA foreign_keys=OFF")
+    try:
+        with connection:
+            connection.executemany(
+                "INSERT INTO field_effect_cleanups VALUES(?,'pending',3,1,'{}')",
+                [(f"plan-{index}",) for index in range(65)],
+            )
+    finally:
+        connection.execute("PRAGMA foreign_keys=ON")
+    signals = cast(
+        "list[dict[str, object]]",
+        effects.repository.operational_snapshot()["signals"],
+    )
+    incidents = [
+        value
+        for value in aggregate_incidents(signals)
+        if value.cause == "cleanup_retry"
+    ]
+    assert [value.count for value in incidents] == [64]
+
+
 def test_status_lists_exhausted_cleanups_as_automatic_recovery(
     effects: _EffectEnvironment,
 ) -> None:
