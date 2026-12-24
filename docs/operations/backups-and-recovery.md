@@ -206,5 +206,5 @@ filesystem) show as degraded status in [observability](observability.md). Fix
 the cause and restart. A cleanup that has failed three times shows in neither
 status nor `/health/owner`, and a restart does not try it again. One kind is
 tried again once a day: removing the kept original of an automatically
-replaced cover. Activity counts it among cleanups. Do not edit the database
-or recovery files to get past either.
+replaced cover. Do not edit the database or recovery files to get past
+either.
