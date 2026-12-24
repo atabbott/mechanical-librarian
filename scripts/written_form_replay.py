@@ -191,7 +191,6 @@ _REQUIRED_TABLES = frozenset(
         "automatic_decisions",
         "cover_considerations",
         "current_cover_considerations",
-        "review_case_level_offers",
     }
 )
 _CURRENT_CASES_SQL = (
@@ -256,7 +255,6 @@ class Store:
 
     owner: dict[tuple[str, str, str, str], Answer] = field(default_factory=dict)
     automatic: dict[tuple[str, str, str, str], Answer] = field(default_factory=dict)
-    level_offer_cases: frozenset[str] = frozenset()
     resolutions: dict[str, str] = field(default_factory=dict)
 
 
@@ -274,7 +272,6 @@ class Replay:
     owner: Counter[tuple[str, str, str]] = field(default_factory=Counter)
     automatic: Counter[tuple[str, str, str]] = field(default_factory=Counter)
     offers: Counter[tuple[str, str]] = field(default_factory=Counter)
-    level_offers: Counter[str] = field(default_factory=Counter)
     direct: Counter[tuple[str, str]] = field(default_factory=Counter)
     fidelity: Counter[tuple[str, str]] = field(default_factory=Counter)
     front_matter: Counter[str] = field(default_factory=Counter)
@@ -569,8 +566,7 @@ def _automatic_answer(connection: sqlite3.Connection, row: Sequence[object]) -> 
 
 
 def read_store(connection: sqlite3.Connection) -> Store:
-    """Owner answers, Automatic's latest decision per field, the policies
-    and the cases with a Book matching level offer."""
+    """Owner answers, Automatic's latest decision per field and the policies."""
     store = Store()
     for row in connection.execute(_OWNER_ANSWERS_SQL):
         key = cast("tuple[str, str, str, str]", tuple(row[:4]))
@@ -579,12 +575,6 @@ def read_store(connection: sqlite3.Connection) -> Store:
     for row in connection.execute(_AUTOMATIC_DECISIONS_SQL).fetchall():
         key = cast("tuple[str, str, str, str]", (row[4], row[5], row[6], row[0]))
         store.automatic[key] = _automatic_answer(connection, row)
-    store.level_offer_cases = frozenset(
-        row[0]
-        for row in connection.execute(
-            "SELECT DISTINCT review_case_id FROM review_case_level_offers"
-        )
-    )
     store.resolutions = {
         cast("str", row[0]): cast("str", row[1])
         for row in connection.execute(
@@ -718,8 +708,6 @@ def _text_fields(
             )
             replay.offers[(name, check)] += 1
             row["offer_check"] = check
-            if review_case_id in store.level_offer_cases:
-                replay.level_offers[name] += 1
         replay.changed.append(row)
 
 
@@ -1074,7 +1062,6 @@ def summary(replay: Replay, *, detail_written: bool) -> dict[str, object]:
         "answer_questions": {
             name: {
                 **{check: replay.offers[(name, check)] for check in OFFER_CHECKS},
-                "case_has_level_offer": replay.level_offers[name],
             }
             for name in TEXT_FIELDS
         },

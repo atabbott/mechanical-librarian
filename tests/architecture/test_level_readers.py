@@ -75,11 +75,6 @@ _READERS: dict[str, str] = {
     # an earlier report matched is still listed, refused or not; it prints
     # aggregates only and is not installed.
     "scripts/match_dropout_measurement.py::_listed": "offline_measurement",
-    # The offline written-form replay (#2250) only checks the level-offer
-    # table exists and counts which cases carry a level offer, so its offer
-    # comparison can say where a level choice could replace the live one; it
-    # prints aggregates only and is not installed.
-    "scripts/written_form_replay.py": "offline_replay",
 }
 
 
