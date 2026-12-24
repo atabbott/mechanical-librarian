@@ -24,24 +24,30 @@ import httpx
 import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.application.metadata_policy import _cell, preview_policy
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+from mechanical_librarian.domain.audiobook_corroboration import owner_band_recordings
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     TargetDestination,
 )
 from mechanical_librarian.domain.proposal_set import owner_link_reached
+from tests.integration.test_owner_link_close_recording import _case
 from tests.integration.test_owner_link_shadow_first import (
     _LEAD_EDITION,
     LEAD_ASIN,
     _ungated,
 )
 from tests.support.audiobook_providers import payload
+from tests.support.close_recordings import _beside_another_listing, _profile
 from tests.support.genre_reports import publish_genre_case
 from tests.support.owner_link_audiobooks import (
     AUDIO_AUTHOR,
     AUDIO_TITLE,
     _audio_report,
 )
+from tests.support.owner_link_audiobooks import _audnexus as _captured_audnexus
+from tests.support.policy_preview import _Capture
 
 OWN_ASIN = payload("audnexus_book")["asin"]
 WITHHELD = "Only the book you linked supports this value, so it is left to you."
@@ -276,3 +282,102 @@ def test_a_genre_only_the_link_supports_is_never_written(
     assert ["Fantasy", "Linked Genre"] in [
         value["value"] for value in field["proposed_values"]
     ]
+
+
+def _preview_tags(report: MetadataReport) -> tuple[str | None, tuple[str, str | None]]:
+    """The policy preview's tags row with every category Automatic: its
+    reason and the cell it shows (#2231 reads the stored routing)."""
+    capture = _Capture((report,), _profile("ask"))
+    preview = preview_policy(
+        _profile("automatic"), (report.target.library,), {}, capture
+    )
+    (case,) = preview.libraries[0].comparisons
+    row = {field.destination: field for field in case.fields}["tags"]
+    return row.draft.reason, _cell(row.draft, row.draft_destination)
+
+
+@pytest.mark.parametrize(
+    ("linked", "ungated", "expected"),
+    [
+        (
+            ("Linked Tag",),
+            False,
+            ("owner_link_unqualified", ("ask", '["Own Tag", "Linked Tag"]')),
+        ),
+        (("Linked Tag",), True, (None, ("write", '["Own Tag", "Linked Tag"]'))),
+        (("Own Tag",), False, (None, ("write", '["Own Tag"]'))),
+    ],
+    ids=["link_only_member", "ungated", "the_link_repeats_the_own_tag"],
+)
+def test_the_policy_preview_shows_no_write_for_a_list_the_link_shares(
+    tmp_path: Path,
+    linked: tuple[str, ...],
+    ungated: bool,
+    expected: tuple[str | None, tuple[str, str | None]],
+) -> None:
+    """The preview reads the same routing as the stored outcome, so it never
+    shows a write the outcome leaves to the owner."""
+    report = _report(
+        tmp_path / "report", (_FANTASY, ("Own Tag",)), (_FANTASY, linked), {}
+    )
+    with _ungated() if ungated else ExitStack():
+        assert _preview_tags(report) == expected
+
+
+def _band_audnexus(
+    linked: tuple[str, ...],
+) -> Callable[[httpx.Request], httpx.Response]:
+    """The captured Audnexus answer, the files' own listing holding one tag
+    and the linked recording `linked`."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chapters"):
+            return _captured_audnexus(request)
+        book = json.loads(_captured_audnexus(request).content)
+        own = request.url.path.split("/")[2] == "B0SYNE7P2K"
+        book["genres"] = [
+            *(value for value in book["genres"] if value["type"] == "genre"),
+            *(
+                {"asin": f"8{index:010d}", "name": tag, "type": "tag"}
+                for index, tag in enumerate(("Own Tag",) if own else linked)
+            ),
+        ]
+        return httpx.Response(200, json=book)
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    ("linked", "outcome", "line"),
+    [
+        (
+            ("Own Tag", "Linked Tag"),
+            ("abstention", "owner_link_unqualified"),
+            WITHHELD,
+        ),
+        (
+            ("Own Tag",),
+            ("manual", "unique_supported_candidate"),
+            "The recording you linked has a different running time from your "
+            "files, so this is left to you.",
+        ),
+    ],
+    ids=["link_only_member", "the_link_repeats_the_own_tag"],
+)
+def test_beside_a_recording_only_the_owner_s_band_keeps_the_link_s_tag_names_the_link(
+    tmp_path: Path,
+    linked: tuple[str, ...],
+    outcome: tuple[str, str],
+    line: str,
+) -> None:
+    """Beside such a recording a rich value is asked, but one with a member
+    only the link supports keeps its route and is withheld naming the link,
+    as a value only the link reached is (#2220). Nothing is written."""
+    report = _beside_another_listing(
+        tmp_path / "report", audnexus=_band_audnexus(linked)
+    )
+    assert owner_band_recordings(report)
+    decided, outcomes, fields = _case(tmp_path / "case", report)
+    assert outcomes["tags"] == outcome
+    assert decided == set()
+    assert fields["tags"]["automatic_withheld_reason"] == line
