@@ -45,7 +45,7 @@ Usage:
         --books ~/libraforge/benchmark-books.json --library ~/libraforge/staging
     uv run python scripts/libraforge_benchmark.py feed \\
         --staging ~/libraforge/staging --library ~/libraforge/library \\
-        --per-hour 120 [--abs-url http://localhost:13378 \\
+        --per-hour 150 [--abs-url http://localhost:13378 \\
         --abs-token-file ~/libraforge/abs-token --abs-library-id ID]
 """
 
@@ -201,6 +201,10 @@ def parse_book_list(document: object) -> tuple[Book, ...]:
     paths = Counter(str(book.relative_path).casefold() for book in parsed)
     if any(count > 1 for count in paths.values()):
         raise BenchmarkError("The book list names one path twice.")
+    # The scorer finds a book by its folder, so one folder holds one book.
+    folders = Counter(book.folder.casefold() for book in parsed)
+    if any(count > 1 for count in folders.values()):
+        raise BenchmarkError("The book list puts two books in one folder.")
     return parsed
 
 
@@ -417,24 +421,33 @@ def write_encoded(target: Path, seconds: float, tags: Iterable[tuple[str, str]])
 
 
 def write_book(library: Path, book: Book) -> int:
-    """Write one book atomically at its path under the library folder."""
+    """Write one book atomically at its path under the library folder.
+
+    A failure names the book by its place in the list, never by its path,
+    which holds its title.
+    """
     destination = library.joinpath(*book.relative_path.parts)
-    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
     suffix = destination.suffix.lower()
     if suffix not in MP4_SUFFIXES and suffix not in ENCODED_SUFFIXES:
         raise BenchmarkError("The book list names a file type this tool cannot write.")
-    descriptor, temporary = tempfile.mkstemp(
-        dir=destination.parent, prefix=".partial-", suffix=destination.suffix
-    )
-    os.close(descriptor)
-    staged = Path(temporary)
     try:
-        writer = write_mp4 if suffix in MP4_SUFFIXES else write_encoded
-        size = writer(staged, book.seconds, book.tags)
-        staged.chmod(0o644)
-        os.replace(staged, destination)
-    finally:
-        staged.unlink(missing_ok=True)
+        destination.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+        descriptor, temporary = tempfile.mkstemp(
+            dir=destination.parent, prefix=".partial-", suffix=destination.suffix
+        )
+        os.close(descriptor)
+        staged = Path(temporary)
+        try:
+            writer = write_mp4 if suffix in MP4_SUFFIXES else write_encoded
+            size = writer(staged, book.seconds, book.tags)
+            staged.chmod(0o644)
+            os.replace(staged, destination)
+        finally:
+            staged.unlink(missing_ok=True)
+    except OSError as error:
+        raise BenchmarkError(
+            f"Book {book.index + 1} of the list cannot be written ({error.strerror})."
+        ) from error
     return size
 
 
@@ -549,8 +562,15 @@ def _context() -> ssl.SSLContext:
 def fetch(
     folder: Path, opener: Callable[[str], bytes] | None = None
 ) -> dict[str, object]:
-    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    folder.chmod(0o700)
+    # A folder this creates is 700; an existing one keeps its modes.
+    if not folder.is_dir():
+        try:
+            folder.mkdir(parents=True, mode=0o700)
+        except OSError as error:
+            raise BenchmarkError(
+                f"The folder cannot be created ({error.strerror})."
+            ) from error
+        folder.chmod(0o700)
     target = folder / BOOK_LIST_NAME
     if target.exists():
         raise BenchmarkError("That folder already holds a book list.")
@@ -631,7 +651,13 @@ def feed(
                     continue
                 if (destination / entry.name).exists():
                     raise BenchmarkError("A book is already in the library folder.")
-                os.replace(entry, destination / entry.name)
+                try:
+                    os.replace(entry, destination / entry.name)
+                except OSError as error:
+                    raise BenchmarkError(
+                        f"A book cannot be moved ({error.strerror}). Keep the "
+                        "staging and library folders on one disk."
+                    ) from error
             moved += 1
             # Drop the folders the move left empty.
             parent = folder

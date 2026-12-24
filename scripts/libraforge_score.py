@@ -16,34 +16,33 @@ gets one verdict, in this order:
     The current case holds at least one automatic decision of the active
     policy generation that applies a candidate: Mechanical Librarian would
     write it once consent is granted. Each applied alternative's evidence
-    names the provider candidates it came from. ``written_right`` when every
-    one of them is the answer's recording (its ASIN) or, for a candidate
-    without an ASIN, the answer's book; ``written_wrong`` when any is another
-    book; otherwise ``written_another_recording``: the right book under
-    another ASIN, which the benchmark counts against the tool.
+    names the provider candidates it came from, and each value takes the best
+    of its candidates' judgements (``judge``). The book takes its worst
+    value's: ``written_right``, ``written_unconfirmed`` (the right book only
+    by a loose title or author match, from a source without an ASIN),
+    ``written_another_recording`` (the right book under another ASIN, which
+    the benchmark counts against the tool) or ``written_wrong`` (another
+    book). ``written_from_files`` when no provider states any written value.
 ``held_*``
     No candidate is applied, and the case is in Attention for a field other
-    than the cover (the benchmark scores no covers). The field's leading
-    alternative is judged as above: ``held_right``, ``held_wrong``, or
-    ``held_another_recording``; ``held_without_option`` when no held field
-    offers a provider's value.
+    than the cover (the benchmark scores no covers). Each held field's leading
+    alternative is judged as above: ``held_right``, ``held_unconfirmed``,
+    ``held_another_recording`` or ``held_wrong``; ``held_without_option`` when
+    no held field offers a provider's value.
 ``nothing_written``
     Prepared, with nothing applied and nothing held.
 ``not_prepared``
     No current preparation result for the book's item, or no item at that
     path.
 
-A candidate's book is the answer's when its title is the answer's title (or
-one begins with the other at a word break) and it credits one of the answer's
-authors, compared case- and accent-folded. These checks are a first pass:
-the owner checks every wrong, another-recording and held-wrong verdict by
-hand, from the hand-check list.
+These checks are a first pass: the owner checks every wrong, unconfirmed and
+another-recording verdict by hand, written or held, from the hand-check list.
 
 Standard output holds aggregates only: counts per verdict, the applied
 fields behind each verdict, and the seconds from the first to the last
 provider answer. Provider requests per book come from the cold-start report
-over the same copies. The hand-check list (``--hand-check``) is a JSON file, mode 600 in a
-700 folder outside the checkout, with each such book's path, the answer and
+over the same copies. The hand-check list (``--hand-check``) is a JSON file,
+mode 600 outside the checkout (a folder it creates is 700), with each such book's path, the answer and
 the candidates Mechanical Librarian would write or leads with.
 
 Usage:
@@ -85,9 +84,12 @@ except ImportError:  # pragma: no cover - direct `python scripts/...` execution
 SCORE_SCHEMA = "libraforge-score-v1"
 VERDICTS = (
     "written_right",
+    "written_unconfirmed",
     "written_another_recording",
     "written_wrong",
+    "written_from_files",
     "held_right",
+    "held_unconfirmed",
     "held_another_recording",
     "held_wrong",
     "held_without_option",
@@ -99,15 +101,21 @@ HAND_CHECKED = frozenset(
     {
         "written_wrong",
         "written_another_recording",
+        "written_unconfirmed",
         "held_wrong",
         "held_another_recording",
+        "held_unconfirmed",
     }
 )
 # Provider identities that carry an Audible ASIN after their prefix.
-_ASIN_IDENTITY = re.compile(
-    r"^(?:audible-product|audnexus-book|audiosilo-book)-([0-9A-Z]{10})$"
-)
+_ASIN_IDENTITY = re.compile(r"^(?:audible-product|audnexus-book)-([0-9A-Z]{10})$")
 _WORD = re.compile(r"[0-9a-z]+")
+# Package outcomes with a live review case: a later preparation of a book that
+# already had one records the new case as superseding the old.
+_LIVE_OUTCOMES = frozenset({"admitted", "superseded"})
+# A verdict's rank when one value has several sources (best first); a book
+# with several values takes the last-ranked of them.
+_RANK = ("right", "unconfirmed", "another_recording", "wrong")
 _CATALOGUE_SQL = (
     "SELECT connection,library,item_id,item_path FROM catalogue_entries "
     "WHERE generation=(SELECT generation FROM catalogue_generations WHERE current=1)"
@@ -164,49 +172,61 @@ def _fold(value: str) -> str:
     )
 
 
-def same_title(left: str, right: str) -> bool:
+def title_match(left: str, right: str) -> str | None:
+    """``exact`` for equal folded titles, ``prefix`` when one begins the other
+    at a word break ("Dune" and "Dune Messiah"), else ``None``."""
     a, b = _fold(left), _fold(right)
     if not a or not b:
-        return False
+        return None
     shorter, longer = sorted((a, b), key=len)
-    return longer == shorter or longer.startswith(shorter + " ")
+    if longer == shorter:
+        return "exact"
+    return "prefix" if longer.startswith(shorter + " ") else None
 
 
-def shares_author(answer: Iterable[str], creators: Iterable[str]) -> bool:
-    """Whether any answer author's name is among the candidate's creators."""
+def author_match(answer: Iterable[str], creators: Iterable[str]) -> str | None:
+    """``full`` when an answer author's whole name is credited, ``surname``
+    when only a surname is ("J. Smith" against "John Smith"), else ``None``."""
     credited = [_fold(name) for name in creators]
-    return any(
+    names = [_fold(author) for author in answer]
+    if any(
         name
         and any(name == other or name in other.split(" and ") for other in credited)
-        for name in (_fold(author) for author in answer)
-    ) or any(
-        # The surname alone, for "J. Smith" against "John Smith".
-        (surname := _fold(author).rsplit(" ", 1)[-1])
-        and any(other.rsplit(" ", 1)[-1] == surname for other in credited)
-        for author in answer
-    )
+        for name in names
+    ):
+        return "full"
+    surnames = {name.rsplit(" ", 1)[-1] for name in names if name}
+    if any(other.rsplit(" ", 1)[-1] in surnames for other in credited if other):
+        return "surname"
+    return None
 
 
 def judge(candidate: Candidate, answer: Answer) -> str:
-    """``right``, ``another_recording`` or ``wrong`` for one candidate."""
+    """``right``, ``unconfirmed``, ``another_recording`` or ``wrong``.
+
+    A candidate with the answer's ASIN is right. Otherwise it must be the
+    answer's book by title and author, or it is wrong. The right book under
+    other ASINs is another recording. A candidate without an ASIN is right
+    only on the exact title and a full author name; a looser match (a title
+    prefix, a surname) is unconfirmed, because the next book of a series
+    passes it.
+    """
     if answer.asin in candidate.asins:
         return "right"
-    same_book = (
-        candidate.title is not None
-        and same_title(candidate.title, answer.title)
-        and shares_author(answer.authors, candidate.creators)
+    title = (
+        None if candidate.title is None else title_match(candidate.title, answer.title)
     )
-    if not same_book:
+    author = author_match(answer.authors, candidate.creators)
+    if title is None or author is None:
         return "wrong"
-    return "another_recording" if candidate.asins else "right"
+    if candidate.asins:
+        return "another_recording"
+    return "right" if (title, author) == ("exact", "full") else "unconfirmed"
 
 
 def worst(judgements: Iterable[str]) -> str | None:
     seen = set(judgements)
-    for value in ("wrong", "another_recording", "right"):
-        if value in seen:
-            return value
-    return None
+    return next((value for value in reversed(_RANK) if value in seen), None)
 
 
 def _valid_values(claims: object, kind: str) -> list[str]:
@@ -317,19 +337,31 @@ def score_case(
     answer: Answer,
 ) -> BookScore:
     _, _, _, outcome, case_id, proposal_id, report_id = package
-    if outcome != "admitted" or case_id is None:
+    if outcome not in _LIVE_OUTCOMES or case_id is None:
         return BookScore("nothing_written")
     proposal = _document(connection, "proposal", proposal_id)
     owners = claim_owners(_document(connection, "report", report_id))
     alternatives = _alternatives(proposal)
     applied = connection.execute(_APPLIED_SQL, (case_id,)).fetchall()
     if applied:
+        if any(tuple(row) not in alternatives for row in applied):
+            raise ScoreError(
+                "A written value in the application database copy names an "
+                "alternative its proposal does not hold."
+            )
         cited = [
-            supporting(alternatives.get((destination, alternative)), owners)
+            supporting(alternatives[(destination, alternative)], owners)
             for destination, alternative in applied
         ]
+        # Values no provider states (the book's own tags) say nothing about
+        # the match; a book written only from them is counted on its own.
+        verdict = worst(
+            value
+            for group in cited
+            if (value := alternative_verdict(group, answer)) is not None
+        )
         return BookScore(
-            f"written_{worst(alternative_verdict(group, answer) or 'right' for group in cited)}",
+            f"written_{verdict or 'from_files'}",
             tuple(sorted({destination for destination, _ in applied})),
             _distinct(cited),
         )
@@ -360,10 +392,7 @@ def alternative_verdict(group: tuple[Candidate, ...], answer: Answer) -> str | N
     (a value from the book's own files).
     """
     judgements = {judge(candidate, answer) for candidate in group}
-    for value in ("right", "another_recording", "wrong"):
-        if value in judgements:
-            return value
-    return None
+    return next((value for value in _RANK if value in judgements), None)
 
 
 def _distinct(groups: list[tuple[Candidate, ...]]) -> tuple[Candidate, ...]:
@@ -435,11 +464,16 @@ def provider_window_seconds(connection: sqlite3.Connection) -> int | None:
         "SELECT report.document FROM current_review_packages package "
         "JOIN metadata_reports report ON report.report_id=package.report_id"
     ):
-        providers = json.loads(document).get("providers")
+        report = json.loads(document)
+        providers = report.get("providers") if type(report) is dict else None
         for provider in providers if type(providers) is list else []:
             stamp = provider.get("accessed_at") if type(provider) is dict else None
-            if type(stamp) is str:
-                times.append(datetime.fromisoformat(stamp))
+            try:
+                moment = datetime.fromisoformat(stamp) if type(stamp) is str else None
+            except ValueError:
+                moment = None
+            if moment is not None and moment.tzinfo is not None:
+                times.append(moment)
     return round((max(times) - min(times)).total_seconds()) if times else None
 
 
@@ -513,10 +547,19 @@ def _hand_check_entry(
 
 
 def write_private(path: Path, entries: list[dict[str, object]]) -> None:
-    """Write the hand-check list owner-only, refusing an existing file."""
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path.parent.chmod(0o700)
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    """Write the hand-check list owner-only, refusing an existing file.
+
+    A missing folder is created 700; an existing one keeps its modes.
+    """
+    try:
+        if not path.parent.is_dir():
+            path.parent.mkdir(parents=True, mode=0o700)
+            path.parent.chmod(0o700)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError as error:
+        raise ScoreError(
+            f"The hand-check file cannot be created ({error.strerror})."
+        ) from error
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         json.dump(entries, handle, ensure_ascii=False, indent=2)
         handle.write("\n")

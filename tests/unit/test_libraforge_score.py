@@ -34,27 +34,28 @@ def _candidate(
 
 
 @pytest.mark.parametrize(
-    ("left", "right", "same"),
+    ("left", "right", "match"),
     [
-        ("The Copper Road", "the copper road", True),
-        ("The Copper Road", "The Copper Road: Book 1", True),
-        ("Café Nights", "Cafe Nights", True),
-        ("The Copper Road", "The Copper Roadhouse", False),
-        ("", "The Copper Road", False),
+        ("The Copper Road", "the copper road", "exact"),
+        ("Café Nights", "Cafe Nights", "exact"),
+        ("The Copper Road", "The Copper Road: Book 1", "prefix"),
+        ("The Copper Road", "The Copper Roadhouse", None),
+        ("", "The Copper Road", None),
     ],
-    ids=["case", "subtitle", "accent", "word_break", "empty"],
+    ids=["case", "accent", "subtitle", "word_break", "empty"],
 )
-def test_titles_match_folded_and_at_a_word_break(
-    left: str, right: str, same: bool
+def test_titles_match_folded_or_at_a_word_break(
+    left: str, right: str, match: str | None
 ) -> None:
-    assert score.same_title(left, right) is same
+    assert score.title_match(left, right) == match
 
 
 def test_authors_match_by_name_or_surname() -> None:
-    assert score.shares_author(("Ann Author",), ("ann author", "Bo Other"))
-    assert score.shares_author(("Ann Author",), ("A. Author",))
-    assert not score.shares_author(("Ann Author",), ("Bo Other",))
-    assert not score.shares_author((), ("Bo Other",))
+    assert score.author_match(("Ann Author",), ("ann author", "Bo Other")) == "full"
+    assert score.author_match(("Ann Author",), ("Ann Author and Bo Other",)) == "full"
+    assert score.author_match(("Ann Author",), ("A. Author",)) == "surname"
+    assert score.author_match(("Ann Author",), ("Bo Other",)) is None
+    assert score.author_match((), ("Bo Other",)) is None
 
 
 def test_judge_names_right_another_recording_and_wrong() -> None:
@@ -69,8 +70,20 @@ def test_judge_names_right_another_recording_and_wrong() -> None:
         )
         == "wrong"
     )
-    # A candidate with no ASIN is judged as a book.
+    # A candidate with no ASIN is judged as a book: right only on the exact
+    # title and a full author name, since the next book of a series passes a
+    # looser match.
     assert score.judge(_candidate("hardcover-work-17"), _ANSWER) == "right"
+    assert (
+        score.judge(
+            _candidate("hardcover-work-19", title="The Copper Road Returns"), _ANSWER
+        )
+        == "unconfirmed"
+    )
+    assert (
+        score.judge(_candidate("hardcover-work-20", creators=("Zed Author",)), _ANSWER)
+        == "unconfirmed"
+    )
     assert (
         score.judge(_candidate("hardcover-work-18", creators=("Bo Other",)), _ANSWER)
         == "wrong"
@@ -95,6 +108,10 @@ def test_a_value_takes_its_best_source_and_a_book_its_worst_value() -> None:
     assert score.alternative_verdict((wrong, sibling), _ANSWER) == "another_recording"
     assert score.alternative_verdict((wrong,), _ANSWER) == "wrong"
     assert score.alternative_verdict((), _ANSWER) is None
+    loose = _candidate("hardcover-work-19", title="The Copper Road Returns")
+    assert score.alternative_verdict((loose, right), _ANSWER) == "right"
+    assert score.alternative_verdict((loose, wrong), _ANSWER) == "unconfirmed"
+    assert score.worst(["right", "unconfirmed"]) == "unconfirmed"
     assert score.worst(["right", "another_recording"]) == "another_recording"
     assert score.worst(["right", "wrong", "another_recording"]) == "wrong"
     assert score.worst([]) is None
@@ -188,7 +205,7 @@ def _case(
         (
             item,
             outcome,
-            case if outcome == "admitted" else None,
+            case if outcome in {"admitted", "superseded"} else None,
             f"ps-{item}",
             f"r-{item}",
         ),
@@ -249,6 +266,25 @@ def test_score_gives_each_book_one_verdict(monkeypatch: pytest.MonkeyPatch) -> N
         _report(right),
         _proposal(("genres", "alt-d", ["local-1"], False)),
     )
+    # Prepared again with a new case (superseded), written from a source
+    # without an ASIN that names the next book: unconfirmed.
+    loose = ("hardcover-work-19", "hc", "The Copper Road Returns", "Ann Author")
+    _case(
+        application,
+        "item-5",
+        _report(loose),
+        _proposal(("title", "alt-e", ["hc-title"], True)),
+        (("title", "candidate", "alt-e", 2),),
+        outcome="superseded",
+    )
+    # Written only from the book's own tags.
+    _case(
+        application,
+        "item-6",
+        _report(right),
+        _proposal(("genres", "alt-f", ["local-2"], True)),
+        (("genres", "candidate", "alt-f", 2),),
+    )
     held = {
         "case-item-2": {"series"},
         "case-item-4": {"genres"},
@@ -256,8 +292,8 @@ def test_score_gives_each_book_one_verdict(monkeypatch: pytest.MonkeyPatch) -> N
     }
     monkeypatch.setattr(score, "_held_fields", lambda _connection: held)
     monkeypatch.setattr(score, "provider_window_seconds", lambda _connection: 42)
-    folders = [f"Author/Book {n}" for n in range(7)]
-    catalogue = _catalogue(*folders[:5], folders[5], "Elsewhere/" + folders[6])
+    folders = [f"Author/Book {n}" for n in range(9)]
+    catalogue = _catalogue(*folders[:8], "Elsewhere/" + folders[8])
     answers: list[tuple[str, score.Answer | None]] = [
         (folder, _ANSWER) for folder in folders
     ]
@@ -265,9 +301,12 @@ def test_score_gives_each_book_one_verdict(monkeypatch: pytest.MonkeyPatch) -> N
     summary, hand_check = score.score(application, catalogue, answers)
     assert summary["verdicts"] == {
         "written_right": 1,
+        "written_unconfirmed": 1,
         "written_another_recording": 0,
         "written_wrong": 1,
+        "written_from_files": 1,
         "held_right": 0,
+        "held_unconfirmed": 0,
         "held_another_recording": 1,
         "held_wrong": 0,
         "held_without_option": 1,
@@ -280,6 +319,7 @@ def test_score_gives_each_book_one_verdict(monkeypatch: pytest.MonkeyPatch) -> N
     assert [(entry["folder"], entry["verdict"]) for entry in hand_check] == [
         ("Author/Book 1", "written_wrong"),
         ("Author/Book 2", "held_another_recording"),
+        ("Author/Book 5", "written_unconfirmed"),
     ]
     assert hand_check[0]["candidates"] == [
         {
@@ -289,6 +329,20 @@ def test_score_gives_each_book_one_verdict(monkeypatch: pytest.MonkeyPatch) -> N
             "creators": ["Bo Other"],
         }
     ]
+
+
+def test_a_written_value_without_its_alternative_is_refused() -> None:
+    application = _application()
+    _case(
+        application,
+        "item-0",
+        _report(("audible-product-B000000001", "ok", "The Copper Road", "Ann Author")),
+        _proposal(("title", "alt-a", ["ok-title"], True)),
+        (("title", "candidate", "alt-gone", 2),),
+    )
+    package = application.execute(score._PACKAGES_SQL).fetchone()
+    with pytest.raises(score.ScoreError, match="alternative"):
+        score.score_case(application, package, frozenset(), _ANSWER)
 
 
 def test_queries_run_on_the_product_schemas(tmp_path: Path) -> None:

@@ -97,6 +97,12 @@ def test_book_list_refuses_one_path_twice_in_any_case() -> None:
         benchmark.parse_book_list(_list(_entry(), _entry(folder="ann author/a book")))
 
 
+def test_book_list_refuses_two_books_in_one_folder() -> None:
+    # The scorer finds each book by its folder.
+    with pytest.raises(benchmark.BenchmarkError, match="one folder"):
+        benchmark.parse_book_list(_list(_entry(), _entry(file="Another.m4b")))
+
+
 def test_book_list_refuses_another_document() -> None:
     documents: tuple[object, ...] = ({}, {"books": []}, [], {"books": "x"})
     for document in documents:
@@ -224,6 +230,24 @@ def test_unwritable_file_types_are_refused(tmp_path: Path) -> None:
     (book,) = benchmark.parse_book_list(_list(_entry(file="a.flac")))
     with pytest.raises(benchmark.BenchmarkError, match="file type"):
         benchmark.write_book(tmp_path, book)
+
+
+def test_a_failed_write_names_the_book_by_number_not_path(tmp_path: Path) -> None:
+    (book,) = benchmark.parse_book_list(_list(_entry()))
+    (tmp_path / "Ann Author").write_bytes(b"")  # a file where the folder goes
+    with pytest.raises(benchmark.BenchmarkError, match="Book 1 of the list") as caught:
+        benchmark.write_book(tmp_path, book)
+    assert "A Book" not in str(caught.value)
+    assert "Ann Author" not in str(caught.value)
+
+
+def test_fetch_leaves_an_existing_folder_modes_alone(tmp_path: Path) -> None:
+    folder = tmp_path / "home"
+    folder.mkdir(mode=0o755)
+    folder.chmod(0o755)
+    benchmark.fetch(folder, opener=lambda url: json.dumps(_list(_entry())).encode())
+    assert oct(folder.stat().st_mode & 0o777) == "0o755"
+    assert oct((folder / "benchmark-books.json").stat().st_mode & 0o777) == "0o600"
 
 
 def test_fetch_keeps_the_list_owner_only_and_refuses_a_second(tmp_path: Path) -> None:

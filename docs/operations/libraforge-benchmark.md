@@ -52,11 +52,12 @@ benchmark's one-second files would hold every book.
   stored. That is about 113 KB per hour, 6 GB for the whole list, written in
   seconds. The tags are `mdta` keys, as in the benchmark's own mock files.
 - The MP3 and Ogg books are encoded by FFmpeg, about 1 MB per hour. They take
-  a few minutes. Mechanical Librarian does not read Ogg, so that book is not
-  prepared.
+  a few minutes. Mechanical Librarian reads only M4B, M4A and MP3 audio, so
+  the Ogg book is never matched.
 
-`--sample N --seed S` writes a seeded sample instead, and `--resume` keeps
-books already written. `verify` reads every file with the product's own
+`--sample N --seed S` writes a seeded sample instead; give `verify` and the
+scorer the same two options, or every book left out counts as not prepared.
+`--resume` keeps books already written. `verify` reads every file with the product's own
 probe and prints how many read back at the listed length (within one
 second) with every tag unchanged. Expect `ok` for all of them.
 
@@ -85,7 +86,12 @@ Install it as in [deployment](deployment.md), from the checkout you are
 measuring, in a folder of its own so it gets its own data volume. Give it the
 library folder as a read-only media mount whose service path is
 `/audiobooks` ([media mounts](deployment.md#media-mounts)), and connect it to
-`http://host.docker.internal:13378` with the API key.
+`http://host.docker.internal:13378` with the API key. That address works with
+Docker Desktop, as on a Mac. With Docker Engine on Linux, publish
+Audiobookshelf without `127.0.0.1:`, add
+`extra_hosts: ["host.docker.internal:host-gateway"]` to the install's
+service, or put both containers on one network and use
+`http://libraforge-abs:80`.
 
 In setup, choose the `Benchmark` library as audiobooks only and keep the
 sources it ticks; add your Hardcover key and Open Library contact as you
@@ -139,28 +145,31 @@ verdict, checked in this order:
 
 | Verdict | Meaning | LibraForge |
 | --- | --- | --- |
-| `written_right` | An automatic decision would write a value from the listed recording, or from the right book where the source has no ASIN | C, P, S |
+| `written_right` | An automatic decision would write a value from the listed recording, or, where the source has no ASIN, from a book with the listed title and a listed author's full name | C, P, S |
+| `written_unconfirmed` | The best source has no ASIN and matches only loosely: one title begins the other, or only a surname is shared | C, P, S or W, by hand |
 | `written_another_recording` | The right book, but a value from another ASIN; counted against Mechanical Librarian | E |
 | `written_wrong` | A value from another book | W, s |
-| `held_right`, `held_another_recording`, `held_wrong` | Nothing applied; the book is in Attention for a field other than its cover, judged by each held field's leading value | H, h |
+| `written_from_files` | Every value it would write comes from the book's own tags, so the match says nothing | N |
+| `held_right`, `held_unconfirmed`, `held_another_recording`, `held_wrong` | Nothing applied; the book is in Attention for a field other than its cover, judged by each held field's leading value | H, h |
 | `held_without_option` | In Attention, but no held field offers a source's value | H |
 | `nothing_written` | Prepared, nothing applied or held | N |
-| `not_prepared` | No preparation result for the book's item, such as the Ogg book | N |
+| `not_prepared` | No preparation result for the book's item | N |
 | `not_scored` | The benchmark has no confirmed listing for it | U |
 
 A value comes from the best source that states it, so a value the listed
 recording states is right even when a sibling listing states it too. A book
 takes its worst value. A source's book is the listed one when its title is
 the listed title, or one begins with the other at a word break, and it
-credits one of the listed authors.
+credits one of the listed authors, by full name or surname. For a source
+without an ASIN, only the exact title and a full name count as right, since
+the next book of a series passes the looser match.
 
-The title and author check is a first pass. Every `written_wrong`,
-`written_another_recording`, `held_wrong` and `held_another_recording` book
-is in the hand-check list, with its path, the listing and the sources
+The title and author check is a first pass. Every wrong, unconfirmed and
+another-recording book, written or held, is in the hand-check list, with its path, the listing and the sources
 Mechanical Librarian would write or leads with. Check each by hand. A listing
 for the same recording in another Audible marketplace shows here as another
-recording until you do. The list is mode 600 in a 700 folder and holds titles,
-so it stays on your computer.
+recording until you do. The list is mode 600 and holds titles, so it stays on your computer, as does
+anything a failed run prints.
 
 ## What the run does not show
 
