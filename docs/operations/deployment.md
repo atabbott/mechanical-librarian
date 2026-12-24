@@ -384,8 +384,15 @@ OpenRouter recommends GPT-6 Luna (`openai/gpt-6-luna`) and accepts any other
 model ID. OpenRouter
 cover requests deny provider data collection but allow retention; read the
 provider's data policy before enabling it. A failed observation stays visible
-and needs an explicit retry. Changing the reviewer invalidates current advice
-but keeps its history.
+and is compared again by itself, after a reviewer change, or at Scan now
+([covers](review-case.md#covers)). Changing the reviewer invalidates current
+advice but keeps its history.
+
+**Out of credit.** A service that refuses for lack of credit, or at a spending
+limit set on its account, is paused: nothing more is sent to it, and books are
+prepared without its advice. Activity and Settings → Reviewer say so, with
+when it is next asked. Add credit or raise the limit, then press **Check
+again** on its row.
 
 **Upgrading from a build with Codex.** Earlier builds could also run a
 contained Codex reviewer. A task you had given to Codex is off until you choose

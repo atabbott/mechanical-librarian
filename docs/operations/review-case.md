@@ -362,6 +362,14 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   model, then no more.
   A comparison the owner decided is not compared again for a failed answer,
   and an answer the reviewer has kept is used before it is asked.
+- A reviewer service that refuses for lack of credit or a spending limit is
+  paused for every task: nothing more is sent to it, and books are prepared
+  without its advice. One question goes through 1, 2, 4, 8 and 16 hours after
+  successive refusals, then daily. Activity and Settings → Reviewer name the
+  service, and Check again there checks its saved key. Any answer or reviewer
+  save ends the pause; each comparison left without an answer, and each
+  description that failed on that service, is then asked once more. These
+  refusals do not count toward the failed-answer pace above.
 - A cover the owner chose and has not had written is checked against its
   case's new comparison: it stays chosen where the same picture is offered,
   and is asked again otherwise. A larger copy or Put back is asked again

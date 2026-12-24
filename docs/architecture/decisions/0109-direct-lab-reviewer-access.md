@@ -223,3 +223,25 @@ not scale.
 - The qualifier's runs give the evidence each "Recommended" label cites.
 - The hosted AppArmor probe (scratch workflow) shows a reviewer request
   completing under Docker's default confinement.
+
+## Amendment: a service out of credit (#2279)
+
+Status: proposed (#2279)
+
+When a service refuses a request because the account has no credit
+(`quota_exhausted`) or has reached a spending limit set on it
+(`spend_limit_reached`), reviewer access pauses that service for every task.
+Each adapter reads the refusal from the service's documented error body inside
+the adapter. It keeps one attempt per request, and no provider wording leaves
+it. A refusal it does not recognise is `request_refused`; `transport` keeps
+meaning a redirect or server error. The pause is derived state, bound to the
+access revision it was refused at, so any reviewer save ends it. While it
+lasts no question is sent, and preparation goes on without the advice. One
+question is let through 1, 2, 4, 8 and 16 hours after successive refusals,
+then once a day, never two at once. Any answer ends the pause. Each cover
+comparison left without an answer is then asked once more, and so is each
+failed description on that service. Credit refusals do not count toward a
+cover answer's 1-16 hour pace. Taste profile builds and suggestions wait while
+the pause lasts but do not end it. The pause retries by itself, so it is not
+an owner stop under
+[ADR-0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md).

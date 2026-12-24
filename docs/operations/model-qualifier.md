@@ -274,9 +274,11 @@ The failures line uses these codes:
 | `malformed_request`, `profile_mismatch` | The request did not match the model's settings in the app. Nothing was sent. Report it as a bug. |
 | `invalid_key` | OpenRouter refused the key. Check the key in your key file. |
 | `quota_exhausted` | The account is out of credit. Add credit to your OpenRouter account. |
+| `spend_limit_reached` | The key reached its credit limit. Raise the limit on OpenRouter. |
 | `rate_limited` | OpenRouter is limiting requests. Wait a minute, then run the preflight again. |
 | `model_unavailable`, `data_policy_refused` | The model is not listed, or your OpenRouter privacy settings do not allow it. Check the model id, or allow the model in those settings. |
 | `model_text_only`, `image_limit_exceeded` | The model cannot read images, or takes fewer than the request holds. Leave cover, taste-profile and suggestions out of `--tasks`. |
-| `transport`, `unreachable`, `timed_out` | The connection failed, OpenRouter refused the request for a reason it did not explain (such as a 400), or the answer did not arrive in time. Try again later. |
+| `transport`, `unreachable`, `timed_out` | The connection failed, OpenRouter answered with a server error, or the answer did not arrive in time. Try again later. |
+| `request_refused` | OpenRouter refused the request for a reason it did not explain (such as a 400). Try again later. |
 | `unknown_charge` | A taste request was sent, but its outcome and charge are unknown. Check the charge in your OpenRouter activity. |
 | `key_in_reply` | A reply held your key. It was not saved. Make a new key. |

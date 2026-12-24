@@ -602,10 +602,10 @@ Each library lists its languages by name, the first marked Preferred, with
 buttons to move or remove each and a picker to add one, up to eight.
 
 Reviewer key checks and tests apply at once, outside Save settings. Services
-holds one key per service; Remove first names the tasks it turns off. Tasks
-gives each task one model: off, a lab family with its prices, or an OpenRouter
+holds one key each; Remove first names the tasks it turns off. Tasks
+gives each one model: off, a lab family with its prices, or an OpenRouter
 model with its picker and cost per 1,000 works. Replacing a key keeps every
-choice.
+choice. Out of credit, a service offers Check again.
 Reviewer advice allows no write
 ([ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md)).
 
