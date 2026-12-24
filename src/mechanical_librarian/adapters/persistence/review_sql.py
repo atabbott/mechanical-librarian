@@ -729,6 +729,14 @@ def asked_again_sql(answer: str, case: str, destination: str) -> str:
     )
 
 
+def carry_deferred_sql(answer: str, case: str) -> str:
+    """Whether the question check put the record row `answer` off on case
+    `case` in its current episode, as its plan was still in flight
+    (`deferred`): the case page shows the answer as the owner's meanwhile
+    (#2264)."""
+    return _carry_outcome_sql(answer, case, "'deferred'")
+
+
 def carry_waiting_sql(answer: str, case: str) -> str:
     """Whether the question check left the record row `answer` waiting on
     case `case` in its current episode: its plan is still in flight
@@ -737,7 +745,7 @@ def carry_waiting_sql(answer: str, case: str) -> str:
     Attention)."""
     return (
         "("
-        + _carry_outcome_sql(answer, case, "'deferred'")
+        + carry_deferred_sql(answer, case)
         + " OR ("
         + _carry_outcome_sql(answer, case, "'resume_pending'")
         + f" AND {answer}.open_resume_id IS NOT NULL AND NOT EXISTS (SELECT 1 "
@@ -1392,6 +1400,7 @@ __all__ = [
     "asked_again_reason_sql",
     "asked_again_unsettled_sql",
     "record_asked_again_sql",
+    "carry_deferred_sql",
     "carry_waiting_sql",
     "_read_as_own_sql",
 ]

@@ -443,6 +443,11 @@ class CurrentReviewCaseSnapshot:
     # Held destinations the question check left waiting on this case for a
     # plan in flight or an open Resume: settled meanwhile (ADR-0108).
     carry_waiting_destinations: tuple[str, ...] = ()
+    # The record answer's decision for each held destination the question
+    # check put off on this case while its plan is in flight, unwritten, as
+    # stored: the case shows it as the owner's choice until the check ends
+    # (#2264).
+    put_off_decision_documents: tuple[str, ...] = ()
     # This case's owner decisions a completed Resume took back: they no
     # longer decide their field, and keep only a recorded line (D3).
     covered_decision_ids: tuple[str, ...] = ()
@@ -2350,6 +2355,22 @@ class InspectCurrentReviewCase:
             )
             else recorded
         )
+        # With no row of the case's own, an answer the question check put off
+        # here while its plan is in flight reads as the owner's choice, as on
+        # the earlier case, unless Automatic settles the field (#2264). Only
+        # the case's own row has a pin state, owner control or no-change.
+        shown = decision
+        if recorded is None and not _automatic_settles(snapshot, destination):
+            shown = next(
+                (
+                    put_off
+                    for put_off in map(
+                        HumanDecision.from_json, snapshot.put_off_decision_documents
+                    )
+                    if put_off.destination == destination
+                ),
+                None,
+            )
         # A pin on the record and the value it keeps, as the current
         # value is shown: in force, waiting for the owner's standing answer
         # to be read back, or changed (ADR-0085, Amendment 2).
@@ -2438,7 +2459,7 @@ class InspectCurrentReviewCase:
             _classify_field,
             context,
             proposal,
-            decision=decision,
+            decision=shown,
             automatic_decision=automatic_decision if settles else None,
             authored_selection=authored_selection
             if settles or _owner_authored(authored_selection)
@@ -2481,7 +2502,8 @@ class InspectCurrentReviewCase:
             references=references,
             eligible_alternatives=eligible_alternatives,
             choice_contexts=choice_contexts,
-            decision=decision,
+            decision=shown,
+            own_decision=decision,
             automatic_decision=automatic_decision,
             automatic_selection_sources=automatic_selection_sources,
             classification=classification,
@@ -2494,7 +2516,7 @@ class InspectCurrentReviewCase:
             and _resume_offered(snapshot, destination)
             and (
                 automatic_decides
-                or decision is not None
+                or shown is not None
                 or destination not in snapshot.own_answer_destinations
                 or destination in snapshot.return_requested_destinations
             ),
@@ -2523,6 +2545,7 @@ class InspectCurrentReviewCase:
         eligible_alternatives: list[Any],
         choice_contexts: list[dict[str, object]],
         decision: HumanDecision | None,
+        own_decision: HumanDecision | None,
         automatic_decision: dict[str, object] | None,
         automatic_selection_sources: list[str],
         classification: ReviewFieldClassification,
@@ -2639,8 +2662,8 @@ class InspectCurrentReviewCase:
             and description_unrestorable(case),
             "pin": pin,
             "pin_control": pin_control,
-            "no_change_required": decision is not None
-            and decision.decision_id in snapshot.no_change_decisions,
+            "no_change_required": own_decision is not None
+            and own_decision.decision_id in snapshot.no_change_decisions,
             # A refused pin waits only for the next scan to read the written
             # value back: the field's change is written (#1984).
             "change_written": destination in snapshot.change_waiting_destinations

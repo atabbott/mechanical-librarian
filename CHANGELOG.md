@@ -1755,6 +1755,11 @@ brackets are GitHub issues.
   directory record that its end record does not ask for, and a member listed
   under two different names. Ordinary and ZIP64 archives read as before
   (#2403).
+- A choice of yours that is waiting to be written still shows as your choice
+  in Library after its work is prepared again. While writes were paused, a
+  field showed only its current value, and a cover said no value was chosen
+  for you. Nothing was lost, and both were written once writes resumed
+  (#2264).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,

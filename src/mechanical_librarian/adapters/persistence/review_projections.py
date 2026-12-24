@@ -57,6 +57,9 @@ from mechanical_librarian.adapters.persistence.level_reconciliation import (
     stored_level_offer_documents,
     target_level,
 )
+from mechanical_librarian.adapters.persistence.owner_field_answers import (
+    answer_written_sql,
+)
 from mechanical_librarian.adapters.persistence.owner_links import (
     current_owner_link,
     pending_owner_link,
@@ -85,6 +88,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _resumed_decision_sql,
     _withdrawn_automatic_sql,
     asked_again_document_sql,
+    carry_deferred_sql,
     carry_waiting_sql,
     library_edit_held_sql,
 )
@@ -549,10 +553,13 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
         case, which then settles nothing (`_withdrawn_automatic_sql`); each
         the question check asks again here (`asked_again_sql`), with why and
         the earlier answer (`asked_again_document_sql`), or left
-        waiting for a plan or a Resume (`carry_waiting_sql`, ADR-0108); and
-        the case's owner decisions a completed Resume took back, which no
-        longer decide their field (D3). Kept apart so `read_current_review_case`
-        stays under the code-size guide."""
+        waiting for a plan or a Resume (`carry_waiting_sql`, ADR-0108); the
+        record answer's decision for each the check put off here while its
+        plan is in flight and that is not yet written, covers included, which
+        the case shows as the owner's meanwhile (#2264); and the case's owner
+        decisions a completed Resume took back, which no longer decide their
+        field (D3). Kept apart so `read_current_review_case` stays under the
+        code-size guide."""
         states: dict[str, list[str]] = {
             "held_destinations": [],
             "return_requested_destinations": [],
@@ -562,6 +569,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             "asked_again_destinations": [],
             "asked_again_answers": [],
             "carry_waiting_destinations": [],
+            "put_off_decision_documents": [],
         }
         for (
             destination,
@@ -571,6 +579,7 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             own,
             asked_again,
             waiting,
+            put_off,
         ) in self._connection.execute(
             "SELECT held.destination,held.open_resume_id IS NOT NULL,"
             "EXISTS (SELECT 1 FROM owner_field_events failed "
@@ -586,7 +595,12 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
             + asked_again_document_sql("held", ":case", "held.destination")
             + ","
             + carry_waiting_sql("held", ":case")
-            + " FROM "
+            + ",(SELECT put_off.document FROM human_decisions put_off "
+            "WHERE put_off.decision_id=held.answer_id AND "
+            + carry_deferred_sql("held", ":case")
+            + " AND NOT "
+            + answer_written_sql("held.answer_id")
+            + ") FROM "
             + _CASE_RECORD_ROWS_SQL.format(alias="held")
             + " ORDER BY held.destination",
             {"case": review_case_id},
@@ -612,6 +626,8 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
                 )
             if waiting and destination != "cover":
                 states["carry_waiting_destinations"].append(destination)
+            if put_off is not None:
+                states["put_off_decision_documents"].append(put_off)
         return {
             **{name: tuple(values) for name, values in states.items()},
             "withdrawn_destinations": tuple(

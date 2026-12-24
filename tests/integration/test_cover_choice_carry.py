@@ -1687,6 +1687,71 @@ def test_a_cover_whose_change_is_waiting_is_checked_once_it_ends(
         assert settle() == 0
 
 
+def test_a_put_off_cover_still_reads_as_the_owners_until_it_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2264: while the check of a chosen cover is put off over its change in
+    flight, the new case shows the owner's choice, as the earlier case did,
+    not No change with why Automatic withheld one. Once the old change ends
+    unsent, the carried row is the case's own and is written.
+
+    Negative control (main at 2a5b817): the new case's cover shows no human
+    decision and reads No change."""
+    with _chosen(tmp_path, monkeypatch) as prepared:
+        repository = prepared.repository
+        decision, chosen = _choose(prepared)
+        application, _, operation = _planned_write(prepared, decision)
+        later, service = _relinked(prepared, None)
+        assert [row[3] for row in _outcomes(repository)] == ["deferred"]
+
+        def cover() -> dict[str, Any]:
+            detail = InspectCurrentReviewCase(repository, service).run(
+                later.review_case_id
+            )
+            return next(
+                row
+                for row in cast("list[dict[str, Any]]", detail["fields"])
+                if row["destination"] == "cover"
+            )
+
+        field = cover()
+        human = cast("dict[str, Any]", field["human_decision"])
+        assert (human["decision_id"], human["selected_value"]) == (
+            decision.decision_id,
+            {"kind": "cover", "value": chosen["artifact_id"]},
+        )
+        assert field["classification"] != "unsupported"
+        assert (field["needs_attention"], field["automatic_withheld_reason"]) == (
+            False,
+            None,
+        )
+        assert field["no_change_required"] is False
+        assert "cover" not in {i["destination"] for i in _attention(repository)}
+
+        closed = application.apply(operation.plan.plan_id)
+        assert (closed.state, closed.failure) == ("stale", "authority")
+        assert repository.retry_question_checks(None, 60, provisional_only=True) == 1
+        ((_, _, _, outcome, carried),) = _outcomes(repository)
+        assert outcome == "carried"
+        assert cast("dict[str, Any]", cover()["human_decision"])["decision_id"] == (
+            carried
+        )
+        _write(later, _carried_decision(repository, carried))
+        assert cast("dict[str, Any]", cover()["human_decision"])["decision_id"] == (
+            carried
+        )
+        assert "cover" not in {i["destination"] for i in _attention(repository)}
+
+
+def _carried_decision(
+    repository: SQLiteMetadataReportRepository, decision_id: str
+) -> HumanDecision:
+    (document,) = repository._connection.execute(
+        "SELECT document FROM human_decisions WHERE decision_id=?", (decision_id,)
+    ).fetchone()
+    return HumanDecision.from_json(document)
+
+
 def test_a_cover_written_while_its_work_was_read_again_is_settled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1702,6 +1767,18 @@ def test_a_cover_written_while_its_work_was_read_again_is_settled(
         assert [row[3] for row in _outcomes(repository)] == ["deferred"]
         assert repository.retry_question_checks(None, 60, provisional_only=True) == 0
         assert "cover" not in {i["destination"] for i in _attention(repository)}
+        # Written, it is no choice waiting to be written on the new case
+        # (#2264).
+        (later,) = repository._connection.execute(
+            "SELECT review_case_id FROM carry_outcomes"
+        ).fetchone()
+        detail = InspectCurrentReviewCase(repository, _service(prepared)).run(later)
+        cover = next(
+            row
+            for row in cast("list[dict[str, Any]]", detail["fields"])
+            if row["destination"] == "cover"
+        )
+        assert cover["human_decision"] is None
 
 
 def test_a_cover_resume_under_way_puts_the_check_off(
