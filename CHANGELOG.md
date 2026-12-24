@@ -1382,9 +1382,10 @@ brackets are GitHub issues.
   `1234567890128`. That row alone is refused with "Needs an ISBN of 10 digits,
   or 13 starting 978 or 979, with a matching check digit", and the other rows
   preview (#2411).
-- In Import identifiers, an audiobook row of thirteen digits that are not an
-  ISBN now reads "Needs an ASIN of 10 letters and digits" instead of "This is
-  an ISBN, and an audiobook needs an ASIN" (#2411).
+- In Import identifiers, an audiobook row of thirteen digits with a matching
+  check digit that do not start 978 or 979, such as `1234567890128`, now reads
+  "Needs an ASIN of 10 letters and digits" instead of "This is an ISBN, and an
+  audiobook needs an ASIN" (#2411).
 - `config.json` and `review-bootstrap.json` no longer accept the numbers `1`,
   `1.0`, `0` or `0.0` where a field must be exactly `true` or exactly `false`,
   such as a mount's `read_only` or a disabled source's `enabled`. They were
