@@ -204,3 +204,102 @@ def test_each_formats_ledger_objects_are_its_frozen_fixtures(version: int) -> No
 
     assert len(set(derived)) == len(derived)
     assert set(derived) == _fixture_ledger_objects(version)
+
+
+# --- Every source format: the whole chain over generated reviewer access ------
+
+_SOURCES = tuple(range(1, schema.LEDGER_FORMAT_VERSION))
+# The keys a format-2 build and later may hold, each by its own field.
+_V7_KEYS = {
+    "anthropic.api_key": "anthropic",
+    "openai.api_key": "openai",
+    "openrouter.api_key": "openrouter",
+}
+
+
+def _fixture_copy(version: int) -> sqlite3.Connection:
+    """An in-memory copy of the frozen fixture of ``version``."""
+    path = FIXTURE.parent / f"v{version}.sqlite3"
+    source = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    copy = sqlite3.connect(":memory:", isolation_level=None)
+    try:
+        source.backup(copy)
+    finally:
+        source.close()
+    return copy
+
+
+@pytest.mark.parametrize("version", _SOURCES, ids=[f"v{n}" for n in _SOURCES])
+@settings(max_examples=25, deadline=None, derandomize=True)
+@given(
+    value=_v6_documents(),
+    keys=st.sets(st.sampled_from(sorted(_V7_KEYS))),
+)
+def test_generated_reviewer_access_reads_back_after_the_whole_chain(
+    version: int, value: dict[str, object], keys: set[str]
+) -> None:
+    """A reviewer access row a build of ``version`` could store goes through
+    every step from that format to this build's, in that format's own frozen
+    ledger, and this build's reader returns it as the chain promises: the
+    first step's upgrade for a format-1 row, and every later row unchanged.
+    A format-1 build held only an OpenRouter key."""
+    revision = value["revision"]
+    assert type(revision) is int
+    if version == 1:
+        keys &= {"openrouter.api_key"}
+        stored_revision, stored = revision, _stored(value)
+        expected_revision, expected = ledger_migrations._reviewer_access_v7(
+            revision, stored
+        )
+    else:
+        # What a format-2 build stored when it upgraded this row, which is
+        # what every later build keeps.
+        stored_revision, stored = ledger_migrations._reviewer_access_v7(
+            revision, _stored(value)
+        )
+        expected_revision, expected = stored_revision, stored
+    held = sorted((field, f"synthetic-{field}-0000") for field in keys)
+    connection = _fixture_copy(version)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("DELETE FROM reviewer_access_secrets")
+        connection.execute("DELETE FROM reviewer_access")
+        connection.execute(
+            "INSERT INTO reviewer_access(singleton,revision,document) VALUES(1,?,?)",
+            (stored_revision, stored),
+        )
+        connection.executemany(
+            "INSERT INTO reviewer_access_secrets(field_id,value) VALUES(?,?)", held
+        )
+
+        ledger_migrations.migrate_ledger(
+            connection, version, schema.LEDGER_FORMAT_VERSION
+        )
+        connection.execute("COMMIT")
+
+        assert connection.execute(
+            "SELECT ledger_format_version FROM ledger_meta"
+        ).fetchall() == [(schema.LEDGER_FORMAT_VERSION,)]
+        assert connection.execute(
+            "SELECT revision,document FROM reviewer_access"
+        ).fetchall() == [(expected_revision, expected)]
+        assert (
+            connection.execute(
+                "SELECT field_id,value FROM reviewer_access_secrets ORDER BY field_id"
+            ).fetchall()
+            == held
+        )
+        upgraded = json.loads(expected)
+        assert upgraded["schema_version"] == "reviewer-access-v7"
+        assert upgraded["revision"] == revision + 1
+        for task in _TASKS:
+            kept = None if value[task] == {"engine": "codex"} else value[task]
+            assert upgraded[task] == kept
+        assert {name: upgraded[name] for name in _METADATA} == {
+            name: value[name] for name in _METADATA
+        }
+        document, secrets = ReviewerAccessStore(connection).snapshot()
+        assert document == ReviewerAccessDocument.model_validate_json(expected)
+        assert secrets == {_V7_KEYS[field]: secret for field, secret in held}
+    finally:
+        connection.close()
