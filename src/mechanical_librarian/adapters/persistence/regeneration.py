@@ -77,6 +77,9 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     list_name,
     restore_point_list,
 )
+from mechanical_librarian.adapters.persistence.retained_covers import (
+    retained_covers_in_use,
+)
 from mechanical_librarian.adapters.persistence.reviewer_access import (
     ReviewerAccessStore,
     ReviewerAccessStoreError,
@@ -1117,7 +1120,11 @@ class SQLiteRegenerationSession:
         """Write the new copy's list under the scratch copy's name, which the
         rename has freed and crash recovery cleans, sync it and rename it in
         beside the copy."""
-        document = restore_point_list(self._binding.parent_descriptor, self._clock())
+        document = restore_point_list(
+            self._binding.parent_descriptor,
+            self._clock(),
+            retained_covers_in_use(self._connection),
+        )
         created = os.open(
             _SCRATCH_COPY,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,

@@ -111,6 +111,32 @@ def test_a_cross_origin_subscribe_is_refused(
     assert response.json()["error"]["code"] == "origin"
 
 
+@pytest.mark.parametrize(
+    "fetch_site",
+    ["cross-site", "same-site", "none"],
+    ids=["cross", "same-site", "none"],
+)
+def test_a_subscribe_another_site_navigates_to_is_refused(
+    web: ReviewWebContext[FakeReviewRepository], fetch_site: str
+) -> None:
+    """The session cookie is Lax (#2109), so a navigation from another site
+    arrives signed in and with no Origin; it would hold a subscriber place."""
+    web.login()
+    _channel(web).close()
+
+    response = web.client.get(
+        "/api/v1/updates",
+        headers={
+            "Sec-Fetch-Site": fetch_site,
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Dest": "document",
+        },
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "origin"
+
+
 def _application(web: ReviewWebContext[FakeReviewRepository]) -> ReviewApplication:
     return cast("ReviewApplication", web.client.app.state.review_application)
 
@@ -161,7 +187,15 @@ def test_a_same_origin_subscribe_is_private_uncached_and_unbuffered(
     channel = _channel(web)
     channel.close()
 
-    response = web.client.get("/api/v1/updates", headers=web.origin)
+    # As the workspace's own EventSource sends it.
+    response = web.client.get(
+        "/api/v1/updates",
+        headers={
+            **web.origin,
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "cors",
+        },
+    )
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")

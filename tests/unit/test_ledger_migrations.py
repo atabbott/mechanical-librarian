@@ -694,6 +694,36 @@ def test_a_run_that_would_lapse_a_consent_rolls_back(
     assert len(os.listdir(path.parent / "regeneration-backup")) == 2
 
 
+def test_a_lapsed_consent_whose_library_resolves_nothing_after_the_chain_goes_ahead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a consent the run would carry needs its library to resolve a
+    policy after the chain: `again`'s, already lapsed under another policy,
+    is not carried, so the run goes ahead when the chain leaves `again`
+    resolving none, and its rows stay as they were (#2184)."""
+    path = _fresh(tmp_path / "data")
+    earlier_consents(path, monkeypatch)
+    from_the_earlier_format(monkeypatch)
+    earlier = schema.LEDGER_FORMAT_VERSION - 1
+
+    def unresolve_again(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            "DELETE FROM metadata_policy_resolutions WHERE library_name='again'"
+        )
+
+    chain(monkeypatch, LedgerMigration(earlier, unresolve_again), current=earlier + 1)
+    again = (
+        "SELECT * FROM field_effect_consents "
+        "WHERE json_extract(document,'$.consent.library')='again' ORDER BY consent_id"
+    )
+    rows = _query(path, again)
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    assert _query(path, again) == rows
+    assert consent_counts(path)[-1] == (2, 1)
+    assert opens(path)
+
+
 def _grant_at_the_first_generation(
     path: Path, monkeypatch: pytest.MonkeyPatch, resolved: Callable[[str], str]
 ) -> None:
@@ -1009,6 +1039,32 @@ def test_a_step_that_changes_what_the_chain_keeps_rolls_the_run_back(
         "epoch-1.files",
         "epoch-1.sqlite3",
     ]
+
+
+def test_the_runner_refuses_a_ledger_that_does_not_name_the_steps_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asked to migrate from a format the ledger does not name, the runner
+    refuses before any step runs and leaves the ledger where it was."""
+    path = _fresh(tmp_path / "data")
+    stored = schema.LEDGER_FORMAT_VERSION
+    ran: list[int] = []
+    chain(
+        monkeypatch,
+        identity(stored),
+        LedgerMigration(stored + 1, lambda _connection: ran.append(stored + 1)),
+        current=stored + 2,
+    )
+    connection = sqlite3.connect(path)
+    try:
+        with pytest.raises(MetadataReportError, match=_INCOMPATIBLE):
+            ledger_migrations.migrate_ledger(connection, stored + 1, stored + 2)
+        assert connection.execute(
+            "SELECT ledger_format_version FROM ledger_meta"
+        ).fetchone() == (stored,)
+    finally:
+        connection.close()
+    assert ran == []
 
 
 def test_invalidated_authority_stays_as_history_and_is_not_current(

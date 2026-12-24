@@ -238,6 +238,19 @@ _CHOSEN_SQL = (
     "WHERE effect.decision_id=answered.decision_id "
     "AND effect.destination='cover' AND effect.state='verified'))"
 )
+# The work's current comparison recommends no cover: its stage found none to
+# offer, or its policy abstained, as for an audiobook whose recording is not
+# admitted. Such a cover is an open choice, matching the opened work, never
+# "Switch suggested" (#2281).
+_ABSTAINS_SQL = (
+    "EXISTS (SELECT 1 FROM current_cover_considerations pointer "
+    "JOIN cover_considerations pointed "
+    "ON pointed.consideration_id=pointer.consideration_id "
+    "WHERE pointer.review_case_id=ml.review_case_id "
+    "AND (json_extract(pointed.currentness_document,'$.cover_stage.outcome')"
+    "='empty' OR COALESCE(json_extract(json_extract(pointed.document,"
+    "'$.policy_report_document'),'$.status'),'')<>'recommended'))"
+)
 _WORKS_SQL = (
     "WITH "
     + _SWITCH_SQL
@@ -261,7 +274,9 @@ _WORKS_SQL = (
     + _DECIDING_SQL
     + " THEN CASE WHEN "
     + _COVER_OUTCOME_SQL
-    + "='unresolved_choice' THEN 'choice' ELSE 'proposal' END "
+    + "='unresolved_choice' OR "
+    + _ABSTAINS_SQL
+    + " THEN 'choice' ELSE 'proposal' END "
     # A suggestion with no decision the owner can record, such as an
     # unreadable current cover the comparison cannot act on, is not To
     # decide; it is listed where its other facts put it (S9, Q16).
