@@ -3890,6 +3890,13 @@ def _automatic_withheld(
         field
     ):
         message, condition = _UNOFFERED_DISSENT_TEXT, "competing_evidence"
+    elif outcome.reason_code == "evidence_sufficiency_manual" and (
+        "competing_evidence" in field.get("notices", ())
+    ):
+        # The field's own note already says the sources disagree, so the
+        # header leaves it to that note rather than say no reason is known
+        # (#2321).
+        message = None
     else:
         message = AUTOMATIC_REFUSAL_TEXT.get(
             outcome.reason_code,
