@@ -236,8 +236,8 @@ A list with the same memberships as the current value, in any order, keeps the
 current value in its current order and is never offered as a reorder. A
 different number or a different set of series is still a change. Provider
 series output with no name is not evidence. A blank or whitespace-only position
-from Audible, Audnexus or AudioSilo is read as no number, so the rest of that
-source's list still counts. A named incomplete or unpositioned membership, a
+from Audible, Audnexus or AudioSilo is read as no number, like a position the
+source leaves out, so the rest of that source's list still counts. A named incomplete or unpositioned membership, a
 real competing alternative, or a failed ISBN, WORK or ASIN lookup that could
 have contributed keeps the field abstained, and the reason names the failed
 kind. A series may share its name with a preserved title

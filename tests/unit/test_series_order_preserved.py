@@ -210,3 +210,23 @@ def test_a_blank_position_is_an_unnumbered_membership(source, blank):
         TargetSeries("Lantern Coast", "1"),
         TargetSeries("Harbor Lights Cycle", None),
     )
+
+
+@pytest.mark.parametrize("source", sorted(_SOURCES))
+def test_a_respelled_list_keeps_its_spelling_in_the_current_order(source):
+    respelled = dict(_LANTERN, title="The Lantern Coast Series")
+    same_order = _report(source, [respelled, _HARBOR], _WRITTEN)
+    reordered = _report(source, [_HARBOR, respelled], _WRITTEN)
+
+    results = [_series(evaluate_report(report)) for report in (same_order, reordered)]
+    # The source's own spelling is offered either way, in the current order,
+    # so its order between reads changes nothing.
+    assert [result.outcome for result in results] == [results[0].outcome] * 2
+    for result in results:
+        (option,) = result.alternatives
+        assert option.assessment is ProposalAssessment.PRESERVES_TARGET
+        assert option.value.value == (
+            TargetSeries("The Lantern Coast Series", "1"),
+            TargetSeries("Harbor Lights Cycle", "4"),
+        )
+    assert _question(reordered) == _question(same_order)

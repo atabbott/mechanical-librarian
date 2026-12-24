@@ -6352,13 +6352,22 @@ def _alternatives(
             == _series_memberships(proposal_value.value)
         ):
             # A list that holds the current memberships in another order
-            # names the same series, so it states the current order and
-            # preserves it: a source that reorders its list between reads
-            # never reopens a written series.
-            proposal_value = ProposalValue(
-                ProposalValueKind.SERIES, tuple(target.value)
-            )
-            respelled = True
+            # names the same series, so it is offered in the current order,
+            # each membership as the source spells it: a source that reorders
+            # its list between reads never reopens a written series (#2364).
+            offered = list(cast("tuple[TargetSeries, ...]", proposal_value.value))
+            ordered: list[TargetSeries] = []
+            for current in cast("tuple[TargetSeries, ...]", target.value):
+                match = next(
+                    item
+                    for item in offered
+                    if _series_order((item,)) == _series_order((current,))
+                )
+                offered.remove(match)
+                ordered.append(match)
+            reordered = ProposalValue(ProposalValueKind.SERIES, tuple(ordered))
+            respelled = reordered != proposal_value
+            proposal_value = reordered
         if (
             destination in {TargetDestination.AUTHORS, TargetDestination.NARRATORS}
             and target.state is TargetFieldState.VALUE
