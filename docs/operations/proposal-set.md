@@ -176,6 +176,24 @@ A title may be elected by any of these, each with its own reason:
   value equals one of them. It keeps (`decoration_equivalent_<family>`) or
   tidies (`decoration_tidy_<family>`), subject to closing guards
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md)).
+- **Written form**: runs last, on an ebook title the elections above leave
+  unresolved with `competing_evidence` or `isbn_title_material_conflict`.
+  Titles compare by one key that folds case, accents, quote marks, whitespace
+  and `&` against `and`. It keeps the current title
+  (`current_title_most_stated`), takes the title independent sources agree on
+  (`sources_agree_title`), or removes one decoration
+  (`decoration_tidy_<family>`). It refuses, and the title still asks with the
+  reason added, over an edition name (`title_edition_named`), a clean title
+  that is the book's own series name (`title_is_series_name`) or another
+  source-backed title (`decoration_equivalence_provider_dissent`). It leaves
+  alone an audiobook title, a title only the book itself states, and sources
+  that differ in more than how the title is written
+  ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)).
+
+Authors left unresolved after the contributor-display election are decided by
+the same comparison on both media: the current names are kept
+(`contributor_names_written_alike`), or a `Last, First` name is turned round
+as a source writes it (`contributor_name_turned_round`).
 
 A collapsed title keeps one alternative; the removed decorated form adds no
 evidence for subtitle or series.

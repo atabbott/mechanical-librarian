@@ -881,6 +881,12 @@ brackets are GitHub issues.
   prepared. Some changes prepare every book with something to review, such as
   an upgrade that reads the library again or a new adviser. Turn the switch off
   first if you do not want that (#2229).
+- **Derived regeneration required.** An ebook title that differs from its
+  sources only in how it is written, or by series text, a sales line or an
+  ending such as "A Novel", is now kept or tidied without asking. A title
+  that names an edition still asks. Authors written differently, such as
+  `Last, First`, no longer ask, and a cover no longer waits on such a title.
+  A "Copyright" or "Contents" heading is never read as the title (#2250).
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 
