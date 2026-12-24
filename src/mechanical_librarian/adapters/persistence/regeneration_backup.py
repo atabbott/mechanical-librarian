@@ -155,16 +155,25 @@ def _names_in(parent: int, *path: str, pattern: re.Pattern[str]) -> list[str]:
             os.close(descriptor)
 
 
-def restore_point_list(parent_descriptor: int, taken_at: int) -> bytes:
+def restore_point_list(
+    parent_descriptor: int, taken_at: int, retained_in_use: frozenset[str]
+) -> bytes:
     """The list a copy taken now keeps beside it: the cover files in the
-    artifact store and the retained-cover store under the database's folder,
-    as the sweep and the removals name them. An `OSError` means no list."""
+    artifact store, as the sweep names them, and the originals in the
+    retained-cover store that the copy can still put back. An original the
+    copy has already released is left out: restoring the copy would only
+    remove it again, and naming it would hold it through every later copy
+    (#1418). An `OSError` means no list."""
     document = {
         "artifacts": _names_in(parent_descriptor, "artifacts", pattern=_ARTIFACT),
         "format": _LIST_FORMAT,
-        "retained": _names_in(
-            parent_descriptor, "private", "retained-covers", pattern=_RETAINED
-        ),
+        "retained": [
+            name
+            for name in _names_in(
+                parent_descriptor, "private", "retained-covers", pattern=_RETAINED
+            )
+            if name in retained_in_use
+        ],
         "taken_at": taken_at,
     }
     return json.dumps(document, sort_keys=True, separators=(",", ":")).encode()

@@ -33,10 +33,12 @@ from mechanical_librarian.domain.field_effect import (
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 # The bounded review list of automatic switches: the most recent this many
-# verified switches keep their originals. Leaving the list releases the
-# original, so continuous switching settles well below the store's hard bound
-# of 2,000 entries (#1363, ADR-0093).
+# verified switches keep their originals, while their originals together take
+# no more than this many bytes. Leaving the list releases the original, so
+# continuous switching settles well below the store's bound of 2,000 entries
+# and 2 GiB, however large the covers are (#1363, ADR-0093, #1418).
 MAXIMUM_LISTED_SWITCHES = 1000
+MAXIMUM_LISTED_BYTES = 3 * MAXIMUM_RETAINED_BYTES // 4
 # Another binding of the same digest that has no removal still needs the file,
 # whether its write is pending or verified.
 _SHARED_SQL = (
@@ -81,14 +83,22 @@ def release_unlisted_retained_covers(
         "AND NOT EXISTS (SELECT 1 FROM retained_cover_listings WHERE plan_id=?)",
         (plan_id, plan_id),
     )
+    # Newest first, a switch stays listed while it is among the newest
+    # `MAXIMUM_LISTED_SWITCHES` and the originals up to it fit in
+    # `MAXIMUM_LISTED_BYTES`; the newest always stays, as one original is at
+    # most 8 MiB.
     connection.execute(
         "INSERT INTO retained_cover_removals(plan_id,reason,state,attempt,updated_at) "
-        "SELECT listing.plan_id,'released','pending',0,? "
-        "FROM retained_cover_listings listing WHERE NOT EXISTS ("
+        "SELECT plan_id,'released','pending',0,? FROM (SELECT listing.plan_id,"
+        "row_number() OVER newest AS position,"
+        "sum(binding.byte_count) OVER newest AS running "
+        "FROM retained_cover_listings listing "
+        "JOIN retained_cover_bindings binding USING(plan_id) WHERE NOT EXISTS ("
         "SELECT 1 FROM retained_cover_removals removal "
         "WHERE removal.plan_id=listing.plan_id) "
-        "ORDER BY listing.sequence DESC LIMIT -1 OFFSET ?",
-        (changed_at, MAXIMUM_LISTED_SWITCHES),
+        "WINDOW newest AS (ORDER BY listing.sequence DESC)) "
+        "WHERE position>? OR running>?",
+        (changed_at, MAXIMUM_LISTED_SWITCHES, MAXIMUM_LISTED_BYTES),
     )
 
 
@@ -167,19 +177,48 @@ def live_retained_cover(
     return None if row is None else (str(row[0]), str(row[1]), str(row[2]))
 
 
+# A digest whose binding has no removal can still be put back, or belongs to
+# a write still in progress. A removal that ran out of attempts holds its
+# file until it is retried, so it counts too.
+_IN_USE_SQL = (
+    "SELECT binding.original_digest,max(binding.byte_count) AS byte_count "
+    "FROM retained_cover_bindings binding WHERE NOT EXISTS (SELECT 1 FROM "
+    "retained_cover_removals removal WHERE removal.plan_id=binding.plan_id "
+    "AND NOT (removal.state='pending' AND removal.attempt>=3)) "
+    "GROUP BY binding.original_digest"
+)
+
+
+def retained_covers_in_use(connection: sqlite3.Connection) -> frozenset[str]:
+    """The digests of originals the database still needs.
+
+    A restore point's list names only these, so a copy never holds an
+    original it has already released (#1418). A database that cannot answer
+    raises `OSError`, which leaves the copy without a list, keeping every
+    file.
+    """
+    try:
+        return frozenset(
+            str(row[0]) for row in connection.execute(_IN_USE_SQL).fetchall()
+        )
+    except sqlite3.Error as error:
+        raise OSError("retained covers unreadable") from error
+
+
 def retained_cover_store_has_room(connection: sqlite3.Connection) -> bool:
     """Whether one more original of the largest size would fit the store's bound.
 
-    Counts each digest still bound and not yet removed once, as the store
-    keeps it once. A switch is admitted only while it fits, so the write-time
-    retention check stays a race guard rather than a routine stop (#1363 Q7).
+    Counts each digest still in use once, as the store keeps it once: one
+    that can be put back, one a write in progress needs, and one whose
+    removal ran out of attempts. A released original waiting only for its
+    removal, including one a kept restore point's list names, does not
+    count: it leaves within seconds, or when the restore point does, and the
+    store's own guard has room for it (#1418). A switch is admitted only
+    while it fits, so the write-time retention check stays a race guard
+    rather than a routine stop (#1363 Q7).
     """
     entries, total = connection.execute(
-        "SELECT count(*),coalesce(sum(byte_count),0) FROM ("
-        "SELECT max(binding.byte_count) AS byte_count FROM retained_cover_bindings binding "
-        "WHERE NOT EXISTS (SELECT 1 FROM retained_cover_removals removal "
-        "WHERE removal.plan_id=binding.plan_id AND removal.state='completed') "
-        "GROUP BY binding.original_digest)"
+        "SELECT count(*),coalesce(sum(byte_count),0) FROM (" + _IN_USE_SQL + ")"
     ).fetchone()
     return (
         int(entries) < MAXIMUM_RETAINED_ENTRIES
@@ -323,11 +362,13 @@ class SQLiteRetainedCoverRepository(ConnectionScoped):
 
 
 __all__ = [
+    "MAXIMUM_LISTED_BYTES",
     "MAXIMUM_LISTED_SWITCHES",
     "live_retained_cover",
     "SQLiteRetainedCoverRepository",
     "release_put_back_retained_cover",
     "release_unlisted_retained_covers",
     "retained_cover_store_has_room",
+    "retained_covers_in_use",
     "schedule_retained_cover_removal",
 ]
