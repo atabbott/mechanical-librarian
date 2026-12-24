@@ -446,6 +446,112 @@ looked up as its bare title, with no empty bracket left behind. The proposal
 policy moves to `fixed-conservative-v42`.
 **Clean rebuild required** under ADR-0013.
 
+### Titles, authors and covers that differ only in how they are written (#2250)
+
+The owner accepted on 2026-12-24 that a title, author list or cover that asks
+only because of how a value is written is decided by the rules below. They
+run only on a title the elections above leave unresolved, so every title
+those elections decide is decided exactly as before.
+
+**One comparison.** Two values are written alike when they are equal after
+folding case, accents, straight and curly quotes and apostrophes,
+whitespace, and `&` against `and`. Tokens must match after folding: no fuzzy
+match, no source ranking, no AI. One shared key (`domain/written_form.py`)
+serves the title rules, the author rule, the front-matter check and the
+cover check. The folds that work matching and provider search use are out of
+scope and do not change.
+
+**Independent sources** are distinct provider correlations, as the
+elections above count them, and a source counts only when its record
+carries this book's authors. A local claim is never a source, and a title or
+author list that only the book itself states still makes the field ask: no
+rule outvotes it.
+
+**Rules, in order.** The current title is the starting point.
+
+1. *Front matter.* An opening-page heading that is a front-matter word
+   (copyright, copyright page, contents, table of contents, dedication,
+   acknowledgements, acknowledgments, epigraph, title page) is not read as a
+   title.
+2. *Keep.* The current title is kept, with no write, when at least two
+   independent sources state it and they outnumber every other title, or
+   when at least one states it and every other title is the current one plus
+   one decoration.
+3. *Take the title the sources agree on.* When at least two independent
+   sources state a title and no source states another, it replaces the
+   current one. Either the new title appears whole in the current one, or
+   the records came from the book's own ISBN.
+4. *Take the clean title.* The current title is replaced when removing one
+   decoration leaves a title that at least two independent sources state,
+   and at least as many as state the current title. One source is enough
+   when the removed text names a series the book's own evidence states. A
+   decoration is series text before or after the title (`Saga 05 - Example
+   Title`, `Example Title (Saga Book 5)`, `Example Title: The Saga`), a sales
+   blurb after a colon, or a generic tail (`A Novel`, `Stories`).
+5. *Authors.* `R. F. Example` and `R.F. Example`, a dropped accent, one
+   missing middle initial, and `Example, Robin` against `Robin Example` name
+   the same person. The current spelling stays, except that `Last, First` is
+   turned round as a source writes it. The current list also stays when at
+   least two independent sources state it and outnumber every other list.
+   Where the contributor-display election above (F38) decides, it still
+   does.
+6. *Covers.* The cover's title check uses the same comparison, and a title
+   that differs from a record title only by one decoration does not name
+   another work. A verified current cover no longer asks for that reason.
+
+**Never shortened.** Rules 3 and 4 refuse, and the field still asks, when
+the removed text names an edition (illustrated, anniversary, deluxe,
+omnibus, abridged, collector's: `title_edition_named`); when the clean title
+is the name of the book's own series (`Saga: The Second Story` never becomes
+`Saga`: `title_is_series_name`); or when another title also has source
+support and is neither the current title nor the clean one
+(`decoration_equivalence_provider_dissent`).
+
+**What is written.** A replacement keeps a source's own spelling, or the
+current title's letters where every source writes the title in capitals.
+
+**Media.** Title rules 2 to 4 apply to ebooks only. Audiobook title
+authority is chosen by the effect of a write, not by the rule that proposed
+it (F46), so an audiobook title rule would act at once under an option
+already qualified on other evidence. Audiobooks join only with their own
+measurement. Rule 1 applies to EPUB opening pages, rules 5 and 6 to both
+media.
+
+**Authority.** No new option is added and no qualification manifest
+changes. Rule 3 writes under `title:replace_target:provider_consensus_noise`,
+rule 4 under `title:replace_target:decoration_tidy` and rule 5's turned-round
+name under `contributor_names`. Rules 2 and 5 otherwise keep the current
+value and write nothing. Ask me, Ignore, pins, owner answers, pause, the
+title-layout suspension, consent, backup, plan validation, read-back and
+audit are unchanged.
+
+**Why this evidence stands in for ADR-0092's labelled-precision bar.**
+ADR-0092 decision 5 lets a relaxation act only on owner-labelled value
+precision measured through #1418, because a relaxation can pick a value the
+owner never stated. These rules pick no new value: every value they write is
+one that independent sources state, differing from the current one only in
+how it is written or by text the closed list names. The evidence that
+matters is therefore whether the rules ever change which book a field names.
+It comes from a replay over the owner's own store, which reports each
+changed field by rule and how the rules compare with the owner's own answers
+and with existing automatic decisions, and from the owner reading the
+private list of every changed value before merge. This exception covers
+these rules only; every other relaxation still meets decision 5.
+
+**Evidence.** `scripts/written_form_replay.py` over the owner's store
+(1,620 reports, current report schema; the rules switched off reproduced
+every stored title, author and cover result): ebook titles asking fell from
+469 to 345, authors from 93 to 33 and covers from 80 to 38; 12 titles now ask
+with one of the refusals above. Audiobook fields barely moved (titles 44 to
+44, authors 6 to 5). Run on the 870 titles Automatic had already decided,
+the title rules answered 719 and agreed with 718. One settled title differs
+from an owner answer and one from an automatic decision; both are in the
+private list the owner reads before merge.
+
+**Versions.** The proposal policy moves to `fixed-conservative-v53` and the
+decision policy to `deterministic-shadow-decision-policy-v30`. **Derived
+regeneration required**; no clean rebuild.
+
 ## Consequences
 
 ### Positive
