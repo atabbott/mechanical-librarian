@@ -49,7 +49,8 @@ const renderReviewer=async()=>{
       const typed=form.querySelector('input[name="reviewer-key"]')?.value||'';
       const label=submitted?.textContent;
       reviewerReplacing=Boolean(preset)&&!entry.hidden;
-      await load();
+      // Read by this step's draw before its first await; any other draw leaves it unread.
+      try{await load()}finally{reviewerReplacing=false}
       const fresh=main.querySelector('form');
       if(!fresh)return;
       // Still on this step: the fresh button asks for the press again, with

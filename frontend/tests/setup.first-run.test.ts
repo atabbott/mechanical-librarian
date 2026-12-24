@@ -2977,6 +2977,63 @@ it('draws the saved key again, not the open box, after another redraw of the ste
   expect(keyBox()).toHaveValue('')
 })
 
+it('draws the saved key, not the open box, after Change on an earlier step and back (#2142)', async () => {
+  let step = 'reviewer'
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof globalThis.fetch>(async (request) => {
+      const url = requestUrl(request)
+      if (url === '/api/setup/change') {
+        // Stands for the earlier step, then Continue back here.
+        step = 'reviewer'
+        return response({})
+      }
+      return reviewerRead(url, labAccess(sonnetEverywhere)) ?? response(setupState(step))
+    }),
+  )
+  runSetup()
+  await openReplace()
+  const change = screen.getAllByRole('button', { name: /^Change / })[0]
+  fireEvent.click(change)
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Keep current key' })).toBeNull())
+  await reviewerReady()
+  expectKeySaved()
+})
+
+it('draws the saved key when a rotated token moved setup on during a replacement (#2142)', async () => {
+  let step = 'reviewer'
+  let done = ['claim', 'connect', 'libraries', 'providers']
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof globalThis.fetch>(async (request) => {
+      const url = requestUrl(request)
+      if (url === '/api/setup/reviewer/key') {
+        step = 'kick_off'
+        done = [...done, 'reviewer']
+        return response({ detail: { error: 'csrf' } }, 403)
+      }
+      if (url === '/api/setup/change') {
+        step = 'reviewer'
+        done = ['claim', 'connect', 'libraries', 'providers']
+        return response({})
+      }
+      return (
+        reviewerRead(url, labAccess(sonnetEverywhere)) ??
+        response(setupState(step, { completed_steps: done }))
+      )
+    }),
+  )
+  runSetup()
+  const pressed = await openReplace()
+  fireEvent.input(keyBox(), { target: { value: 'sk-ant-other' } })
+  fireEvent.click(pressed)
+  const change = await screen.findByRole('button', { name: 'Change AI advice' })
+  fireEvent.click(change)
+  await reviewerReady()
+  await waitFor(() => expect(document.querySelector('[data-reviewer-configured]')).not.toBeNull())
+  expectKeySaved()
+})
+
 it('keeps the open key box and its key when the form token rotated on a replacement (#2142)', async () => {
   let reads = 0
   const fetch = vi.fn<typeof globalThis.fetch>(async (request) => {
