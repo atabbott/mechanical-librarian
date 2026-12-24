@@ -3024,9 +3024,10 @@ def test_attention_reads_the_automatic_outcome_and_cause_columns(
         for item in response.json()["items"]
     }
     assert reasons["title"] == "Automatic is paused, so this field needs your choice."
+    # An abstention and a row with neither column read the same sentence, so
+    # only the title row proves the reader read a column rather than a
+    # constant the double always emits.
     assert reasons["series"] == "This field needs your choice."
-    # The third row carries neither column, so the two above prove the
-    # reader read them rather than a constant the double always emits.
     assert reasons["subtitle"] == "This field needs your choice."
 
 

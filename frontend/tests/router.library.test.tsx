@@ -9270,7 +9270,6 @@ describe('Library route', () => {
     expect(screen.queryByRole('radio', { name: /Choose proposed value/u })).toBeNull()
     expect(screen.queryByRole('button', { name: /Take no action|Reject/u })).toBeNull()
     expect(screen.queryByText('This field needs your choice.')).toBeNull()
-    expect(screen.queryByText(/needs your review/u)).toBeNull()
     expect(screen.queryByText(/Which .* should this work use/u)).toBeNull()
     expect(screen.queryByLabelText('Writing to your library')).toBeNull()
     expect(
@@ -9610,7 +9609,7 @@ describe('Library route', () => {
       expect(accept).toBeEnabled()
       expect(screen.queryByText('Queue position')).toBeNull()
       const canvas = document.querySelector('.decision-canvas')
-      expect(canvas?.textContent).not.toMatch(/needs (?:your )?review/iu)
+      expect(canvas?.textContent).not.toMatch(/needs (?:your )?(?:review|choice)/iu)
       expect(
         within(canvas as HTMLElement).getByText(
           'Nothing to decide. You can still keep the current value or choose a proposed one.',
@@ -9652,7 +9651,7 @@ describe('Library route', () => {
       expect(within(canvas).queryByRole('complementary', { name: 'Notice' })).toBeNull()
       expect(canvas.textContent).not.toMatch(/choose the value yourself/iu)
       expect(canvas.textContent).not.toContain('so a change needs you')
-      expect(canvas.textContent).not.toMatch(/needs (?:your )?review/iu)
+      expect(canvas.textContent).not.toMatch(/needs (?:your )?(?:review|choice)/iu)
     })
 
     it('keeps a condition that only explains an optional choice (#1557)', async () => {
@@ -9724,7 +9723,7 @@ describe('Library route', () => {
       ).toBeVisible()
       expect(canvas.textContent).not.toMatch(/choose the value yourself/iu)
       expect(canvas.textContent).not.toContain('so a change needs you')
-      expect(canvas.textContent).not.toMatch(/needs (?:your )?review/iu)
+      expect(canvas.textContent).not.toMatch(/needs (?:your )?(?:review|choice)/iu)
     })
 
     it("offers an empty ebook's single proposed tag list while tags are off (#1661)", async () => {
@@ -9760,7 +9759,7 @@ describe('Library route', () => {
       expect(within(canvas).getByText(reason)).toBeVisible()
       expect(canvas.textContent).not.toContain('Nothing to decide for this field.')
       expect(canvas.textContent).not.toContain(UNOFFERED_DISSENT_TEXT)
-      expect(canvas.textContent).not.toMatch(/needs (?:your )?review/iu)
+      expect(canvas.textContent).not.toMatch(/needs (?:your )?(?:review|choice)/iu)
     })
 
     it('is skipped when the field that needed review is decided', async () => {

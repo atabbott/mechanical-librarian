@@ -69,7 +69,7 @@ const descriptionWriteSentences = {
   claimed: 'The write was prepared.',
   applying: 'The write started.',
   reconciling: 'Checking the write started.',
-  retryable: 'The write will be tried again.',
+  retryable: 'The write was set to try again.',
   verified: 'Written to your library and checked.',
   stale: 'The write was closed before it finished.',
   superseded: 'The write was replaced by a later choice.',

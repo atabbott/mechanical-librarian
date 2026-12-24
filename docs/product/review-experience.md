@@ -146,7 +146,7 @@ they stand. Each stage bar counts books that first reached it in this run.
 A book that could not finish stops at its last stage. Bars glide to each new
 count. The status line's wipe plays only when the run's state changes. Recent
 completions record each book's first finish in one row: the title, linked
-into Library, then "Prepared" or "Could not
+into Library, then "Prepared" or "Couldn't
 finish". A rate in works a minute appears only while running.
 
 The masthead's background-work icon fills while libraries are prepared and
@@ -272,7 +272,7 @@ Each tab names the field's status:
 - Pinned means Audiobookshelf shows the value you pinned.
 - Automatic means Automatic decided the field, and it is not in Attention.
 - Optional means you can choose, but the field is not counted and the canvas
-  skips it when it moves on. Its one reason says why no review is needed; it
+  skips it when it moves on. Its one reason says why there is nothing to decide; it
   shows no condition asking you to choose.
 - No change means the field is there for reference. Keeping the current value
   is a choice only beside another eligible value or description advice. Each

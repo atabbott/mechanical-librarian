@@ -90,7 +90,7 @@ export const contextKind = (field: ReviewField) => {
 // server's facts, never from its reason's wording.
 export const offeredAnotherValue = (field: ReviewField) =>
   field.proposedValues.length > 0 && !field.preservationOnly
-// An optional choice already says no review is needed, so a limitation worded
+// An optional choice already says there is nothing to decide, so a limitation worded
 // as asking the owner to choose is left off its evidence too (#1557).
 export const ownerContext = (field: ReviewField, context: ChoiceContextView) =>
   field.classification === 'owner_choosable'
@@ -105,7 +105,7 @@ const nothingToApplyReasons: ReadonlySet<string> = new Set([
   ...choiceRequestReasons,
   'no_safe_bibliographic_combination',
 ])
-// An optional choice already says no review is needed, so a condition worded
+// An optional choice already says there is nothing to decide, so a condition worded
 // as asking the owner to choose is left off it (#1450). Other conditions still
 // explain the choice, such as a language respelling (#1496, #1557).
 // A field no source offered a different value for has nothing to choose or

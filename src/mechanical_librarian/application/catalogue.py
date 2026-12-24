@@ -49,6 +49,11 @@ UNREAD_CODES = frozenset(("no_media", "unreadable", "oversized", "changed"))
 # The title a listed item is catalogued under when the service gives none
 # usable; it names no work, so no two such items are the same one (#1342).
 UNTITLED_CATALOGUE_TITLE = "Untitled work"
+# A row catalogued before the placeholder was reworded holds the former one
+# until its library's next completed scan replaces the row (#2424).
+UNTITLED_CATALOGUE_TITLES = frozenset(
+    (UNTITLED_CATALOGUE_TITLE, "Untitled item requiring attention")
+)
 
 
 class CatalogueBusyError(CatalogueError):
@@ -350,6 +355,7 @@ class RefreshCurrentCatalogue:
 
 __all__ = [
     "UNTITLED_CATALOGUE_TITLE",
+    "UNTITLED_CATALOGUE_TITLES",
     "CatalogueBusyError",
     "CatalogueEntry",
     "CatalogueError",

@@ -1297,7 +1297,7 @@ export default function LibraryPage({
                   void detail.refetch()
                 }}
               >
-                {/* The lock's sentence names Reload current case (#1584). */}
+                {/* The lock's sentence names Reload this work (#1584). */}
                 {controller.messageFor(search.field ?? selected?.destination ?? '') === undefined
                   ? 'Try again'
                   : 'Reload this work'}

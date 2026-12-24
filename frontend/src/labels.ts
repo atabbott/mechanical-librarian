@@ -175,7 +175,7 @@ export const materialComparisonReasons = Object.keys(
   materialReasonLabels,
 ) as readonly MaterialComparisonReason[]
 // The conditions whose words ask the owner to choose. An optional choice
-// already says no review is needed, so these are left off it; every other
+// already says there is nothing to decide, so these are left off it; every other
 // condition still explains the choice (#1450, #1557).
 export const choiceRequestReasons: ReadonlySet<string> = new Set<MaterialComparisonReason>([
   'isbn_title_material_conflict',
