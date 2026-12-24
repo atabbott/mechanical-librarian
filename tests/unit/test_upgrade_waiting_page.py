@@ -24,6 +24,7 @@ from starlette.testclient import TestClient
 from starlette.types import Message
 
 from mechanical_librarian.application.metadata_report import LedgerFromNewerBuild
+from mechanical_librarian.domain.validation import owner_password
 from mechanical_librarian.interfaces.web import review_frontend, upgrade_waiting
 from mechanical_librarian.interfaces.web.upgrade_waiting import (
     COPY,
@@ -623,6 +624,26 @@ def test_a_password_outside_its_bounds_asks_for_it(password: str) -> None:
     for _ in range(4):
         assert _post(client, _form(finish, password="wrong")).status_code == 401
     assert _post(client, _form(finish)).status_code == 200
+    assert stopped == [None]
+
+
+@pytest.mark.parametrize(
+    "password",
+    ["é" * 500 + "x" * 24, "€" * 341 + "x", "\U0001f4da" * 256],
+    ids=["two_byte", "three_byte", "four_byte"],
+)
+def test_the_longest_password_setup_and_sign_in_take_is_verified(
+    password: str,
+) -> None:
+    """Setup, password change and sign-in bound the owner password at 1,024
+    UTF-8 bytes (`owner_password`, `ReviewWeb.login`), so the form takes the
+    same bound, and such a password percent-encoded fits its body."""
+    assert owner_password(password) and len(password.encode()) == 1024
+    finish, stopped = _finish()
+    finish.verifier = lambda given: given == password
+    body = _form(finish, password=password)
+    assert len(body) <= 4096
+    assert _post(_reset_client(finish), body).status_code == 200
     assert stopped == [None]
 
 

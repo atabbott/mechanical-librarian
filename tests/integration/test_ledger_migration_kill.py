@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import ledger_migrations
+from mechanical_librarian.adapters.persistence import ledger_migrations, schema
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.metadata_report import LedgerMigrationRequired
 from tests.support.ledger_chain import chain, identity
@@ -77,15 +77,22 @@ def verify(source, copy):
         os.kill(os.getpid(), signal.SIGKILL)
     real_verify(source, copy)
 regeneration._verify_copy = verify
+# The injected step goes from this build's format to the next.
+source = schema.LEDGER_FORMAT_VERSION
 ledger_migrations.LEDGER_MIGRATIONS = (
     *ledger_migrations.LEDGER_MIGRATIONS,
     LedgerMigration(
-        7, migrate, resets=resets, reset_words=("Links to sources",) if resets else ()
+        source,
+        migrate,
+        resets=resets,
+        reset_words=("Links to sources",) if resets else (),
     ),
 )
-ledger_migrations.CONSENT_ENVELOPES[8] = ledger_migrations.CONSENT_ENVELOPES[7]
-schema.LEDGER_FORMAT_VERSION = 8
-regeneration.LEDGER_FORMAT_VERSION = 8
+ledger_migrations.CONSENT_ENVELOPES[source + 1] = ledger_migrations.CONSENT_ENVELOPES[
+    source
+]
+schema.LEDGER_FORMAT_VERSION = source + 1
+regeneration.LEDGER_FORMAT_VERSION = source + 1
 def configuration():
     raise FileNotFoundError
 store = SQLiteRegenerationStore(Path(sys.argv[1]), lambda: 1_800_000_000)
@@ -200,6 +207,8 @@ def test_a_kill_during_the_migration_rolls_back_and_the_rerun_completes(
         connection.close()
 
 
+# Reset steps go from this build's ledger format to the next.
+_SOURCE = schema.LEDGER_FORMAT_VERSION
 _LINKS = ("owner_links", "identifier_import_events", "identifier_imports")
 
 
@@ -218,7 +227,12 @@ def test_a_kill_inside_a_confirmed_reset_rolls_back_and_the_rerun_completes(
     assert hashlib.sha256(path.read_bytes()).hexdigest() != sha
     retained = path.parent / "regeneration-backup" / "epoch-1.sqlite3"
     assert ledger_dump(retained) == before
-    chain(monkeypatch, *ledger_migrations.LEDGER_MIGRATIONS, identity(7), current=8)
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        identity(_SOURCE),
+        current=_SOURCE + 1,
+    )
     files = _state(path.parent)
     with pytest.raises(LedgerMigrationRequired):
         open_repository(path, create=False, recover_stale_bindings=True)
@@ -236,6 +250,6 @@ def test_a_kill_inside_a_confirmed_reset_rolls_back_and_the_rerun_completes(
     try:
         assert connection.execute(
             "SELECT ledger_format_version FROM ledger_meta"
-        ).fetchone() == (8,)
+        ).fetchone() == (_SOURCE + 1,)
     finally:
         connection.close()

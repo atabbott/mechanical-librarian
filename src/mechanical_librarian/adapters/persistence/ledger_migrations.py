@@ -75,14 +75,19 @@ RESET_KEPT = (
     "review_preparation_owner_control",
 )
 # What no reset names: the ledger's own record, what every reset keeps,
-# consent, which no upgrade asks for again (#2184), and write history, a
-# durable audit record (AGENTS.md, "Product contract"). Every table that
-# references `field_effects` is write history too, found at the source format.
+# consent, which no upgrade asks for again (#2184), the policy resolutions
+# its carry reads, Automatic's holds and their back-off steps, which ADR-0039
+# keeps across upgrades, and write history, a durable audit record
+# (AGENTS.md, "Product contract"). Every table that references
+# `field_effects` is write history too, found at the source format.
 _NEVER_RESET = frozenset(
     {
         "ledger_meta",
         *RESET_KEPT,
         "field_effect_consents",
+        "metadata_policy_resolutions",
+        "field_effect_suspensions",
+        "field_effect_hold_steps",
         "field_effect_authorities",
         "field_effect_no_changes",
         "field_effects",

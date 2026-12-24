@@ -352,7 +352,8 @@ def reset_faults(
     its source format, at least one and each once, with words, none blank
     or over its length, and at most `RESET_WORDS_MAX` in the chain; never
     the ledger's record, a seeded table, the run's own record, what every
-    reset keeps, consent or write history; every table that references a
+    reset keeps, consent or the resolutions its carry reads, Automatic's
+    holds and their steps, or write history; every table that references a
     named one named before it; and no kept table replaced or created."""
     faults = []
     if sum(len(step.reset_words) for step in steps) > RESET_WORDS_MAX:
@@ -379,8 +380,9 @@ def reset_faults(
             faults.append(f"step {source} names {unknown}, not its format's tables")
         never = (
             {"ledger_meta", *seeded, *_RUN_RECORD, *ledger_migrations.RESET_KEPT}
-            | {"field_effect_consents", "field_effect_authorities"}
-            | {"field_effect_no_changes"}
+            | {"field_effect_consents", "metadata_policy_resolutions"}
+            | {"field_effect_suspensions", "field_effect_hold_steps"}
+            | {"field_effect_authorities", "field_effect_no_changes"}
             | _referencing(parents, {"field_effects"})
         )
         if forbidden := sorted(set(named) & never):
@@ -409,12 +411,21 @@ def test_this_builds_chain_resets_nothing_it_may_not() -> None:
     )
 
 
+# Reset steps go from this build's ledger format to the next.
+_SOURCE = schema.LEDGER_FORMAT_VERSION
+
+
 def _reset(
     *tables: str, words: tuple[str, ...] = ("Links to sources",), **step: Any
 ) -> ledger_migrations.LedgerMigration:
-    """A step from format 7 that resets `tables`; `step` adds its objects."""
+    """A step from this build's format that resets `tables`; `step` adds its
+    objects."""
     return ledger_migrations.LedgerMigration(
-        7, lambda _connection: None, resets=tables, reset_words=words, **step
+        _SOURCE,
+        lambda _connection: None,
+        resets=tables,
+        reset_words=words,
+        **step,
     )
 
 
@@ -443,8 +454,13 @@ def _reset(
 def test_an_injected_reset_of_what_may_be_reset_has_no_fault(
     monkeypatch: pytest.MonkeyPatch, step: ledger_migrations.LedgerMigration
 ) -> None:
-    chain(monkeypatch, *ledger_migrations.LEDGER_MIGRATIONS, step, current=8)
-    assert reset_faults(ledger_migrations.LEDGER_MIGRATIONS, 8) == []
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        step,
+        current=_SOURCE + 1,
+    )
+    assert reset_faults(ledger_migrations.LEDGER_MIGRATIONS, _SOURCE + 1) == []
 
 
 @pytest.mark.parametrize(
@@ -477,13 +493,13 @@ def test_an_injected_reset_of_what_may_be_reset_has_no_fault(
         ),
         (_reset("carry_outcomes", "carry_outcomes"), "names a table twice"),
         (_reset("ledger_meta"), "which no reset may"),
-        (
-            _reset("metadata_policy_resolutions", "automatic_safety_state"),
-            "which no reset may",
-        ),
+        (_reset("automatic_safety_state"), "which no reset may"),
         (_reset("regeneration_set_aside"), "which no reset may"),
         (_reset("owner_setting_secrets"), "which no reset may"),
         (_reset("field_effect_consents"), "which no reset may"),
+        (_reset("metadata_policy_resolutions"), "which no reset may"),
+        (_reset("field_effect_suspensions"), "which no reset may"),
+        (_reset("field_effect_hold_steps"), "which no reset may"),
         (_reset("field_effect_authorities"), "which no reset may"),
         (_reset("field_effect_no_changes"), "which no reset may"),
         (_reset("retained_cover_listings"), "which no reset may"),
@@ -517,6 +533,9 @@ def test_an_injected_reset_of_what_may_be_reset_has_no_fault(
         "run_record",
         "kept",
         "consent",
+        "policy_resolutions",
+        "safety_holds",
+        "hold_steps",
         "authority",
         "no_change",
         "write_history",
@@ -530,8 +549,13 @@ def test_a_reset_that_names_what_it_may_not_is_found(
 ) -> None:
     """Negative control: each rule `reset_faults` checks, on an injected
     chain."""
-    chain(monkeypatch, *ledger_migrations.LEDGER_MIGRATIONS, step, current=8)
-    faults = reset_faults(ledger_migrations.LEDGER_MIGRATIONS, 8)
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        step,
+        current=_SOURCE + 1,
+    )
+    faults = reset_faults(ledger_migrations.LEDGER_MIGRATIONS, _SOURCE + 1)
     assert any(fault in found for found in faults), faults
 
 
