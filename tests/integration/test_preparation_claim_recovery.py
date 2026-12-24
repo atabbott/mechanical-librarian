@@ -2909,3 +2909,28 @@ def test_only_released_plain_busy_start_step_waits_and_every_other_failure_latch
         assert _preparation_rows(root) == before
     err = capsys.readouterr().err
     assert (_START_CONTENTION_LOG in err) is contended
+
+
+def test_each_recovery_resets_work_an_earlier_process_left_running(
+    root: SQLiteMetadataReportRepository, tmp_path: Path
+) -> None:
+    """#2466: the reset a contended start skips on its retry is skipped only
+    within that start. A later recovery by the same pipeline, as a supervisor
+    started again after a stop runs, resets work left running since.
+
+    Negative control: with `_recovery_reset` left set once `recover()`
+    completes, the second recovery leaves the work running and this fails."""
+    path = tmp_path / "application.sqlite3"
+    assert root.claim_review_pipeline_action(4) is not None
+    pipeline = _pipeline(root, path)
+    work = "SELECT state FROM review_preparation_work"
+
+    pipeline.recover()
+    assert {state for (state,) in root._connection.execute(work)} == {"queued"}
+
+    # An earlier run of the same pipeline claimed the work and stopped
+    # without settling it.
+    assert root.claim_review_pipeline_action(5) is not None
+    assert {state for (state,) in root._connection.execute(work)} == {"running"}
+    pipeline.recover()
+    assert {state for (state,) in root._connection.execute(work)} == {"queued"}
