@@ -6373,26 +6373,29 @@ def test_library_reads_answer_503_once_admission_closes(
     }
 
 
+_EVERY_FIXED_ROLE = "+".join(
+    (
+        "author",
+        "editor",
+        "translator",
+        "illustrator",
+        "foreword",
+        "designer",
+        "photographer",
+        "cartographer",
+        "adapter",
+        "other",
+    )
+)
+
+
 def test_a_report_shows_a_contributor_with_every_fixed_role(
     web: ReviewWebContext[_CloseRecordingRepository],
 ) -> None:
     """A contributor keeps all their roles, joined with `+`: every fixed
     role at once is 94 characters, past the free-text role bound, and the
     report detail still shows it."""
-    role = "+".join(
-        (
-            "author",
-            "editor",
-            "translator",
-            "illustrator",
-            "foreword",
-            "designer",
-            "photographer",
-            "cartographer",
-            "adapter",
-            "other",
-        )
-    )
+    role = _EVERY_FIXED_ROLE
     report = MetadataReport.create(
         target=TargetFacts(
             "primary", "ebooks", "item-8", default_target_fields("Many hats")
@@ -6422,3 +6425,73 @@ def test_a_report_shows_a_contributor_with_every_fixed_role(
     )
     assert response.status_code == 200, response.text
     assert [entry["role"] for entry in response.json()["evidence"]] == [role]
+
+
+def test_a_report_shows_a_provider_contributor_with_every_fixed_role(
+    web: ReviewWebContext[_CloseRecordingRepository],
+) -> None:
+    """A provider's contributor keeps the same joined roles on the report."""
+    from dataclasses import replace
+
+    from mechanical_librarian.domain.metadata_report import (
+        _provider_reference_data,
+        stable_reference,
+    )
+    from tests.support.audiobook_reports import admitted_audiobook_report
+
+    role = _EVERY_FIXED_ROLE
+    base = admitted_audiobook_report(library="ebooks", item="item-9")
+    provider = base.providers[0]
+    candidate = provider.candidates[0]
+    order = max(claim.raw_order for claim in candidate.claims) + 1
+    stated = ProviderClaim(
+        stable_reference(
+            "provider",
+            _provider_reference_data(
+                provider.provider,
+                candidate.identity,
+                ClaimKind.CONTRIBUTOR,
+                "Many Hats",
+                FieldState.VALID,
+                ClaimScope.WORK,
+                "not_applicable",
+                role,
+                order,
+                None,
+                None,
+                None,
+                None,
+            ),
+        ),
+        ClaimKind.CONTRIBUTOR,
+        "Many Hats",
+        FieldState.VALID,
+        ClaimScope.WORK,
+        "not_applicable",
+        role=role,
+        raw_order=order,
+    )
+    report = MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=(
+            replace(
+                provider,
+                candidates=(
+                    replace(candidate, claims=(*candidate.claims, stated)),
+                    *provider.candidates[1:],
+                ),
+            ),
+            *base.providers[1:],
+        ),
+        audio=base.audio,
+    )
+    web.repository.browse_without_cases.append(report)
+    web.login()
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-9"
+    )
+    assert response.status_code == 200, response.text
+    assert role in [entry["role"] for entry in response.json()["provider_evidence"]]
