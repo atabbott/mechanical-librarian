@@ -1682,7 +1682,10 @@ not be built as written:
    source format that it empties, each child before its parent, and the
    words the owner reads for them, one line for each thing reset. The
    runner refuses a step that gives tables without words or words without
-   tables, names a table twice, or names a table its source format lacks.
+   tables, names a table twice, names a table its source format lacks, or
+   gives a word that is blank or over 200 characters. A chain whose steps
+   name more than 16 words in all is refused too, so the page and the
+   notice list at most 16.
 3. **What no reset empties.** The runner refuses a step that names
    `ledger_meta`; `owner_settings`, `owner_setting_secrets`,
    `reviewer_access`, `reviewer_access_secrets` or
@@ -1837,12 +1840,13 @@ reset to ship and needs its own decision record.
 A reset step run over the frozen format 7 fixture empties its tables
 before the step and leaves their triggers and every other row as they were.
 The runner refuses each table of decision 3, an unknown table, a table
-named twice and a step without both tables and words. A parent emptied
+named twice, a step without both tables and words, a blank, non-text or
+overlong word and a chain of more than 16 words. A parent emptied
 before its child, a step that changes a kept table and a step that fills
 its table again are each refused. A reset of the owner's decisions passes
 the chain and the start then stops, unchanged and with no restore point.
-The declaration rules pass for this build's chain and for four injected
-resets, and fail one negative control per rule. A pending reset waits and
+The declaration rules pass for this build's chain and for six injected
+resets, the longest word and the most words among them, and fail one negative control per rule. A pending reset waits and
 changes nothing, runs only for its own digest, and its replay has nothing
 to do; the digest moves with the rows, either format, the tables and the
 words, and one made by another process is out of date. A kill inside a
