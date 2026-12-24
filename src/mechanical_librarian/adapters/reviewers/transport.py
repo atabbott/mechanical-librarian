@@ -204,8 +204,11 @@ class BoundedTransport:
                 ),
                 extensions=None if on_sent is None else {"trace": trace},
             ) as response:
-                # A response, whatever its status, answers a sent request.
-                mark_sent()
+                # Without trace events, a response of any status answers a
+                # sent request. With them, only the written body counts: the
+                # provider can answer early a request whose body failed.
+                if not traced:
+                    mark_sent()
                 if response.is_redirect:
                     raise OpenRouterReviewerError("transport")
                 if response.status_code in {401, 403}:

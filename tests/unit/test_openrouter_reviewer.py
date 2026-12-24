@@ -3,6 +3,7 @@ from __future__ import annotations
 import http.server
 import json
 import socket
+import struct
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -1687,6 +1688,58 @@ def test_a_question_read_and_then_dropped_is_counted_once() -> None:
             transport.close()
     assert isinstance(caught.value.__cause__, httpx.RemoteProtocolError)
     assert sent == [1]
+
+
+def test_a_question_answered_before_its_body_was_written_is_not_counted() -> None:
+    """The server refuses after the headers and resets the connection, so the
+    large body fails while being written; httpcore still reads the early 413,
+    which must not count the question as sent."""
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        server.settimeout(5.0)
+        port = server.getsockname()[1]
+
+        def refuse() -> None:
+            connection, _address = server.accept()
+            with connection:
+                connection.settimeout(5.0)
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    chunk = connection.recv(65_536)
+                    if not chunk:
+                        return
+                    head += chunk
+                connection.sendall(
+                    b"HTTP/1.1 413 Payload Too Large\r\n"
+                    b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                connection.shutdown(socket.SHUT_WR)
+                time.sleep(0.2)
+                # Reset rather than close, so the rest of the body fails.
+                connection.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+                )
+
+        thread = threading.Thread(target=refuse, daemon=True)
+        thread.start()
+        sent: list[int] = []
+        transport = _real(f"http://127.0.0.1:{port}")
+        try:
+            with pytest.raises(OpenRouterReviewerError, match="^transport$"):
+                transport.json_request(
+                    "POST",
+                    "/question",
+                    1024,
+                    transport.deadline(),
+                    # Far past what loopback socket buffers hold.
+                    json_body={"question": "a" * 32_000_000},
+                    on_sent=lambda: sent.append(1),
+                )
+        finally:
+            transport.close()
+            thread.join(5)
+    assert sent == []
 
 
 def test_a_question_to_a_closed_port_is_not_counted() -> None:
