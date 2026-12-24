@@ -1020,6 +1020,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Library and the review screens now use one set of words. A work that waits
+  on you reads `Needs you`, and one with nothing left reads `Settled`. You
+  make a choice, not a decision. A work is an entry in your library, and a
+  book is the published book it is matched to. Messages spell out `cannot`
+  and `could not` (#2424).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
