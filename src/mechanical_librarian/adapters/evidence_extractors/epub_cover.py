@@ -131,10 +131,12 @@ def read_declared_cover(descriptor: int, expected_digest: str) -> DeclaredEpubCo
         control_read = _close_descriptor(control_read)
         cover_write = _close_descriptor(cover_write)
         answer_write = _close_descriptor(answer_write)
-        answer_reader = threading.Thread(
+        starting = threading.Thread(
             target=_drain_answer, args=(answer_read, answer, process), daemon=True
         )
-        answer_reader.start()
+        starting.start()
+        # Joined in cleanup only once it has started.
+        answer_reader = starting
 
         def drain() -> None:
             while True:

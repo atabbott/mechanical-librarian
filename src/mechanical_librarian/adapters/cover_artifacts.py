@@ -116,20 +116,25 @@ def decode_cover(original: bytes, *, deadline: float | None = None) -> DecodedCo
             cwd="/",
             start_new_session=True,
         )
-    except OSError as error:
+    except BaseException as error:
         os.close(answer)
-        raise CoverDecodeError("cover decoder is unavailable") from error
+        if isinstance(error, OSError):
+            raise CoverDecodeError("cover decoder is unavailable") from error
+        raise
     finally:
         os.close(child_stdout)
     reader = threading.Thread(
         target=_drain, args=(answer, stdout, process), daemon=True
     )
-    reader.start()
+    reader_started = False
     try:
+        reader.start()
+        reader_started = True
         process.communicate(original, timeout=timeout)
     except subprocess.TimeoutExpired as error:
         raise CoverDecodeTimeout("cover decode timed out") from error
-    except OSError as error:
+    except (OSError, RuntimeError) as error:
+        # RuntimeError: the reader thread could not be started.
         raise CoverDecodeError("cover decoder is unavailable") from error
     finally:
         # Only a child not yet reaped still owns its process group's number.
@@ -139,7 +144,12 @@ def decode_cover(original: bytes, *, deadline: float | None = None) -> DecodedCo
             except OSError:
                 pass
             process.wait()
-        reader.join(_DRAIN_SECONDS)
+        if process.stdin is not None and not process.stdin.closed:
+            process.stdin.close()
+        if reader_started:
+            reader.join(_DRAIN_SECONDS)
+        else:
+            os.close(answer)
     if process.returncode != 0 or reader.is_alive() or len(stdout) > _MAX_ANSWER_BYTES:
         raise CoverDecodeRejected(CoverSourceState.DECODE_FAILED)
     try:
