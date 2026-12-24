@@ -48,9 +48,11 @@ scheduled search, a kept case's retirement and the library poll are left out;
 `scheduled` gives when the next of each is due.
 
 A case kept for a recent write goes back to admission at the first discovery
-once the write is 30 days old, and admission retires it. The headline can
-then move with no provider request: `kept_for_recent_write` counts those
-cases and `next_kept_retirement_at` gives the first retirement.
+once the write is 30 days old, and admission retires it unless a pin on the
+work has changed. The headline can then move with no provider request:
+`kept_for_recent_write` counts those cases, a changed pin included, and
+`next_kept_retirement_at` gives the first retirement. One at or before
+`generated_at` is due at the next discovery.
 
 A failed work, and a recovery job whose source failed its last checks, is
 tried again once a day for as long as it keeps failing.
@@ -100,15 +102,19 @@ install went quiet, only bounds on it:
 A recovery job is classed by the first rule it meets, under the settings'
 `provider_recovery_generation`: `completed`; `pending_generation` (written
 under an earlier generation, queued again when the settings take effect);
-`dormant`; `scheduled` (queued before its fifth try, or running, under a
-waiting or checking scope); `stale`; `ended_early` (failed before its fifth
-try); `spent_requeued` (spent, and the next claim queues it again);
-`spent_given_up` (spent under a scope that gave up, or under a waiting scope
-before its last attempt with nothing else to try, which its next claim gives
-up); `spent_pending` (spent, waiting for its scope to settle); otherwise
-`inconsistent`, which includes a job from a newer generation than the
-settings. A spent job failed its fifth try, or is queued for one, which the
-next claim fails first.
+`dormant`; `scheduled` (queued or running before its fifth try under a
+waiting, checking or fanout scope); `stale`; `ended_early` (failed before its
+fifth try, or kept below it by a fanout that gave it up); `spent_requeued` (spent, and the next claim queues it again);
+`spent_given_up` (spent under a scope that gave up; under a waiting scope, or
+a checking one whose claim the stop interrupted, before its last attempt with
+nothing else to try, which its next claim gives up; or in the cohort of an
+interrupted fanout with no member left to try, which the fanout gives up when
+it resumes, whatever the attempt); `spent_pending` (spent, waiting for its
+scope or its fanout to settle); otherwise `inconsistent`, which includes a job
+from a newer generation than the settings. A spent job has used its fifth
+try: it failed it, was queued again after it, or was running it when the
+install stopped. The next claim fails the last two first. The copies come
+from a stopped install, so every running try is one the stop interrupted.
 
 Throttling, source failures and no-match answers are counted three ways, and
 they do not add up to each other: requests in `cold_start.libraries[].dispatches`,

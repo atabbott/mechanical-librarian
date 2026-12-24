@@ -16,9 +16,10 @@ import io
 import json
 import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 import pytest
 import scripts.cold_start_report as cold_start
@@ -51,6 +52,10 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.provider_recovery import (
+    ProviderRecovery,
+    ProviderRecoveryJob,
+)
 from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS
 from tests.support.owner_values import OwnerStore
 from tests.support.review_cases import _report as _plain_report
@@ -619,20 +624,83 @@ def test_every_recovery_job_is_classed_by_the_first_rule_it_meets(
         store.close()
 
 
-def _tried(path: Path) -> tuple[list[str], tuple[object, ...]]:
+class _Stopped(NamedTuple):
+    """The claim a stopped install left behind (#1238 contract A5).
+
+    `owner` is the claimed scope's state (`checking` while its canary runs,
+    `fanout` once the canary answered) and `scope` that scope; `cohort` names
+    the jobs, by index, the claim enrolled, `running` the ones whose try the
+    stop interrupted, and `fails_once` the ones whose first try after the
+    restart meets a transient failure instead of an answer.
+    """
+
+    owner: str
+    running: tuple[int, ...]
+    cohort: tuple[int, ...]
+    scope: str = "ebooks"
+    fails_once: tuple[int, ...] = ()
+
+
+def _stop(path: Path, stopped: _Stopped) -> None:
+    """Leave the claim and tries `stopped` names, every lease spent before
+    the first run, as after `docker compose down`: nothing releases a lease
+    on stop."""
+    connection = sqlite3.connect(path)
+    with connection:
+        (cutoff,) = connection.execute(
+            "SELECT max(enrollment_ordinal) FROM provider_recovery_jobs"
+        ).fetchone()
+        connection.execute(
+            "UPDATE provider_recovery_health SET state=?,next_eligible_at=NULL,"
+            "claim_token='stopped',claim_expires_at=100,cohort_epoch=1,"
+            "cohort_cutoff=? WHERE scope=?",
+            (stopped.owner, cutoff, stopped.scope),
+        )
+        for index in stopped.cohort:
+            connection.execute(
+                "UPDATE provider_recovery_jobs SET cohort_epoch=1 "
+                "WHERE enrollment_ordinal=?",
+                (index + 1,),
+            )
+        for index in stopped.running:
+            connection.execute(
+                "UPDATE provider_recovery_jobs SET state='running',"
+                "claim_token='stopped',claim_expires_at=100 "
+                "WHERE enrollment_ordinal=?",
+                (index + 1,),
+            )
+    connection.close()
+
+
+def _tried(
+    path: Path, fails_once: frozenset[str] = frozenset()
+) -> tuple[list[str], tuple[object, ...]]:
     """The members the runner tries in the app's own runs, an hour, two days
     and forty days on, and the first member's state and attempt after them.
 
-    Each run claims a scope, then its canary or, with none, settles the scope
-    without one, as `ScopedProviderRecoveryRunner.run_one` does in the app.
-    Every try answers.
+    Each run resumes a fanout whose owner's lease ran out, or claims a scope,
+    then its canary or, with none, settles the scope without one, as
+    `ScopedProviderRecoveryRunner.run_one` does in the app. Every try answers
+    except the first of each member in `fails_once`, which fails transiently.
     """
     tried: list[str] = []
+    failing = set(fails_once)
+
+    def retry(
+        _recovery: ProviderRecovery,
+        job: ProviderRecoveryJob,
+        _renew: Callable[[], None],
+    ) -> None:
+        tried.append(job.member_id)
+        if job.member_id in failing:
+            failing.discard(job.member_id)
+            raise RuntimeError("transient")
+
     store = SQLiteProviderRecoveryStore.open(path)
     runner = ScopedProviderRecoveryRunner(
         store=store,
         generation=1,
-        retry=lambda _recovery, job, _renew: tried.append(job.member_id),
+        retry=retry,
         classify_failure=lambda _error: ("transient", None),
     )
     try:
@@ -649,39 +717,128 @@ def _tried(path: Path) -> tuple[list[str], tuple[object, ...]]:
     return tried, tuple(state)
 
 
+def _queued(attempt: int, scope: str = "ebooks") -> tuple[object, ...]:
+    return ("p", scope, 1, "queued", attempt)
+
+
+_FAILED_5 = ("p", "ebooks", 1, "failed", 5)
+# The canary that answered before its scope's fanout.
+_ANSWERED_CANARY = ("p", "ebooks", 1, "complete", 1)
+_WAITING_2 = ("p", "ebooks", 1, "waiting", 2, 100)
+
+
 @pytest.mark.parametrize(
-    ("jobs", "health", "rules"),
+    ("jobs", "health", "stopped", "rules"),
     (
+        ((_FAILED_5,), (_WAITING_2,), None, {("spent_given_up", False)}),
+        ((_queued(5),), (_WAITING_2,), None, {("spent_given_up", False)}),
         (
-            (("p", "ebooks", 1, "failed", 5),),
-            (("p", "ebooks", 1, "waiting", 2, 100),),
-            {("spent_given_up", False)},
-        ),
-        (
-            (("p", "ebooks", 1, "queued", 5),),
-            (("p", "ebooks", 1, "waiting", 2, 100),),
-            {("spent_given_up", False)},
-        ),
-        (
-            (("p", "ebooks", 1, "failed", 5), ("p", "ebooks", 1, "queued", 0)),
-            (("p", "ebooks", 1, "waiting", 2, 100),),
+            (_FAILED_5, _queued(0)),
+            (_WAITING_2,),
+            None,
             {("spent_pending", False), ("scheduled", False)},
         ),
         (
-            (("p", "ebooks", 1, "failed", 5),),
+            (_FAILED_5,),
             (("p", "ebooks", 1, "waiting", 5, 100),),
+            None,
             {("spent_requeued", True)},
         ),
         (
-            (("p", "ebooks", 1, "queued", 5),),
+            (_queued(5),),
             (("p", "ebooks", 1, "waiting", 5, 100),),
+            None,
             {("spent_requeued", True)},
         ),
-        ((("p", "ebooks", 1, "failed", 5),), (), {("spent_requeued", False)}),
+        ((_FAILED_5,), (), None, {("spent_requeued", False)}),
         (
-            (("p", "ebooks", 1, "failed", 5),),
+            (_FAILED_5,),
             (("p", "ebooks", 1, "exhausted", 3, None),),
+            None,
             {("spent_given_up", False)},
+        ),
+        # The stop interrupted a canary's fifth try, or a fourth.
+        (
+            (_queued(5),),
+            (_WAITING_2,),
+            _Stopped("checking", running=(0,), cohort=(0,)),
+            {("spent_given_up", False)},
+        ),
+        (
+            (_FAILED_5, _queued(5)),
+            (_WAITING_2,),
+            _Stopped("checking", running=(1,), cohort=(1,)),
+            {("spent_given_up", False)},
+        ),
+        (
+            (_queued(3),),
+            (_WAITING_2,),
+            _Stopped("checking", running=(0,), cohort=(0,)),
+            {("scheduled", False)},
+        ),
+        (
+            (_FAILED_5, _queued(3)),
+            (_WAITING_2,),
+            _Stopped("checking", running=(1,), cohort=(1,)),
+            {("spent_pending", False), ("scheduled", False)},
+        ),
+        (
+            (_queued(5),),
+            (("p", "ebooks", 1, "waiting", 5, 100),),
+            _Stopped("checking", running=(0,), cohort=(0,)),
+            {("spent_pending", True)},
+        ),
+        # The stop interrupted a fanout member's fifth try, or a fourth.
+        (
+            (_queued(5), _ANSWERED_CANARY),
+            (_WAITING_2,),
+            _Stopped("fanout", running=(0,), cohort=(0, 1)),
+            {("spent_given_up", False), ("completed", False)},
+        ),
+        (
+            (_queued(5), _ANSWERED_CANARY),
+            (("p", "ebooks", 1, "waiting", 5, 100),),
+            _Stopped("fanout", running=(0,), cohort=(0, 1)),
+            {("spent_given_up", False), ("completed", False)},
+        ),
+        (
+            (_queued(3), _ANSWERED_CANARY),
+            (_WAITING_2,),
+            _Stopped("fanout", running=(0,), cohort=(0, 1)),
+            {("scheduled", False), ("completed", False)},
+        ),
+        (
+            (_queued(5), _ANSWERED_CANARY, _queued(0)),
+            (_WAITING_2,),
+            _Stopped("fanout", running=(0,), cohort=(0, 1)),
+            {("spent_given_up", False), ("completed", False), ("scheduled", False)},
+        ),
+        (
+            (_queued(5), _ANSWERED_CANARY, _queued(3)),
+            (_WAITING_2,),
+            _Stopped("fanout", running=(0, 2), cohort=(0, 1, 2), fails_once=(2,)),
+            {("spent_pending", False), ("completed", False), ("scheduled", False)},
+        ),
+        (
+            (_FAILED_5, _ANSWERED_CANARY, _queued(3)),
+            (_WAITING_2,),
+            _Stopped("fanout", running=(2,), cohort=(1, 2)),
+            {("spent_pending", False), ("completed", False), ("scheduled", False)},
+        ),
+        (
+            (_FAILED_5, _ANSWERED_CANARY),
+            (_WAITING_2,),
+            _Stopped("fanout", running=(), cohort=(1,)),
+            {("spent_pending", False), ("completed", False)},
+        ),
+        (
+            (_queued(5), ("p", "audio", 1, "complete", 1)),
+            (
+                ("p", "ebooks", 1, "waiting", 5, 100),
+                ("p", "audio", 1, "waiting", 2, 100),
+            ),
+            _Stopped("fanout", running=(0,), cohort=(0, 1), scope="audio"),
+            {("spent_given_up", False), ("completed", False)},
         ),
     ),
     ids=(
@@ -692,36 +849,67 @@ def _tried(path: Path) -> tuple[list[str], tuple[object, ...]]:
         "queued-under-scope-at-last-attempt",
         "failed-under-recovered-scope",
         "failed-under-exhausted-scope",
+        "canary-stopped-at-fifth-try",
+        "failed-beside-canary-stopped-at-fifth-try",
+        "canary-stopped-at-fourth-try",
+        "failed-beside-canary-stopped-at-fourth-try",
+        "canary-stopped-at-fifth-try-at-last-attempt",
+        "fanout-member-stopped-at-fifth-try",
+        "fanout-member-stopped-at-fifth-try-at-last-attempt",
+        "fanout-member-stopped-at-fourth-try",
+        "fanout-member-stopped-at-fifth-try-beside-a-later-member",
+        "fanout-member-stopped-at-fifth-try-beside-one-that-fails",
+        "failed-outside-a-stopped-fanout",
+        "failed-outside-a-stopped-fanout-with-nothing-to-claim",
+        "fanout-member-of-another-scope-stopped-at-fifth-try",
     ),
 )
 def test_the_runner_tries_a_spent_member_only_when_the_report_says_it_will_run(
     tmp_path: Path,
     jobs: tuple[tuple[object, ...], ...],
     health: tuple[tuple[object, ...], ...],
+    stopped: _Stopped | None,
     rules: set[tuple[str, bool]],
 ) -> None:
-    """Each store holds only the scope under test. A spent member the report
-    counts as will run is tried by the runner; one it counts as given up is
-    never tried, however long the runner goes on, and stays failed.
+    """Each store holds only the scopes under test, the first job the member
+    under test. A member the report counts as will run is tried by the
+    runner; one it counts as given up is never tried, however long the runner
+    goes on, and stays failed: at its fifth attempt, or kept below it by
+    `finish_fanout`. A fanout member stopped at its fifth try beside a member
+    still to claim waits on that member: it is given up if that member's try
+    answers and tried later if the source fails it.
 
     Negative controls: with the waiting-scope half of `spent_given_up` taken
     out of the rules, the first two cases are reported as will run while the
     runner exhausts their scope without trying them; with `scheduled` taking
     a member queued at its fifth attempt, or the scope's active check
-    counting one, the queued cases are misclassed."""
+    counting one, the queued cases are misclassed. A5: without running
+    members at their fifth attempt counted as spent, every case stopped at a
+    fifth try is reported scheduled; without checking scopes in
+    `spent_given_up`, the two stopped canaries below the last attempt are
+    reported will run; without the fanout rule, or with it counting any spent
+    member under a fanout owner, or with no check for a cohort member still
+    to claim, the fanout cases are misclassed."""
     path = _recovery(tmp_path / "provider-recovery.sqlite", jobs=jobs, health=health)
+    fails_once: frozenset[str] = frozenset()
+    if stopped is not None:
+        _stop(path, stopped)
+        fails_once = frozenset(
+            f"report-{jobs[index][0]}-{jobs[index][1]}-{index}"
+            for index in stopped.fails_once
+        )
 
     settlement = settled._settlement(settled._read_settlement(path, 1))
-    tried, spent = _tried(path)
+    tried, spent = _tried(path, fails_once)
 
     groups = cast("list[dict[str, object]]", settlement["groups"])
     assert {(group["rule"], group["daily"]) for group in groups} == rules
-    will_run = ("spent_given_up", False) not in rules
+    will_run = all(rule != "spent_given_up" for rule, _ in rules)
     assert ("report-p-ebooks-0" in tried) is will_run
     if will_run:
         assert spent[0] == "complete"
     else:
-        assert spent == ("failed", 5)
+        assert spent[0] == "failed"
     after = settled._settlement(settled._read_settlement(path, 1))
     assert cast("dict[str, int]", after["jobs"])["will_run"] == 0
 

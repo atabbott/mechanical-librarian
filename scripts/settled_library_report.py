@@ -294,9 +294,12 @@ _ABSTENTIONS_SQL = (
     "WHERE json_extract(outcome.value,'$.disposition')='abstention' "
     "GROUP BY 1,2,3,4,5,6"
 )
-# A spent member: failed at its fifth attempt, or queued at it, which the next
-# claim fails before anything else (`_terminalize_exhausted_jobs`).
-_SPENT_SQL = "(j.attempt>=5 AND j.state IN ('failed','queued'))"
+# A spent member: failed at its fifth attempt, or queued or running at it,
+# which the next claim fails before anything else
+# (`_terminalize_exhausted_jobs`). A copy comes from a stopped install, so a
+# running member is a try the stop interrupted, its lease spent by the time
+# the app starts again.
+_SPENT_SQL = "(j.attempt>=5 AND j.state IN ('failed','queued','running'))"
 # Whether another member of the job's scope is queued or running below its
 # fifth attempt: one that keeps a claim of the scope from finding nothing.
 _SCOPE_ACTIVE_SQL = (
@@ -305,8 +308,25 @@ _SCOPE_ACTIVE_SQL = (
     "AND active.scope=j.scope AND active.generation=j.generation "
     "AND active.attempt<5 AND active.state IN ('queued','running'))"
 )
-# The recovery job rules (#1238 contract S4 and A1), first match wins. `h` is
-# the job's own scope health in the job's generation; `:last` the last
+# Whether the job is in the cohort of its provider's fanout owner with no
+# member of that cohort left to claim: the owner's next claim finishes the
+# fanout at once, and `finish_fanout` gives up a cohort member that spent its
+# fifth attempt, whatever the scope's attempt.
+_FANOUT_SPENT_SQL = (
+    "EXISTS (SELECT 1 FROM provider_recovery_health owner "
+    "WHERE owner.connection=j.connection AND owner.adapter=j.adapter "
+    "AND owner.generation=j.generation AND owner.state='fanout' "
+    "AND owner.cohort_epoch=j.cohort_epoch "
+    "AND j.enrollment_ordinal<=owner.cohort_cutoff AND NOT EXISTS ("
+    "SELECT 1 FROM provider_recovery_jobs member "
+    "WHERE member.connection=j.connection AND member.adapter=j.adapter "
+    "AND member.generation=j.generation "
+    "AND member.cohort_epoch=owner.cohort_epoch "
+    "AND member.enrollment_ordinal<=owner.cohort_cutoff "
+    "AND member.attempt<5 AND member.state IN ('queued','running')))"
+)
+# The recovery job rules (#1238 contract S4, A1 and A5), first match wins.
+# `h` is the job's own scope health in the job's generation; `:last` the last
 # recovery attempt.
 _RECOVERY_RULES_SQL = (
     "SELECT j.connection,j.adapter,j.target_connection,j.library,CASE "
@@ -331,12 +351,16 @@ _RECOVERY_RULES_SQL = (
     "WHERE owner.connection=j.connection AND owner.adapter=j.adapter "
     "AND owner.generation=j.generation "
     "AND owner.state IN ('checking','fanout','dormant')) THEN 'spent_requeued' "
-    # An exhausted scope below the last attempt is never claimed again; a
-    # waiting one with nothing to claim is exhausted at its next claim at the
-    # same attempt (`complete_missing_jobs`), so neither queues it again.
-    "WHEN " + _SPENT_SQL + " AND h.attempt<:last AND (h.state='exhausted' OR "
-    "(h.state='waiting' AND NOT " + _SCOPE_ACTIVE_SQL + ")) "
-    "THEN 'spent_given_up' "
+    # A fanout cohort with nothing left to claim gives its spent members up
+    # when its owner is claimed again. An exhausted scope below the last
+    # attempt is never claimed again; a waiting one, or a checking one whose
+    # claim the stop interrupted, with nothing to claim is exhausted at its
+    # next claim at the same attempt (`complete_missing_jobs`), so none of
+    # them queues it again.
+    "WHEN " + _SPENT_SQL + " AND (" + _FANOUT_SPENT_SQL + " OR (h.attempt<:last "
+    "AND (h.state='exhausted' OR (h.state IN ('waiting','checking') AND NOT "
+    + _SCOPE_ACTIVE_SQL
+    + ")))) THEN 'spent_given_up' "
     "WHEN " + _SPENT_SQL + " THEN 'spent_pending' "
     "ELSE 'inconsistent' END,"
     "COALESCE(h.attempt=:last,0),count(*) "
