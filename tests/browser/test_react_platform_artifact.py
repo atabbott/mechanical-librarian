@@ -7079,27 +7079,22 @@ def test_library_progress_run_box_never_cuts_a_focus_ring() -> None:
                 return
         raise AssertionError("the keyboard never reached it")
 
-    def failing_until_pressed(pressed: list[bool]) -> Callable[[Route], None]:
-        # The cohort polls preparation, and the page reads the counts again in
-        # the background a second or so after load. Every read refuses until
-        # Try again is pressed, so that re-read cannot leave the line waiting
-        # before the keyboard reaches the button; only the press's read waits.
-        held: list[Route] = []
-
+    def failing_then_held(reads: list[Route]) -> Callable[[Route], None]:
+        # The first read refuses; every later one waits, so the line holds
+        # its place while the counts read again.
         def fulfill(route: Route) -> None:
-            if pressed:
-                held.append(route)
-                return
-            route.fulfill(
-                status=503,
-                content_type="application/json",
-                body=json.dumps(
-                    {
-                        "error": {"code": "unavailable"},
-                        "schema_version": "review-error-v1",
-                    }
-                ),
-            )
+            reads.append(route)
+            if len(reads) == 1:
+                route.fulfill(
+                    status=503,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "error": {"code": "unavailable"},
+                            "schema_version": "review-error-v1",
+                        }
+                    ),
+                )
 
         return fulfill
 
@@ -7132,13 +7127,19 @@ def test_library_progress_run_box_never_cuts_a_focus_ring() -> None:
             page = browser.new_page(
                 viewport={"width": width, "height": 844}, locale="en-US"
             )
-            pressed: list[bool] = []
-            _serve_run_box(page, failing_until_pressed(pressed))
+            # With the stream down the page polls preparation, and a polled
+            # snapshot reads Library's counts again in the background (#2328).
+            # A live stream leaves Try again's read the only one after the
+            # refusal, so nothing replaces the button while the keyboard
+            # reaches it.
+            page.add_init_script(_LIVE_UPDATE_STREAM)
+            reads: list[Route] = []
+            _serve_run_box(page, failing_then_held(reads))
             page.goto(library)
             retry = page.get_by_role("button", name="Try again")
             expect(retry).to_be_visible()
             tab_to(page, retry)
-            pressed.append(True)
+            assert len(reads) == 1
             page.keyboard.press("Enter")
             line = page.locator(".preparation-summary-progress")
             expect(line).to_be_focused()
@@ -7147,6 +7148,7 @@ def test_library_progress_run_box_never_cuts_a_focus_ring() -> None:
                 _RING_CLIPPERS, [".preparation-summary-progress", ".library-works", 6]
             )
             assert clippers == [], (width, "line", clippers)
+            assert len(reads) == 2
             page.close()
 
 
