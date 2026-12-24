@@ -11,6 +11,7 @@ import sys
 import time
 from dataclasses import dataclass
 
+from mechanical_librarian.adapters.child_confinement import protect_spawning_process
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
     CoverEvidenceError,
@@ -67,6 +68,7 @@ def decode_cover(original: bytes, *, deadline: float | None = None) -> DecodedCo
         raise CoverDecodeTimeout("cover decode timed out")
     process: subprocess.Popen[bytes] | None = None
     try:
+        protect_spawning_process()
         process = subprocess.Popen(
             [
                 sys.executable,
