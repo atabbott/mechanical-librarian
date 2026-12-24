@@ -38,6 +38,65 @@ def test_shared_pacer_spaces_starts_and_refuses_a_deadline_boundary() -> None:
     assert [1.0] == sleeps
 
 
+def _clocked_pacer() -> tuple[ProviderRequestPacer, list[float], list[float]]:
+    now = [10.0]
+    sleeps: list[float] = []
+
+    def sleep(delay: float) -> None:
+        sleeps.append(delay)
+        now[0] += delay
+
+    return (
+        ProviderRequestPacer(1.0, clock=lambda: now[0], sleep=sleep),
+        now,
+        sleeps,
+    )
+
+
+def test_a_costly_start_holds_the_next_one_for_its_cost() -> None:
+    pacer, _now, sleeps = _clocked_pacer()
+    assert pacer.wait(cost=3)
+    assert pacer.wait()
+    assert pacer.wait(cost=2)
+    assert pacer.wait()
+    # Starts at 10, 13, 14 and 16: never more than one unit a second.
+    assert [3.0, 1.0, 2.0] == sleeps
+
+
+def test_a_costly_start_still_refuses_a_deadline_it_would_pass() -> None:
+    pacer, _now, sleeps = _clocked_pacer()
+    assert pacer.wait(cost=3)
+    assert not pacer.wait(deadline=12.5)
+    assert [] == sleeps
+    assert pacer.wait(deadline=13.5)
+    assert [3.0] == sleeps
+
+
+def test_a_charge_holds_the_next_start_after_a_wait() -> None:
+    pacer, now, sleeps = _clocked_pacer()
+    assert pacer.wait()
+    pacer.charge(2)
+    assert pacer.wait()
+    assert [3.0] == sleeps
+    now[0] += 10.0
+    pacer.charge(1)
+    assert pacer.wait()
+    assert [3.0, 1.0] == sleeps
+
+
+@pytest.mark.parametrize(
+    "cost",
+    (0, -1, 11, True, 1.0, "2"),
+    ids=("zero", "negative", "over_burst", "bool", "float", "text"),
+)
+def test_a_pacing_cost_outside_one_to_ten_is_refused(cost: object) -> None:
+    pacer, _now, _sleeps = _clocked_pacer()
+    with pytest.raises(ValueError, match="pacing cost"):
+        pacer.wait(cost=cost)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="pacing cost"):
+        pacer.charge(cost)  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize("interval", (0, -1, True, float("inf")))
 def test_shared_pacer_rejects_noncanonical_intervals(interval: object) -> None:
     with pytest.raises(ValueError, match="pacing"):

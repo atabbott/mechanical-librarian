@@ -330,7 +330,7 @@ def _provider_attempt_category(
         return FailureCategory.BURST_THROTTLE, FailureStage.RESPONSE
     if category == "quota_exhausted":
         return FailureCategory.DAILY_QUOTA_EXHAUSTED, FailureStage.RESPONSE
-    if category == "http_429":
+    if category in {"http_429", "http_403_throttled"}:
         return FailureCategory.QUOTA_RATE_LIMIT, FailureStage.RESPONSE
     if category.startswith("http_"):
         return FailureCategory.HTTP_NON_SUCCESS, FailureStage.RESPONSE

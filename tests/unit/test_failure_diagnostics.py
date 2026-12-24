@@ -74,6 +74,7 @@ _PROVIDER_SIGNALS: dict[str, tuple[str, str | None]] = {
     "provider.graphql_errors": ("provider_declared_error", None),
     "provider.http": ("http_503", None),
     "provider.quota": ("http_429", None),
+    "provider.store_throttle": ("http_403_throttled", None),
     "provider.no_match": ("none", "no_match"),
     "provider.response_malformed": ("response_malformed", None),
     "provider.response_oversized": ("response_oversized", None),
@@ -103,6 +104,11 @@ _EXPECTED_PROVIDER_MAPPINGS: dict[
         FailureStage.RESPONSE,
     ),
     "provider.quota": (
+        FailureCategory.QUOTA_RATE_LIMIT,
+        FailureComponent.PROVIDER,
+        FailureStage.RESPONSE,
+    ),
+    "provider.store_throttle": (
         FailureCategory.QUOTA_RATE_LIMIT,
         FailureComponent.PROVIDER,
         FailureStage.RESPONSE,

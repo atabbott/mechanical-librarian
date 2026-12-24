@@ -243,6 +243,30 @@ def test_hardcover_isbn_search_keeps_its_own_limit_of_six() -> None:
     assert answer.records[0].isbn == ISBN
 
 
+@pytest.mark.parametrize(
+    ("query", "held"), ((TITLE, 2.0), (BY_ISBN, 3.0)), ids=("title", "isbn")
+)
+def test_hardcover_owner_search_charges_the_documents_other_fields(
+    query: OwnerSearchQuery, held: float
+) -> None:
+    # The search service waits once at cost one; the adapter charges the
+    # rest, so the next Hardcover start waits one second per field.
+    now = [0.0]
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    pacer = hardcover_metadata.HardcoverPacer(clock=lambda: now[0], sleep=sleep)
+    client, _sent = _client(lambda _: _json(hardcover_envelope([], [_book(1)])))
+    provider = HardcoverMetadataProvider("catalogue", client, 262_144, pacer=pacer)
+    assert pacer.wait()
+    _search(provider, query)
+    assert pacer.wait()
+    assert [held] == slept
+
+
 def test_hardcover_isbn_card_is_the_listed_edition_joined_to_its_book() -> None:
     french = {
         "id": 50,

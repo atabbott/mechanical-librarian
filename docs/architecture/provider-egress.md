@@ -87,7 +87,9 @@ Per provider, where *5xx* means 500, 502, 503 and 504:
   ADR-0061 clause 9).
 
 Audible, Audnexus, AudioSilo and iTunes send no credential and retry only
-after `Retry-After` on 429 and 503, which Audible caps at one minute.
+after `Retry-After` on 429 and 503, which Audible caps at one minute. iTunes
+also reads its empty 403 as a throttle and retries it after the session's
+backoff.
 
 ## Owner links
 

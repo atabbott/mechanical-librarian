@@ -26,7 +26,7 @@ All three adapters retry through one bounded session
 - **`Retry-After`.** A valid value of at most 60 seconds, as a delay or an HTTP
   date, replaces the backoff. Anything else is ignored.
 - **Deadline.** A retry happens only if its delay ends before the provider's
-  deadline. Every attempt also waits for the provider's one-second
+  deadline. Every attempt also waits for the provider's shared
   request-start pacer and counts against the request and byte ceilings.
 - **Transient transport failures.** Connect and read timeouts; remote-protocol
   errors raised by the HTTP stack; and connect, read and write errors whose
@@ -73,10 +73,13 @@ burst-throttle response also holds later Google Books requests for its window.
 
 ## Hardcover
 
-Hardcover documents a limit of 60 requests a minute, a 30-second query timeout
-and a beta API. It lists 429 as "try again later" and 500 as a server error, but
-documents no `Retry-After`, backoff or retry count
-([Hardcover API documentation](https://github.com/hardcoverapp/hardcover-docs/blob/1c5bdbd3244e02b03ccc658a792793e39cba17a8/src/content/docs/api/Getting-Started.mdx#L65-L95)).
+Hardcover documents a per-minute limit of 60 with a burst of 10, a daily
+limit, a 30-second query timeout and a beta API. Each top-level field of a
+request counts as one request toward those limits. It lists 429 as "try again
+later" and 503 as "safe to retry", but documents no `Retry-After`, backoff or
+retry count
+([Hardcover API documentation, rate limits](https://github.com/hardcoverapp/hardcover-docs/blob/main/src/content/docs/api/Getting-Started.mdx#rate-limits),
+read 24 December 2026).
 
 The request is an HTTP `POST`, but it carries a fixed GraphQL query, never a
 mutation. GraphQL requires query fields to be free of side effects, so a retry
@@ -85,7 +88,8 @@ is safe
 
 Two retries is deliberately fewer than Google Books: Hardcover gives no failure
 data or retry guidance, is in beta and enforces a per-minute limit. The shared
-one-second pacer keeps retries within that limit.
+pacer keeps retries within that limit: a request of n top-level fields holds
+the next start for n seconds.
 
 A 429 is retried only when the response states a wait that ends before the
 deadline: a valid `Retry-After`, or a reset in Hardcover's own rate-limit
