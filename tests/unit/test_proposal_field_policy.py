@@ -17,6 +17,7 @@ from mechanical_librarian.adapters.providers.audible_catalog_metadata import (
 from mechanical_librarian.adapters.providers.audnexus_metadata import (
     _candidate as _audnexus_candidate,
 )
+from mechanical_librarian.domain import proposal_set as proposal_set_module
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
     CoverDesignation,
@@ -2222,6 +2223,35 @@ def test_a_page_isbn_elects_without_a_full_author_list_when_no_record_carries_it
 
     assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
     assert ("file_page_isbn",) == result.reasons
+
+
+@pytest.mark.parametrize(
+    ("case", "other_book", "expected"),
+    (
+        ("source", False, None),
+        ("page", False, "file_page_isbn"),
+        ("page", True, None),
+    ),
+    ids=("never_witnesses", "page_still_elects", "still_refuses"),
+)
+def test_a_record_only_the_owners_link_reached_refuses_but_never_witnesses(
+    monkeypatch, case, other_book, expected
+):
+    """A link-only record cannot fill an ISBN, but one naming another book
+    still refuses it (#2253, contract Q5)."""
+    monkeypatch.setattr(
+        proposal_set_module, "owner_link_reached", lambda *_: "owner_link"
+    )
+    result = _file_stated_isbn_result(
+        file_stated_isbn_report(case, witness=True, other_book=other_book)
+    )
+
+    if expected is None:
+        assert ProposalOutcome.UNRESOLVED_CHOICE == result.outcome
+        assert ("manifestation_verification_required",) == result.reasons
+    else:
+        assert ProposalOutcome.PROPOSE_CHANGE == result.outcome
+        assert (expected,) == result.reasons
 
 
 @pytest.mark.parametrize("case", ("source", "page"))
