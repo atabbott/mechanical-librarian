@@ -1026,6 +1026,9 @@ brackets are GitHub issues.
   reviewer save, at Scan now, or by itself 1, 2, 4, 8 and 16 hours on. Kept
   or left covers stay decided; an unwritten choice stays if its picture is
   offered again, but a larger copy or Put back is asked again (#2289).
+- Covers lists a work whose comparison recommends no cover under Choose,
+  as the opened work shows it, not under Switch suggested. An audiobook whose
+  recording is not admitted and whose cover is missing was listed there (#2281).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
