@@ -25,6 +25,7 @@ import pytest
 from mechanical_librarian.adapters.persistence import (
     description_advice as description_advice_store,
 )
+from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.description_advice import (
     validate_description_history,
 )
@@ -892,6 +893,10 @@ def test_an_automatic_description_saved_under_ask_me_is_retired_by_the_upgrade(
     through the command or the container's start. Without the regeneration
     (entry None, the store only reopened) the old decision stays pending and
     hides the question, which is the defect the review found."""
+    # The helper below forces the regeneration whatever the version is; a
+    # real upgrade runs it only because this build's derived version moved
+    # past 18, the last one that could save such a decision.
+    assert schema.DERIVED_VERSION > 18
     with prepared(tmp_path, automatic=True, library_model="publication") as library:
         # An owner answer on the prepared work's Authors, kept across both.
         owner = accept(library.case(), "authors", "owner-answers-authors", 11)

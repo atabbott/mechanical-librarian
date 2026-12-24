@@ -1026,7 +1026,7 @@ brackets are GitHub issues.
   still choose the text in Library. Resume automatic handling is offered for
   a description only with the switch on and Description set to Automatic. A
   description decided under Ask me and not yet written is asked in Attention
-  again and its row leaves Activity. One already written is not touched (#2354).
+  again. One already written is not touched (#2354).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
