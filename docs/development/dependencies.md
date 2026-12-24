@@ -183,6 +183,55 @@ The browser tests carry one test-only face,
 wrapping test does not depend on host fonts. Its provenance and licence are in
 `tests/browser/fonts/LICENSE`. `tests/` never ships.
 
+## Third-party notices
+
+The `notices` stage of the `Dockerfile`, on the final stage's base image, runs
+`scripts/write_third_party_notices.py` (standard library only) and writes two
+files to `/opt/mechanical-librarian/licenses/`, as ADR-0116 decision 7
+requires. `THIRD-PARTY-NOTICES.txt` holds every component's licence text; an
+identical text is printed once and pointed back to.
+`third-party-inventory.json` gives each component's section, name, version,
+licence, text source and whether it is in the image. The same inputs give the
+same bytes. The sections, in order:
+
+- **FFmpeg.** The `ffprobe` build, with the URL and SHA-256 of its source
+  release. The stage runs `ffprobe -L` and `-buildconf`, requires LGPL version
+  2.1 and refuses `--enable-gpl`, `--enable-nonfree` or `--enable-version3`.
+- **Inter.** The OFL-1.1 text described above.
+- **Browser interface packages.** A Vite plugin,
+  `frontend/scripts/third-party-notices.mjs`, records every module in the
+  built bundle and the licence file at each package's root. It fails the
+  frontend build on a module it cannot attribute or a package without a
+  licence file. It writes `frontend/build-notices/browser-packages.json`,
+  outside `dist/`, which the asset bundle check keeps to the manifest and
+  assets; `ML_FRONTEND_NOTICES_OUT` moves it.
+- **Python packages.** Every distribution in the virtual environment, and the
+  base image's own `pip`. Texts come from `.dist-info/licenses/` (PEP 639),
+  else the legacy licence-named files.
+- **Code built into Python packages.** A distribution with compiled code needs
+  a row in the script's reviewed table. Each library in `pillow.libs/` maps to
+  a heading of Pillow's licence. pydantic-core's crates come from the
+  CycloneDX SBOM in its wheel (PEP 770); each is downloaded from
+  static.crates.io and checked against the SBOM's SHA-256. Build-only crates
+  and compile-time macros are listed as not in the image, with the reason; two
+  crates built only for UEFI or WebAssembly targets are listed in a table.
+  libffi (static in `cffi`) and libargon2 (in `argon2-cffi-bindings`) have no
+  notice in their wheels, so their texts are kept under
+  `scripts/third_party_notice_texts/` with a provenance header.
+- **Python interpreter.** The stage downloads CPython's source release from
+  www.python.org and checks it against the base image's `PYTHON_SHA256`. It
+  takes `LICENSE`, the incorporated-software section of `Doc/license.rst`, and
+  the texts a reviewed table maps the `sbom.spdx.json` packages to.
+- **Debian packages.** Every installed package in the dpkg status file must
+  have `/usr/share/doc/<package>/copyright`; each entry links to its source on
+  snapshot.debian.org.
+
+The image build therefore needs network access to static.crates.io and
+www.python.org. When an update adds a native distribution, a vendored
+library, an unmapped SBOM package or a crate without a licence, the build
+stops and names it. Review the licence, then add the row to the table in
+`scripts/write_third_party_notices.py`.
+
 ## Frontend build graph
 
 Node and npm are required at the exact `engines` versions in

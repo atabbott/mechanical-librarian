@@ -461,6 +461,16 @@ write check. Catalogue, report and batch tools are not installed; they are
 contributor tools described in the
 [contributor workbench](../development/contributor-workbench.md).
 
+The image carries the licence text of every third-party component in it, in
+`/opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt`. Beside it,
+`third-party-inventory.json` lists each component's name, version and
+licence, and where its text came from. Both are written when the image is
+built. To read the notices:
+
+```text
+docker run --rm --entrypoint cat mechanical-librarian:local /opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt
+```
+
 ## Backups
 
 Back up the stopped `/data` volume and keep your deploy-side files (the

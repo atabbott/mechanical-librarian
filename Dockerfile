@@ -43,6 +43,11 @@ RUN ./configure \
     && make -j"$(nproc)" ffprobe \
     && strip ffprobe \
     && install -m 0755 ffprobe /usr/local/bin/ffprobe
+# The licence this build is distributed under, and the release it came from,
+# for the notices stage below.
+RUN install -D -m 0644 COPYING.LGPLv2.1 /licenses/ffmpeg/COPYING.LGPLv2.1 \
+    && printf '{"version": "%s", "url": "https://ffmpeg.org/releases/ffmpeg-%s.tar.xz", "sha256": "%s"}\n' \
+        "${FFMPEG_VERSION}" "${FFMPEG_VERSION}" "${FFMPEG_SHA256}" > /licenses/ffmpeg/source.json
 
 FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS frontend-build
 WORKDIR /build
@@ -72,6 +77,34 @@ RUN ML_FRONTEND_PREBUILT_DIR=/frontend-dist \
     UV_PROJECT_ENVIRONMENT=/opt/mechanical-librarian \
     uv sync --frozen --no-dev --no-editable
 
+# Every third-party component the image and its browser interface carry gets
+# its licence text here (ADR-0116, decision 7). This stage starts from the
+# shipped stage's own base, so the Debian packages and the interpreter it reads
+# are the ones that ship. It downloads only what it can check by hash: the
+# CPython source release the base image records in `PYTHON_SHA256`, and the
+# Rust crates pydantic-core's own SBOM lists with their SHA-256. The script
+# stops the build when any component has no licence text.
+FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c AS notices
+COPY --from=probe-build /usr/local/bin/ffprobe /usr/local/bin/ffprobe
+COPY --from=probe-build /licenses/ffmpeg /notices/ffmpeg
+COPY --from=frontend-build /build/frontend/build-notices/browser-packages.json /notices/browser-packages.json
+COPY --from=build /opt/mechanical-librarian /opt/mechanical-librarian
+COPY LICENSES/Inter-OFL-1.1.txt /notices/Inter-OFL-1.1.txt
+COPY scripts/write_third_party_notices.py /notices/write_third_party_notices.py
+COPY scripts/third_party_notice_texts /notices/texts
+RUN python3 -I /notices/write_third_party_notices.py \
+        --output /licenses \
+        --site-packages /opt/mechanical-librarian/lib/python3*/site-packages \
+        --site-packages "$(python3 -I -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" \
+        --browser-notices /notices/browser-packages.json \
+        --font-licence /notices/Inter-OFL-1.1.txt \
+        --ffmpeg-dir /notices/ffmpeg \
+        --ffprobe /usr/local/bin/ffprobe \
+        --supplement-texts /notices/texts \
+        --cpython-source-url "https://www.python.org/ftp/python/${PYTHON_VERSION}/Python-${PYTHON_VERSION}.tar.xz" \
+        --cpython-sha256 "${PYTHON_SHA256}" \
+        --cpython-version "${PYTHON_VERSION}"
+
 FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
 COPY --from=probe-build /usr/local/bin/ffprobe /usr/local/bin/ffprobe
 RUN /usr/local/bin/ffprobe -version \
@@ -79,6 +112,7 @@ RUN /usr/local/bin/ffprobe -version \
     && useradd --system --uid 65532 --gid librarian --home-dir /nonexistent --shell /usr/sbin/nologin librarian \
     && install -d -o librarian -g librarian -m 0700 /data
 COPY --from=build /opt/mechanical-librarian /opt/mechanical-librarian
+COPY --from=notices /licenses /opt/mechanical-librarian/licenses
 USER 65532:65532
 EXPOSE 8443
 VOLUME ["/data"]

@@ -3,11 +3,14 @@ import path from 'node:path'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vitest/config'
 
+import { thirdPartyNotices } from './scripts/third-party-notices.mjs'
+
 const outputDirectory = process.env.ML_FRONTEND_OUT_DIR ?? 'dist'
+const noticesOutput = process.env.ML_FRONTEND_NOTICES_OUT ?? 'build-notices/browser-packages.json'
 
 export default defineConfig({
   base: '/assets/review-app/',
-  plugins: [react()],
+  plugins: [react(), thirdPartyNotices({ output: path.resolve(process.cwd(), noticesOutput) })],
   build: {
     outDir: path.resolve(process.cwd(), outputDirectory),
     emptyOutDir: true,
