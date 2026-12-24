@@ -24,6 +24,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
     request_matching_check,
+    requeue_case_projection,
 )
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.metadata_policy import PolicyNotebook
@@ -1198,6 +1199,109 @@ def test_scan_now_rediscovers_a_closed_scan_opened_again_for_requeued_work(
     ).fetchone() == ("queued", 0, 0)
     _discover_b(library, 50)
     library.reopen()
+    library.repository.close()
+
+
+@pytest.mark.parametrize(
+    "ending",
+    ("failed", "polled", "rediscovered", "discovery_failed"),
+    ids=("failed", "polled", "rediscovered", "discovery_failed"),
+)
+def test_a_scan_opened_again_within_the_second_it_closed_keeps_its_time(
+    tmp_path: Path, ending: str
+) -> None:
+    """A closed scan opened again with no trigger within the second it
+    closed is written one second on, past its finished enrollment, so the
+    finished cycle is history and its works may differ from the
+    authoritative ones. Every later write in that second keeps that time:
+    the poll's scan requests, the projection's failure, the settle that
+    closes the scan or queues it for a rediscovery, and that discovery's
+    claim, qualification, completion or failure. Each once wrote the second
+    itself, back to the enrollment's, and the next open refused the store
+    as incompatible.
+
+    Negative control: with `MAX(?,updated_at)` dropped from the settle's
+    close in `_settle_finished_scans`, the failed case is refused; dropped
+    from the request's write to an open or a queued scan in
+    `_request_review_scan_unpaused`, the polled case is; dropped from the
+    stale work's write in `fail_review_pipeline_action` or the discovery
+    claim, the rediscovered and discovery_failed cases are, and from the
+    settle's requeue those and the polled case; dropped from
+    `qualify_review_discovery`, the discovery's completion or its failure,
+    that case is."""
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    connection = library.repository._connection
+    (at,) = connection.execute(
+        "SELECT updated_at FROM review_preparation_scans"
+    ).fetchone()
+    assert connection.execute(
+        "SELECT cycle_state,updated_at FROM review_preparation_presentation "
+        "WHERE row_kind='enrollment'"
+    ).fetchone() == ("completed", at)
+    scan = "SELECT state,updated_at FROM review_preparation_scans"
+
+    def poll() -> tuple[str, int]:
+        library.repository.request_review_scan(
+            "primary", "ebooks", "lib-1", PRODUCER, at
+        )
+        library.reopen()
+        return library.repository._connection.execute(scan).fetchone()
+
+    # Resume's requeue, in the second the scan closed.
+    connection.execute("BEGIN IMMEDIATE")
+    requeue_case_projection(connection, library.case_id, at)
+    connection.execute("COMMIT")
+    library.reopen()
+    if ending == "polled":
+        assert poll() == ("processing", at + 1)
+    action = _claim(library, at)
+    assert (action.item_id, action.stage) == ("item-1", "projection")
+    library.repository.fail_review_pipeline_action(
+        action,
+        "stale" if ending in {"rediscovered", "discovery_failed"} else "failed",
+        False,
+        at,
+    )
+    library.reopen()
+    assert library.repository.claim_review_pipeline_action(at) is None
+    library.reopen()
+    if ending == "failed":
+        assert library.repository._connection.execute(scan).fetchone() == (
+            "completed",
+            at + 1,
+        )
+    elif ending == "polled":
+        # The poll asked for a scan while the scan was open.
+        assert library.repository._connection.execute(scan).fetchone() == (
+            "queued",
+            at + 1,
+        )
+        assert poll() == ("queued", at + 1)
+    else:
+        assert library.repository._connection.execute(scan).fetchone() == (
+            "queued",
+            at + 1,
+        )
+        discovery = _claim(library, at)
+        assert discovery.stage == "discovery"
+        library.reopen()
+        if ending == "rediscovered":
+            assert library.repository.qualify_review_discovery(discovery, at)
+            library.reopen()
+            library.repository.complete_review_discovery(
+                discovery, 1, "a" * 64, _entries(library.report), at
+            )
+            state = "processing"
+        else:
+            library.repository.fail_review_pipeline_action(
+                discovery, "library_unavailable", False, at
+            )
+            state = "completed_with_failures"
+        library.reopen()
+        assert library.repository._connection.execute(scan).fetchone() == (
+            state,
+            at + 1,
+        )
     library.repository.close()
 
 
