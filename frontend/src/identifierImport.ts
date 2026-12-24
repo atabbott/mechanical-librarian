@@ -46,7 +46,8 @@ export const summaryLine = (preview: Pick<IdentifierPreviewView, 'rows'>) =>
 export const reasonCopy: Readonly<Record<IdentifierRefusedRow['reason'], string>> = {
   no_item: 'Matches no work in this library',
   ambiguous: 'Matches more than one work. Use the item ID or a longer path.',
-  invalid_isbn: 'Needs an ISBN of 10 digits, or 13 starting 978 or 979, with a matching check digit',
+  invalid_isbn:
+    'Needs an ISBN of 10 digits, or 13 starting 978 or 979, with a matching check digit',
   invalid_asin: 'Needs an ASIN of 10 letters and digits',
   asin_for_ebook: 'This is an ASIN, and an ebook needs an ISBN',
   isbn_for_audiobook: 'This is an ISBN, and an audiobook needs an ASIN',
