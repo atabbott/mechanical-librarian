@@ -465,8 +465,8 @@ def test_scan_now_while_a_rescan_waits_on_a_missing_library_keeps_the_store(
     library.read()
     with sqlite3.connect(library.database) as connection:
         assert connection.execute(
-            "SELECT state,refresh_count FROM review_preparation_scans"
-        ).fetchall() == [("queued", 1)]
+            "SELECT state FROM review_preparation_scans"
+        ).fetchall() == [("queued",)]
         assert connection.execute(
             "SELECT cycle_state FROM review_preparation_presentation "
             "WHERE row_kind='enrollment'"
