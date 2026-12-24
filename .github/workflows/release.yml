@@ -40,6 +40,12 @@ concurrency:
 env:
   IMAGE: ghcr.io/atabbott/mechanical-librarian
 
+# `bash` (rather than the default) adds pipefail: a failed command anywhere
+# in a pipeline fails its step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   # Read-only. Everything a release is made of is built and checked here, and
   # handed to `publish` as one artifact, so no step with write authority ever
@@ -418,12 +424,15 @@ jobs:
           version="${TAG#v}"
           latest=false
           if [[ "$version" != *-rc.* ]]; then
+            # Fetched on its own line so a failed call stops the step rather
+            # than leaving this tag as the only final it knows of.
+            published="$(
+              gh api --paginate "repos/$REPOSITORY/releases?per_page=100" \
+                --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
+            )"
             newest="$(
-              {
-                echo "$TAG"
-                gh api --paginate "repos/$REPOSITORY/releases?per_page=100" \
-                  --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
-              } | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1
+              printf '%s\n' "$TAG" "$published" \
+                | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1
             )"
             if [ "$newest" = "$TAG" ]; then latest=true; fi
           fi

@@ -172,6 +172,20 @@ def test_publishing_needs_a_pushed_tag_and_a_build_without_refusals() -> None:
     assert "    needs: build\n" in JOBS["publish"]
 
 
+def test_every_step_fails_on_a_failure_anywhere_in_a_pipeline() -> None:
+    assert "\ndefaults:\n  run:\n    shell: bash\n" in SOURCE
+    assert "    shell:" not in SOURCE.split("\njobs:\n", 1)[1]
+
+
+def test_an_empty_scan_counts_only_when_osv_answered() -> None:
+    # osv-scanner reports nothing when it cannot reach OSV.
+    names = [name for name, _ in workflow_steps("jobs:\n  build:\n" + JOBS["build"])]
+    scan = names.index("Scan the image")
+    check = names.index("Check the scan's advisory lookup answered")
+    assert scan < check < names.index("Summarise the scan")
+    assert "https://api.osv.dev/v1/query" in JOBS["build"]
+
+
 def test_the_build_runs_for_a_tag_or_a_dry_run_by_hand_only() -> None:
     assert (
         JOBS["build"]
@@ -246,6 +260,10 @@ def test_latest_moves_only_to_the_newest_published_final() -> None:
     assert 'if [[ "$version" != *-rc.* ]]; then' in tag
     assert "select(.draft == false and .prerelease == false) | .tag_name" in tag
     assert "| sort -V | tail -n 1" in tag
+    # The list is fetched on its own line, so a failed call stops the step
+    # instead of leaving this tag as the only final it knows of.
+    assert 'published="$(\n              gh api --paginate' in tag
+    assert "grep -E '^v[0-9]+\\.[0-9]+\\.[0-9]+$'" in tag
     assert 'if [ "$newest" = "$TAG" ]; then latest=true; fi' in tag
     # Every name the job writes is read back and must name the signed digest.
     assert 'for name in "${names[@]}"; do' in tag
