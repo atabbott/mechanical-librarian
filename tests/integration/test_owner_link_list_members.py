@@ -9,7 +9,9 @@ unions both records' tags into one value citing both, so the whole-value
 link gate alone let a tag only the link's record holds be written. Each
 withheld list has an ungated control showing Automatic would otherwise
 write it, and a list whose every member the item itself holds still
-decides.
+decides. A store an earlier build decided such a list in is regenerated at
+the upgrade, which closes its planned write and leaves the field to the
+owner.
 """
 
 from __future__ import annotations
@@ -19,14 +21,38 @@ from collections.abc import Callable
 from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import httpx
 import pytest
 
+from mechanical_librarian.adapters.field_effect_authority import (
+    PersistedFieldEffectAuthority,
+)
+from mechanical_librarian.adapters.field_effect_fakes import (
+    FakeBackupReadiness,
+    FakeCapabilityObserver,
+    FakeDependencyCurrentness,
+    FakeForwardReevaluation,
+    FakeTargetService,
+    PrivateCoverRecoveryStore,
+)
+from mechanical_librarian.adapters.field_effect_runtime import PersistedEffectConsent
+from mechanical_librarian.adapters.persistence import schema
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.regeneration import (
+    SQLiteRegenerationStore,
+)
+from mechanical_librarian.application.field_effects import GuardedFieldApplication
 from mechanical_librarian.application.metadata_policy import _cell, preview_policy
+from mechanical_librarian.application.metadata_report import (
+    DerivedRegenerationRequired,
+)
+from mechanical_librarian.application.regenerate_derived import upgrade_on_start
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+from mechanical_librarian.domain import reviewer_decision_summary, shadow_outcome
 from mechanical_librarian.domain.audiobook_corroboration import owner_band_recordings
+from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     TargetDestination,
@@ -35,6 +61,7 @@ from mechanical_librarian.domain.proposal_set import owner_link_reached
 from tests.support.audiobook_providers import payload
 from tests.support.close_recordings import _beside_another_listing, _case, _profile
 from tests.support.genre_reports import publish_genre_case
+from tests.support.ledger_partition import rewrite
 from tests.support.owner_link_audiobooks import (
     _LEAD_EDITION,
     AUDIO_AUTHOR,
@@ -45,6 +72,7 @@ from tests.support.owner_link_audiobooks import (
 )
 from tests.support.owner_link_audiobooks import _audnexus as _captured_audnexus
 from tests.support.policy_preview import _Capture
+from tests.support.prepared_library import _not_configured, current_proposal
 
 OWN_ASIN = payload("audnexus_book")["asin"]
 WITHHELD = "Only the book you linked supports this value, so it is left to you."
@@ -378,3 +406,173 @@ def test_beside_a_recording_only_the_owner_s_band_keeps_the_link_s_tag_names_the
     assert outcomes["tags"] == outcome
     assert decided == set()
     assert fields["tags"]["automatic_withheld_reason"] == line
+
+
+# --- An upgrade over a list decided before the member rule ------------------
+
+_CAPABILITY = "c" * 64
+
+
+def _whole_value_rule(
+    report: MetadataReport, references: tuple[str, ...], *_: object
+) -> bool:
+    """`_rich_routing`'s link gate as builds before #2331 applied it: only
+    every cited record kept by the link leaves a value to the owner, which
+    `owner_link_only` still answers when called without a list."""
+    return reviewer_decision_summary.owner_link_only(report, references)
+
+
+def _guarded(
+    repository: Any, target: FakeTargetService, root: Path
+) -> GuardedFieldApplication:
+    """The guarded writer over the store's own authority and consent."""
+    return GuardedFieldApplication(
+        repository,
+        target,
+        FakeBackupReadiness(),
+        FakeCapabilityObserver(_CAPABILITY),
+        PersistedFieldEffectAuthority(repository),
+        FakeDependencyCurrentness(),
+        PersistedEffectConsent(repository),
+        PrivateCoverRecoveryStore(root / "recovery", lambda _: b"old-cover"),
+        FakeForwardReevaluation(),
+        lambda: 1_000,
+    )
+
+
+def _planned_under_the_earlier_rule(
+    repository: Any, report: MetadataReport, root: Path
+) -> tuple[str, str]:
+    """The earlier build decides the mixed list and plans its write, never
+    sent. Returns the case and the plan."""
+    with mock.patch.object(shadow_outcome, "owner_link_only", _whole_value_rule):
+        case_id, _ = publish_genre_case(
+            repository, report, category="tags", options={"tags": "fill_empty"}
+        )
+    ((document,),) = repository._connection.execute(
+        "SELECT document FROM automatic_decisions WHERE review_case_id=?",
+        (case_id,),
+    ).fetchall()
+    decision = AutomaticDecision.from_json(document)
+    assert decision.destination == "tags"
+    authority = PersistedFieldEffectAuthority(repository)
+    snapshot = authority.resolve(decision)
+    assert snapshot.decision_value == {
+        "kind": "list",
+        "value": ["Own Tag", "Linked Tag"],
+    }
+    repository.grant_field_effect_consents(
+        snapshot.connection, (snapshot.library,), ("tags",), 900
+    )
+    operation = _guarded(repository, FakeTargetService(), root).plan(
+        decision,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination=snapshot.destination,
+        pre_value=snapshot.pre_value,
+        desired_value=snapshot.decision_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=_CAPABILITY,
+    )
+    assert operation is not None and operation.state == "planned"
+    assert authority.current(operation.plan.authority)
+    return case_id, operation.plan.plan_id
+
+
+def test_an_upgrade_leaves_a_list_decided_before_the_member_rule_to_the_owner(
+    tmp_path: Path,
+) -> None:
+    """A store an earlier build left holding a mixed tag list decided and its
+    write planned. The build that brings the member rule takes another
+    derived version (Derived regeneration required; the test names it by
+    rewriting the ledger's), so the store is not served until the
+    container's start regenerates it. The regeneration closes the plan
+    unsent, the next reading leaves the field to the owner with the link's
+    line and offers each source's list, the history reads, and no write
+    reaches the library."""
+    report = _report(
+        tmp_path / "report", (_FANTASY, ("Own Tag",)), (_FANTASY, ("Linked Tag",)), {}
+    )
+    database = tmp_path / "report" / "state.sqlite3"
+    with closing(open_repository(database)) as repository:
+        old_case, plan_id = _planned_under_the_earlier_rule(
+            repository, report, tmp_path
+        )
+    # The new build's start: another build's derived partition is refused
+    # until it is regenerated, and the start regenerates it.
+    assert (
+        rewrite(
+            database,
+            f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}",
+        )
+        == 1
+    )
+    with pytest.raises(DerivedRegenerationRequired):
+        open_repository(database)
+    assert (
+        upgrade_on_start(
+            SQLiteRegenerationStore(database, lambda: 1_700_000_000),
+            configuration=_not_configured,
+            grace_seconds=0,
+        )
+        is None
+    )
+    with closing(open_repository(database)) as repository:
+        # The plan closed unsent; sending it now reaches nothing.
+        target = FakeTargetService()
+        sent: list[str] = []
+        target.before_apply = lambda plan: sent.append(plan.plan_id)
+        closed = _guarded(repository, target, tmp_path).apply(plan_id)
+        assert (closed.state, closed.failure) == ("superseded", "authority_superseded")
+        assert not PersistedFieldEffectAuthority(repository).current(
+            closed.plan.authority
+        )
+        assert sent == []
+        # What the start's reading makes again, under the member rule.
+        repository.publish(report, lambda: True)
+        proposal = current_proposal(repository, report)
+        repository.publish_proposal(proposal)
+        case_id = json.loads(repository.admit_review_case(proposal))["review_case_id"]
+        assert case_id is not None and case_id != old_case
+        outcome = next(
+            value
+            for value in json.loads(repository.persist_shadow_outcome(case_id, 1_001))[
+                "outcomes"
+            ]
+            if value["destination"] == "tags"
+        )
+        assert repository.shadow_posture() == "automatic"
+        assert (
+            outcome["policy_destination"],
+            outcome["disposition"],
+            outcome["reason_code"],
+        ) == ("automatic", "abstention", "owner_link_unqualified")
+        assert repository._connection.execute(
+            "SELECT COUNT(*) FROM automatic_decisions"
+        ).fetchone() == (0,)
+        assert repository.pending_field_effect_decision_documents(100) == ()
+        field = next(
+            value
+            for value in InspectCurrentReviewCase(repository).run(case_id)["fields"]
+            if value["destination"] == "tags"
+        )
+        assert _written(field) is None
+        assert field["automatic_withheld_reason"] == WITHHELD
+        # The owner's choice: each source's list is offered, and the field
+        # takes an entered value.
+        assert field["needs_attention"] and field["editable"]
+        assert "accept" in field["decision_actions"]
+        assert [value["value"] for value in field["proposed_values"]] == [
+            ["Own Tag"],
+            ["Linked Tag"],
+        ]
+        # The history reads: the new case's in full, and the earlier case,
+        # which the regeneration dropped with everything preparation made,
+        # as empty rather than refused.
+        assert [
+            event["kind"] for event in repository.get_review_case_history(case_id, 100)
+        ] == ["linked", "preview_recorded", "admitted"]
+        assert repository.get_review_case_history(old_case, 100) == ()

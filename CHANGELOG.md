@@ -1357,12 +1357,12 @@ brackets are GitHub issues.
 - A workspace link opened from another site, a local file or a chat opens
   signed in instead of asking for the password again; a change sent from
   another site is still refused (#2109).
-- With an audiobook linked through Find this book and Tags on Automatic with
-  "Fill only when empty" or "Add missing values", Automatic wrote a tag list
-  even when one tag came only from the book you linked. Such a list is now
-  left to you, with "Only the book you linked supports this value, so it is
-  left to you." You can still choose it. A list whose every tag another source
-  gives, or the field already holds, is written as before (#2331).
+- **Derived regeneration required.** With an audiobook linked through Find this
+  book and Tags on Automatic with "Fill only when empty" or "Add missing values",
+  Automatic wrote a tag list even when one tag came only from the book you linked.
+  Such a list is now left to you, with "Only the book you linked supports this
+  value, so it is left to you." You can still choose it. A list whose every tag
+  another source gives, or the field already holds, is written as before (#2331).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
