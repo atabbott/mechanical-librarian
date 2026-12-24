@@ -322,7 +322,14 @@ def probe_server(
             "Pass --local-projector-file with the file you gave the server's "
             "--mmproj, so the run records it."
         )
-    model = read_model_file(Path(view["model_path"]), "model file")
+    model_path = Path(view["model_path"])
+    if not model_path.is_absolute():
+        # A relative path would be opened from this folder, not the server's.
+        raise LocalRefused(
+            f"The server at {origin} names its model file {model_path} without "
+            "a full path. Start it again with the full path after -m."
+        )
+    model = read_model_file(model_path, "model file")
     seen = None if projector is None else read_model_file(projector, "projector file")
     return LocalServer(origin, deadline_seconds, view, model, seen)
 

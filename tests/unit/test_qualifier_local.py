@@ -597,6 +597,8 @@ def test_the_preflight_refuses_a_server_it_cannot_use(
     assert "not a llama.cpp server" in _refused(["preflight", *options], both)
     server.props = {**Server(files[0]).props, "model_path": str(files[0]) + ".gone"}
     assert "could not be read" in _refused(["preflight", *options], both)
+    server.props = {**Server(files[0]).props, "model_path": files[0].name}
+    assert "without a full path" in _refused(["preflight", *options], both)
     assert server.posts == []
 
 
