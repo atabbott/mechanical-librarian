@@ -882,11 +882,11 @@ brackets are GitHub issues.
   an upgrade that reads the library again or a new adviser. Turn the switch off
   first if you do not want that (#2229).
 - **Derived regeneration required.** An empty ebook ISBN has a second way to be
-  chosen. It takes the ISBN the file itself states when a source record for the
-  same book states it too, or when the file states it in both its package
-  details and its copyright page. Automatic writes none of these until you have
-  checked a private sample of about 40 and a qualification record is added.
-  Until then the field needs you and says why (#2253).
+  chosen. It takes the ISBN the file states when a source record for the same
+  book states it too, or the file's package details and copyright page both do.
+  Automatic writes none of these until you have checked a private sample of
+  about 40 and a qualification record is added. Until then the field needs you
+  and says why (#2253).
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 
