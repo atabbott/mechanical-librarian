@@ -415,11 +415,17 @@ _FAILED_ANSWER_SQL = (
     "json_extract(consideration.document,'$.reviewer_failure') IS NOT NULL "
     "AND NOT " + _OWNER_DECIDED_COVER_SQL
 )
+# Whether a failed answer was refused for credit or a spending limit (#2279).
+_CREDIT_FAILURE_SQL = (
+    "json_extract(consideration.document,'$.reviewer_failure.code') "
+    "IN ('quota_exhausted','spend_limit_reached')"
+)
 # Whether a failed answer is due by its pace: its comparison and up to four
 # before it, each superseding the last, all failed under the same reviewer
 # engine and model, and the hours since the current one reached 1, 2, 4, 8 or
 # 16 for one to five of them. A sixth failure in a row is asked again only by
-# a reviewer save or Scan now; a new reviewer starts its own count.
+# a reviewer save or Scan now; a new reviewer starts its own count. A credit
+# refusal is no failure of the model, so it ends the run (#2279).
 _FAILED_ANSWER_PACE_SQL = (
     "(WITH RECURSIVE failed(consideration_id,depth) AS ("
     "SELECT consideration.consideration_id,1 UNION ALL "
@@ -430,6 +436,7 @@ _FAILED_ANSWER_PACE_SQL = (
     "ON earlier.consideration_id=later.supersedes_id "
     "WHERE failed.depth<6 "
     "AND json_extract(earlier.document,'$.reviewer_failure') IS NOT NULL "
+    "AND NOT " + _CREDIT_FAILURE_SQL.replace("consideration.", "earlier.") + " "
     "AND json_extract(earlier.document,'$.reviewer_engine') "
     "IS json_extract(consideration.document,'$.reviewer_engine') "
     "AND json_extract(earlier.document,'$.reviewer_model') "
@@ -437,19 +444,46 @@ _FAILED_ANSWER_PACE_SQL = (
     "SELECT max(depth)<=5 "
     "AND consideration.occurred_at+(3600<<(max(depth)-1))<=:now FROM failed)"
 )
+# The pause of the service that gave the failed answer, at the live access
+# revision `:ready` (#2279).
+_ANSWER_HOLD_SQL = (
+    "(SELECT hold.next_check_at FROM reviewer_service_holds hold "
+    "WHERE hold.engine=json_extract(consideration.document,'$.reviewer_engine') "
+    "AND hold.access_revision=:ready)"
+)
+# Whether `consideration` is its service's oldest current failed answer the
+# owner has not decided: the one a paused service's check asks (#2279).
+_OLDEST_FAILED_ANSWER_SQL = (
+    "consideration.consideration_id=(SELECT oldest.consideration_id "
+    "FROM current_cover_considerations oldest_pointer "
+    "JOIN cover_considerations oldest "
+    "ON oldest.consideration_id=oldest_pointer.consideration_id WHERE "
+    + _FAILED_ANSWER_SQL.replace("consideration.", "oldest.")
+    + " AND json_extract(oldest.document,'$.reviewer_engine') "
+    "IS json_extract(consideration.document,'$.reviewer_engine') "
+    "ORDER BY oldest.occurred_at,oldest.consideration_id LIMIT 1)"
+)
 # Whether a current case's cover comparison `consideration` is due to be
 # compared again (#2289): it was made under another replay reference than the
 # live `:replay` (another cover policy, observer, contract or Book matching
 # level), or, while a cover reviewer is ready at access revision `:ready`, its
-# answer failed and either was given at another recorded revision or is due
-# by its pace. A failure that recorded no revision is due by its pace alone,
-# so it cannot be asked again at every discovery. With no live reference or
-# no ready reviewer that half is false.
+# answer failed and either was given at another recorded revision, was
+# refused for credit, or is due by its pace. A failure that recorded no
+# revision is due by its pace alone, so it cannot be asked again at every
+# discovery. While the answer's service is paused (#2279), only its oldest
+# failed answer is due, once its check is. With no live reference or no ready
+# reviewer that half is false.
 _FAILED_ANSWER_DUE_SQL = (
     "(:ready IS NOT NULL AND "
     + _FAILED_ANSWER_SQL
-    + " AND (json_extract(consideration.document,'$.reviewer_access_revision') "
-    "!= :ready OR " + _FAILED_ANSWER_PACE_SQL + "))"
+    + " AND CASE WHEN "
+    + _ANSWER_HOLD_SQL
+    + " IS NOT NULL THEN ("
+    + _ANSWER_HOLD_SQL
+    + "<=:now AND "
+    + _OLDEST_FAILED_ANSWER_SQL
+    + ") ELSE (json_extract(consideration.document,'$.reviewer_access_revision') "
+    "!= :ready OR " + _CREDIT_FAILURE_SQL + " OR " + _FAILED_ANSWER_PACE_SQL + ") END)"
 )
 _COVER_DUE_SQL = (
     "((:replay IS NOT NULL AND "

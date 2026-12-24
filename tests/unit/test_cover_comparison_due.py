@@ -2,7 +2,8 @@
 
 `_COVER_DUE_SQL` is read here over the columns it names alone, so a failed
 comparison can carry what preparation does not store today: a failure with
-no access revision while a cover reviewer is ready.
+no access revision while a cover reviewer is ready. A paused reviewer service
+(#2279) is read from its pause.
 """
 
 from __future__ import annotations
@@ -36,6 +37,14 @@ def _store() -> sqlite3.Connection:
         "decision_id TEXT)"
     )
     connection.execute("CREATE TABLE automatic_cover_selections(decision_id TEXT)")
+    connection.execute(
+        "CREATE TABLE current_cover_considerations(review_case_id TEXT PRIMARY KEY,"
+        "consideration_id TEXT)"
+    )
+    connection.execute(
+        "CREATE TABLE reviewer_service_holds(engine TEXT PRIMARY KEY,"
+        "access_revision INTEGER,next_check_at INTEGER)"
+    )
     return connection
 
 
@@ -44,28 +53,42 @@ def _fail(
     at: int,
     revision: int | None,
     model: str = "synthetic/reviewer",
+    *,
+    code: str = "unavailable",
+    engine: str = "openrouter",
+    case: str = "case-0",
 ) -> str:
-    """Record a failed comparison by `model` superseding the latest one."""
+    """Record a failed comparison by `model` superseding the case's latest
+    one, and make it the case's current comparison."""
     (count,) = connection.execute(
         "SELECT count(*) FROM cover_considerations"
+    ).fetchone()
+    previous = connection.execute(
+        "SELECT consideration_id FROM current_cover_considerations "
+        "WHERE review_case_id=?",
+        (case,),
     ).fetchone()
     consideration_id = f"comparison-{count}"
     connection.execute(
         "INSERT INTO cover_considerations VALUES(?,?,?,?)",
         (
             consideration_id,
-            None if count == 0 else f"comparison-{count - 1}",
+            None if previous is None else previous[0],
             at,
             json.dumps(
                 {
                     "replay_reference": _REPLAY,
                     "reviewer_access_revision": revision,
-                    "reviewer_engine": "openrouter",
+                    "reviewer_engine": engine,
                     "reviewer_model": model,
-                    "reviewer_failure": {"attempts": [], "code": "unavailable"},
+                    "reviewer_failure": {"attempts": [], "code": code},
                 }
             ),
         ),
+    )
+    connection.execute(
+        "INSERT OR REPLACE INTO current_cover_considerations VALUES(?,?)",
+        (case, consideration_id),
     )
     return consideration_id
 
@@ -162,3 +185,62 @@ def test_a_new_reviewer_starts_its_own_count_of_failures() -> None:
         at += hours * _HOUR
         latest = _fail(connection, at, 7, "synthetic/other-reviewer")
     assert not _due(connection, latest, at + 10_000 * _HOUR)
+
+
+def test_a_credit_refusal_is_due_at_once_and_never_counts_toward_the_pace() -> None:
+    """With no pause, a refused-for-credit answer is asked again at once, and
+    a model failure after one starts its own count.
+
+    Negative control: walking the chain through the credit refusal, the
+    model failure after five others and a refusal is past the fifth and is
+    never due by its pace."""
+    connection = _store()
+    at = 1_000
+    for _failure in range(5):
+        _fail(connection, at, 7)
+        at += 20 * _HOUR
+    refused = _fail(connection, at, 7, code="quota_exhausted")
+    assert _due(connection, refused, at)
+    at += 1
+    latest = _fail(connection, at, 7)
+    assert not _due(connection, latest, at + _HOUR - 1)
+    assert _due(connection, latest, at + _HOUR)
+
+
+def test_while_a_service_is_paused_only_its_oldest_failed_answer_is_due_at_its_check() -> (
+    None
+):
+    """A paused service's failed answers wait, a model failure at another
+    revision included; at its check only the oldest one the owner has not
+    decided is due. Another service's answers keep their own rule, and a
+    pause at another revision is no pause.
+
+    Negative control: without the oldest-answer term every failed answer on
+    the paused service is due at the check."""
+    connection = _store()
+    decided = _fail(connection, 900, 7, code="quota_exhausted", case="case-a")
+    connection.execute(
+        "INSERT INTO cover_consideration_events VALUES(?,?,?)",
+        (decided, "kept_incumbent", "synthetic-decision"),
+    )
+    oldest = _fail(connection, 1_000, 7, code="quota_exhausted", case="case-b")
+    other_revision = _fail(connection, 1_100, 6, case="case-c")
+    credit = _fail(connection, 1_200, 7, code="spend_limit_reached", case="case-d")
+    elsewhere = _fail(
+        connection, 1_300, 7, code="quota_exhausted", engine="anthropic", case="case-e"
+    )
+    connection.execute(
+        "INSERT INTO reviewer_service_holds VALUES('openrouter',7,5_000)"
+    )
+    paused = (oldest, other_revision, credit)
+    for now in (1_300, 4_999):
+        assert [_due(connection, value, now) for value in paused] == [False] * 3
+        assert _due(connection, elsewhere, now)
+    assert [_due(connection, value, 5_000) for value in paused] == [
+        True,
+        False,
+        False,
+    ]
+    assert not _due(connection, decided, 5_000)
+    connection.execute("UPDATE reviewer_service_holds SET access_revision=6")
+    assert [_due(connection, value, 1_300) for value in paused] == [True] * 3
