@@ -26,7 +26,7 @@ brackets are GitHub issues.
   when `review-bootstrap.json` is not mounted. The file still works alone.
   The file with a variable, or a variable with an unknown name, stops
   startup. An install that mounts the file moves its values or keeps it, as
-  [Upgrades](docs/operations/upgrades.md) says.
+  [Upgrades](docs/operations/upgrades.md) says (#2370).
 - A schema change to the catalogue, provider-recovery or session database no
   longer stops the container: the start moves that file into `/data/set-aside/`
   (deleted at a later start once 30 days old), logs `store_set_aside` and starts

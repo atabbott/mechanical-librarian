@@ -406,6 +406,29 @@ def test_both_bootstrap_sources_stop_only_the_checks_that_need_them(
     )
 
 
+def test_a_dangling_environment_link_is_named_like_a_dangling_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copies = tmp_path / "copies"
+    _store_copies(copies)
+    (copies / "review-bootstrap.json").unlink()
+    (copies / "environment.txt").symlink_to(tmp_path / "nowhere.txt")
+    _no_replay(monkeypatch)
+
+    code, printed = _run(["--copies", str(copies), "--output", str(tmp_path / "r")])
+
+    assert code == 1
+    assert printed.splitlines()[0] == (
+        "Did not write cold-start-report.json: No file at the --environment "
+        "path. Save the container's variables there with the docker inspect "
+        "command in docs/operations/cold-start-report.md."
+    )
+    assert printed.splitlines()[4] == (
+        "Did not write hardcover-series-sample.txt: this checkout cannot read "
+        "the address in environment.txt."
+    )
+
+
 def test_an_unreadable_environment_file_names_the_variable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

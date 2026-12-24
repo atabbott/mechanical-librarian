@@ -243,14 +243,16 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
         "review-bootstrap.json."
     )
     # As at startup: config.json alone decides, and the variables and a
-    # bootstrap file together are refused rather than one picked.
+    # bootstrap file together are refused rather than one picked. Like
+    # config.json, an environment.txt that is only a dangling link still
+    # counts, so its own refusal names it.
     startup = [
         (option, copies / name)
-        for option, name in (
-            ("--environment", ENVIRONMENT_FILE),
-            ("--bootstrap", "review-bootstrap.json"),
+        for option, name, present in (
+            ("--environment", ENVIRONMENT_FILE, os.path.lexists),
+            ("--bootstrap", "review-bootstrap.json", os.path.exists),
         )
-        if (copies / name).exists()
+        if present(copies / name)
     ]
     if os.path.lexists(copies / "config.json"):
         settings = ("--config", copies / "config.json")

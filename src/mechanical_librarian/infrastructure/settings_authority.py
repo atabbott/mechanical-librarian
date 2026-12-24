@@ -50,6 +50,7 @@ TLS_CERTIFICATE_VARIABLE: Final = VARIABLE_PREFIX + "TLS_CERTIFICATE_FILE"
 TLS_PRIVATE_KEY_VARIABLE: Final = VARIABLE_PREFIX + "TLS_PRIVATE_KEY_FILE"
 MOUNT_VARIABLE_PREFIX: Final = VARIABLE_PREFIX + "MOUNT_"
 _MOUNT_NAME: Final = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+_PRINTABLE_NAME: Final = re.compile(r"[A-Za-z0-9_]*")
 _TRANSPORT_VARIABLES: Final = (
     ORIGIN_VARIABLE,
     TRUSTED_PROXIES_VARIABLE,
@@ -85,6 +86,15 @@ TOO_MANY_MOUNTS: Final = "Set at most 32 {prefix}<NAME> variables."
 BOTH_SOURCES: Final = (
     "{variable} is set and {path} is mounted, so keep the variables or the "
     "file and remove the other."
+)
+UNCHECKED_PATH: Final = (
+    "{variable} is set, but Mechanical Librarian cannot check whether anything "
+    "is at {path}, so make sure nothing is mounted there or remove the variables."
+)
+# Fixed, because a name that cannot be printed is not echoed.
+UNPRINTABLE_VARIABLE: Final = (
+    f"A {VARIABLE_PREFIX} variable has a name with a character other than a "
+    "letter A to Z, a digit or an underscore, so correct its name or remove it."
 )
 
 _Configuration = TypeVar("_Configuration")
@@ -145,11 +155,24 @@ def load_review_bootstrap(path: Path) -> ReviewBootstrap:
         raise ConfigurationError("review bootstrap is unavailable") from None
 
 
+def _prefixed_names(environment: Mapping[str, str]) -> list[str]:
+    """The names under the prefix, sorted; refuses one that cannot be printed."""
+    names = sorted(name for name in environment if name.startswith(VARIABLE_PREFIX))
+    if any(not _PRINTABLE_NAME.fullmatch(name) for name in names):
+        raise ConfigurationError(UNPRINTABLE_VARIABLE)
+    return names
+
+
 def review_bootstrap_from_environment(
     environment: Mapping[str, str],
 ) -> ReviewBootstrap:
-    """The bootstrap the container's variables state, under the file's rules."""
-    names = sorted(name for name in environment if name.startswith(VARIABLE_PREFIX))
+    """The bootstrap the container's variables state, under the file's rules.
+
+    Beyond the file's rules, both paths of a mount must be absolute, so a
+    value such as ``/library/books:/media/books:ro`` is refused here rather
+    than read with ``ro`` as its container path.
+    """
+    names = _prefixed_names(environment)
     # Ordered by the mount name each one becomes, which "_" sorts differently
     # once lowercased.
     mounts = sorted(
@@ -177,10 +200,14 @@ def review_bootstrap_from_environment(
     entries = []
     for name in mounts:
         service_path, separator, container_path = environment[name].rpartition(":")
+        if not separator:
+            service_path = container_path
+        if not (service_path.startswith("/") and container_path.startswith("/")):
+            raise ConfigurationError(INVALID_VARIABLE.format(variable=name))
         entries.append(
             {
                 "name": name.removeprefix(MOUNT_VARIABLE_PREFIX).lower(),
-                "service_path": service_path if separator else container_path,
+                "service_path": service_path,
                 "container_path": container_path,
                 "read_only": True,
             }
@@ -192,10 +219,11 @@ def review_bootstrap_from_environment(
     except ValidationError as error:
         first = error.errors()[0]
         location = first["loc"]
-        if not location:
-            message = INVALID_TRANSPORT.format(
-                variables=", ".join(n for n in _TRANSPORT_VARIABLES if n in names)
-            )
+        present = [name for name in _TRANSPORT_VARIABLES if name in names]
+        if not location and len(present) == 1:
+            message = INVALID_VARIABLE.format(variable=present[0])
+        elif not location:
+            message = INVALID_TRANSPORT.format(variables=", ".join(present))
         elif location == ("mounts",):
             message = TOO_MANY_MOUNTS.format(prefix=MOUNT_VARIABLE_PREFIX)
         elif location[0] == "mounts":
@@ -217,17 +245,21 @@ def resolve_review_bootstrap(
     Only a genuinely absent path selects the variables; any other answer,
     a dangling link or an unreadable directory included, leaves the file in
     charge, where its own checks refuse it. A variable beside a file is
-    refused before the file is read, so neither silently wins.
+    refused before the file is read, so neither silently wins; when the path
+    could not be looked up at all, the refusal says only that.
     """
     try:
         path.lstat()
     except FileNotFoundError:
         return review_bootstrap_from_environment(environment)
     except OSError:
-        pass
-    names = sorted(name for name in environment if name.startswith(VARIABLE_PREFIX))
+        checked = False
+    else:
+        checked = True
+    names = _prefixed_names(environment)
     if names:
-        raise ConfigurationError(BOTH_SOURCES.format(variable=names[0], path=path))
+        refusal = BOTH_SOURCES if checked else UNCHECKED_PATH
+        raise ConfigurationError(refusal.format(variable=names[0], path=path))
     return load_review_bootstrap(path)
 
 

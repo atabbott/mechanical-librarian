@@ -39,7 +39,7 @@ container's variables. The checks read only the lines that start with
 `MECHANICAL_LIBRARIAN_`:
 
 ```
-docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q mechanical-librarian)" > ~/ml-copies/environment.txt
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q mechanical-librarian)" | grep '^MECHANICAL_LIBRARIAN_' > ~/ml-copies/environment.txt
 ```
 
 Then find the volume name, or the folder, mounted at `/data`:

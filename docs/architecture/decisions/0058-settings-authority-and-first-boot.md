@@ -151,9 +151,9 @@ claim would imply.
 - Security review verifies secret permissions, backup guidance, CSRF/origin
   protection, and preserved contained-reviewer isolation.
 
-## Amendment: store-mode startup settings can come from Compose variables
+## Amendment: store-mode startup settings can come from Compose variables (#2370)
 
-Status: proposed
+Status: proposed (#2370)
 
 **Context.** Setup and store mode required a prepared `review-bootstrap.json`
 before the first start. It was the one part of a store-mode install that

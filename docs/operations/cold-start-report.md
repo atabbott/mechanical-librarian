@@ -20,7 +20,7 @@ container's variables instead. Save it while the app is running, from the
 folder that holds `compose.yaml`:
 
 ```
-docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q mechanical-librarian)" > /copy/environment.txt
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q mechanical-librarian)" | grep '^MECHANICAL_LIBRARIAN_' > /copy/environment.txt
 ```
 
 The report reads the saved settings from the `--database` copy and the media

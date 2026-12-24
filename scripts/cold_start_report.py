@@ -9,8 +9,9 @@ An install with ``config.json`` gives a copy of it with ``--config``. An
 install whose settings are saved in the app gives its startup settings
 instead: ``--environment`` a file of the container's variables, one
 ``KEY=VALUE`` line each as ``docker inspect --format
-'{{range .Config.Env}}{{println .}}{{end}}'`` prints them, or ``--bootstrap`` a
-copy of its ``review-bootstrap.json``. The owner settings are then read from
+'{{range .Config.Env}}{{println .}}{{end}}' <container> | grep
+'^MECHANICAL_LIBRARIAN_'`` prints them, or ``--bootstrap`` a copy of its
+``review-bootstrap.json``. The owner settings are then read from
 the ``--database`` copy through ``OwnerSettingsStore.read`` on the read-only
 connection, and the mounts from those startup settings, and both are projected
 through ``store_runtime_configuration``, the runtime's own projection. The
@@ -74,13 +75,14 @@ import argparse
 import json
 import math
 import os
+import re
 import sqlite3
 import stat
 import sys
 import time
 from collections import Counter
 from pathlib import Path
-from typing import TextIO, cast
+from typing import Final, TextIO, cast
 from urllib.parse import quote
 
 from mechanical_librarian.adapters.operational_evidence import LocalTimingStore
@@ -1996,6 +1998,17 @@ _UNREADABLE_ENVIRONMENT = (
     f"This checkout cannot read the --environment file. {_SAVE_ENVIRONMENT}"
 )
 _REFUSED_ENVIRONMENT = "The --environment file has a setting this checkout refuses."
+_ENVIRONMENT_LINE: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# Gives only the line's number: its content may hold a value.
+MALFORMED_ENVIRONMENT_LINE: Final = (
+    "Line {number} of the --environment file is not a NAME=VALUE line, so save "
+    "the file again with the docker inspect command in "
+    "docs/operations/cold-start-report.md."
+)
+REPEATED_ENVIRONMENT_VARIABLE: Final = (
+    "{variable} is given more than once in the --environment file, so keep "
+    "only the line the container starts with."
+)
 _NO_SAVED_SETTINGS = (
     "The --database copy holds no saved settings. Finish setup in the app "
     "first, or give --config if the install uses config.json."
@@ -2034,15 +2047,28 @@ def _review_bootstrap(path: Path) -> ReviewBootstrap:
 def environment_bootstrap(path: Path) -> ReviewBootstrap:
     """The bootstrap a file of the container's ``KEY=VALUE`` lines states.
 
-    Only names under the variable prefix are kept, so the image's own
-    variables, such as ``PATH``, are never read. Raises
-    ``ConfigurationError`` naming a refused variable, never its value.
+    Empty lines are skipped and any other line must start ``NAME=``; the
+    value is everything after the first ``=``. Names outside the variable
+    prefix, such as the image's ``PATH``, are passed on and ignored there.
+    Raises ``ConfigurationError`` naming a refused variable or line number,
+    never a value.
     """
-    environment = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith(VARIABLE_PREFIX):
-            name, _, value = line.partition("=")
-            environment[name] = value
+    environment: dict[str, str] = {}
+    # Split on line feeds alone, as docker inspect writes them: read_text and
+    # splitlines would also break a value at a carriage return, a form feed or
+    # a Unicode line separator.
+    lines = path.read_bytes().decode("utf-8-sig").split("\n")
+    for number, line in enumerate(lines, start=1):
+        if not line:
+            continue
+        if not _ENVIRONMENT_LINE.match(line):
+            raise ConfigurationError(MALFORMED_ENVIRONMENT_LINE.format(number=number))
+        name, _, value = line.partition("=")
+        if name in environment and name.startswith(VARIABLE_PREFIX):
+            raise ConfigurationError(
+                REPEATED_ENVIRONMENT_VARIABLE.format(variable=name)
+            )
+        environment[name] = value
     return review_bootstrap_from_environment(environment)
 
 

@@ -68,7 +68,7 @@ status line that says who accepted it and when.
 | [0055](0055-connection-scoped-preparation-recovery.md) | accepted | Pause review preparation per target connection |
 | [0056](0056-edition-overflow-work-witness.md) | accepted | Keep a work-only witness when editions overflow |
 | [0057](0057-sustain-explicit-sqlite-aggregate-topology.md) | accepted; amended by 0108 | Keep the explicit SQLite aggregate topology |
-| [0058](0058-settings-authority-and-first-boot.md) | accepted; amendment proposed | Make the settings store authoritative after first boot |
+| [0058](0058-settings-authority-and-first-boot.md) | accepted; #2370 amendment proposed | Make the settings store authoritative after first boot |
 | [0059](0059-deterministic-cover-election.md) | accepted; partly superseded by 0093 and 0094; amended by 0108 | Elect covers deterministically, apart from reviewer advice |
 | [0060](0060-dedicated-review-session-database.md) | accepted | Keep review sessions in a dedicated database |
 | [0061](0061-audiobook-provider-posture.md) | accepted | Admit keyless audiobook providers, Audible catalog first |
@@ -82,7 +82,7 @@ status line that says who accepted it and when.
 | [0069](0069-audiobook-review-cases-and-terminal-outcomes.md) | accepted | Form audiobook review cases and caseless terminals |
 | [0070](0070-isbn-backed-series-identity.md) | accepted | Format source-attested ISBN identity only for automatic series fill |
 | [0071](0071-book-media-guarded-application.md) | accepted; amended by 0108 | Extend guarded application to book-media fields and narrators |
-| [0072](0072-explicit-local-transport.md) | accepted; amended for #2109; amendment proposed | Admit explicit local HTTP and browser HTTPS |
+| [0072](0072-explicit-local-transport.md) | accepted; amended for #2109; #2370 amendment proposed | Admit explicit local HTTP and browser HTTPS |
 | [0073](0073-audiobook-decision-qualification.md) | accepted; partly superseded by 0087 and 0093 | Qualify each audiobook decision tranche separately |
 | [0074](0074-headers-only-media-health-facts.md) | accepted | State media health from header facts |
 | [0075](0075-independent-evidence-led-titles.md) | accepted | Elect ISBN-linked ebook titles independently |

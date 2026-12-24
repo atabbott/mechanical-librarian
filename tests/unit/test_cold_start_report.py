@@ -33,6 +33,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 from mechanical_librarian.application.configuration import (
     CONFIG_SCHEMA,
     ApplicationConfiguration,
+    ConfigurationError,
     LibraryConfiguration,
     MediaMountConfiguration,
     ProviderConnectionConfiguration,
@@ -990,6 +991,76 @@ def test_the_environment_file_states_the_bootstrap_copy(tmp_path: Path) -> None:
     ) == cold_start._review_bootstrap(_write_bootstrap(tmp_path / "bootstrap.json"))
 
 
+def test_the_environment_file_is_read_line_by_line(tmp_path: Path) -> None:
+    """A byte-order mark, empty lines, an "=" or a form feed in a value and a
+    repeated name outside the prefix are all read as docker inspect meant."""
+    path = tmp_path / "environment.txt"
+    path.write_bytes(
+        "\ufeff".encode()
+        + "\n".join(
+            [
+                f"{ORIGIN_VARIABLE}=http://localhost:8080",
+                "",
+                "PATH=/usr/bin",
+                "PATH=/bin",
+                "",
+                f"{MOUNT_VARIABLE_PREFIX}X=/srv/a=b:/media/x",
+                f"{MOUNT_VARIABLE_PREFIX}Y=/srv/c\x0cd:/media/y",
+                "",
+                "",
+            ]
+        ).encode()
+    )
+    bootstrap = cold_start.environment_bootstrap(path)
+    assert bootstrap.canonical_origin == "http://localhost:8080"
+    assert [
+        (mount.name, mount.service_path, mount.container_path)
+        for mount in bootstrap.mounts
+    ] == [("x", "/srv/a=b", "/media/x"), ("y", "/srv/c\x0cd", "/media/y")]
+
+
+@pytest.mark.parametrize(
+    ("line", "number"),
+    [
+        ("secret continuation", 3),
+        ("  ", 3),
+        (f" {ORIGIN_VARIABLE}=http://secret.test", 3),
+        ("=secret", 3),
+        ("1SECRET=x", 3),
+        ("SECRET-NAME=x", 3),
+        ("SECRET", 3),
+    ],
+)
+def test_a_line_that_is_not_name_equals_value_is_refused_by_number(
+    tmp_path: Path, line: str, number: int
+) -> None:
+    path = _write_environment(
+        tmp_path / "environment.txt", f"{ORIGIN_VARIABLE}=http://localhost:8080", line
+    )
+    with pytest.raises(ConfigurationError) as refusal:
+        cold_start.environment_bootstrap(path)
+    assert str(refusal.value) == cold_start.MALFORMED_ENVIRONMENT_LINE.format(
+        number=number
+    )
+    assert "secret" not in str(refusal.value).lower()
+
+
+def test_a_prefixed_name_given_twice_is_refused(tmp_path: Path) -> None:
+    name = f"{MOUNT_VARIABLE_PREFIX}BOOKS"
+    path = _write_environment(
+        tmp_path / "environment.txt",
+        f"{ORIGIN_VARIABLE}=http://localhost:8080",
+        f"{name}=/secret/a:/media/books",
+        f"{name}=/secret/b:/media/books",
+    )
+    with pytest.raises(ConfigurationError) as refusal:
+        cold_start.environment_bootstrap(path)
+    assert str(refusal.value) == cold_start.REPEATED_ENVIRONMENT_VARIABLE.format(
+        variable=name
+    )
+    assert "secret" not in str(refusal.value)
+
+
 def _seed_store_with_one_work(database: Path) -> None:
     repository, _ = _seed_full_store(database)
     store = cast(SQLiteMetadataReportRepository, repository)
@@ -1168,12 +1239,26 @@ def _refusal_arguments(case: str, root: Path) -> list[str]:
         _write_environment(environment, f"{ORIGIN_VARIABLE}=https://secret.test")
     if case == "C13":
         environment.write_bytes(b"\xff")
+    if case == "C15":
+        _write_environment(
+            environment,
+            f"{ORIGIN_VARIABLE}=http://localhost:8080",
+            "secret second line",
+        )
+    if case == "C16":
+        _write_environment(
+            environment,
+            f"{ORIGIN_VARIABLE}=http://secret.test",
+            f"{ORIGIN_VARIABLE}=http://localhost:8080",
+        )
     settings = {
         "C1": ["--config", str(config), "--bootstrap", str(bootstrap_path)],
         "C11": ["--environment", str(environment)],
         "C12": ["--environment", str(environment)],
         "C13": ["--environment", str(environment)],
         "C14": ["--environment", str(environment), "--bootstrap", str(bootstrap_path)],
+        "C15": ["--environment", str(environment)],
+        "C16": ["--environment", str(environment)],
         "C2": [],
         "C3": ["--config", str(config)],
         "C4": ["--config", str(config)],
@@ -1243,9 +1328,8 @@ def _refusal_arguments(case: str, root: Path) -> list[str]:
         (
             "C12",
             "The --environment file has a setting this checkout refuses. "
-            "Mechanical Librarian cannot use its address settings as they are, "
-            "so check each of these against docs/reference/configuration.md: "
-            f"{ORIGIN_VARIABLE}.",
+            f"Mechanical Librarian cannot use the value of {ORIGIN_VARIABLE}, "
+            "so check it against docs/reference/configuration.md.",
         ),
         (
             "C13",
@@ -1257,6 +1341,19 @@ def _refusal_arguments(case: str, root: Path) -> list[str]:
             "C14",
             "Give only one of --config, --environment and --bootstrap. An install "
             "with config.json reads its settings from that file alone.",
+        ),
+        (
+            "C15",
+            "The --environment file has a setting this checkout refuses. "
+            "Line 3 of the --environment file is not a NAME=VALUE line, so save "
+            "the file again with the docker inspect command in "
+            "docs/operations/cold-start-report.md.",
+        ),
+        (
+            "C16",
+            "The --environment file has a setting this checkout refuses. "
+            f"{ORIGIN_VARIABLE} is given more than once in the --environment "
+            "file, so keep only the line the container starts with.",
         ),
     ),
 )

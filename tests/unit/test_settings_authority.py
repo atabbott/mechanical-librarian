@@ -47,7 +47,9 @@ from mechanical_librarian.infrastructure.settings_authority import (
     TLS_PRIVATE_KEY_VARIABLE,
     TOO_MANY_MOUNTS,
     TRUSTED_PROXIES_VARIABLE,
+    UNCHECKED_PATH,
     UNKNOWN_VARIABLE,
+    UNPRINTABLE_VARIABLE,
     VARIABLE_PREFIX,
     ReviewBootstrap,
     load_review_bootstrap,
@@ -797,16 +799,20 @@ def test_a_variable_beside_a_bootstrap_file_is_refused(
 
 
 def test_a_path_that_cannot_be_looked_up_is_not_absence(tmp_path: Path) -> None:
-    """Only ENOENT selects the variables; ENOTDIR leaves the file in charge."""
+    """Only ENOENT selects the variables; ENOTDIR leaves the file in charge,
+    and a variable beside it is refused without claiming a file is mounted."""
     parent = tmp_path / "file"
     parent.write_text("", encoding="utf-8")
+    path = parent / "review-bootstrap.json"
     with pytest.raises(ConfigurationError, match="^review bootstrap is unavailable$"):
-        resolve_review_bootstrap({}, parent / "review-bootstrap.json")
+        resolve_review_bootstrap({}, path)
     with pytest.raises(ConfigurationError) as refusal:
-        resolve_review_bootstrap(
-            {ORIGIN_VARIABLE: "http://review.test"}, parent / "review-bootstrap.json"
-        )
-    assert str(refusal.value).startswith(f"{ORIGIN_VARIABLE} is set")
+        resolve_review_bootstrap({ORIGIN_VARIABLE: "http://review.test"}, path)
+    assert str(refusal.value) == UNCHECKED_PATH.format(
+        variable=ORIGIN_VARIABLE, path=path
+    )
+    assert f"{path} is mounted" not in str(refusal.value)
+    assert list(tmp_path.iterdir()) == [parent]
 
 
 @pytest.mark.parametrize(
@@ -816,7 +822,6 @@ def test_a_path_that_cannot_be_looked_up_is_not_absence(tmp_path: Path) -> None:
         MOUNT_VARIABLE_PREFIX,
         f"{MOUNT_VARIABLE_PREFIX}books",
         f"{MOUNT_VARIABLE_PREFIX}1BOOKS",
-        f"{MOUNT_VARIABLE_PREFIX}BOOKS-2",
         f"{MOUNT_VARIABLE_PREFIX}{'B' * 65}",
         f"{VARIABLE_PREFIX}COVER_REVIEWER_PROFILE_FILE",
         f"{VARIABLE_PREFIX}ORIGINS",
@@ -828,6 +833,30 @@ def test_an_unknown_variable_under_the_prefix_is_refused(name: str) -> None:
         review_bootstrap_from_environment(environment)
     assert str(refusal.value) == UNKNOWN_VARIABLE.format(variable=name)
     assert refusal.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["BOOKS-2", "MOUNT_B\u00c9", "A B", "A\nB", "A=B", "\x1b[31mSECRET", "\u0661"],
+)
+def test_a_name_that_cannot_be_printed_is_refused_without_it(
+    tmp_path: Path, suffix: str
+) -> None:
+    name = f"{VARIABLE_PREFIX}{suffix}"
+    environment = {ORIGIN_VARIABLE: "http://review.test", name: "/value"}
+    mounted = _file_bootstrap(
+        tmp_path / "mounted.json", canonical_origin="http://review.test"
+    )
+    for resolve in (
+        lambda: review_bootstrap_from_environment(environment),
+        lambda: resolve_review_bootstrap(environment, tmp_path / "absent.json"),
+        lambda: resolve_review_bootstrap(environment, mounted),
+    ):
+        with pytest.raises(ConfigurationError) as refusal:
+            resolve()
+        assert str(refusal.value) == UNPRINTABLE_VARIABLE
+        assert suffix not in str(refusal.value)
+        assert refusal.value.__cause__ is None
 
 
 def test_names_outside_the_exact_prefix_are_not_read() -> None:
@@ -856,11 +885,11 @@ _SEVENTEEN = ",".join(f"10.0.0.{index}" for index in range(17))
         ),
         (
             {ORIGIN_VARIABLE: "https://secret-host.test"},
-            INVALID_TRANSPORT.format(variables=ORIGIN_VARIABLE),
+            INVALID_VARIABLE.format(variable=ORIGIN_VARIABLE),
         ),
         (
             {ORIGIN_VARIABLE: "http://secret-host.test/"},
-            INVALID_TRANSPORT.format(variables=ORIGIN_VARIABLE),
+            INVALID_VARIABLE.format(variable=ORIGIN_VARIABLE),
         ),
         (
             {
@@ -935,6 +964,23 @@ _SEVENTEEN = ",".join(f"10.0.0.{index}" for index in range(17))
             },
             TOO_MANY_MOUNTS.format(prefix=MOUNT_VARIABLE_PREFIX),
         ),
+        *(
+            (
+                {
+                    ORIGIN_VARIABLE: "http://secret-host.test",
+                    f"{MOUNT_VARIABLE_PREFIX}A": "/secret/a",
+                    f"{MOUNT_VARIABLE_PREFIX}B": value,
+                },
+                INVALID_VARIABLE.format(variable=f"{MOUNT_VARIABLE_PREFIX}B"),
+            )
+            for value in (
+                "/library/secret:/media/books:ro",
+                "secret:/media/books",
+                "/library/secret:media/books",
+                "secret",
+                "./secret:/media/books",
+            )
+        ),
     ],
 )
 def test_a_refused_variable_is_named_without_its_value(
@@ -945,7 +991,30 @@ def test_a_refused_variable_is_named_without_its_value(
     assert str(refusal.value) == message
     assert "secret" not in str(refusal.value)
     assert refusal.value.__cause__ is None
-    assert refusal.value.__suppress_context__
+    # Nothing that quotes the value is chained or shown.
+    assert refusal.value.__context__ is None or refusal.value.__suppress_context__
+
+
+def test_the_absolute_mount_rule_is_the_variables_alone(tmp_path: Path) -> None:
+    """The file's own rules are unchanged: only a variable is split at its
+    last colon, so only there is a relative path a misread value."""
+    mount = {
+        "name": "books",
+        "service_path": "/library/books:/media/books",
+        "container_path": "ro",
+        "read_only": True,
+    }
+    path = _file_bootstrap(
+        tmp_path / "file.json", canonical_origin="http://review.test", mounts=[mount]
+    )
+    assert load_review_bootstrap(path).mounts[0].container_path == "ro"
+    once = review_bootstrap_from_environment(
+        {
+            ORIGIN_VARIABLE: "http://review.test",
+            f"{MOUNT_VARIABLE_PREFIX}BOOKS": "/media/books",
+        }
+    )
+    assert once.mounts[0].service_path == "/media/books"
 
 
 def test_refusals_follow_one_precedence(tmp_path: Path) -> None:
@@ -968,6 +1037,15 @@ def test_refusals_follow_one_precedence(tmp_path: Path) -> None:
             {ORIGIN_VARIABLE: "", TRUSTED_PROXIES_VARIABLE: "10.9.8.7,"}
         )
     assert str(refusal.value) == INVALID_VARIABLE.format(variable=ORIGIN_VARIABLE)
+    # A mount path is checked before the model's own rules, the missing
+    # origin included.
+    with pytest.raises(ConfigurationError) as refusal:
+        review_bootstrap_from_environment(
+            {f"{MOUNT_VARIABLE_PREFIX}BOOKS": "/library/books:/media/books:ro"}
+        )
+    assert str(refusal.value) == INVALID_VARIABLE.format(
+        variable=f"{MOUNT_VARIABLE_PREFIX}BOOKS"
+    )
 
 
 _VARIABLES = (

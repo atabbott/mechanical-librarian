@@ -92,9 +92,9 @@ starts.
 Configuration and stored schemas are unchanged; the write-plan export's API
 now declares its `403 origin`.
 
-## Amendment: fresh Compose states the origin as a variable
+## Amendment: fresh Compose states the origin as a variable (#2370)
 
-Status: proposed
+Status: proposed (#2370)
 
 **Decision.** The canonical origin, the TLS identity paths and the trusted
 proxy peers come from the mounted `review-bootstrap-v2` file or, when none is
