@@ -162,6 +162,10 @@ class ProviderRetryDisabled(ProviderRetrySuccessorError):
 
 
 _DELAY_KINDS = {"http_429": "rate_limited", "http_503": "transient"}
+# A 503 whose wait fits within one request (the provider session's one-minute
+# in-request bound) was already retried there; recovery keeps its own schedule
+# for it rather than asking again within seconds (#2432).
+_TRANSIENT_HELD_ABOVE_SECONDS = 60
 
 _RETRYABLE = frozenset(
     {
@@ -915,6 +919,8 @@ class GenerateProviderRetrySuccessor:
         except (OverflowError, ValueError):
             return None
         if not 1 <= integer <= 86_400:
+            return None
+        if kind == "transient" and integer <= _TRANSIENT_HELD_ABOVE_SECONDS:
             return None
         return kind, integer
 
