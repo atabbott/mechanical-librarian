@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import review_preparation
+from mechanical_librarian.adapters.persistence import review_preparation, review_scans
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -383,4 +384,84 @@ def test_a_scan_settled_past_its_rediscoveries_ends_an_enrollment_with_no_cycle(
     assert connection.execute(
         "SELECT state FROM review_preparation_presentation WHERE row_id='run'"
     ).fetchone() == ("completed_clean",)
+    repository.close()
+
+
+@pytest.mark.parametrize("scan", ["closed", "reopened"])
+def test_scan_now_on_a_finished_library_of_an_open_run_leaves_a_store_that_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scan: str
+) -> None:
+    """Scan now on a library whose enrollment finished in a run another
+    library keeps open makes the finished cycle's works live again, and
+    they show the authoritative works as they stand: the press's own
+    requeue of a failed cover answer (`make_failed_cover_answers_due`) has
+    queued the closed scan's work again, or an earlier requeue with no
+    trigger, as Resume's, has the scan open again projecting it. The
+    works kept the finished cycle's observations, under the closed scan's
+    new cycle or, for the open scan, the pending cycle beside its own, and
+    the store refused to open until a discovery refreshed them.
+
+    Negative control: with the refresh of a finished cycle's works dropped
+    from `accept_preparation_trigger`, both stores are refused; with their
+    move to the new cycle made for an active scan too, the reopened scan's
+    store is refused."""
+    path = tmp_path / "application.sqlite3"
+    repository = _discovered_run(
+        path, (("fiction", "lib-1", 1), ("history", "lib-2", 1))
+    )
+    connection = repository._connection
+    connection.execute(
+        "UPDATE review_preparation_work SET state='failed',failure_code='transient',"
+        "updated_at=30 WHERE library_name='fiction'"
+    )
+    connection.execute(
+        "UPDATE review_preparation_work SET state='running',updated_at=30 "
+        "WHERE library_name='history'"
+    )
+    refresh_preparation_presentation(connection, 30)
+    connection.commit()
+    assert repository.claim_review_pipeline_action(31) is None
+    assert connection.execute(
+        "SELECT library_name,state FROM review_preparation_scans ORDER BY library_name"
+    ).fetchall() == [("fiction", "completed"), ("history", "processing")]
+    assert connection.execute(
+        "SELECT state FROM review_preparation_presentation WHERE row_id='run'"
+    ).fetchone() == ("running",)
+    rows = connection.execute(
+        "SELECT work_id,scan_id FROM review_preparation_work "
+        "WHERE library_name='fiction'"
+    ).fetchall()
+    if scan == "reopened":
+        connection.execute("BEGIN IMMEDIATE")
+        review_preparation.requeue_projection_work(connection, rows, 32, None)
+        connection.execute("COMMIT")
+    else:
+        # The press's requeue of a failed cover answer, which queues the
+        # work's projection again with no trigger in the request's
+        # transaction (`_requeue_cover_comparisons`).
+        def requeue(
+            connection: sqlite3.Connection, _name: str, _library: str, at: int
+        ) -> None:
+            review_preparation.requeue_projection_work(connection, rows, at, None)
+
+        monkeypatch.setattr(review_scans, "make_failed_cover_answers_due", requeue)
+    repository.request_review_scan(
+        "primary",
+        "fiction",
+        "lib-1",
+        PRODUCER,
+        33,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+    assert connection.execute(
+        "SELECT state FROM review_preparation_scans WHERE library_name='fiction'"
+    ).fetchone() == ("queued" if scan == "closed" else "processing",)
+    repository.close()
+    repository = open_repository(path, create=False)
+    # The work keeps its finished outcome, and shows it queued again.
+    assert repository._connection.execute(
+        "SELECT current_work_state,work_outcome FROM review_preparation_presentation "
+        "WHERE row_kind='work' AND scan_id=?",
+        (rows[0][1],),
+    ).fetchall() == [("queued", "failed")]
     repository.close()
