@@ -11,6 +11,8 @@ them.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import hmac
 import json
 import os
 import shutil
@@ -120,10 +122,15 @@ def _store_mode() -> ApplicationConfiguration:
 
 
 def _start(
-    path: Path, grace_seconds: float = 0, confirmation: str | None = None
+    path: Path,
+    grace_seconds: float = 0,
+    confirmation: str | None = None,
+    store: SQLiteRegenerationStore | None = None,
 ) -> Waiting | ResetPending | None:
+    """One start; a confirmation is checked by the store that made its
+    digest, as the container keeps one store for its start."""
     return upgrade_on_start(
-        SQLiteRegenerationStore(path, lambda: 1_700_000_000),
+        store or SQLiteRegenerationStore(path, lambda: 1_700_000_000),
         configuration=_store_mode,
         grace_seconds=grace_seconds,
         confirmation=confirmation,
@@ -135,7 +142,7 @@ _FORMAT = schema.LEDGER_FORMAT_VERSION
 
 
 def _resetting(
-    tables: tuple[str, ...], words: tuple[str, ...] = ("Reviewer task requests",)
+    tables: tuple[str, ...], words: tuple[str, ...] = ("notes you made on test items",)
 ) -> LedgerMigration:
     """A synthetic step from this build's format that resets `tables`."""
     return LedgerMigration(
@@ -1147,7 +1154,7 @@ def test_a_start_that_cannot_carry_a_consent_waits_and_changes_nothing(
 
 # --- A reset the owner confirms (#2156) ----------------------------------------
 
-_PENDING = ResetPending(("Reviewer task requests",), "d" * 64)
+_PENDING = ResetPending(("notes you made on test items",), "d" * 64)
 
 
 @pytest.mark.parametrize(
@@ -1300,9 +1307,13 @@ def test_a_confirmed_reset_runs_once_and_its_replay_has_nothing_to_do(
     before = ledger_dump(path)
     volume = _volume(path)
     capsys.readouterr()
-    pending = _start(path)
+    store = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    pending = _start(path, store=store)
     assert type(pending) is ResetPending
-    assert (pending.words, pending.out_of_date) == (("Reviewer task requests",), False)
+    assert (pending.words, pending.out_of_date) == (
+        ("notes you made on test items",),
+        False,
+    )
     assert len(pending.digest) == 64 and set(pending.digest) <= set("0123456789abcdef")
     (verifier,) = _rows(
         path,
@@ -1312,7 +1323,7 @@ def test_a_confirmed_reset_runs_once_and_its_replay_has_nothing_to_do(
     assert _volume(path) == volume
     assert not (path.parent / _BACKUP).exists()
     assert _events(capsys) == [_waiting("reset")]
-    assert _start(path, confirmation=pending.digest) is None
+    assert _start(path, confirmation=pending.digest, store=store) is None
     assert _events(capsys) == _REGENERATED
     after = ledger_dump(path)
     assert all(after[table] == [] for table in _COVER_TASTE)
@@ -1326,7 +1337,7 @@ def test_a_confirmed_reset_runs_once_and_its_replay_has_nothing_to_do(
     ]
     assert opens(path)
     replayed = _sha(path)
-    assert _start(path, confirmation=pending.digest) is None
+    assert _start(path, confirmation=pending.digest, store=store) is None
     assert _sha(path) == replayed
     assert _events(capsys) == []
 
@@ -1335,11 +1346,12 @@ def test_another_digest_is_out_of_date_and_changes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = _reset_fixture(tmp_path, monkeypatch, _COVER_TASTE)
-    pending = _start(path)
+    store = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    pending = _start(path, store=store)
     assert type(pending) is ResetPending
     rewrite(path, "UPDATE field_effect_hold_steps SET updated_at=updated_at+1")
     volume = _volume(path)
-    stale = _start(path, confirmation=pending.digest)
+    stale = _start(path, confirmation=pending.digest, store=store)
     assert type(stale) is ResetPending
     assert stale.out_of_date and stale.digest != pending.digest
     assert stale.words == pending.words
@@ -1347,8 +1359,8 @@ def test_another_digest_is_out_of_date_and_changes_nothing(
     assert not (path.parent / _BACKUP).exists()
 
 
-def _digest(path: Path) -> str:
-    pending = _start(path)
+def _digest(path: Path, store: SQLiteRegenerationStore) -> str:
+    pending = _start(path, store=store)
     assert type(pending) is ResetPending
     return pending.digest
 
@@ -1357,14 +1369,20 @@ def test_the_digest_binds_the_rows_the_formats_and_the_steps(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each part the confirmation names moves the digest, and nothing else
-    does: another admission of the same ledger and steps gives the same."""
+    does: another admission of the same ledger and steps through the same
+    store gives the same."""
     path = _reset_fixture(tmp_path, monkeypatch, _COVER_TASTE)
-    base = _digest(path)
-    assert _digest(path) == base
+    store = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    base = _digest(path, store)
+    assert _digest(path, store) == base
     current = _FORMAT
     moved = {}
     for name, steps, target in (
-        ("words", [_resetting(_COVER_TASTE, ("Cover taste",))], current + 1),
+        (
+            "words",
+            [_resetting(_COVER_TASTE, ("the test shelf and its labels",))],
+            current + 1,
+        ),
         ("tables", [_resetting(("carry_outcomes",))], current + 1),
         (
             "formats",
@@ -1373,12 +1391,54 @@ def test_the_digest_binds_the_rows_the_formats_and_the_steps(
         ),
     ):
         chain(monkeypatch, *_PRODUCTION, *steps, current=target)
-        moved[name] = _digest(path)
+        moved[name] = _digest(path, store)
     chain(monkeypatch, *_PRODUCTION, _resetting(_COVER_TASTE), current=current + 1)
-    assert _digest(path) == base
+    assert _digest(path, store) == base
     rewrite(path, "UPDATE field_effect_hold_steps SET updated_at=updated_at+1")
-    moved["rows"] = _digest(path)
+    moved["rows"] = _digest(path, store)
     assert len({base, *moved.values()}) == 5, moved
+
+
+def test_the_digest_on_the_page_is_keyed_to_its_own_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page shows the digest to anyone, so it is an HMAC under a key
+    each store makes for itself: another store, as another process, gives
+    the same ledger another digest, the unkeyed hash of what it binds is
+    neither, and a digest from another store is out of date here and
+    changes nothing."""
+    path = _reset_fixture(tmp_path, monkeypatch, _COVER_TASTE)
+    first = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    second = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    digest = _digest(path, first)
+    assert _digest(path, first) == digest
+    assert _digest(path, second) != digest
+    connection = sqlite3.connect(path)
+    try:
+        bound = {
+            "ledger": regeneration._ledger_digests(
+                connection, regeneration._ledger_objects(connection)
+            ),
+            "source": _FORMAT,
+            "target": _FORMAT + 1,
+            "steps": [
+                [step.source, list(step.resets), list(step.reset_words)]
+                for step in ledger_migrations.steps_from(_FORMAT, _FORMAT + 1) or ()
+            ],
+        }
+    finally:
+        connection.close()
+    canonical = regeneration._canonical_json(bound).encode()
+    assert hashlib.sha256(canonical).hexdigest() not in {
+        digest,
+        _digest(path, second),
+    }
+    assert hmac.new(first._reset_key, canonical, hashlib.sha256).hexdigest() == digest
+    volume = _volume(path)
+    stale = _start(path, confirmation=digest, store=second)
+    assert type(stale) is ResetPending and stale.out_of_date
+    assert _volume(path) == volume
+    assert not (path.parent / _BACKUP).exists()
 
 
 _PRODUCTION = ledger_migrations.LEDGER_MIGRATIONS
@@ -1431,9 +1491,10 @@ def test_a_reset_of_the_record_sets_no_answer_aside_to_ask_again(
             reports(session), ("home", "Books", "item-1")
         ),
     )
-    pending = _start(path)
+    store = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    pending = _start(path, store=store)
     assert type(pending) is ResetPending
-    assert _start(path, confirmation=pending.digest) is None
+    assert _start(path, confirmation=pending.digest, store=store) is None
     assert [
         kind
         for (kind,) in _rows(

@@ -179,7 +179,8 @@ class LibraryReport:
 class ResetPending:
     """What the pending migrations reset, which a run does only once the
     owner confirmed it (#2156): each step's words in order, and the digest
-    of the ledger's rows and the steps that the confirmation names.
+    of the ledger's rows and the steps that the confirmation names, keyed so
+    that only the store that made it can match it.
     `out_of_date` when a confirmation named another digest. In store mode
     `owner_verifier` is the stored owner password verifier, never shown."""
 

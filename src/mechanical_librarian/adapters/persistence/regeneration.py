@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -389,11 +390,17 @@ def _validate_ledger_content(
 
 
 class SQLiteRegenerationStore:
-    """Admit the application database for one regeneration."""
+    """Admit the application database for one regeneration.
+
+    A pending reset's digest is keyed with a secret this store makes and
+    never shows (#2156): the container's start keeps one store, so the page
+    and the attempt after it compare within one process, and the digest the
+    page shows names no fingerprint of the ledger's rows."""
 
     def __init__(self, database: Path, clock: Callable[[], int]) -> None:
         self._database = database
         self._clock = clock
+        self._reset_key = secrets.token_bytes(32)
 
     def admit(self) -> SQLiteRegenerationSession:
         path = self._database
@@ -437,7 +444,7 @@ class SQLiteRegenerationStore:
                 connection, held = self._admitted(binding)
             # Admission is never lent to a dependent: no schema attestation.
             session = SQLiteRegenerationSession(
-                connection, binding, self._clock, started_at, held
+                connection, binding, self._clock, started_at, held, self._reset_key
             )
         except BaseException:
             if connection is not None:
@@ -760,11 +767,14 @@ _STOPPED_SQL = (
 )
 
 
-def _reset_pending(connection: sqlite3.Connection) -> ResetPending | None:
+def _reset_pending(connection: sqlite3.Connection, key: bytes) -> ResetPending | None:
     """What the pending migrations reset, or None when no step resets
     (#2156). The digest binds the confirmation to the ledger's rows as they
     stand, both formats and each step's tables and words; in store mode the
-    stored owner password verifier comes with it, for the page to check."""
+    stored owner password verifier comes with it, for the page to check.
+    The page shows the digest to anyone who loads it, so it is an
+    HMAC-SHA-256 under the store's own `key`: without the key it says
+    nothing of the rows, not even whether two ledgers are the same."""
     version = _ledger_format(connection)
     steps = ledger_migrations.steps_from(version, LEDGER_FORMAT_VERSION) or ()
     if not any(step.resets for step in steps):
@@ -783,7 +793,7 @@ def _reset_pending(connection: sqlite3.Connection) -> ResetPending | None:
     ).fetchone()
     return ResetPending(
         tuple(word for step in steps for word in step.reset_words),
-        hashlib.sha256(_canonical_json(bound).encode()).hexdigest(),
+        hmac.new(key, _canonical_json(bound).encode(), hashlib.sha256).hexdigest(),
         owner_verifier=(
             verifier[0] if verifier is not None and type(verifier[0]) is str else None
         ),
@@ -811,8 +821,10 @@ class SQLiteRegenerationSession:
         clock: Callable[[], int],
         started_at: int,
         held: _HeldCopy | None,
+        reset_key: bytes,
     ) -> None:
         self._connection = connection
+        self._reset_key = reset_key
         self._binding = binding
         self._clock = clock
         self._started_at = started_at
@@ -953,7 +965,7 @@ class SQLiteRegenerationSession:
             tuple(retirable),
             self._reports(),
             backup_held(self._binding.parent_descriptor),
-            _reset_pending(connection),
+            _reset_pending(connection, self._reset_key),
         )
 
     def _reports(self) -> tuple[LibraryReport, ...]:
