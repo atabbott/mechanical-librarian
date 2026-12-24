@@ -426,14 +426,21 @@ class ProviderRecoveryActivation:
                 for job in jobs
                 if job.connection in failures
             }
-            # A scope these jobs enrol first waits as long as its source last
-            # asked, read from the same pacer that recorded it (#2432).
+            # A rate-limited scope these jobs enrol first waits as long as its
+            # source last asked, read from the same pacer that recorded it
+            # (#2432). Any other outcome keeps the two-hour fallback.
             holds = (
                 {}
                 if self._retry_after_remaining is None
                 else {
                     adapter: seconds
-                    for adapter in sorted({job.adapter for job in jobs})
+                    for adapter in sorted(
+                        {
+                            job.adapter
+                            for job in jobs
+                            if outcomes.get(job) == "rate_limited"
+                        }
+                    )
                     if type(seconds := self._retry_after_remaining(adapter)) is int
                     and 1 <= seconds <= 86_400
                 }

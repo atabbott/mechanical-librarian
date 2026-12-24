@@ -756,15 +756,22 @@ def test_enqueue_enrols_a_new_scope_at_the_wait_its_source_asked(
     """Only the enrolled scope's own adapter replaces the fallback (#2432)."""
     with tempfile.TemporaryDirectory() as directory:
         store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        job = _job("held")
         assert 1 == store.enqueue_jobs(
-            (_job("held"),), enqueued_at=10, retry_after=retry_after
+            (job,),
+            enqueued_at=10,
+            outcomes={job: "rate_limited"},
+            retry_after=retry_after,
         )
         assert [("waiting", 1, due)] == store._connection.execute(
             "SELECT state,attempt,next_eligible_at FROM provider_recovery_health"
         ).fetchall()
-        assert [("waiting", 1, due, 10)] == store._connection.execute(
-            "SELECT state,attempt,next_eligible_at,occurred_at "
-            "FROM provider_recovery_events"
+        assert [
+            ("waiting", 1, due, 10, None),
+            ("waiting", 1, due, 10, "rate_limited"),
+        ] == store._connection.execute(
+            "SELECT state,attempt,next_eligible_at,occurred_at,outcome "
+            "FROM provider_recovery_events ORDER BY sequence"
         ).fetchall()
         store.close()
 
@@ -797,6 +804,29 @@ def test_enqueue_refuses_a_wait_outside_one_second_to_a_day(
                 "SELECT * FROM provider_recovery_health"
             ).fetchall()
         )
+        store.close()
+
+
+def test_enqueue_holds_only_a_rate_limited_job_at_its_source_wait() -> None:
+    """A hold left by a 429 never shortens a transient or unnamed job (#2432)."""
+    limited = _job("limited")
+    transient = replace(_job("transient"), scope="covers")
+    unnamed = replace(_job("unnamed"), scope="series")
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        assert 3 == store.enqueue_jobs(
+            (limited, transient, unnamed),
+            enqueued_at=10,
+            outcomes={limited: "rate_limited", transient: "transient"},
+            retry_after={"google_books": 3_600},
+        )
+        assert [
+            ("books", 3_610),
+            ("covers", 7_210),
+            ("series", 7_210),
+        ] == store._connection.execute(
+            "SELECT scope,next_eligible_at FROM provider_recovery_health ORDER BY scope"
+        ).fetchall()
         store.close()
 
 

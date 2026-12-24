@@ -308,23 +308,17 @@ def test_tls_anywhere_in_bounded_cause_chain_vetoes_retry(
 @pytest.mark.parametrize(
     "value",
     (
-        "86401",
-        "100000",
         "-1",
         "3, 4",
         "Mon, 20 Jul 2026 13:20:30 GMT, 4",
-        "Tue, 21 Jul 2026 13:20:01 GMT",
         "Mon, 20 Jul 2026 13:19:59 GMT",
         "Monday, 20-Jul-26 13:20:30 GMT",
         "redacted",
     ),
     ids=(
-        "over_a_day",
-        "six_digits",
         "negative",
         "list_of_seconds",
         "list_of_dates",
-        "date_over_a_day",
         "date_in_the_past",
         "obsolete_date_format",
         "unparseable",
@@ -332,7 +326,8 @@ def test_tls_anywhere_in_bounded_cause_chain_vetoes_retry(
 )
 def test_retry_after_accepts_bounded_canonical_values_only(value: str) -> None:
     # A wait of up to a day is read whole, so recovery can honour it; only a
-    # request's own retries are limited to a minute (#2432).
+    # request's own retries are limited to a minute. A longer wait reads as a
+    # day, never as no wait at all (#2432).
     now = 1_784_553_600.0
     assert 0.0 == retry_after_seconds("0", now=now)
     assert 60.0 == retry_after_seconds("60", now=now)
@@ -343,6 +338,35 @@ def test_retry_after_accepts_bounded_canonical_values_only(value: str) -> None:
     # A date names a fractional wait; it is rounded up, never down.
     assert 30.0 == retry_after_seconds("Mon, 20 Jul 2026 13:20:30 GMT", now=now + 0.5)
     assert retry_after_seconds(value, now=now) is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        "86401",
+        "100000",
+        "999999999",
+        "0" * 58 + "100000",
+        "9" * 64,
+        "Tue, 21 Jul 2026 13:20:01 GMT",
+        "Fri, 31 Dec 9999 23:59:59 GMT",
+    ),
+    ids=(
+        "over_a_day",
+        "six_digits",
+        "nine_digits",
+        "padded_to_the_bound",
+        "longest_digits",
+        "date_over_a_day",
+        "furthest_date",
+    ),
+)
+def test_retry_after_longer_than_a_day_reads_as_a_day(value: str) -> None:
+    assert 86_400.0 == retry_after_seconds(value, now=1_784_553_600.0)
+
+
+def test_retry_after_past_its_length_bound_names_no_delay() -> None:
+    assert retry_after_seconds("9" * 65, now=1_784_553_600.0) is None
 
 
 def test_retry_after_hold_keeps_the_later_deadline_and_never_blocks_a_start() -> None:

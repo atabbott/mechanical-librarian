@@ -395,11 +395,13 @@ def transient_transport_failure(error: BaseException) -> str | None:
 
 
 def retry_after_seconds(value: str | None, *, now: float) -> float | None:
-    """Return a valid `Retry-After` delay of at most one day.
+    """Return a valid `Retry-After` delay, clamped to one day.
 
-    The value is up to five ASCII digits or a canonical HTTP-date; a date is
-    rounded up to whole seconds so the source is never asked early. Anything
-    longer, earlier than now or malformed names no delay.
+    The value is ASCII digits or a canonical HTTP-date; a date is rounded up
+    to whole seconds so the source is never asked early. A wait longer than a
+    day reads as a day, so the source is still left alone rather than asked
+    again within seconds (#2432). A date earlier than now, or anything
+    malformed, names no delay.
     """
 
     if value is None or type(value) is not str or len(value) > 64:
@@ -408,10 +410,9 @@ def retry_after_seconds(value: str | None, *, now: float) -> float | None:
     if not normalized:
         return None
     if normalized.isascii() and normalized.isdigit():
-        if len(normalized) > 5:
-            return None
-        seconds = int(normalized)
-        return float(seconds) if seconds <= _MAX_RETRY_AFTER_SECONDS else None
+        # A long run of digits is a wait past a day whatever its value; the
+        # 64-character bound above keeps the conversion small.
+        return float(min(int(normalized), _MAX_RETRY_AFTER_SECONDS))
     try:
         parsed = datetime.strptime(normalized, "%a, %d %b %Y %H:%M:%S GMT").replace(
             tzinfo=timezone.utc
@@ -424,7 +425,7 @@ def retry_after_seconds(value: str | None, *, now: float) -> float | None:
     if not math.isfinite(remaining) or remaining < 0.0:
         return None
     rounded = math.ceil(remaining)
-    return float(rounded) if rounded <= _MAX_RETRY_AFTER_SECONDS else None
+    return float(min(rounded, _MAX_RETRY_AFTER_SECONDS))
 
 
 def bounded_attempt_elapsed(started: float, finished: float) -> float:

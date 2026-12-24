@@ -1793,8 +1793,9 @@ class SQLiteProviderRecoveryStore:
         that outcome, so the episode names its reason (#1367).  A dormant
         credential scope keeps its own outcome and remedy.  ``retry_after``
         names, by adapter, the seconds a source asked to be left alone, up to
-        a day; a scope this call enrols first waits that long instead of the
-        two-hour fallback (#2432).
+        a day; a scope this call enrols first with a ``rate_limited`` outcome
+        waits that long instead of the two-hour fallback (#2432).  Any other
+        outcome, or none, keeps the fallback.
         """
         outcomes = {} if outcomes is None else outcomes
         retry_after = {} if retry_after is None else retry_after
@@ -1844,7 +1845,13 @@ class SQLiteProviderRecoveryStore:
                     # at F24's two-hour transient cooldown, or at the wait the
                     # source itself asked for (#2432). A current observation
                     # always wins unchanged.
-                    due = enqueued_at + retry_after.get(job.adapter, 7_200)
+                    # Only the job its source throttled takes that source's
+                    # hold: a transient failure beside it keeps the fallback.
+                    due = enqueued_at + (
+                        retry_after.get(job.adapter, 7_200)
+                        if outcomes.get(job) == "rate_limited"
+                        else 7_200
+                    )
                     self._connection.execute(
                         "INSERT INTO provider_recovery_members(connection,adapter,scope) VALUES(?,?,?) ON CONFLICT DO NOTHING",
                         (job.connection, job.adapter, job.scope),

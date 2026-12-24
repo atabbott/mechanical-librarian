@@ -248,16 +248,25 @@ def _retryable_429(facts: ProviderResponseFacts) -> ProviderFailure | None:
 
 @pytest.mark.parametrize("deadline", (None, 1_000_000.0), ids=("none", "far"))
 @pytest.mark.parametrize(
-    ("status_code", "seconds", "held"),
-    ((429, "3600", 3_600), (503, "120", None)),
-    ids=("http_429", "http_503"),
+    ("status_code", "seconds", "delay", "held"),
+    (
+        (429, "3600", 3_600.0, 3_600),
+        (503, "120", 120.0, None),
+        (429, "100000", 86_400.0, 86_400),
+        (503, "100000", 86_400.0, None),
+    ),
+    ids=("http_429", "http_503", "http_429_past_a_day", "http_503_past_a_day"),
 )
 def test_a_long_retry_after_stops_without_short_retries_and_is_recorded(
-    deadline: float | None, status_code: int, seconds: str, held: int | None
+    deadline: float | None,
+    status_code: int,
+    seconds: str,
+    delay: float,
+    held: int | None,
 ) -> None:
     # A source that asks to be left alone for longer than a minute is not
-    # asked again within seconds; the wait it named is recorded, and a 429's
-    # is held on the pacer for recovery to read (#2432).
+    # asked again within seconds; the wait it named, up to a day, is recorded,
+    # and a 429's is held on the pacer for recovery to read (#2432).
     dispatches = 0
 
     def handler(_: httpx.Request) -> httpx.Response:
@@ -281,7 +290,7 @@ def test_a_long_retry_after_stops_without_short_retries_and_is_recorded(
 
     assert 1 == dispatches
     record = session.attempt_records[-1]
-    assert (f"http_{status_code}", float(seconds), "exhausted") == (
+    assert (f"http_{status_code}", delay, "exhausted") == (
         record.category,
         record.delay_seconds,
         record.outcome,
