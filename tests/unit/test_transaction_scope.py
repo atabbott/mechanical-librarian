@@ -27,10 +27,10 @@ class _FailingSavepoint:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
 
-    def execute(self, sql: str, *parameters: object) -> sqlite3.Cursor:
+    def execute(self, sql: str) -> sqlite3.Cursor:
         if sql.startswith("SAVEPOINT"):
             raise sqlite3.OperationalError("savepoint refused")
-        return self._connection.execute(sql, *parameters)
+        return self._connection.execute(sql)
 
     def __getattr__(self, name: str) -> object:
         return getattr(self._connection, name)
