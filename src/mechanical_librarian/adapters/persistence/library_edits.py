@@ -101,12 +101,13 @@ def _key_held(connection: sqlite3.Connection, key: tuple[str, str, str, str]) ->
 class _Basis(NamedTuple):
     """What the product last left in a field: a verified write (by its plan
     id) or a later no-change row (by its decision id), the version of the
-    value it left, the target fingerprint it was decided over, and when."""
+    value it left, the report it was decided on (None once regeneration has
+    dropped that write's case), and when."""
 
     kind: str
     basis_id: str
     version: str
-    fingerprint: str
+    report_id: str | None
     at: int
 
 
@@ -133,11 +134,15 @@ def _latest_write(
     member = plan if plan.destination == destination else plan.subtitle_plan()
     if member is None:
         return None
+    decided = connection.execute(
+        "SELECT report_id FROM review_cases WHERE review_case_id=?",
+        (plan.authority.review_case_id,),
+    ).fetchone()
     return _Basis(
         "write",
         str(row[0]),
         field_value_version(destination, member.desired_value),
-        plan.authority.target_fingerprint,
+        None if decided is None else str(decided[0]),
         int(row[2]),
     )
 
@@ -149,7 +154,7 @@ def _basis(
     a no-change row recorded after it."""
     write = _latest_write(connection, key)
     keep = connection.execute(
-        "SELECT decision_id,target_version,target_fingerprint,occurred_at "
+        "SELECT decision_id,target_version,report_id,occurred_at "
         "FROM field_effect_no_changes WHERE connection_name=? AND library_name=? "
         "AND work_id=? AND destination=? "
         "ORDER BY occurred_at DESC,decision_id DESC LIMIT 1",
@@ -225,9 +230,11 @@ def notice_library_edits(
         basis = _basis(connection, key)
         if (
             basis is None
-            # The case reads the library as it stood when the product decided:
-            # a projection before the work was read again.
-            or case.target_fingerprint == basis.fingerprint
+            # The case reads the report the product decided on: a projection
+            # before the work was read again. A later read is a new report even
+            # where its values are the old ones, as when the owner undoes a
+            # write by hand.
+            or case.report_id == basis.report_id
             or connection.execute(
                 _BASIS_SUPERSEDED_SQL, (*key, basis.at, *key, destination, basis.at)
             ).fetchone()

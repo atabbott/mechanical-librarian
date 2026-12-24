@@ -537,9 +537,10 @@ Only an answer given in Mechanical Librarian, or a pin, held a field.
   without spacing, case or a leading header line. A change is recorded once:
   nothing is recorded for a field it already holds, or whose latest change
   names the same write or keep and the same library value. Nothing is
-  noticed while the case still reads the work as it stood when that write or
-  keep was decided (its target fingerprint is the one the decision was made
-  over), after a Resume asked of the field since that write or keep, or while
+  noticed while the case still reads the report that write or keep was
+  decided on (a later read is a new report even where it holds the same
+  values, as when the owner puts back the value the product replaced, and is
+  noticed), after a Resume asked of the field since that write or keep, or while
   a later write of the field may have reached the library without a verified
   read-back: the library's value is then no sign of a hand, and the next
   write or keep of the field starts the comparison again.

@@ -10,26 +10,34 @@ fixtures only.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from mechanical_librarian.adapters.persistence.ledger_migrations import (
     LEDGER_MIGRATIONS,
 )
 from mechanical_librarian.application.review_web import LIBRARY_EDIT_HELD_TEXT
-from tests.integration.test_asked_again_reasons import _attention
+from mechanical_librarian.domain.metadata_report import (
+    MetadataReport,
+    provider_access_time,
+)
 from tests.support.automatic_no_change import _automatic_no_change_inputs
+from tests.support.automatic_title import (
+    ORIGINAL,
+    SOURCES,
+)
+from tests.support.automatic_title import attention_item as _attention
+from tests.support.automatic_title import (
+    automatic_writes_first as _automatic_writes_first,
+)
+from tests.support.automatic_title import case_field as _field
+from tests.support.automatic_title import queued_write as _queued
+from tests.support.automatic_title import title_store as _store
 from tests.support.owner_field_record import (
     record_recomputes,  # noqa: F401
     resume,
 )
 from tests.support.owner_values import OwnerStore, rewritten
-from tests.unit.test_owner_answer_holds import (
-    SOURCES,
-    _automatic_writes_first,
-    _field,
-    _queued,
-    _store,
-)
 
 TYPED = "Typed In Audiobookshelf"
 
@@ -42,6 +50,21 @@ def _edits(store: OwnerStore) -> list[tuple[str, str, str]]:
             "FROM owner_library_edits ORDER BY ordinal"
         )
     ]
+
+
+def _read_again(report: MetadataReport, *, at: float) -> MetadataReport:
+    """The same values read from the library again later: each source's
+    access time is new, so the report is a new one."""
+    return MetadataReport.create(
+        target=report.target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=tuple(
+            replace(provider, accessed_at=provider_access_time(at))
+            for provider in report.providers
+        ),
+    )
 
 
 def _edited(tmp_path: Path):
@@ -164,6 +187,23 @@ def test_the_writing_case_projected_again_notices_nothing(tmp_path: Path) -> Non
     assert _edits(store) == []
     store.publish(rewritten(report, title=SOURCES))
     assert _edits(store) == []
+    store.close()
+
+
+# Found in the owner's review of #2394: undoing Automatic's write by hand puts
+# back the very values the write was decided over. A new read of the book is a
+# new report even so, and is not mistaken for the old one projected again.
+def test_putting_the_original_title_back_is_noticed(tmp_path: Path) -> None:
+    store, report, _ = _store(tmp_path)
+    _automatic_writes_first(store, report)
+    undone = _read_again(rewritten(report, title=ORIGINAL), at=1_900_000_000.0)
+    assert undone.report_id != report.report_id
+    store.publish(undone)
+    assert _edits(store) == [("title", "write", f'"{ORIGINAL}"')]
+    assert _queued(store) is None
+    assert _field(store, "title")["automatic_withheld_reason"] == (
+        LIBRARY_EDIT_HELD_TEXT
+    )
     store.close()
 
 
