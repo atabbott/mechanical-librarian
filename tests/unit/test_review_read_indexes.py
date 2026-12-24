@@ -41,6 +41,7 @@ from mechanical_librarian.application.cover_consideration import (
 )
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
+    LedgerAltered,
     MetadataReportError,
 )
 from mechanical_librarian.application.review_web import (
@@ -688,7 +689,8 @@ def test_representative_attention_expectation_counts_only_remaining_owner_action
 )
 def test_exact_schema_requires_each_measured_index(index_name: str) -> None:
     """A missing derived index asks for `regenerate-derived`, which puts it
-    back in place; a missing ledger index refuses as before (#2149)."""
+    back in place; a missing ledger index refuses as an altered ledger
+    (#2149, #2379)."""
     with tempfile.TemporaryDirectory() as directory:
         database = Path(directory) / "application.sqlite3"
         repository = open_repository(database)
@@ -705,8 +707,7 @@ def test_exact_schema_requires_each_measured_index(index_name: str) -> None:
         with pytest.raises(MetadataReportError) as raised:
             open_repository(database, create=False)
         if table in schema.LEDGER_TABLES:
-            assert type(raised.value) is MetadataReportError
-            assert str(raised.value) == "database is unavailable or incompatible"
+            assert type(raised.value) is LedgerAltered
         else:
             assert type(raised.value) is DerivedIndexUpdateRequired
 
