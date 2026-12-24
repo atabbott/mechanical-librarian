@@ -171,6 +171,20 @@ Description set to Ask me or Ignore, and that the owner can still choose it
 under Ask me.
 `tests/unit/test_automatic_safety_sites.py` proves the condition at admission,
 at the write and on the Resume offer.
+`tests/integration/test_authored_description_carry.py`
+(`test_an_automatic_description_saved_under_ask_me_is_retired_by_the_upgrade`)
+proves that a decision the earlier build saved under Ask me is retired by the
+upgrade, through the command and through the container's start: nothing waits
+to be written, Attention asks, Automatic still refuses the text, and the
+owner can choose it. Without the regeneration the decision stays waiting.
 
-No ledger or derived version changes, and no regeneration or clean rebuild is
-needed.
+The derived version moves to 19. It is a manual revision: the derived schema
+digest is unchanged, as it was for version 16 (#2239). The earlier build
+could leave an automatic description decision, admitted under Ask me,
+waiting to be written, and that kept the field out of Attention. The
+upgrade's regeneration retires such a decision where it is not yet written:
+nothing waits to be written for it, and the field asks again. Its "recorded"
+row leaves Activity with it, because an automatic decision is derived state
+(ADR-0108). Owner answers are kept, and a description already written to
+Audiobookshelf is not touched. The ledger format does not change, and no
+clean rebuild is needed.

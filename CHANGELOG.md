@@ -1020,12 +1020,13 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
-- Automatically apply ready description advice now writes the adviser's text
-  only where your policy sets Description to Automatic, the default. Before,
-  it also wrote under Ask me. Under Ask me you can still choose the text in
-  Library. Resume automatic handling is offered for a description only with
-  the switch on and Description set to Automatic. No rebuild or regeneration
-  is needed (#2354).
+- **Derived regeneration required.** Automatically apply ready description
+  advice now writes the adviser's text only where your policy sets Description
+  to Automatic, the default. Before, it also wrote under Ask me, where you can
+  still choose the text in Library. Resume automatic handling is offered for
+  a description only with the switch on and Description set to Automatic. A
+  description decided under Ask me and not yet written is asked in Attention
+  again and its row leaves Activity. One already written is not touched (#2354).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
