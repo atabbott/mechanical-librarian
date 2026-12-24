@@ -8,6 +8,16 @@ import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ApiError, PageCsrfTokenStore, ReviewApiClient } from '../src/api/http'
 import type { CaseDetailView, LibraryView, LibraryWorkView, ReviewHttp } from '../src/api/http'
 import { coalesceMilliseconds, ownerIdleMilliseconds } from '../src/liveInvalidation'
+import type * as LiveInvalidation from '../src/liveInvalidation'
+
+// A pending link asks again at most once per Library refresh (1.5 s in the
+// product). These journeys only need that pause to outlast the coalescing
+// window, so they wait a fifth of it in real time; liveUpdates.test.ts pins
+// the product value.
+vi.mock('../src/liveInvalidation', async (original) => ({
+  ...(await original<typeof LiveInvalidation>()),
+  libraryRefreshMilliseconds: 300,
+}))
 import type { LiveUpdate } from '../src/liveUpdates'
 import descriptionAdviceFixture from './descriptionAdviceFixture.json'
 import { card, linked } from './findThisBookFixtures'
