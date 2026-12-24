@@ -881,9 +881,11 @@ def _write_queue(
     its field is asked about again only through a pending decision on that
     field, counted as `writes_refused_by_library`, or through the owner's
     permission view while one is pending; with neither it waits for the
-    owner (#2454). While its connection is lost it is held instead: a probe
-    of a waiting item on that connection asks about the item's field again,
-    and an answer that allows it clears both suspensions. A
+    owner (#2454). While its connection is lost it is held instead: the
+    connection's probe asks about the probed item's field, so the write may
+    go again if it, or another write of its field, is the probe; once a
+    probe clears the connection without allowing its field, it waits for
+    the owner. A
     deferred write waits for its work's next reading, its check, its field's
     hold or another write of its field; a held one for its lost connection
     to answer again or for its work's next reading; a read-back for its lost

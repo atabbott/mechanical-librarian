@@ -75,10 +75,11 @@ permission view while the library has such a decision pending, so once
 the owner grants the field on the library it waits for one of those
 (issue #2454 tracks the case where nothing asks again). While its
 connection is lost, such a write is not counted here but under
-`writes_held`: the scheduler probes a waiting item on that connection, and
-the probe asks the library about that item's field again, so an answer that
-allows it clears the refusal with the lost connection and the write goes
-again. While writes are
+`writes_held`: the scheduler probes one waiting item on that connection
+and asks the library about that item's field, so the write may go again if
+it, or another write of its field, is the probe and the answer allows the
+field. Once a probe clears the connection without allowing the field, the
+write waits for the owner. While writes are
 paused, the automatic-off, safety and refusal holds count under
 `writes_paused`. A report-only
 install, one with no consent given, plans no write: its decisions wait for
