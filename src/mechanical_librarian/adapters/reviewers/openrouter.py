@@ -6,6 +6,7 @@ import base64
 import json
 import re
 import time
+from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 
 import httpx
@@ -186,6 +187,8 @@ class OpenRouterReviewer:
         packet: bytes,
         schema: bytes,
         images: tuple[tuple[str, str, bytes], ...],
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> str:
         deadline = self._deadline()
         if profile != openrouter_cover_profile(self._model):
@@ -239,6 +242,7 @@ class OpenRouterReviewer:
             _MAX_CHAT_RESPONSE,
             deadline,
             json_body=chat_body,
+            on_sent=sent,
         )
         try:
             choices = response["choices"]
@@ -272,7 +276,13 @@ class OpenRouterReviewer:
         return cover_envelope(profile, request.digest, packet, images, result)
 
     def run_description(
-        self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
+        self,
+        profile: bytes,
+        instruction: bytes,
+        packet: bytes,
+        schema: bytes,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> str:
         deadline = self._deadline()
         if profile != openrouter_profile(self._model):
@@ -318,6 +328,7 @@ class OpenRouterReviewer:
                     },
                 },
             },
+            on_sent=sent,
         )
         try:
             choices = response["choices"]
@@ -370,7 +381,11 @@ class OpenRouterReviewer:
         return TasteBuildReply(result if type(result) is dict else None, usage_reported)
 
     def run_taste_judge(
-        self, profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
         """Send one admitted taste judgement and return its reply text.
 
@@ -389,6 +404,7 @@ class OpenRouterReviewer:
                 TASTE_JUDGE_OUTPUT_TOKENS,
                 "cover_taste_verdict",
                 request.output_schema,
+                sent=sent,
             )
         )
 
@@ -400,9 +416,12 @@ class OpenRouterReviewer:
         max_tokens: int,
         schema_name: str,
         output_schema: str,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> tuple[str | None, bool]:
         """One strict structured completion over sealed images: its content
-        text, or None, and whether the provider reported usage.
+        text, or None, and whether the provider reported usage; `sent` runs
+        once the completion, never a lookup, has gone to the provider.
 
         A completion that times out after it was sent, or whose 200 body cannot
         be read, may still be charged, so it raises `TasteChargeUnknownError`
@@ -436,7 +455,12 @@ class OpenRouterReviewer:
         if reasoning_supported:
             chat_body["reasoning"] = {"effort": "minimal", "exclude": True}
         response = self._http.charged_request(
-            _CHAT_PATH, _MAX_CHAT_RESPONSE, deadline, chat_body, _TASTE_SECONDS
+            _CHAT_PATH,
+            _MAX_CHAT_RESPONSE,
+            deadline,
+            chat_body,
+            _TASTE_SECONDS,
+            on_sent=sent,
         )
         usage_reported = type(response.get("usage")) is dict
         # The provider answered: content that is not from the selected model

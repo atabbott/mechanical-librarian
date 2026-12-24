@@ -24,9 +24,6 @@ from mechanical_librarian.adapters.persistence.cover_considerations import (
     SQLiteCoverConsiderationRepository,
     taste_switch_candidate,
 )
-from mechanical_librarian.adapters.persistence.regeneration_notice import (
-    count_reviewer_request,
-)
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     local_operation,
@@ -777,9 +774,12 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
         now: int,
         model: str,
         daily_limit: int,
-    ) -> str | None:
-        """Insert the attempt `running` and count it before dispatch (J7), or
-        None at the ceiling, on a stopped day or for a pair already tried."""
+    ) -> tuple[str, bool] | None:
+        """Insert the attempt `running` and count it against the day's
+        ceiling before dispatch (J7), with whether it is the pair's first
+        question; None at the ceiling, on a stopped day or for a pair already
+        tried. The upgrade notice counts a first question when it is sent
+        (#2189)."""
         transaction = self._transaction("taste_judge_claim")
         try:
             transaction.begin()
@@ -788,6 +788,8 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
                 return None
             # A cadence attempt is the pair's first question; the owner's
             # Try again asks it again, so the upgrade notice leaves it out.
+            # Decided here, so a Try again requested after this claim does
+            # not change what this attempt is.
             first = not self._try_again_waits(consideration_id, version)
             try:
                 judgement_id = self._insert(
@@ -801,10 +803,8 @@ class SQLiteCoverTasteJudgeRepository(ConnectionScoped):
                 "ON CONFLICT(task,day) DO UPDATE SET requests=requests+1",
                 (_TASK, _day(now)),
             )
-            if first:
-                count_reviewer_request(self._connection, "cover_taste_judge")
             transaction.commit()
-            return judgement_id
+            return judgement_id, first
         except BaseException:
             transaction.rollback()
             raise

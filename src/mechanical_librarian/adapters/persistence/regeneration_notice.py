@@ -28,15 +28,16 @@ work's title read from the record and its case from the current lineage
 (#2155). A dismissal names the latest regeneration by its id and its finish
 second, since restoring the database and running the same build again can
 give the next run the id an earlier one had (#2232). `reviewer_requests` is derived, so it counts only what
-preparation asked the reviewer since the regeneration; preparation's stores
-call `count_reviewer_request` in the transaction that records each request.
+preparation asked the reviewer since the regeneration: each question with no
+kept answer, counted once in its own short write as it is sent, whatever
+then becomes of its attempt (#2189).
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Literal, cast
+from typing import cast
 
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     answer_written_sql,
@@ -49,6 +50,7 @@ from mechanical_librarian.application.regeneration_notice import (
     SetAsideKind,
     SetAsideWork,
 )
+from mechanical_librarian.application.reviewer_answers import ReviewerAnswerTask
 from mechanical_librarian.domain.question_check import PROVISIONAL_CARRY_OUTCOMES
 
 _PROVISIONAL = ",".join(
@@ -174,21 +176,31 @@ _POLICY_SETTLED_SQL = (
     "AND regeneration_id<=:regeneration AND kind='policy_settled')"
 )
 _REVIEWER_REQUESTS_SQL = "SELECT COALESCE(SUM(requests),0) FROM reviewer_requests"
-ReviewerRequestTask = Literal[
-    "description_rewrite", "cover_observation", "cover_taste_judge"
-]
 
 
-def count_reviewer_request(
-    connection: sqlite3.Connection, task: ReviewerRequestTask
-) -> None:
-    """Count one request preparation sent the reviewer for a question with no
-    kept answer, in the caller's transaction (#2155)."""
-    connection.execute(
-        "INSERT INTO reviewer_requests(task,requests) VALUES(?,1) "
-        "ON CONFLICT(task) DO UPDATE SET requests=requests+1",
-        (task,),
-    )
+class ReviewerRequestCounting(ConnectionScoped):
+    """The upgrade notice's count of questions preparation sent (#2155)."""
+
+    def count_reviewer_request(self, task: ReviewerAnswerTask) -> None:
+        """Count one question sent the reviewer with no kept answer, in its
+        own transaction, as it is sent (#2189)."""
+        transaction = self._transaction("count_reviewer_request")
+        try:
+            transaction.begin()
+            self._connection.execute(
+                "INSERT INTO reviewer_requests(task,requests) VALUES(?,1) "
+                "ON CONFLICT(task) DO UPDATE SET requests=requests+1",
+                (task,),
+            )
+            transaction.commit()
+        except sqlite3.Error as error:
+            transaction.rollback()
+            raise MetadataReportError(
+                "reviewer request count is unavailable"
+            ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
 
 class SQLiteRegenerationNoticeStore(ConnectionScoped):
@@ -319,4 +331,4 @@ class SQLiteRegenerationNoticeStore(ConnectionScoped):
             raise MetadataReportError("regeneration notice is unavailable") from error
 
 
-__all__ = ["SQLiteRegenerationNoticeStore", "count_reviewer_request"]
+__all__ = ["ReviewerRequestCounting", "SQLiteRegenerationNoticeStore"]

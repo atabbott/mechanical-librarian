@@ -2735,7 +2735,7 @@ def prepare_cover_consideration(
         if existing is not None:
             return existing
         assert request is not None
-        evidence = cover_considerations.observe(request)
+        evidence = cover_considerations.observe(request, retry=retry)
 
         def persist() -> dict[str, object]:
             if snapshot is None:
