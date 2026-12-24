@@ -1208,6 +1208,59 @@ def test_an_automatic_description_writes_only_in_the_automatic_posture(
     repository.close()
 
 
+def test_a_paused_automatic_description_waits_unclaimed(tmp_path: Path) -> None:
+    """While Automatic is paused a planned automatic description waits rather
+    than going stale, and is sent once Automatic is resumed (#2338)."""
+    from mechanical_librarian.application.field_effects import (
+        GuardedApplicationError,
+    )
+    from tests.support.field_effects import CAPABILITY
+
+    repository, store, binding, candidate, _ = _prepared(tmp_path)
+    decision = store.admit(
+        candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
+    )
+    authority = PersistedFieldEffectAuthority(repository)
+    snapshot = authority.resolve(decision)
+    application, target = _guarded_application(repository, tmp_path, authority)
+    operation = application.plan(
+        decision,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination=snapshot.destination,
+        pre_value=snapshot.pre_value,
+        desired_value=snapshot.decision_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    plan_id = operation.plan.plan_id
+    target.seed(operation.plan)
+    repository.pause_automatic_safety(True, 40)
+    assert repository.field_effect_deferred(plan_id)
+    assert repository.next_field_effect_plan_id(None) is None
+    with pytest.raises(GuardedApplicationError, match="^deferred$"):
+        application.apply(plan_id)
+    assert repository.get_field_effect(plan_id).state == "planned"
+    assert repository.field_effect_activity_summary()["counts"] == {}
+    repository.pause_automatic_safety(False, 50)
+    assert repository.next_field_effect_plan_id(None) == (plan_id, snapshot.library)
+    # Paused again after the guards ran, the claim refuses its binding and
+    # the plan still waits.
+    application._claim_hook = lambda _plan: repository.pause_automatic_safety(True, 60)
+    with pytest.raises(GuardedApplicationError, match="^deferred$"):
+        application.apply(plan_id)
+    assert repository.get_field_effect(plan_id).state == "planned"
+    application._claim_hook = lambda _plan: None
+    repository.pause_automatic_safety(False, 70)
+    assert application.apply(plan_id).state == "verified"
+    assert target.read(operation.plan).value == "Authored synthetic description."
+    repository.close()
+
+
 def test_an_automatic_description_plan_from_before_leaving_automatic_is_stale(
     tmp_path: Path,
 ) -> None:

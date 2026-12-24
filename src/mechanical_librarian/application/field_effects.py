@@ -762,10 +762,10 @@ class GuardedFieldApplication:
             self._discard_cover_capture(plan)
             code = error.code if isinstance(error, FieldEffectError) else "claim_failed"
             # Automatic paused or suspended since the guards ran: the claim
-            # refused its authority, and the plan waits unclaimed, as
-            # selection now passes it by. A fault reading that leaves the
-            # claim's own refusal standing.
-            if code == "authority":
+            # refused its authority (a description's as its binding), and the
+            # plan waits unclaimed, as selection now passes it by. A fault
+            # reading that leaves the claim's own refusal standing.
+            if code in {"authority", "authority_binding"}:
                 with suppress(FieldEffectError):
                     if self._repository.field_effect_deferred(plan.plan_id):
                         code = "deferred"
