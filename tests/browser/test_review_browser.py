@@ -2419,6 +2419,11 @@ def _login(page: Page, origin: str) -> None:
     page.get_by_label("Password").fill(_PASSWORD)
     page.get_by_role("button", name="Sign in").click()
     page.wait_for_url(f"{origin}/library")
+    # Library opens only once its consent read, and the settings read that
+    # names libraries, have answered; it sends its own settings read as it
+    # opens. Returning earlier lets those reads land in a route or a hold the
+    # caller installs next.
+    page.locator("main").get_by_role("heading", name="Library", exact=True).wait_for()
 
 
 @contextmanager

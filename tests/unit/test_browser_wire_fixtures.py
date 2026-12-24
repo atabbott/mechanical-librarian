@@ -1030,3 +1030,12 @@ def test_covers_while_the_recording_is_not_admitted(
             live.call("GET", f"/api/v1/review-cases/{case}"),
             {},
         )
+        # Covers agrees with the opened work: a cover its comparison does not
+        # recommend is listed under Choose, not "Switch suggested" (#2281).
+        if slug == "missing-cover":
+            covers = live.call("GET", "/api/v1/covers")
+            groups = {
+                item["review_case_id"]: item["group"] for item in covers[3]["items"]
+            }
+            assert groups[case] == "choice"
+            _expect_wire("get-covers-unadmitted-recording-missing-cover", covers, {})
