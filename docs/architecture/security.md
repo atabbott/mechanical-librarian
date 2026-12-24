@@ -18,8 +18,7 @@ states the invariants the code must keep; exact shapes live in the
   output, stored row) is hostile: bounded, strictly decoded and reduced to
   closed typed facts before use. Failures are value-free.
 - Persisted state is accepted only in its exact current schema. Only
-  `regenerate-derived`, run at each start, migrates: the ledger and plain
-  derived indexes.
+  `regenerate-derived` migrates: the ledger and plain derived indexes.
 
 ## Assets and actors
 
@@ -219,9 +218,8 @@ rather than run mismatched authority.
 
 ### Find this book
 
-The [Find this book](../product/find-this-book.md) routes read and write
-only through named application operations, addressed by connection, library
-and item. The link view, search and preview need the session; search, choose
+The [Find this book](../product/find-this-book.md) routes are addressed by connection,
+library and item. The link view, search and preview need the session; search, choose
 and withdraw are unsafe requests under every check above, with the CSRF token
 checked before the body is read. Bodies are bounded at 16 KiB for a search
 and 4 KiB for a withdrawal. A work that could not finish, or whose library
@@ -255,9 +253,8 @@ request returns the stored answer, even after the search expired, and a
 different request under it is refused `idempotency_conflict`. Choose then
 refuses a card that names no record, a scope the card lacks, a work
 whose catalogue identity changed, and a link that changed since the search.
-Withdraw is refused unless the row it names is current. The link row and the
-work's fresh mark commit in one transaction. A fault after
-it answers `503 unavailable`, and the browser asks the owner to check the
+Withdraw is refused unless the row it names is current. A fault after the
+link commits answers `503 unavailable`, and the browser asks the owner to check the
 link before choosing again.
 
 An [identifiers file](../reference/identifiers-file.md) is sent as its own
@@ -361,9 +358,9 @@ an XML or container parser.
 - Sidecars are opened `O_NOFOLLOW` and `O_NONBLOCK`, regular files
   only, at most 8 per item and 1 MiB each, track-bound documents first.
   Audiobookshelf's own `metadata.json` and `metadata.abs` are digested and
-  never handed to a child. A folder-level document beside another item's audio
-  or ebook file, or beside an item whose file list is unknown, is never
-  handed to a child. No archive member is opened.
+  never handed to a child, nor is a folder-level document beside another
+  item's audio or ebook file, or beside an item whose file list is unknown.
+  No archive member is opened.
 - The OPF reader is two linear scanners: each tag closes within 4 KiB, names
   within 64 characters, at most 64 matches, and no DTD or entity beyond the
   five XML escapes is resolved. A JSON document is parsed whole within 1 MiB;
@@ -452,8 +449,8 @@ known refusals and never kept; a lab's are not read.
 
 ### No local reviewer process
 
-Every reviewer is one HTTPS request from the serving process
-([ADR-0109](decisions/0109-direct-lab-reviewer-access.md)); the image ships no
+Every reviewer is one HTTPS request from the serving process; the image
+ships no
 reviewer binary, sandbox or sign-in store. The container is non-root,
 read-only, capability-free and no-new-privileges, with PID and memory ceilings,
 under Docker's default seccomp profile
@@ -488,7 +485,7 @@ on, writes unread.
 
 ## Decision and write authority
 
-Only these project authority, and only into the guarded effect pipeline: an
+Only these project authority into the guarded effect pipeline: an
 owner `accept` or `owner_entered`, an owner `keep_current` as a corrective
 write back to the case target, a sealed qualified automatic decision
 (`candidate`), or, with its switch on, a ready rewrite from the description
@@ -522,7 +519,7 @@ asks the same question, within a release or after a regeneration; an unwritten
 cover only when a later case's first comparison offers its exact picture.
 The carried row names its original and grants exactly what it granted, under
 current consent and every write guard. It is the one owner decision not made by
-an owner request, and the one exception to preparation creating none.
+an owner request.
 
 Owner-entered text is refused, never rewritten, unless it is 1 to 512 code
 points of NFC text with no control, path, credential or URI. No automatic path
