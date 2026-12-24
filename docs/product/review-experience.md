@@ -502,11 +502,12 @@ shows internal identifiers.
   result under Sources. When source answers are no longer available, it says
   how many and never calls a field empty. The ISBN lookup for an audiobook's
   EPUB reads "ISBN lookup (EPUB in this folder)" here, in the work summary
-  and in the comparison footer. An audiobook's iTunes lookup
+  and comparison footer. An audiobook's iTunes lookup
   is for a cover only, so a listing it finds reads "Cover found".
 - History lists your choices and automatic outcomes for the case, each with its
   time, showing a value only where the record links it exactly. An answer kept
-  from an earlier read names that read's day and adds no Activity row.
+  from an earlier read names that read's day and adds no Activity row. A
+  cover choice shows the cover chosen or kept.
 
 Both keep your place in Library, and Back to work returns to the same work and
 field. In Library, History is under More; Activity holds it across
@@ -545,7 +546,7 @@ the new version also writes, until dismissed.
 
 ### Write permission
 
-Review write permissions opens one panel, from Activity or from Library's
+Review write permissions opens one panel, from Activity or Library's
 write handoff, and opening it grants nothing. Mechanical Librarian then checks
 that its own database is consistent and shows the prepared work, the fields
 each library can write and the [write plan](write-plan.md). You can confirm

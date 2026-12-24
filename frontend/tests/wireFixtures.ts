@@ -304,6 +304,7 @@ export const historyCoverItem = (overrides: Overrides = {}) => ({
   decision_id: null,
   kind: 'no_action',
   occurred_at: 3,
+  picture_url: null,
   review_case_id: 'case-1',
   ...overrides,
 })
@@ -326,7 +327,7 @@ export const caseHistory = (overrides: Overrides = {}) => ({
   items: [],
   next_cursor: null,
   review_case_id: 'case-1',
-  schema_version: 'review-case-history-v10',
+  schema_version: 'review-case-history-v11',
   ...overrides,
 })
 

@@ -88,6 +88,7 @@ from mechanical_librarian.application.review_covers import (
     cover_calibration,
     cover_page,
     earlier_choice_preview,
+    history_choice_preview,
     replaced_cover_preview,
 )
 from mechanical_librarian.application.review_pipeline import (
@@ -1935,6 +1936,24 @@ class ReviewApplication:
 
         def read() -> bytes:
             digest = earlier_choice_preview(store, review_case)
+            try:
+                return cover_considerations.retained_preview(digest)
+            except CoverConsiderationError as error:
+                raise ReviewWebError("unavailable") from error
+
+        return self.serialized(read)
+
+    def history_cover_choice(
+        self, review_case: str, consideration: str, decision: str
+    ) -> bytes:
+        """Read the preview of the cover a History entry chose or kept."""
+        store = self._cover_store
+        cover_considerations = self._cover_considerations
+        if store is None or cover_considerations is None:
+            raise ReviewWebError("unavailable")
+
+        def read() -> bytes:
+            digest = history_choice_preview(store, review_case, consideration, decision)
             try:
                 return cover_considerations.retained_preview(digest)
             except CoverConsiderationError as error:

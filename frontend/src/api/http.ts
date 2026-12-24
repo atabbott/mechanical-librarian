@@ -1106,6 +1106,8 @@ export type HistoryItemView = (
       reviewerStatus: 'completed' | 'failed' | 'unavailable'
       reviewerModel?: string
       supersedesAutomatic: boolean
+      /** The chosen or kept cover's picture, served by its History route (#2276). */
+      pictureUrl?: string
     }
   | { category: 'transition'; outcome: TransitionOutcome; reason: string }
   | {
@@ -3691,6 +3693,15 @@ const mapCoverHistoryItem = (
   // X53: a cover decision is an owner choice or the automatic candidate.
   if (decisionOutcome !== undefined && !ownerOutcome && !automaticOutcome)
     throw new ApiError(502, `invalid_history_item_${String(index)}_decision_outcome`)
+  // A picture is the cover a choice or a keep named, never a declined change's (#2276).
+  const pictureUrl = item.picture_url
+  if (
+    pictureUrl !== null &&
+    ownerOutcome !== 'accept' &&
+    ownerOutcome !== 'keep_current' &&
+    !automaticOutcome
+  )
+    throw new ApiError(502, `invalid_history_item_${String(index)}_picture`)
   const { policy } = consideration
   return {
     category: 'cover',
@@ -3726,6 +3737,7 @@ const mapCoverHistoryItem = (
     reviewerStatus: consideration.reviewer_status,
     supersedesAutomatic:
       decision?.outcome === 'candidate' && decision.supersedes_decision_id !== null,
+    ...(pictureUrl === null ? {} : { pictureUrl }),
   }
 }
 

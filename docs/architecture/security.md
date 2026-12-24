@@ -181,8 +181,9 @@ Everything is `private, no-store` except content-hashed assets and
 session-checked cover previews addressed by digest (`private,
 max-age=31536000, immutable`). Logout keeps the browser cache, which
 can show a viewed cover for up to a year. The library cover route serves only
-the preview the current report binds to the item's cover, and the
-earlier-choice route only an asked, unwritten cover answer's,
+the preview the current report binds to the item's cover, the
+earlier-choice route only an asked, unwritten cover answer's, and the
+History route only the cover a History entry chose or kept, each
 digest-verified and never decoded.
 
 The preparation panel's book names (at most five current and eight recent)
@@ -252,8 +253,7 @@ refuses a card that names no record, a scope the card lacks, a work
 whose catalogue identity changed, and a link that changed since the search.
 Withdraw is refused unless the row it names is current. The link row and the
 work's fresh mark commit in one transaction. A fault after
-it answers `503 unavailable`, and the browser asks the owner to check the
-link before choosing again.
+it answers `503 unavailable`.
 
 An [identifiers file](../reference/identifiers-file.md) is sent as its own
 `text/plain` bytes and refused above 1 MiB before it is read, then

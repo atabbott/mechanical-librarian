@@ -37,6 +37,9 @@ from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
 )
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
+    expand_cover_consideration,
+)
 from mechanical_librarian.adapters.persistence.decisions import (
     _automatic_decision_documents,
     field_change_waiting_sql,
@@ -1394,6 +1397,61 @@ class SQLiteReviewProjectionRepository(ConnectionScoped):
     def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None:
         with self._consistent_review_read():
             return read_earlier_choice_preview(self._connection, review_case_id)
+
+    def read_history_cover_choice(
+        self, review_case_id: str, consideration_id: str, decision_id: str
+    ) -> tuple[str, str, str] | None:
+        """The kind, comparison and decision of one History cover choice.
+
+        Only what History itself shows (#2276): the case is current, the
+        comparison has a chosen or kept event with this decision, and the
+        decision is one History joins, the same decisions the case reads.
+        Anything else is None; a store fault raises.
+        """
+        with self._consistent_review_read():
+            if (
+                self._connection.execute(
+                    "SELECT 1 FROM current_review_case_lineages WHERE review_case_id=?",
+                    (review_case_id,),
+                ).fetchone()
+                is None
+            ):
+                return None
+            rows = self._connection.execute(
+                "SELECT event.kind,consideration.document,report.document,"
+                "report.document_digest,consideration.document_digest,"
+                "consideration.report_id FROM cover_consideration_events event "
+                "JOIN cover_considerations consideration "
+                "ON consideration.consideration_id=event.consideration_id "
+                "LEFT JOIN metadata_reports report "
+                "ON report.report_id=consideration.report_id "
+                "WHERE event.consideration_id=? AND event.review_case_id=? "
+                "AND event.decision_id=? AND event.kind IN ('selected','kept_incumbent') "
+                "LIMIT 2",
+                (consideration_id, review_case_id, decision_id),
+            ).fetchall()
+            if len(rows) != 1:
+                return None
+            case_document = self.get_review_case(review_case_id)
+            if json.loads(case_document).get("current") is not True:
+                return None
+            decision = next(
+                (
+                    document
+                    for document in self._current_generation_decisions(
+                        self.get_review_case_decisions(review_case_id, case_document)
+                    )[0]
+                    if json.loads(document).get("decision_id") == decision_id
+                ),
+                None,
+            )
+            if decision is None:
+                return None
+            return (
+                str(rows[0][0]),
+                expand_cover_consideration(*rows[0][1:]),
+                decision,
+            )
 
     def read_review_attention(
         self,

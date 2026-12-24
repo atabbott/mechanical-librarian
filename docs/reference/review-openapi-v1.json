@@ -8252,6 +8252,18 @@
             "title": "Occurred At",
             "type": "integer"
           },
+          "picture_url": {
+            "anyOf": [
+              {
+                "pattern": "^/api/v1/covers/history-choice\\?case=review_case_[0-9a-f]{64}&consideration=cover_consideration_[0-9a-f]{64}&decision=(human|automatic)_decision_[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Picture Url"
+          },
           "review_case_id": {
             "title": "Review Case Id",
             "type": "string"
@@ -8264,7 +8276,8 @@
           "decision_id",
           "kind",
           "occurred_at",
-          "review_case_id"
+          "review_case_id",
+          "picture_url"
         ],
         "title": "_HistoryCoverItem",
         "type": "object"
@@ -8878,7 +8891,7 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "review-case-history-v10",
+            "const": "review-case-history-v11",
             "title": "Schema Version",
             "type": "string"
           }
@@ -17984,6 +17997,103 @@
           }
         ],
         "summary": "Earlier Cover Choice"
+      }
+    },
+    "/api/v1/covers/history-choice": {
+      "get": {
+        "description": "Read-only: the picture of the cover a History entry chose or kept.\n\nThe request names the case, comparison and decision of one entry. The\nserver serves the cover that decision chose or kept in that\ncomparison while History shows the entry; anything else is not\nfound (#2276).",
+        "operationId": "history_cover_choice_api_v1_covers_history_choice_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "case",
+            "required": true,
+            "schema": {
+              "maxLength": 76,
+              "title": "Case",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "consideration",
+            "required": true,
+            "schema": {
+              "maxLength": 84,
+              "title": "Consideration",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "decision",
+            "required": true,
+            "schema": {
+              "maxLength": 83,
+              "title": "Decision",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "History Cover Choice"
       }
     },
     "/api/v1/covers/replaced": {

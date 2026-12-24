@@ -1723,6 +1723,68 @@ describe('ReviewApiClient', () => {
           items: [{ ...cover, decision: decisionProjection({ outcome }) }],
         }),
       ).rejects.toThrow(new ApiError(502, 'invalid_history_item_0_decision_outcome'))
+    // A choice or a keep names its cover's picture; a null leaves no key, so
+    // the exact views above stand (#2276).
+    const pictureUrl =
+      '/api/v1/covers/history-choice?case=review_case_' +
+      '1'.repeat(64) +
+      '&consideration=cover_consideration_' +
+      '2'.repeat(64) +
+      '&decision=human_decision_' +
+      '3'.repeat(64)
+    expect(
+      (await readHistory({ ...payload, items: [{ ...cover, picture_url: pictureUrl }] })).items[0],
+    ).toEqual({
+      category: 'cover',
+      occurredAt: 3,
+      candidateCount: 1,
+      outcome: 'selected',
+      ownerOutcome: 'accept',
+      policyReasons: ['policy_satisfied'],
+      policyStatus: 'recommended',
+      reviewerStatus: 'completed',
+      supersedesAutomatic: false,
+      pictureUrl,
+    })
+    for (const pictured of [
+      {
+        ...cover,
+        kind: 'kept_incumbent',
+        decision: decisionProjection({ outcome: 'keep_current' }),
+        picture_url: pictureUrl,
+      },
+      {
+        ...cover,
+        decision: coverAutomaticDecision(),
+        picture_url: pictureUrl.replace('human_decision_', 'automatic_decision_'),
+      },
+    ])
+      expect((await readHistory({ ...payload, items: [pictured] })).items[0]).toHaveProperty(
+        'pictureUrl',
+        pictured.picture_url,
+      )
+    // A declined change, or an entry with no decision, never names one.
+    for (const unpictured of [
+      {
+        ...cover,
+        kind: 'no_action',
+        decision: decisionProjection({ outcome: 'reject' }),
+        picture_url: pictureUrl,
+      },
+      { ...cover, kind: 'stale', decision: null, picture_url: pictureUrl },
+    ])
+      await expect(readHistory({ ...payload, items: [unpictured] })).rejects.toThrow(
+        new ApiError(502, 'invalid_history_item_0_picture'),
+      )
+    // The generated decoder admits only the History route's own address.
+    for (const url of [
+      pictureUrl.replace('history-choice', 'earlier-choice'),
+      pictureUrl + '&preview=' + 'a'.repeat(64),
+      'https://elsewhere.test' + pictureUrl,
+    ])
+      await expect(
+        readHistory({ ...payload, items: [{ ...cover, picture_url: url }] }),
+      ).rejects.toThrow(ApiError)
   })
 
   it('accepts domain-bounded history values by Unicode code points', async () => {

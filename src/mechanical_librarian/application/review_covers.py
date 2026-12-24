@@ -40,6 +40,17 @@ from mechanical_librarian.application.review_web import (
     _report_authors,
     _report_facts,
     _review_search,
+    history_cover_choice,
+)
+from mechanical_librarian.domain.cover_automatic_decision import (
+    SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
+)
+from mechanical_librarian.domain.cover_automatic_decision import (
+    CoverAutomaticDecision,
+)
+from mechanical_librarian.domain.human_decision import (
+    HumanDecision,
+    HumanDecisionError,
 )
 from mechanical_librarian.domain.review_browse import LibraryReportFacts
 
@@ -91,6 +102,8 @@ _KEY_TYPES: dict[CoverView, tuple[type, ...]] = {
     "all": (str, str, str),
 }
 _CASE_ID = re.compile(r"review_case_[0-9a-f]{64}")
+_CONSIDERATION_ID = re.compile(r"cover_consideration_[0-9a-f]{64}")
+_DECISION_ID = re.compile(r"(human|automatic)_decision_[0-9a-f]{64}")
 # The largest key a cursor carries: a title key prefix of 256 code points
 # (4 UTF-8 bytes each, doubled for JSON escapes), an item id of up to 512
 # bytes (doubled), a case id, the binding and the integers: under 3,400
@@ -196,6 +209,9 @@ class CoverBrowseStore(Protocol):
     ) -> CoverPageSnapshot: ...
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]: ...
     def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None: ...
+    def read_history_cover_choice(
+        self, review_case_id: str, consideration_id: str, decision_id: str
+    ) -> tuple[str, str, str] | None: ...
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
 
 
@@ -521,5 +537,60 @@ def earlier_choice_preview(store: CoverBrowseStore, review_case: str) -> str:
     except Exception as error:
         raise ReviewWebError("unavailable") from error
     if preview is None or _PREVIEW_DIGEST.fullmatch(preview) is None:
+        raise ReviewWebError("missing")
+    return preview
+
+
+def history_choice_preview(
+    store: CoverBrowseStore, review_case: str, consideration: str, decision: str
+) -> str:
+    """Name the preview of the cover one History entry chose or kept.
+
+    The store finds the case's chosen or kept event with this comparison and
+    decision while History shows it, and `history_cover_choice`, the rule
+    History names its picture by, picks the candidate (#2276). Anything
+    History shows no picture for, or a guessed id, is missing.
+    """
+    if not all(
+        type(value) is str and pattern.fullmatch(value) is not None
+        for value, pattern in (
+            (review_case, _CASE_ID),
+            (consideration, _CONSIDERATION_ID),
+            (decision, _DECISION_ID),
+        )
+    ):
+        raise ReviewWebError("missing")
+    try:
+        row = store.read_history_cover_choice(review_case, consideration, decision)
+    except Exception as error:
+        raise ReviewWebError("unavailable") from error
+    if row is None:
+        raise ReviewWebError("missing")
+    kind, consideration_document, decision_document = row
+    choice: tuple[str | None, object, str | None]
+    try:
+        candidates = json.loads(consideration_document)["candidates"]
+        if (
+            json.loads(decision_document).get("schema_version")
+            == COVER_AUTOMATIC_DECISION_SCHEMA
+        ):
+            automatic = CoverAutomaticDecision.from_json(decision_document)
+            choice = (None, automatic.artifact_id, automatic.candidate_reference)
+        else:
+            try:
+                owner = HumanDecision.from_json(decision_document)
+            except HumanDecisionError:
+                # History joins no decision it cannot read.
+                raise ReviewWebError("missing") from None
+            if owner.destination != "cover":
+                raise ReviewWebError("missing")
+            choice = (owner.outcome, (owner.selected_value or {}).get("value"), None)
+    except ReviewWebError:
+        raise
+    except Exception as error:
+        # Evidence History could not read either.
+        raise ReviewWebError("unavailable") from error
+    preview = history_cover_choice(candidates, kind, *choice)
+    if preview is None:
         raise ReviewWebError("missing")
     return preview
