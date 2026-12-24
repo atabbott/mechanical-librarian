@@ -2571,8 +2571,14 @@ def test_sign_in_and_setup_state_the_workspace_inter_ranges_exactly() -> None:
 
 @pytest.mark.parametrize(
     ("fetch_site", "status"),
-    [(None, 200), ("same-origin", 200), ("cross-site", 403), ("same-site", 403)],
-    ids=["no-header", "same-origin", "cross-site", "same-site"],
+    [
+        (None, 200),
+        ("same-origin", 200),
+        ("cross-site", 403),
+        ("same-site", 403),
+        ("none", 403),
+    ],
+    ids=["no-header", "same-origin", "cross-site", "same-site", "typed-address"],
 )
 def test_library_discovery_answers_only_the_setup_page_itself(
     fetch_site: str | None, status: int
