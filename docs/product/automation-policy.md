@@ -35,8 +35,7 @@ chosen, and one of these settings:
 
 - Automatic records a decision without you, but only when that exact option is
   qualified for that kind of media (see [Qualification](#qualification)).
-  Otherwise Policy will not turn Automatic on for that option, and the Policy
-  page says Automatic is not offered.
+  Otherwise the Policy page says Automatic is not offered for that option.
 - Ask me offers you every eligible choice. The field joins Attention only when
   a real choice remains.
 - Ignore leaves the field unchanged. Its proposals are marked
@@ -116,8 +115,8 @@ Automatic decisions are recorded and written only in Automatic. Preview records
 what policy would do without deciding or writing, so you can start there.
 Turning on Automatic reprocesses the works already prepared, decides each from
 what Preview showed, then writes those decisions under your write permission.
-An automatic decision recorded before you left Automatic decides nothing
-afterwards, so it keeps no field out of Attention.
+An automatic decision recorded before you left Automatic keeps no field out
+of Attention.
 
 Automatic stops when something fails. While automatic decisions are paused or
 suspended, work that would be automatic waits in Attention. If recording
@@ -269,8 +268,8 @@ unproved link to this work, no evidence for this edition, an unusable current
 value and an unreadable source. For ISBN the order is unreadable or incomplete
 evidence, conflicting ISBNs, a weak link to the recording, an unreadable
 source, then no ISBN. Library and Evidence show this recorded reason without
-working it out again. When no specific reason was recorded, Library and
-Evidence say so. That never means evidence is missing or the sources conflict.
+working it out again, and say so when no specific reason was recorded. That
+never means evidence is missing or the sources conflict.
 A current suspension is said first, in its own sentence.
 
 ## Title
@@ -484,6 +483,20 @@ omnibus or cross-media conflicts stay unresolved. A spoken ISBN is audio
 evidence, not a content ISBN. Choosing an ISBN does not depend on a cover image
 ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
 
+An empty ebook ISBN has a second rule. It takes the ISBN the file itself
+states when a source record for the same book states the same ISBN, or when
+the file states it in both its package details and its copyright page. The
+ISBN must be the only one on offer once ISBN-10 and ISBN-13 forms are joined.
+The file must never label it print, hardcover, paperback or ambiguous. No
+source record carrying it may belong to another book, or go unchecked because
+this work lacks a title or a complete author list. The rule never replaces an
+ISBN and never covers an audiobook or an ASIN. Automatic does not write these
+fills until you have checked a
+[private random sample](../operations/owner-labels.md#file-stated-isbns) of
+about 40 of them and a
+[qualification record](rich-metadata-qualification.md#separate-records) is
+added. Until then the field needs you, and the page says why.
+
 Audiobook ASIN and ISBN operations need a confirmed link to the recording and
 valid canonical values. ASIN fills only under `preserve_exact`. An audiobook
 ISBN is not publisher-verified. Evidence also lists identifiers that do not
@@ -566,8 +579,7 @@ switch.
 Book matching in Policy, set wider than "Confirmed matches only", lets a cover
 from a source record with the book's title and author be labelled "Same title
 and author" for you to choose. Such a cover never takes part in an automatic
-choice under any option, including the deterministic switches and fills and
-automatic mode, until the owner-run qualification in #1418 passes
+choice under any option until the owner-run qualification in #1418 passes
 ([ADR-0096](../architecture/decisions/0096-owner-chosen-work-identity-strictness.md)).
 
 The previous cover is kept as rollback evidence before any write.

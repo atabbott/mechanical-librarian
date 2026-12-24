@@ -144,6 +144,20 @@ AI.
   work, compatible publication and format facts, and exactly one verified ISBN
   family; the value follows `preserve_exact` or `prefer_isbn13`
   ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
+  An empty ebook ISBN may also be elected from the file's own `accepted` ISBN
+  when it is the only ISBN family on offer and a second witness states that
+  family. The reason is `file_stated_isbn` when the witness is an `accepted`
+  or `associated` edition claim on a source record that does not contradict
+  the work, and `file_page_isbn` when it is the package metadata and the
+  copyright page together. Nothing is elected when the file labels an ISBN of
+  the family print or ambiguous, or when a source record carrying the family
+  is `unrelated`, names another book, or cannot be compared because the work
+  lacks a title or a complete author list. A record reached only through the
+  owner's link can stop the election but is never a witness. A populated
+  ISBN, an audiobook and an ASIN are left alone. Automatic holds both reasons
+  until each has its
+  [qualification record](../product/rich-metadata-qualification.md#separate-records)
+  ([ADR-0080 amendment](../architecture/decisions/0080-isbn-evidence-without-image.md#amendment-an-isbn-the-file-states-2026-12-24-2253)).
 - **Explicit** needs direct evidence; absence supports neither `false` nor
   `keep`.
 - **Placeholders**: an `Unknown` package creator is not an author candidate.
