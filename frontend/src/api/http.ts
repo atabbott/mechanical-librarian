@@ -241,8 +241,12 @@ export interface LibrarySearch {
   /** The Covers tab, and the book whose covers are open in it. */
   tab?: CoversTab
   cover?: string
-  /** Switched's Show: `taste-<n>` or a measured rule's reason (#2383). */
-  show?: string
+  /**
+   * Switched's Show: `taste-<n>` or a measured rule's reason (#2383). The
+   * route names it undefined where it does not apply, so a raw value in the
+   * address cannot survive the router's merge.
+   */
+  show?: string | undefined
   q?: string
   cursor?: string
   attentionCursor?: string
