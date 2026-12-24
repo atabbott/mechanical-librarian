@@ -77,6 +77,10 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     list_name,
     restore_point_list,
 )
+from mechanical_librarian.adapters.persistence.reviewer_access import (
+    ReviewerAccessStore,
+    ReviewerAccessStoreError,
+)
 from mechanical_librarian.adapters.persistence.schema import (
     DERIVED_VERSION,
     LEDGER_FORMAT_VERSION,
@@ -350,8 +354,9 @@ def _validate_ledger_content(
     private copy: the ledger's objects at its own format, every ledger row
     copied before its triggers exist, then, with foreign keys enforced, the
     pending migrations and this build's derived objects and seed rows, and
-    the open's content validation, offline. The copy is rolled back and
-    removed; the database is never written."""
+    the open's content validation, offline, with its read of reviewer
+    access. The copy is rolled back and removed; the database is never
+    written."""
     version = _ledger_format(connection)
     build = build_partition()
     objects = ledger_objects_at(version, LEDGER_FORMAT_VERSION, build.ledger_objects)
@@ -381,6 +386,11 @@ def _validate_ledger_content(
             migrate_ledger(scratch, version, LEDGER_FORMAT_VERSION)
             _recreate_derived(scratch, build)
             _validate_schema_contents(scratch, offline=True)
+            # The open reads reviewer access after its content validation.
+            try:
+                ReviewerAccessStore(scratch).snapshot()
+            except ReviewerAccessStoreError as error:
+                raise MetadataReportError(_STOPPED) from error
             scratch.execute("ROLLBACK")
         finally:
             scratch.close()
