@@ -38,12 +38,13 @@ rebuild checks describes.
 
 ## Quiet and settled
 
-`quiescence.quiescent` is true when nothing would run again by itself: every
+`quiescence.quiescent` is true when nothing can still run by itself: every
 count under `will_run` is zero. Those are scans and works in flight, stale
 works, failed works waiting on their backoff, undelivered recovery handoffs,
 description and reviewer requests, failed cover answers the reviewer is asked
 again on their own schedule (`cover_answers_retrying`), connections waiting
-to be checked, and provider recovery jobs still to run. A finished work's
+to be checked, and provider recovery jobs that can still run, including one
+that runs only if another job's try answers or fails. A finished work's
 scheduled search, a kept case's retirement and the library poll are left out;
 `scheduled` gives when the next of each is due.
 
@@ -105,12 +106,15 @@ under an earlier generation, queued again when the settings take effect);
 `dormant`; `scheduled` (queued or running before its fifth try under a
 waiting, checking or fanout scope); `stale`; `ended_early` (failed before its
 fifth try, or kept below it by a fanout that gave it up); `spent_requeued` (spent, and the next claim queues it again);
-`spent_given_up` (spent under a scope that gave up; under a waiting scope, or
-a checking one whose claim the stop interrupted, before its last attempt with
-nothing else to try, which its next claim gives up; or in the cohort of an
-interrupted fanout with no member left to try, which the fanout gives up when
-it resumes, whatever the attempt); `spent_pending` (spent, waiting for its
-scope or its fanout to settle); otherwise `inconsistent`, which includes a job
+`spent_given_up` (spent, and never tried again whatever the tries it waits
+on do: its scope gave up before the last attempt; or its scope, waiting or
+checking, has nothing else to try before its last attempt and no claim in
+progress closes it along with its cohort; or it is in the cohort of the claim
+the stop interrupted, which gives it up once the cohort's tries answer, while
+a failed try finds no other job of its scope still queued and gives the scope
+up before its last attempt, a failed canary first moving the scope one attempt
+on); `spent_pending` (spent, and tried again if some try it waits on answers
+or fails); otherwise `inconsistent`, which includes a job
 from a newer generation than the settings. A spent job has used its fifth
 try: it failed it, was queued again after it, or was running it when the
 install stopped. The next claim fails the last two first. The copies come

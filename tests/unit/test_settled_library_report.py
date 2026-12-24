@@ -629,16 +629,23 @@ class _Stopped(NamedTuple):
 
     `owner` is the claimed scope's state (`checking` while its canary runs,
     `fanout` once the canary answered) and `scope` that scope; `cohort` names
-    the jobs, by index, the claim enrolled, `running` the ones whose try the
-    stop interrupted, and `fails_once` the ones whose first try after the
-    restart meets a transient failure instead of an answer.
+    the jobs, by index, the claim enrolled, and `running` the ones whose try
+    the stop interrupted. `outcomes` are the runs of the app from the stop:
+    in each, the jobs it names, by index, meet the failure beside them at
+    their first try after the restart, and every other try answers.
     """
 
     owner: str
     running: tuple[int, ...]
     cohort: tuple[int, ...]
     scope: str = "ebooks"
-    fails_once: tuple[int, ...] = ()
+    outcomes: tuple[tuple[tuple[int, str], ...], ...] = ((),)
+
+
+# How a try fails: transiently, or throttled by the provider, which queues the
+# member again without using up its attempt.
+_TRANSIENT = "transient"
+_THROTTLED = "burst_throttled"
 
 
 def _stop(path: Path, stopped: _Stopped) -> None:
@@ -673,7 +680,7 @@ def _stop(path: Path, stopped: _Stopped) -> None:
 
 
 def _tried(
-    path: Path, fails_once: frozenset[str] = frozenset()
+    path: Path, failing: dict[str, str] | None = None
 ) -> tuple[list[str], tuple[object, ...]]:
     """The members the runner tries in the app's own runs, an hour, two days
     and forty days on, and the first member's state and attempt after them.
@@ -681,10 +688,11 @@ def _tried(
     Each run resumes a fanout whose owner's lease ran out, or claims a scope,
     then its canary or, with none, settles the scope without one, as
     `ScopedProviderRecoveryRunner.run_one` does in the app. Every try answers
-    except the first of each member in `fails_once`, which fails transiently.
+    except the first of each member in `failing`, which meets the failure
+    named beside it; a throttled one is asked to wait a minute.
     """
     tried: list[str] = []
-    failing = set(fails_once)
+    left = dict(failing or {})
 
     def retry(
         _recovery: ProviderRecovery,
@@ -692,16 +700,18 @@ def _tried(
         _renew: Callable[[], None],
     ) -> None:
         tried.append(job.member_id)
-        if job.member_id in failing:
-            failing.discard(job.member_id)
-            raise RuntimeError("transient")
+        if job.member_id in left:
+            raise RuntimeError(left.pop(job.member_id))
 
     store = SQLiteProviderRecoveryStore.open(path)
     runner = ScopedProviderRecoveryRunner(
         store=store,
         generation=1,
         retry=retry,
-        classify_failure=lambda _error: ("transient", None),
+        classify_failure=lambda error: (
+            str(error),
+            60 if str(error) == _THROTTLED else None,
+        ),
     )
     try:
         for now in (200, 200 + 2 * 86_400, 200 + 40 * 86_400):
@@ -721,10 +731,25 @@ def _queued(attempt: int, scope: str = "ebooks") -> tuple[object, ...]:
     return ("p", scope, 1, "queued", attempt)
 
 
+def _waiting(attempt: int, scope: str = "ebooks") -> tuple[object, ...]:
+    return ("p", scope, 1, "waiting", attempt, 100)
+
+
 _FAILED_5 = ("p", "ebooks", 1, "failed", 5)
+_STALE = ("p", "ebooks", 1, "stale", 1)
 # The canary that answered before its scope's fanout.
 _ANSWERED_CANARY = ("p", "ebooks", 1, "complete", 1)
-_WAITING_2 = ("p", "ebooks", 1, "waiting", 2, 100)
+_WAITING_2 = _waiting(2)
+_BOTH_WAITING_2 = (_WAITING_2, _waiting(2, "audio"))
+
+
+def _failing(*jobs: int) -> tuple[tuple[tuple[int, str], ...], ...]:
+    """Runs in which every try answers, or the first try of one of `jobs`
+    fails, transiently or throttled."""
+    return (
+        (),
+        *(((job, failure),) for job in jobs for failure in (_TRANSIENT, _THROTTLED)),
+    )
 
 
 @pytest.mark.parametrize(
@@ -816,7 +841,7 @@ _WAITING_2 = ("p", "ebooks", 1, "waiting", 2, 100)
         (
             (_queued(5), _ANSWERED_CANARY, _queued(3)),
             (_WAITING_2,),
-            _Stopped("fanout", running=(0, 2), cohort=(0, 1, 2), fails_once=(2,)),
+            _Stopped("fanout", running=(0, 2), cohort=(0, 1, 2), outcomes=_failing(2)),
             {("spent_pending", False), ("completed", False), ("scheduled", False)},
         ),
         (
@@ -840,6 +865,131 @@ _WAITING_2 = ("p", "ebooks", 1, "waiting", 2, 100)
             _Stopped("fanout", running=(0,), cohort=(0, 1), scope="audio"),
             {("spent_given_up", False), ("completed", False)},
         ),
+        # Cohorts across scopes (contract A6). A stopped canary's fifth try
+        # beside a member of another scope: given up whatever that member
+        # does, unless its failure moves the scope on to its last attempt.
+        (
+            (_queued(5), _queued(3, "audio")),
+            _BOTH_WAITING_2,
+            _Stopped("checking", running=(0,), cohort=(0, 1), outcomes=_failing(1)),
+            {("spent_given_up", False), ("scheduled", False)},
+        ),
+        (
+            (_queued(5), _queued(3, "audio")),
+            (_waiting(4), _waiting(2, "audio")),
+            _Stopped("checking", running=(0,), cohort=(0, 1), outcomes=_failing(1)),
+            {("spent_pending", False), ("scheduled", False)},
+        ),
+        # A member failed before the claim, in a scope the claim's cohort
+        # holds a member of: the cohort's answers close the scope and queue
+        # it again, whichever scope owns the claim. A scope the cohort holds
+        # nothing of is left to its own claim.
+        (
+            (_FAILED_5, _STALE, _queued(3, "audio")),
+            _BOTH_WAITING_2,
+            _Stopped("checking", running=(2,), cohort=(1, 2), outcomes=_failing(2)),
+            {("spent_pending", False), ("stale", False), ("scheduled", False)},
+        ),
+        (
+            (_FAILED_5, _STALE, _queued(3)),
+            (_WAITING_2,),
+            _Stopped("checking", running=(2,), cohort=(1, 2), outcomes=_failing(2)),
+            {("spent_pending", False), ("stale", False), ("scheduled", False)},
+        ),
+        (
+            (_FAILED_5, _ANSWERED_CANARY, ("p", "audio", 1, "complete", 1)),
+            _BOTH_WAITING_2,
+            _Stopped("fanout", running=(), cohort=(1, 2), scope="audio"),
+            {("spent_pending", False), ("completed", False)},
+        ),
+        (
+            (
+                _FAILED_5,
+                _ANSWERED_CANARY,
+                ("p", "audio", 1, "complete", 1),
+                _queued(2, "audio"),
+            ),
+            _BOTH_WAITING_2,
+            _Stopped(
+                "fanout",
+                running=(3,),
+                cohort=(1, 2, 3),
+                scope="audio",
+                outcomes=_failing(3),
+            ),
+            {("spent_pending", False), ("completed", False), ("scheduled", False)},
+        ),
+        (
+            (_FAILED_5, _STALE, _queued(3, "audio")),
+            _BOTH_WAITING_2,
+            _Stopped(
+                "checking",
+                running=(2,),
+                cohort=(1, 2),
+                scope="audio",
+                outcomes=_failing(2),
+            ),
+            {("spent_pending", False), ("stale", False), ("scheduled", False)},
+        ),
+        (
+            (_FAILED_5, ("p", "audio", 1, "complete", 1), _queued(3, "audio")),
+            _BOTH_WAITING_2,
+            _Stopped(
+                "fanout",
+                running=(2,),
+                cohort=(1, 2),
+                scope="audio",
+                outcomes=_failing(2),
+            ),
+            {("spent_given_up", False), ("completed", False), ("scheduled", False)},
+        ),
+        # A fanout member stopped at its fifth try whose only member left to
+        # claim is in another scope: a failure there exhausts its own scope
+        # at its attempt, which queues it again only at the last attempt. A
+        # member of its own scope still queued, or queued again by its own
+        # throttled try, keeps the scope waiting for a later fanout.
+        (
+            (_queued(5), _ANSWERED_CANARY, _queued(3, "audio")),
+            _BOTH_WAITING_2,
+            _Stopped("fanout", running=(0, 2), cohort=(0, 1, 2), outcomes=_failing(2)),
+            {("spent_given_up", False), ("completed", False), ("scheduled", False)},
+        ),
+        (
+            (_queued(5), _ANSWERED_CANARY, _queued(3, "audio")),
+            (_waiting(5), _waiting(2, "audio")),
+            _Stopped("fanout", running=(0, 2), cohort=(0, 1, 2), outcomes=_failing(2)),
+            {("spent_pending", True), ("completed", False), ("scheduled", False)},
+        ),
+        (
+            (_queued(5), _ANSWERED_CANARY, _queued(3, "audio"), _queued(0)),
+            _BOTH_WAITING_2,
+            _Stopped("fanout", running=(0, 2), cohort=(0, 1, 2), outcomes=_failing(2)),
+            {("spent_pending", False), ("completed", False), ("scheduled", False)},
+        ),
+        (
+            (_queued(5), ("p", "audio", 1, "complete", 1), _queued(3, "audio")),
+            _BOTH_WAITING_2,
+            _Stopped(
+                "fanout",
+                running=(0, 2),
+                cohort=(0, 1, 2),
+                scope="audio",
+                outcomes=_failing(2),
+            ),
+            {("spent_given_up", False), ("completed", False), ("scheduled", False)},
+        ),
+        (
+            (_queued(5), _ANSWERED_CANARY, _queued(4)),
+            (_WAITING_2,),
+            _Stopped("fanout", running=(0,), cohort=(0, 1, 2), outcomes=_failing(2)),
+            {("spent_pending", False), ("completed", False), ("scheduled", False)},
+        ),
+        (
+            (_queued(5), _queued(4)),
+            (_WAITING_2,),
+            _Stopped("checking", running=(0,), cohort=(0, 1), outcomes=_failing(1)),
+            {("spent_pending", False), ("scheduled", False)},
+        ),
     ),
     ids=(
         "failed-under-waiting-scope-nothing-to-claim",
@@ -862,6 +1012,20 @@ _WAITING_2 = ("p", "ebooks", 1, "waiting", 2, 100)
         "failed-outside-a-stopped-fanout",
         "failed-outside-a-stopped-fanout-with-nothing-to-claim",
         "fanout-member-of-another-scope-stopped-at-fifth-try",
+        "canary-stopped-at-fifth-try-beside-another-scope",
+        "canary-stopped-at-fifth-try-beside-another-scope-a-try-from-the-last",
+        "failed-in-a-cohort-scope-beside-a-canary-of-another-scope",
+        "failed-in-a-cohort-scope-beside-a-canary-of-its-own",
+        "failed-in-a-cohort-scope-of-a-fanout-owned-elsewhere",
+        "failed-in-a-cohort-scope-of-a-fanout-owned-elsewhere-with-a-member-left",
+        "failed-in-a-cohort-scope-of-a-canary-owned-elsewhere",
+        "failed-outside-the-cohort-scopes-of-a-fanout",
+        "fanout-member-stopped-at-fifth-try-beside-another-scope",
+        "fanout-member-stopped-at-fifth-try-beside-another-scope-at-last-attempt",
+        "fanout-member-stopped-at-fifth-try-beside-another-scope-and-a-later-member",
+        "fanout-member-stopped-at-fifth-try-beside-the-owner-of-another-scope",
+        "fanout-member-stopped-at-fifth-try-beside-its-scope-at-fourth-try",
+        "canary-stopped-at-fifth-try-beside-its-scope-at-fourth-try",
     ),
 )
 def test_the_runner_tries_a_spent_member_only_when_the_report_says_it_will_run(
@@ -872,12 +1036,11 @@ def test_the_runner_tries_a_spent_member_only_when_the_report_says_it_will_run(
     rules: set[tuple[str, bool]],
 ) -> None:
     """Each store holds only the scopes under test, the first job the member
-    under test. A member the report counts as will run is tried by the
-    runner; one it counts as given up is never tried, however long the runner
+    under test. Each outcome runs the app from the same store. A member the
+    report counts as will run is tried by the runner in at least one outcome;
+    one it counts as given up is never tried in any, however long the runner
     goes on, and stays failed: at its fifth attempt, or kept below it by
-    `finish_fanout`. A fanout member stopped at its fifth try beside a member
-    still to claim waits on that member: it is given up if that member's try
-    answers and tried later if the source fails it.
+    `finish_fanout` (contract A6).
 
     Negative controls: with the waiting-scope half of `spent_given_up` taken
     out of the rules, the first two cases are reported as will run while the
@@ -887,31 +1050,50 @@ def test_the_runner_tries_a_spent_member_only_when_the_report_says_it_will_run(
     members at their fifth attempt counted as spent, every case stopped at a
     fifth try is reported scheduled; without checking scopes in
     `spent_given_up`, the two stopped canaries below the last attempt are
-    reported will run; without the fanout rule, or with it counting any spent
-    member under a fanout owner, or with no check for a cohort member still
-    to claim, the fanout cases are misclassed."""
-    path = _recovery(tmp_path / "provider-recovery.sqlite", jobs=jobs, health=health)
-    fails_once: frozenset[str] = frozenset()
-    if stopped is not None:
-        _stop(path, stopped)
-        fails_once = frozenset(
-            f"report-{jobs[index][0]}-{jobs[index][1]}-{index}"
-            for index in stopped.fails_once
+    reported will run. A6: without the claim that closes the member's scope,
+    or with it for a fanout only, the members failed in a cohort's scope are
+    reported given up; with it for any claim, or for a scope holding no
+    cohort member, members no claim closes are reported will run; without
+    the cohort rule, or with it giving up whatever is left, or one attempt
+    bound for both claims, or none, or a checking claim with nothing left
+    giving up, the cohort cases are misclassed; and so they are without the
+    cohort rule's check for another queued member of the scope, or with it
+    counting only members below their fourth try or outside the cohort,
+    which a throttled try keeps queued."""
+
+    outcomes = ((),) if stopped is None else stopped.outcomes
+    classes: list[set[tuple[object, object]]] = []
+    runs: list[tuple[list[str], tuple[object, ...]]] = []
+    for number, failing in enumerate(outcomes):
+        path = _recovery(
+            tmp_path / f"provider-recovery-{number}.sqlite", jobs=jobs, health=health
         )
+        if stopped is not None:
+            _stop(path, stopped)
+        groups = cast(
+            "list[dict[str, object]]",
+            settled._settlement(settled._read_settlement(path, 1))["groups"],
+        )
+        classes.append({(group["rule"], group["daily"]) for group in groups})
+        runs.append(
+            _tried(
+                path,
+                {
+                    f"report-{jobs[index][0]}-{jobs[index][1]}-{index}": failure
+                    for index, failure in failing
+                },
+            )
+        )
+        after = settled._settlement(settled._read_settlement(path, 1))
+        assert cast("dict[str, int]", after["jobs"])["will_run"] == 0
 
-    settlement = settled._settlement(settled._read_settlement(path, 1))
-    tried, spent = _tried(path, fails_once)
-
-    groups = cast("list[dict[str, object]]", settlement["groups"])
-    assert {(group["rule"], group["daily"]) for group in groups} == rules
+    assert classes == [rules] * len(outcomes)
     will_run = all(rule != "spent_given_up" for rule, _ in rules)
-    assert ("report-p-ebooks-0" in tried) is will_run
-    if will_run:
-        assert spent[0] == "complete"
-    else:
-        assert spent[0] == "failed"
-    after = settled._settlement(settled._read_settlement(path, 1))
-    assert cast("dict[str, int]", after["jobs"])["will_run"] == 0
+    tried = ["report-p-ebooks-0" in members for members, _ in runs]
+    assert any(tried) is will_run
+    assert [spent[0] for _, spent in runs] == [
+        "complete" if member_tried else "failed" for member_tried in tried
+    ]
 
 
 def test_daily_recovery_retries_leave_only_the_relaxed_flag_true(
