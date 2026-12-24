@@ -1792,6 +1792,27 @@ def test_the_runner_resets_with_the_longest_word_and_the_most_words(
         ] == [(0,), (0,)]
 
 
+@pytest.mark.parametrize(
+    "violation",
+    [_add_an_authority, _make_an_authority_current],
+    ids=["authority_added", "authority_made_current"],
+)
+def test_a_reset_step_is_held_to_the_authority_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    violation: Callable[[sqlite3.Connection], None],
+) -> None:
+    """No reset may name an authority table, so the check that no authority
+    appears or becomes current runs over every chain, one that resets
+    included."""
+    path = _copy(tmp_path / "data")
+    with _migrating(
+        path, monkeypatch, _resetting(_COVER_TASTE, violation)
+    ) as connection:
+        with pytest.raises(MetadataReportError, match=_INCOMPATIBLE):
+            ledger_migrations.migrate_ledger(connection, 7, 8)
+
+
 def test_a_parent_emptied_before_its_child_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

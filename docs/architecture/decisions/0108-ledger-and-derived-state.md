@@ -1709,9 +1709,11 @@ not be built as written:
    rows in the declared order, creates the triggers again from their stored
    SQL, and then runs the step. After the step each named table must be
    empty or gone and every kept row unchanged, or the run is refused and
-   rolls back. The chain's own checks of what it keeps (`human_decisions`,
-   `owner_field_answers`, `owner_field_events` and the two authority
-   tables) skip exactly the tables some step resets. The revocation follows
+   rolls back. The chain's own check of the rows it keeps
+   (`human_decisions`, `owner_field_answers` and `owner_field_events`)
+   skips exactly the tables some step resets. No reset may name the two
+   authority tables, so their check runs over every chain, one that resets
+   included. The revocation follows
    the chain, as in every run. Admission's dry run performs the reset on its
    private copy first and validates the result. A run that resets
    `owner_field_answers` lists no answer as set aside, since none is left to

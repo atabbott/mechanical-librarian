@@ -463,12 +463,10 @@ def _preserved(
     ]
 
 
-def _currentness(
-    connection: sqlite3.Connection, authority: tuple[tuple[str, str], ...]
-) -> list[dict[object, object]]:
+def _currentness(connection: sqlite3.Connection) -> list[dict[object, object]]:
     return [
         dict(connection.execute(f"SELECT {key},current FROM {table}").fetchall())
-        for table, key in authority
+        for table, key in _AUTHORITY
     ]
 
 
@@ -569,12 +567,13 @@ def migrate_ledger(connection: sqlite3.Connection, version: int, current: int) -
     # The page and the notice list every word the chain names.
     if sum(len(step.reset_words) for step in steps) > RESET_WORDS_MAX:
         raise MetadataReportError(_INCOMPATIBLE)
+    # No reset names an authority table (`_NEVER_RESET`), so only the
+    # preserved tables' check skips what some step resets.
     reset = {table for step in steps for table in step.resets}
     preserved = tuple(entry for entry in _PRESERVED if entry[0] not in reset)
-    authorities = tuple(entry for entry in _AUTHORITY if entry[0] not in reset)
     columns = {table: _columns(connection, table) for table, _ in preserved}
     kept = _preserved(connection, columns, preserved)
-    authority = _currentness(connection, authorities)
+    authority = _currentness(connection)
     for step in steps:
         if connection.execute(
             "SELECT ledger_format_version FROM ledger_meta WHERE singleton=1"
@@ -600,7 +599,7 @@ def migrate_ledger(connection: sqlite3.Connection, version: int, current: int) -
             "UPDATE ledger_meta SET ledger_format_version=? WHERE singleton=1",
             (step.source + 1,),
         )
-    after = _currentness(connection, authorities)
+    after = _currentness(connection)
     if _preserved(connection, columns, preserved) != kept or any(
         then.keys() != now.keys() or any(now[key] and not then[key] for key in now)
         for then, now in zip(authority, after, strict=True)
