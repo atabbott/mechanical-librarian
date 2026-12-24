@@ -1606,20 +1606,19 @@ def test_a_charged_requests_outcome_is_the_same_with_or_without_a_count(
 
 
 class _Held(http.server.BaseHTTPRequestHandler):
-    """Reads the whole request, then answers 200 only once the client has
-    counted it as sent, 503 if that never comes; or, `close`, answers
-    nothing."""
+    """Reads the whole request and marks it received, then answers 200; or,
+    `close`, answers nothing."""
 
-    sent: threading.Event
+    received: threading.Event
     close = False
 
     def do_POST(self) -> None:
         self.rfile.read(int(self.headers["Content-Length"]))
+        self.received.set()
         if self.close:
             self.close_connection = True
             return
-        counted = self.sent.wait(2.0)
-        self.send_response(200 if counted else 503)
+        self.send_response(200)
         body = b"{}"
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -1632,7 +1631,7 @@ class _Held(http.server.BaseHTTPRequestHandler):
 @contextmanager
 def _server(close: bool = False) -> Iterator[tuple[str, threading.Event]]:
     event = threading.Event()
-    handler = type("Handler", (_Held,), {"sent": event, "close": close})
+    handler = type("Handler", (_Held,), {"received": event, "close": close})
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -1650,16 +1649,10 @@ def _real(origin: str) -> BoundedTransport:
 
 
 def test_a_question_is_counted_once_its_body_is_written() -> None:
-    """The server answers only after the count, so the count came when the
-    body was written, before any response: counting at the response alone
-    would leave it waiting, and the answer would be refused."""
-    sent: list[int] = []
-    with _server() as (origin, event):
-
-        def count() -> None:
-            sent.append(1)
-            event.set()
-
+    """The count comes once, after the server has read the whole question
+    and the answer is back."""
+    sent: list[bool] = []
+    with _server() as (origin, received):
         transport = _real(origin)
         try:
             response = transport.json_request(
@@ -1668,11 +1661,40 @@ def test_a_question_is_counted_once_its_body_is_written() -> None:
                 1024,
                 transport.deadline(),
                 json_body={"question": 1},
-                on_sent=count,
+                on_sent=lambda: sent.append(received.is_set()),
             )
         finally:
             transport.close()
-    assert (response, sent) == ({}, [1])
+    assert (response, sent) == ({}, [True])
+
+
+def test_a_slow_count_never_turns_an_answer_into_a_timeout() -> None:
+    """A count can wait on a busy store; it runs after the answer is read,
+    so the answer survives however long it takes, and it runs once."""
+    now = [0.0]
+    sent: list[int] = []
+
+    def count() -> None:
+        # The store is busy for longer than the whole 30-second budget.
+        now[0] += 60.0
+        sent.append(1)
+
+    transport = _bounded(
+        lambda _request: httpx.Response(200, json={"answer": "kept"}),
+        monotonic=lambda: now[0],
+    )
+    try:
+        response = transport.json_request(
+            "POST",
+            "/api/v1/chat/completions",
+            1024,
+            transport.deadline(),
+            json_body={"question": 1},
+            on_sent=count,
+        )
+    finally:
+        transport.close()
+    assert (response, sent) == ({"answer": "kept"}, [1])
 
 
 def test_a_question_read_and_then_dropped_is_counted_once() -> None:

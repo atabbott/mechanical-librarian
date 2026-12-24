@@ -171,11 +171,13 @@ class BoundedTransport:
         """One request and its bounded response.
 
         `on_accepted` runs on a 200, before its body is read. `on_sent` runs
-        at most once, when the request has gone to the provider: once its
-        body is written, or, for a transport that reports no trace events,
-        when a response or a read failure shows it was. It never runs for a
-        request that could not be sent: past the deadline, unable to
-        connect, or failing while it was being written. It must not raise.
+        at most once, when the exchange is over, if the request went to the
+        provider: its body was written, or, for a transport that reports no
+        trace events, a response or a read failure showed it was. It never
+        runs for a request that could not be sent: past the deadline, unable
+        to connect, or failing while it was being written. It runs after the
+        last deadline check, so however long it takes it cannot turn an
+        answer into a timeout. It must not raise.
         """
         remaining = deadline - self._monotonic()
         if remaining <= 0:
@@ -184,9 +186,8 @@ class BoundedTransport:
         sent: list[bool] = []
 
         def mark_sent() -> None:
-            if on_sent is not None and not sent:
+            if not sent:
                 sent.append(True)
-                on_sent()
 
         def trace(event: str, _info: object) -> None:
             traced.append(event)
@@ -250,6 +251,12 @@ class BoundedTransport:
             raise OpenRouterReviewerError(
                 "timed_out" if self._monotonic() >= deadline else "unreachable"
             ) from error
+        finally:
+            # The count is a database write that can wait on a busy store, so
+            # it comes once the answer is read or refused, never inside the
+            # answer's deadline (#2189).
+            if sent and on_sent is not None:
+                on_sent()
 
     def _chunks(
         self, response: httpx.Response, maximum: int | None, deadline: float
