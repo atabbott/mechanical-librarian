@@ -2292,6 +2292,17 @@ class ReviewApplication:
             ).set_paused(paused)
         )
 
+    def _reviewer_pauses(self) -> tuple[dict[str, object], ...]:
+        """Each reviewer service paused for credit (#2279). The pauses are
+        advice for the owner, so reviewer access that cannot be read leaves
+        them out rather than failing the shell-wide preparation answer."""
+        if self._reviewer_access is None:
+            return ()
+        try:
+            return self._reviewer_access.paused_services()
+        except Exception:  # noqa: BLE001 - the preparation answer stands
+            return ()
+
     def preparation(self) -> PreparationView:
         presentation = self.serialized(
             lambda: self._state_owner.preparation_presentation(self._clock())
@@ -2299,11 +2310,7 @@ class ReviewApplication:
         throttling = (
             None if self._provider_throttling is None else self._provider_throttling()
         )
-        pauses = (
-            ()
-            if self._reviewer_access is None
-            else self._reviewer_access.paused_services()
-        )
+        pauses = self._reviewer_pauses()
         if self._preparation is None:
             return PreparationView(
                 (),

@@ -1232,9 +1232,10 @@ def test_preparation_view_names_each_paused_reviewer_service(
 
     from mechanical_librarian.application.reviewer_access import (
         ReviewerAccessOperations,
+        ReviewerAccessRepositoryError,
     )
 
-    pauses = (
+    pauses: tuple[dict[str, object], ...] = (
         {"service": "anthropic", "reason": "quota_exhausted", "next_check_at": 4_600},
         {"service": "openai", "reason": "spend_limit_reached", "next_check_at": None},
     )
@@ -1246,9 +1247,14 @@ def test_preparation_view_names_each_paused_reviewer_service(
         def attach_changes(self, _changed: object) -> None:
             return None
 
+        unreadable = False
+
         def paused_services(self) -> tuple[dict[str, object], ...]:
+            if self.unreadable:
+                raise ReviewerAccessRepositoryError("reviewer access is unavailable")
             return pauses
 
+    access = Access()
     application = compose_review_application(
         state_owner=repository,
         session_store=repository,
@@ -1262,7 +1268,7 @@ def test_preparation_view_names_each_paused_reviewer_service(
         clock=lambda: _NOW,
         session_lifetime_seconds=600,
         graceful_shutdown_seconds=30,
-        reviewer_access=cast("ReviewerAccessOperations", Access()),
+        reviewer_access=cast("ReviewerAccessOperations", access),
     )
     data = application.preparation().to_data()
     assert data["reviewer_pauses"] == list(pauses)
@@ -1272,6 +1278,10 @@ def test_preparation_view_names_each_paused_reviewer_service(
         _PreparationResponse.model_validate(
             {**data, "reviewer_pauses": [{**pauses[0], "reason": "rate_limited"}]}
         )
+    # Reviewer access that cannot be read leaves the pauses out; the
+    # shell-wide answer still stands.
+    access.unreadable = True
+    assert application.preparation().to_data()["reviewer_pauses"] == []
 
 
 def test_preparation_view_says_when_a_library_is_scanned_again(
