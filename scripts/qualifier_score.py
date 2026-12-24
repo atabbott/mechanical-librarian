@@ -19,12 +19,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from mechanical_librarian.adapters.persistence.description_advice import (
+    automatic_floor_met,
+)
 from mechanical_librarian.application.cover_observation import (
     CURRENT_CONTRACT,
     REVISED_CONTRACT,
-)
-from mechanical_librarian.adapters.persistence.description_advice import (
-    automatic_floor_met,
 )
 
 # Direct execution puts scripts/ on sys.path; the test import resolves the
