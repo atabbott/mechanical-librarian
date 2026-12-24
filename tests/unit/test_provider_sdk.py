@@ -305,6 +305,30 @@ def test_a_long_retry_after_stops_without_short_retries_and_is_recorded(
     assert pacer.retry_after_remaining(other) is None
 
 
+@pytest.mark.parametrize("seconds", ("30", "60"))
+def test_a_503_wait_retried_within_the_request_is_not_held(seconds: str) -> None:
+    # A 503 whose wait fits within the request is retried there; when the
+    # retries run out, recovery keeps its own two-hour schedule rather than
+    # asking again within seconds (#2432).
+    dispatches = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal dispatches
+        dispatches += 1
+        return _json({"error": True}, 503, **{"retry-after": seconds})
+
+    pacer = ProviderRequestPacer(clock=lambda: 0.0, sleep=lambda _: None)
+    session = _session(handler, clocks=_quiet_clocks(), pacer=pacer)
+    with pytest.raises(ProviderFailure):
+        _request(session, classify=_retryable_429)
+
+    assert 3 == dispatches
+    assert ["retry", "retry", "exhausted"] == [
+        record.outcome for record in session.attempt_records
+    ]
+    assert pacer.retry_after_remaining("transient") is None
+
+
 def test_classifier_owns_every_other_status_and_unknowns_are_terminal() -> None:
     def classify(facts: ProviderResponseFacts) -> ProviderFailure | None:
         assert 1_700_000_000.0 == facts.now

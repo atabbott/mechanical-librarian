@@ -404,7 +404,9 @@ class BoundedProviderSession:
                     # to schedule its next try. A 429's hold is for a rate
                     # limit and a 503's for an unavailable source, so neither
                     # sets the schedule of the other's failure. Only the
-                    # source's own Retry-After is held, never the backoff.
+                    # source's own Retry-After is held, never the backoff. A
+                    # 503's wait short enough to retry within the request is
+                    # not held, so recovery keeps its own schedule for it.
                     kind = {"http_429": "rate_limited", "http_503": "transient"}.get(
                         error.category
                     )
@@ -412,7 +414,11 @@ class BoundedProviderSession:
                         self._pacer is not None
                         and kind is not None
                         and error.retry_after is not None
-                        and error.retry_after >= 1
+                        and (
+                            error.retry_after > IN_REQUEST_RETRY_AFTER_SECONDS
+                            if kind == "transient"
+                            else error.retry_after >= 1
+                        )
                     ):
                         self._pacer.note_retry_after(error.retry_after, kind=kind)
                     raise

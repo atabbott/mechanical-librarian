@@ -917,6 +917,81 @@ def test_enrollment_keys_every_job_by_its_package_report() -> None:
         store.close()
 
 
+def test_first_enrollment_gives_a_503_wait_only_to_an_unavailable_source() -> None:
+    """An incomplete answer never takes a 503's wait at enrolment (#2432).
+
+    Both sources' pacers hold a day-long transient wait. The policy hands it
+    to the unavailable source's scope; the incomplete one keeps the two-hour
+    fallback, as it would on a later retry.
+    """
+    fields = _fields(current_title="Current title enrolled")
+    local_claims = (_publication_local_isbn(),)
+    lane = metadata_discovery_plan(
+        TargetSnapshot("ebook", "Current title enrolled", (), fields=fields),
+        local_claims,
+    ).lanes[0]
+    report = MetadataReport.create(
+        target=TargetFacts("primary", "books", "item-enrolled", fields),
+        file=FileFacts(0, "e" * 64, "f" * 64),
+        local_claims=local_claims,
+        local_reasons=("package_metadata_identifier",),
+        providers=tuple(
+            provider_observation(
+                name, (ProviderLaneResult(lane, status),), authority=authority
+            )
+            for name, authority, status in (
+                ("catalogue-a", "hardcover", ProviderStatus.INCOMPLETE),
+                ("catalogue-b", "open_library", ProviderStatus.UNAVAILABLE),
+            )
+        ),
+    )
+    read: list[tuple[str, str]] = []
+
+    def remaining(adapter: str, kind: str) -> int | None:
+        read.append((adapter, kind))
+        return 86_400 if kind == "transient" else None
+
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        repository = open_repository(Path(directory) / "reports.sqlite")
+        activation = ProviderRecoveryActivation(
+            configuration=_CONFIGURATION,
+            repository_factory=lambda: repository,
+            observers=lambda *_: (_ for _ in ()).throw(AssertionError("unused")),
+            provider_resolver=lambda *_: None,
+            pipeline=lambda: None,
+            enqueue=lambda jobs, enqueued_at, outcomes, holds: store.enqueue_jobs(
+                jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=holds
+            ),
+            clock=lambda: 1,
+            retry_after_remaining=remaining,
+        )
+        proposal = evaluate_report(report)
+        repository.publish(report, lambda: True)
+        repository.publish_proposal(proposal)
+        repository.admit_review_case(proposal)
+        package = repository.current_review_package("primary", "books", "item-enrolled")
+        assert package is not None
+        repository._connection.execute("BEGIN IMMEDIATE")
+        repository._recovery_outbox.enqueue(
+            "primary", "books", "item-enrolled", package, 0
+        )
+        repository._connection.execute("COMMIT")
+        assert () == activation.drain_outbox(repository)
+
+        health = store._connection.execute(
+            "SELECT connection,state,next_eligible_at FROM provider_recovery_health "
+            "ORDER BY connection"
+        ).fetchall()
+        assert [
+            ("catalogue-a", "waiting", 7_200),
+            ("catalogue-b", "waiting", 86_400),
+        ] == health
+        assert [("open_library", "transient")] == read
+        repository.close()
+        store.close()
+
+
 def test_a_report_with_no_retryable_lane_creates_no_work() -> None:
     assert () == provider_recovery_jobs(
         _report(
