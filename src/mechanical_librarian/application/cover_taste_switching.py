@@ -1,9 +1,9 @@
 """Switch covers by taste: lane 1's switching steps and the preview read
 (#1372 PR 5, K4, K6, K7).
 
-Each wake first revokes unwritten taste switches nothing stands behind any
-more, then tries to admit `choose` verdicts as automatic decisions, at most
-one admitted per wake. Nothing runs before the taste identity has its
+Each wake of lane 1 first revokes unwritten taste switches nothing stands
+behind any more, before any build; after the build step it tries to admit
+`choose` verdicts as automatic decisions, at most one admitted per wake. Nothing runs before the taste identity has its
 record, so until #1418 records a qualification every verdict stays a
 suggestion.
 
@@ -105,11 +105,21 @@ class CoverTasteSwitching:
 
     def wake(self, now: int) -> bool:
         """Return whether a switch was revoked or admitted."""
+        return self.retire(now) or self.admit(now)
+
+    def retire(self, now: int) -> bool:
+        """Revoke up to `RETIRE_LIMIT` unwritten switches nothing stands behind
+        any more; return whether any was revoked. Lane 1 runs this first on
+        every wake, before a build (K6, #2382)."""
+        if taste_replacement_record() is None:
+            return False
+        return bool(self._repository().retire_switches(now, RETIRE_LIMIT))
+
+    def admit(self, now: int) -> bool:
+        """Try to admit one `choose` verdict; return whether one was admitted."""
         if taste_replacement_record() is None:
             return False
         repository = self._repository()
-        if repository.retire_switches(now, RETIRE_LIMIT):
-            return True
         if not repository.taste_switching() or now < self._idle_until:
             return False
         candidates = repository.switch_candidates(self._after, _ADMIT_BATCH)
