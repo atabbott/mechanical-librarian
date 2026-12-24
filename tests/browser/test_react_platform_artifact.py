@@ -7140,7 +7140,10 @@ def test_library_progress_run_box_never_cuts_a_focus_ring() -> None:
             expect(retry).to_be_visible()
             tab_to(page, retry)
             assert len(reads) == 1
-            page.keyboard.press("Enter")
+            # Try again focuses the line before it asks, so the press waits
+            # for its read before anything counts them.
+            with page.expect_request("**/api/v1/library/progress"):
+                page.keyboard.press("Enter")
             line = page.locator(".preparation-summary-progress")
             expect(line).to_be_focused()
             assert line.evaluate("node => node.matches(':focus-visible')")
