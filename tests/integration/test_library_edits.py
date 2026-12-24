@@ -60,7 +60,8 @@ def test_automatic_leaves_a_title_changed_in_audiobookshelf(tmp_path: Path) -> N
     field = _field(store, "title")
     assert field["automatic_withheld_reason"] == LIBRARY_EDIT_HELD_TEXT
     assert field["automatic_decision"] is None
-    assert "keep_current" in field["decision_actions"]
+    actions = field["decision_actions"]
+    assert isinstance(actions, list) and "keep_current" in actions
     # A later read of the book, with another field changed, still holds it.
     store.publish(rewritten(edited, publisher="Changed Elsewhere"))
     assert _queued(store) is None
