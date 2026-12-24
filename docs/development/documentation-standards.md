@@ -124,7 +124,8 @@ It checks that every document under `docs/` is reachable from `docs/README.md`,
 that every relative link resolves, that the ADR index and the ADR files match
 one to one with no shared numbers, that no heading outside an ADR names an
 issue (such as `(#1070)`), that no living document other than the
-changelog exceeds 6,000 words, and that every entry in an open changelog
+changelog exceeds 6,000 words, or its own higher cap where the owner allowed
+one (`WORD_BUDGETS`), and that every entry in an open changelog
 section is one block without blank lines that ends with a full stop, with no
 sentence starting in lower case straight after a closing bracket, the marks a
 union merge leaves when it splices two entries. Run it locally with:

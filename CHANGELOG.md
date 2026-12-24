@@ -1018,6 +1018,16 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A cover you chose that is not yet written was kept when its work was read
+  again and the same picture was offered, even if the cover in Audiobookshelf
+  had changed since, for example because you uploaded another there. Its
+  write then replaced the newer cover. The choice is now kept only while
+  Audiobookshelf still holds the cover you chose it over. Otherwise the cover
+  is asked again, in Attention and under To decide in Covers, with your
+  earlier choice, and nothing is written over the newer cover. After a
+  `regenerate-derived` run the app can tell a changed cover only by its file,
+  so a new picture saved under the same file name is still kept, which #2333
+  tracks (#2332).
 - A provider retry that got an answer is no longer recorded as a failure,
   given up for good, because the other preparation lane was busy, a rescan was
   still finding the library's items, or the service was stopping. Recovery
