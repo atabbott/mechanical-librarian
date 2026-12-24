@@ -1101,6 +1101,8 @@ def test_a_plain_index_difference_is_updated_in_place(
         "CREATE INDEX planted ON human_decisions(destination)",
         "CREATE INDEX planted ON review_cases(report_id,review_case_id); "
         "CREATE UNIQUE INDEX planted_unique ON review_cases(review_case_id,report_id)",
+        f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}",
+        "UPDATE ledger_meta SET derived_schema_digest='" + "0" * 64 + "'",
     ],
     ids=[
         "derived_table",
@@ -1109,6 +1111,8 @@ def test_a_plain_index_difference_is_updated_in_place(
         "unique_index",
         "ledger_table_index",
         "planted_unique_beside_plain",
+        "another_derived_version",
+        "another_derived_schema",
     ],
 )
 def test_only_a_plain_index_difference_is_updated_in_place(
@@ -1125,6 +1129,24 @@ def test_only_a_plain_index_difference_is_updated_in_place(
     )
     status, lines, outcome = _run(path)
     assert (status, outcome.kind, lines[-1]) == (0, "regenerated", cli.REGENERATED)
+    assert _regenerations(path) == 1
+    assert opens(path)
+
+
+def test_a_pending_migration_beside_a_plain_index_difference_still_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An earlier ledger whose only visible difference is a plain index is
+    migrated and regenerated, not updated in place."""
+    path = _fresh(tmp_path / "data")
+    _change(path, _PLAIN_ONLY)
+    chain(monkeypatch, identity(_FORMAT), current=_FORMAT + 1)
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind, lines[-1]) == (0, "regenerated", cli.REGENERATED)
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute(
+            "SELECT ledger_format_version FROM ledger_meta"
+        ).fetchone() == (_FORMAT + 1,)
     assert _regenerations(path) == 1
     assert opens(path)
 

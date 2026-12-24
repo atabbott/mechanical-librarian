@@ -455,8 +455,10 @@ when an upgrade cannot go ahead. Given `regenerate-derived`, with or without
 `--retire-pending`, it runs that offline command on the stopped volume
 instead ([upgrades](upgrades.md#reading-the-report-first)); any other
 argument exits 2 with a usage line before anything is opened. The image also installs the
-`mechanical-librarian` command with these subcommands, which use the same
-configuration and data paths:
+`mechanical-librarian` command, at
+`/opt/mechanical-librarian/bin/mechanical-librarian`, with these subcommands.
+Each needs `--config` with the path of a configuration file, and the data
+paths it works on as options:
 
 | Command | Purpose |
 | --- | --- |
@@ -467,7 +469,9 @@ configuration and data paths:
 | `provider-recovery` | Run one provider recovery claim ([provider recovery](provider-recovery.md)) |
 
 They use the same application services as the browser and bypass no consent or
-write check. Catalogue, report and batch tools are not installed; they are
+write check. An install set up in the browser has no configuration file, so
+`policy-preview`, `cover-review`, `review-activity` and `provider-recovery`
+are for file mode. Catalogue, report and batch tools are not installed; they are
 contributor tools described in the
 [contributor workbench](../development/contributor-workbench.md).
 
