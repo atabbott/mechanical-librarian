@@ -1740,6 +1740,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def provider_retry_complete(self, report_id: str) -> bool:
         return self._review_preparation.provider_retry_complete(report_id)
 
+    def provider_retry_awaits_discovery(self, work_id: str) -> bool:
+        return self._review_preparation.provider_retry_awaits_discovery(work_id)
+
     def completed_provider_retry_successor(self, source_report_id: str) -> str | None:
         return self._review_preparation.completed_provider_retry_successor(
             source_report_id
