@@ -200,6 +200,7 @@ class _AnsweringChild:
     """
 
     pid = 0
+    stdin = None
 
     def __init__(self, answer: dict[str, object] | bytes, returncode: int = 0) -> None:
         self._answer = (
