@@ -162,7 +162,9 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
       ...(cover ? { cover } : {}),
       ...(q ? { q } : {}),
       ...(cursor ? { cursor } : {}),
-      ...(show ? { show } : {}),
+      // Always named, so a raw `show` the route drops cannot survive the
+      // router's merge of the raw search under this one.
+      show,
     }
   }
   const q = bounded(search.q)

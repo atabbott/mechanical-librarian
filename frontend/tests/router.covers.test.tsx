@@ -1901,6 +1901,18 @@ describe('Measured cover rules (#1363)', () => {
     expect(screen.getByRole('combobox', { name: 'Show' })).toHaveTextContent('All')
   })
 
+  it.each([
+    ['decide', 'taste-3'],
+    ['kept', 'below_floor'],
+    ['switched', 'bogus'],
+  ])('never sends a Show the address may not hold, under %s with %s', async (tab, show) => {
+    const http = coversHttp({ switched: page('switched', [switchedFor('case-1', 'below_floor')]) })
+    renderRoute(`/library?lens=all&view=covers&tab=${tab}&show=${show}`, http)
+    await waitFor(() => expect(http.getCovers).toHaveBeenCalled())
+    for (const call of http.getCovers.mock.calls) expect(call[1]).not.toHaveProperty('show')
+    expect(screen.queryByText("This page isn't available.")).toBeNull()
+  })
+
   it('moves focus to the next switch after a Keep on the row shown with nothing open', async () => {
     wideScreen()
     const user = userEvent.setup()
