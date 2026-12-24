@@ -1308,14 +1308,14 @@ def automatic_floor_met(text: str) -> bool:
     description floor, and the text it writes, once the description reader
     has read it, still shows a character (#2347). A reply whose encoded
     markup renders away would otherwise pass the floor and write nothing
-    visible. Below this the text stays a choice for the owner.
+    visible. Below this the text stays a choice for the owner. The floor
+    runs first: it refuses text whose character references cannot be read
+    at all, which the reader would raise on.
     """
+    if not automatic_description_floor_met(text):
+        return False
     advised = advised_description(text)
-    return (
-        automatic_description_floor_met(text)
-        and advised is not None
-        and shows_visible_character(advised[0])
-    )
+    return advised is not None and shows_visible_character(advised[0])
 
 
 def _written_value(

@@ -152,9 +152,15 @@ def automatic_description_floor_met(text: str) -> bool:
     reader decodes them for the write, so text that shows nothing can never
     replace a description unasked.
     """
+    try:
+        decoded = html.unescape(text)
+    except ValueError:
+        # A reference that cannot be read, such as a number too long to
+        # convert, is refused here as the description reader refuses it.
+        return False
     return (
         plain_audiobook_synopsis(text)
-        and shows_visible_character(html.unescape(text))
+        and shows_visible_character(decoded)
         and not recognized_synopsis_placeholder(text)
         and not mostly_quoted_praise(text)
     )

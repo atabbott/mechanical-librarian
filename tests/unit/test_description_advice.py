@@ -132,6 +132,7 @@ def test_output_is_exactly_bounded_description_and_disposition(
         ("&nbsp;", False),
         ("\u200bA\u200b", True),
         ("&amp;", True),
+        ("A story. &#" + "1" * 5000 + ";", False),
     ],
     ids=[
         "plain",
@@ -152,6 +153,7 @@ def test_output_is_exactly_bounded_description_and_disposition(
         "no_break_space_reference",
         "one_visible_character",
         "one_visible_reference",
+        "unreadable_reference",
     ],
 )
 def test_automatic_description_floor(text: str, met: bool) -> None:
