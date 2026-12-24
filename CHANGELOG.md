@@ -26,7 +26,8 @@ brackets are GitHub issues.
   inventory in `third-party-inventory.json` beside it;
   [deployment](docs/operations/deployment.md#commands-in-the-image) says how
   to read them. The image build writes both, and fails, naming the component,
-  when one has no licence text or is not accounted for (#2307).
+  when one has no licence text or is not accounted for. The release bundle
+  ships both files under `LICENSES/` (#2307).
 - A schema change to the catalogue, provider-recovery or session database no
   longer stops the container: the start moves that file into `/data/set-aside/`
   (deleted at a later start once 30 days old), logs `store_set_aside` and starts
