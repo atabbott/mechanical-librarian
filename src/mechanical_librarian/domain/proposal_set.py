@@ -150,7 +150,6 @@ from mechanical_librarian.domain.written_form import (
     TitleDecoration,
     edition_named,
     lists_written_alike,
-    name_key,
     reads_as_series,
     title_decorations,
     title_key,
@@ -344,7 +343,7 @@ CURRENT_TITLE_MOST_STATED_REASON = "current_title_most_stated"
 TITLE_EDITION_NAMED_REASON = "title_edition_named"
 TITLE_IS_SERIES_NAME_REASON = "title_is_series_name"
 # The current authors are the sources' written differently, or the current
-# list is the one they state most (#2250, rule 6).
+# list is the one they state most (#2250, rule 5).
 CONTRIBUTOR_NAMES_WRITTEN_ALIKE_REASON = "contributor_names_written_alike"
 # A current `Family, Given` name turned round as a source writes it.
 CONTRIBUTOR_NAME_TURNED_ROUND_REASON = "contributor_name_turned_round"
@@ -3378,7 +3377,8 @@ def _book_series_names(
     ] + [
         member.name
         for observed in _series_observations(report)
-        if observed.value.kind is ProposalValueKind.SERIES
+        if observed.correlation == _local_correlation(report)
+        and observed.value.kind is ProposalValueKind.SERIES
         for member in cast("tuple[TargetSeries, ...]", observed.value.value)
     ]
     keys = frozenset(series_name_equivalence_key(name) for name in names)
@@ -3395,10 +3395,21 @@ def _book_series_names(
 def _written_form_material_variance(report: MetadataReport) -> bool:
     """Whether anything but how the title is written sets the sources apart.
 
-    The ISBN-led election's conflict also covers a provider naming two works
-    and explicit language, translator, adapter or abridger identities that
-    disagree; the written-form rules never decide over either.
+    The ISBN-led election's conflict also covers a provider naming two works,
+    an author the book's opening pages name that a record does not, and
+    explicit language, translator, adapter or abridger identities that
+    disagree; the written-form rules never decide over any of them.
     """
+    opening_authors = tuple(
+        claim.observed
+        for claim in report.local_claims
+        if claim.kind is ClaimKind.CREATOR
+        and claim.role == "author"
+        and claim.scope is ClaimScope.WORK
+        and claim.basis == "opening_matter"
+        and claim.state is FieldState.VALID
+        and claim.canonical
+    )
     identities: dict[str, list[frozenset[str]]] = {}
     groups = [
         tuple(
@@ -3417,6 +3428,26 @@ def _written_form_material_variance(report: MetadataReport) -> bool:
         }
         if len(works) > 1:
             return True
+        for candidate in provider.candidates:
+            authors = tuple(
+                claim.value
+                for claim in candidate.claims
+                if claim.kind is ClaimKind.CREATOR
+                and claim.role == "author"
+                and claim.scope is ClaimScope.WORK
+                and claim.state is FieldState.VALID
+                and type(claim.value) is str
+            )
+            # An author the book's own pages name that a record does not is
+            # material, as ADR-0075's election holds.
+            if authors and any(
+                not any(
+                    creator_sequence_methods((author,), (observed,))
+                    for author in authors
+                )
+                for observed in opening_authors
+            ):
+                return True
         groups.extend(
             tuple(
                 (claim.kind, claim.role, claim.value)
@@ -3575,13 +3606,24 @@ def _written_title_choice(
     return key, f"decoration_tidy_{decoration.family.value}"
 
 
+# Decorations that carry a series or a position: removing one loses it unless
+# the book keeps the series.
+_SERIES_TEXT_FAMILIES = frozenset(
+    {
+        DecorationFamily.PARENTHESIZED_SERIES_NAME,
+        DecorationFamily.PARENTHESIZED_BARE_NUMBER,
+        DecorationFamily.SERIES_SEGMENT,
+    }
+)
+
+
 def _decoration_series_kept(
     decoration: TitleDecoration, series_kept: Callable[[str | None], bool]
 ) -> bool:
-    """Whether removing a bracketed series keeps that series, as ADR-0067's
-    tidy requires; any other decoration needs no series."""
-    return decoration.family is not DecorationFamily.PARENTHESIZED_SERIES_NAME or (
-        series_kept(decoration.series_name)
+    """Whether removing series text or a position keeps that series, as
+    ADR-0067's tidy requires; any other decoration needs no series."""
+    return decoration.family not in _SERIES_TEXT_FAMILIES or series_kept(
+        decoration.series_name
     )
 
 
@@ -3640,6 +3682,51 @@ _WRITTEN_FORM_TITLE_GUARDS = frozenset(
 )
 
 
+def _written_series_kept(
+    report: MetadataReport,
+    targets: Mapping[TargetDestination, TargetField],
+    names_series: Callable[[str], bool],
+) -> Callable[[str | None], bool]:
+    """Whether a series that title text names stays with the book: the
+    series ADR-0067's tidy keeps, or one the book's own evidence states. A
+    bare position names none, so removing it is never safe."""
+
+    def kept(name: str | None) -> bool:
+        return name is not None and (
+            _series_component_is_preserved(name, report, targets) or names_series(name)
+        )
+
+    return kept
+
+
+def _opening_titles_agree(
+    report: MetadataReport,
+    key: str,
+    names_series: Callable[[str], bool],
+    series_kept: Callable[[str | None], bool],
+) -> bool:
+    """Whether every title the book's opening pages state is the elected one,
+    written alike or with one closed decoration the book keeps. A heading
+    naming any other title is material, as ADR-0075's election holds."""
+    for claim in report.local_claims:
+        if (
+            claim.kind is not ClaimKind.TITLE
+            or claim.state is not FieldState.VALID
+            or claim.basis != "opening_matter"
+            or type(claim.canonical) is not str
+            or not claim.canonical
+        ):
+            continue
+        heading = claim.canonical
+        if title_key(heading) != key and not any(
+            title_key(decoration.clean_title) == key
+            and _decoration_series_kept(decoration, series_kept)
+            for decoration in _closed_decorations(heading, names_series)
+        ):
+            return False
+    return True
+
+
 def _written_form_title_election(
     report: MetadataReport,
     targets: Mapping[TargetDestination, TargetField],
@@ -3689,12 +3776,8 @@ def _written_form_title_election(
         kept, keys = preserving[0], {current_key}
         outcome, reason = ProposalOutcome.KEEP, CURRENT_TITLE_MOST_STATED_REASON
     else:
-        choice = _written_title_choice(
-            current,
-            titles,
-            names_series,
-            lambda name: _series_component_is_preserved(name, report, targets),
-        )
+        series_kept = _written_series_kept(report, targets, names_series)
+        choice = _written_title_choice(current, titles, names_series, series_kept)
         if choice is None:
             return result, {}
         key, reason = choice
@@ -3712,6 +3795,8 @@ def _written_form_title_election(
                 tuple(sorted((base, reason))),
                 result.dependencies,
             ), {}
+        if not _opening_titles_agree(report, key, names_series, series_kept):
+            return result, {}
         elected = _written_title_alternative(result, key, titles, current)
         if elected is None:
             return result, {}
@@ -3808,6 +3893,16 @@ def _provider_consensus_contributor_display_election(
     )
 
 
+def _name_letters(name: str) -> str:
+    """A name's letters, accents kept, for telling a turned name from its
+    source: case, spaces and full stops aside."""
+    return "".join(
+        character
+        for character in unicodedata.normalize("NFC", name).casefold()
+        if not character.isspace() and character != "."
+    )
+
+
 def _written_form_contributor_election(
     report: MetadataReport,
     targets: Mapping[TargetDestination, TargetField],
@@ -3816,7 +3911,7 @@ def _written_form_contributor_election(
 ) -> ProposalResult:
     """Decide authors that ask only because of how names are written (#2250).
 
-    Rule 6, for both media, only where provider-consensus display (F38) left
+    Rule 5, for both media, only where provider-consensus display (F38) left
     the authors unresolved. The current list stays when every source states
     it written differently, or when at least two independent sources state it
     and outnumber every other list. A current `Family, Given` name is turned
@@ -3891,20 +3986,24 @@ def _written_form_contributor_election(
         )
     ):
         return result
-    turned = list(current)
-    for index, name in enumerate(current):
-        if comma_inverted_name(name) is None:
-            continue
-        spellings = {
-            value[index]
-            for _, _, value in displays
-            if len(value) == len(current)
-            and comma_inverted_name(value[index]) is None
-            and name_key(value[index]) == name_key(name)
+    # A `Family, Given` name is turned round only into a list some source
+    # states letter for letter, accents included, and only on two sources.
+    own = tuple(comma_inverted_name(name) or name for name in current)
+    turned = current
+    if own != current and not others:
+        spoken = {
+            value
+            for _, value in supporting
+            if len(value) == len(own)
+            and all(
+                _name_letters(first) == _name_letters(second)
+                for first, second in zip(value, own, strict=True)
+            )
         }
-        if len(spellings) == 1:
-            turned[index] = next(iter(spellings))
-    if tuple(turned) == current or others:
+        if width < 2 or len(spoken) != 1:
+            return result
+        turned = spoken.pop()
+    if turned == current or others:
         preserving = tuple(
             alternative
             for alternative in result.alternatives
@@ -3926,7 +4025,7 @@ def _written_form_contributor_election(
         if tuple(cast("str", claim.canonical) for claim in claims) == current
     )
     elected = ProposalAlternative.create(
-        _value(destination, tuple(turned)),
+        _value(destination, turned),
         ProposalAssessment.REPLACES_TARGET,
         tuple(
             sorted(

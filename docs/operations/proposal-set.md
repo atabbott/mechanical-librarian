@@ -185,24 +185,28 @@ A title may be elected by any of these, each with its own reason:
   (`decoration_tidy_<family>`). Unless two records came from the book's own
   ISBN, the agreed title must be the current one less at most one
   decoration. Either way, a bracket is a decoration only as series text, and
-  is removed only when the series is kept. It refuses, and the title still asks with the
+  series text or a position is removed only when the book keeps or states
+  the series. It refuses, and the title still asks with the
   reason added, over an edition name (`title_edition_named`), a clean title
   that is the book's own series name (`title_is_series_name`), a bracketed
-  series not kept (`decoration_tidy_series_unpreserved`) or another
+  series or position not kept (`decoration_tidy_series_unpreserved`) or another
   source-backed title (`decoration_equivalence_provider_dissent`). It writes
   only a spelling a source states. It leaves alone an audiobook title, a
   title an earlier election asks about with
   `provider_consensus_title_colon_unused`,
   `provider_consensus_title_series_unpreserved` or
-  `decoration_tidy_series_unpreserved`, a title only the book states, and sources
-  that differ in more than how the title is written. A title it decides that
+  `decoration_tidy_series_unpreserved`, a title only the book states, a title
+  the opening pages state that the new one is not written alike with, an
+  opening-page author no record carries, and sources that differ in more
+  than how the title is written. A title it decides that
   no safe bibliographic combination carries goes back to the earlier result
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)).
 
 Authors left unresolved after the contributor-display election are decided by
 the same comparison on both media: the current names are kept
-(`contributor_names_written_alike`), or a `Last, First` name is turned round
-as a source writes it (`contributor_name_turned_round`).
+(`contributor_names_written_alike`), or a `Last, First` name is turned round,
+on two independent sources, into the list one states letter for letter,
+accents included (`contributor_name_turned_round`).
 
 A collapsed title keeps one alternative; the removed decorated form adds no
 evidence for subtitle or series.

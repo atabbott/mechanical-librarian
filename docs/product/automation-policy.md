@@ -303,13 +303,11 @@ Ebook automatic title replacement has three qualified operations:
   already plain, it is kept and nothing is written
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md)).
 
-An ebook title these leave asking over how it is written follows the
-[written-form rules](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250):
-it is kept, replaced under `provider_consensus_noise` by the title sources
-agree on, or tidied under `decoration_tidy`. Without records from the book's
-ISBN, only spelling or one decoration changes. Brackets count only as
-series text the book keeps. A title never loses an edition name or shrinks to its
-series name. Audiobook titles are left alone.
+The [written-form rules](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)
+decide an ebook title these leave asking only over how it is written: it is
+kept, or takes the sources' agreed or tidied title. Without ISBN records only
+spelling or one decoration changes, and series text goes only when the book
+keeps the series. Edition names, the book's heading and audiobook titles stay.
 
 A supported title that stays the same records one Automatic no-change decision
 with no write or plan, so the checks before a write do not apply
@@ -318,7 +316,8 @@ When the only eligible title equals the current one, it is kept this way only
 if both cite the same evidence and neither is part of a combination.
 
 When the ISBN and title explicitly conflict on something material, the title
-stays your choice even if a proposed value equals the current title. Automatic
+stays your choice even if a proposed value equals the current title, unless
+two or more sources state the current title and outnumber every other. Automatic
 records the conflict without suspending automatic titles.
 
 A series name that equals the title (whole normalised tokens) may fill an empty
@@ -342,7 +341,7 @@ from that record.
 
 On both media, author lists that differ only in how names are written name
 the same people. The current spelling is kept, and only a `Last, First` name
-is turned round as a source writes it
+is turned round as two sources write it, accents kept
 ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250)).
 
 On both media, a proposal that only drops or moves accents of the current names

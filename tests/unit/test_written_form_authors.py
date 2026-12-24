@@ -1,4 +1,4 @@
-"""Authors that differ only in how they are written (#2250, rule 6)."""
+"""Authors that differ only in how they are written (#2250, rule 5)."""
 
 import pytest
 
@@ -224,7 +224,7 @@ def _recording_with_author(credit: str):
 @pytest.mark.parametrize("option", ("canonical", "preserve"))
 def test_a_recordings_turned_round_author_is_not_admitted(tmp_path, option) -> None:
     # What routing does today: the sources' recording rules do not admit a
-    # recording whose stored author is turned round, so rule 6 never sees it
+    # recording whose stored author is turned round, so rule 5 never sees it
     # and no review case is opened, under either option.
     from mechanical_librarian.adapters.persistence.metadata_reports import (
         open_repository,

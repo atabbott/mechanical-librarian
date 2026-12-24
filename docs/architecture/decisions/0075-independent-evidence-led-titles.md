@@ -4,7 +4,8 @@
 - Date: 2026-09-11
 - Issue: #1007
 - Amended by: ADR-0067's #2250 section. A title this election leaves as
-  `isbn_title_material_conflict` only because sources write it differently
+  `isbn_title_material_conflict` only because sources write it differently,
+  or whose current form at least two sources state and outnumber every other,
   is decided by those rules.
 
 ## Context

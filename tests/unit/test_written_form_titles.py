@@ -630,21 +630,6 @@ def test_rule_3_keeps_brackets_it_would_drop_with_other_text(current, reason):
     assert current in {a.value.value for a in result.alternatives}
 
 
-def test_rule_3_drops_a_kept_series_bracket_with_other_text() -> None:
-    current = "Example Title (Saga, #2): A Novel"
-    result = _title(
-        current=current,
-        titles=("Example Title", "Example Title"),
-        content_title=current,
-        target_series="Saga",
-    )
-
-    assert (result.outcome, result.reasons) == (
-        ProposalOutcome.PROPOSE_CHANGE,
-        ("sources_agree_title",),
-    )
-
-
 def test_rule_3_never_drops_a_volume_letter() -> None:
     result = _title(
         current="Mission (I)",
@@ -661,8 +646,21 @@ def test_rule_3_takes_a_title_that_keeps_the_bracketed_words() -> None:
     result = _title(
         current=current,
         titles=("Example Title: Part One", "Example Title: Part One"),
-        content_title=current,
+        content_title="Example Title: Part One",
     )
 
     assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
     assert _selected(result) == "Example Title: Part One"
+
+
+def test_rule_3_asks_when_the_books_heading_keeps_text_it_would_drop() -> None:
+    current = "Example Title (Saga, #2): A Novel"
+    result = _title(
+        current=current,
+        titles=("Example Title", "Example Title"),
+        content_title=current,
+        target_series="Saga",
+    )
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert result.selected_alternative_id is None

@@ -204,8 +204,9 @@ can say that, and none exist yet. Two further limits apply.
    identity. ADR-0036's envelope is not widened in place.
    - Exception (#2250): the written-form rules in ADR-0067 act on the
      owner's replay and the owner's reading of the changed values instead,
-     and widen two existing title options in place. They choose no value
-     that a source does not state.
+     and widen two existing title options and `contributor_names:canonical`
+     in place (a `Last, First` name turned round on two independent
+     sources). They choose no value that a source does not state.
    - The pass mark is the owner's to set. The proposal for the owner is a
      Wilson 95% lower limit of at least 0.95 with no contradiction, which
      needs at least 73 labelled values with no error.

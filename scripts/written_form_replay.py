@@ -736,15 +736,17 @@ def direct_title_verdict(
     current_key = title_key(target.value)
     if proposal_set._current_title_kept(current_key, titles, names_series):
         return proposal_set.CURRENT_TITLE_MOST_STATED_REASON, current_key
+    series_kept = proposal_set._written_series_kept(report, targets, names_series)
     choice = proposal_set._written_title_choice(
-        target.value,
-        titles,
-        names_series,
-        lambda name: proposal_set._series_component_is_preserved(name, report, targets),
+        target.value, titles, names_series, series_kept
     )
     if choice is None:
         return "silent", None
     key, reason = choice
+    if key and not proposal_set._opening_titles_agree(
+        report, key, names_series, series_kept
+    ):
+        return "opening_title_differs", None
     return reason, key or None
 
 

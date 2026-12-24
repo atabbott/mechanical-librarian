@@ -469,7 +469,10 @@ scope and do not change.
 elections above count them, and a source counts only when its record
 carries this book's authors. A local claim is never a source, and a title or
 author list that only the book itself states still makes the field ask: no
-rule outvotes it.
+rule outvotes it. As in ADR-0075's election, a title the book's opening
+pages state is replaced only by that heading written alike or less one
+decoration the book keeps, and an author the opening pages name that a
+record does not carry keeps the title asking.
 
 **Rules, in order.** The current title is the starting point.
 
@@ -480,7 +483,8 @@ rule outvotes it.
 2. *Keep.* The current title is kept, with no write, when at least two
    independent sources state it and they outnumber every other title, or
    when at least one states it and every other title is the current one plus
-   one decoration.
+   one decoration. A title one record names that is outnumbered this way no
+   longer makes the field ask.
 3. *Take the title the sources agree on.* When at least two independent
    sources state a title and no source states another, it replaces the
    current one. Where at least two of those records came from the book's own
@@ -492,20 +496,24 @@ rule outvotes it.
 4. *Take the clean title.* The current title is replaced when removing one
    decoration leaves a title that at least two independent sources state,
    and at least as many as state the current title. One source is enough
-   when the removed text names a series the book's own evidence states. A
+   when the removed text names a series the book's own evidence (its files
+   and current fields, never a source) states. A
    decoration is series text before or after the title (`Saga 05 - Example
    Title`, `Example Title (Saga Book 5)`, `Example Title: The Saga`), a sales
    blurb after a colon, or a generic tail (`A Novel`, `Stories`). Bracketed
    text is series text only when it is a series label (`Saga Book 5`,
    `Saga, #2`, `Book 5`) or names a series the book's own evidence states:
-   `(Unabridged)` or `(Penguin Classics)` is part of the title. A bracketed
-   series is removed only when the book keeps that series; otherwise the
-   field asks with `decoration_tidy_series_unpreserved`, as the tidy above
-   does.
+   `(Unabridged)` or `(Penguin Classics)` is part of the title. Series text
+   that carries a series or a position (a bracketed series, a bare `(2)`,
+   `: Book 2` after a colon) is removed only when the book keeps or states
+   that series, and a position alone names none; otherwise the field asks
+   with `decoration_tidy_series_unpreserved`, as the tidy above does.
 5. *Authors.* `R. F. Example` and `R.F. Example`, a dropped accent, one
    missing middle initial, and `Example, Robin` against `Robin Example` name
    the same person. The current spelling stays, except that `Last, First` is
-   turned round as a source writes it. The current list also stays when at
+   turned round when at least two independent sources support the list and
+   one states the turned list letter for letter, accents included; that
+   source's list is written. The current list also stays when at
    least two independent sources state it and outnumber every other list.
    Where the contributor-display election above (F38) decides, it still
    does.

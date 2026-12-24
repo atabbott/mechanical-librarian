@@ -195,16 +195,16 @@ def test_provider_display_disagreement_keeps_author_current() -> None:
 
 
 def test_one_provider_author_display_does_not_form_a_consensus() -> None:
-    """One display is no F38 consensus; #2250 rule 6 turns the name round."""
+    """One display is no F38 consensus, and #2250 turns a name round only on
+    two sources."""
     result = _result(
         destination=TargetDestination.AUTHORS,
         local="Example, Ada",
         provider_values=("Ada Example",),
     )
 
-    assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
-    assert result.reasons == ("contributor_name_turned_round",)
-    assert [a.value.value for a in result.alternatives] == [("Ada Example",)]
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert result.reasons == ("competing_evidence",)
 
 
 def test_provider_consensus_elects_a_narrator_display_only_from_existing_agreement() -> (
