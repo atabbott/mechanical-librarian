@@ -3479,15 +3479,16 @@ def _closed_decorations(
     )
 
 
-def _drops_open_bracket(
-    current: str, key: str, names_series: Callable[[str], bool]
-) -> bool:
-    """Whether the agreed title is the current one less a bracket that is not
-    series text, such as "(Unabridged)", which is part of the title."""
-    return any(
-        decoration.family is DecorationFamily.PARENTHESIZED_SERIES_NAME
-        and title_key(decoration.clean_title) == key
-        for decoration in title_decorations(current, names_series)
+_BRACKETED_SEGMENT = re.compile(r"[(\[]([^()\[\]]+)[)\]]")
+
+
+def _dropped_brackets(current: str, key: str) -> tuple[str, ...]:
+    """The bracketed segments of the current title the agreed title leaves
+    out."""
+    return tuple(
+        segment
+        for segment in _BRACKETED_SEGMENT.findall(current)
+        if title_key(segment) and title_key(segment) not in key
     )
 
 
@@ -3525,8 +3526,6 @@ def _written_title_choice(
             and len(titles.supported.get(key, ())) >= 2
             and (isbn_backed or removed is not None)
         ):
-            if removed is None and _drops_open_bracket(current, key, names_series):
-                return None
             if edition_named(current) and not any(map(edition_named, spellings)):
                 return "", TITLE_EDITION_NAMED_REASON
             if any(map(names_series, spellings)):
@@ -3535,6 +3534,14 @@ def _written_title_choice(
                 removed, series_kept
             ):
                 return "", DECORATION_TIDY_SERIES_UNPRESERVED_REASON
+            for segment in (
+                () if removed is not None else _dropped_brackets(current, key)
+            ):
+                # Bracketed text that is not series text is part of the title.
+                if not reads_as_series(segment, names_series):
+                    return None
+                if not series_kept(series_label_name(segment) or segment):
+                    return "", DECORATION_TIDY_SERIES_UNPRESERVED_REASON
             return key, SOURCES_AGREE_TITLE_REASON
     current_width = len(titles.stated.get(current_key, ()))
     clean = []

@@ -593,3 +593,42 @@ def test_rule_2_does_not_keep_over_a_bracket_that_is_not_series_text(titles):
     assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
     assert "current_title_most_stated" not in result.reasons
     assert len({a.value.value for a in result.alternatives}) == 2
+
+
+@pytest.mark.parametrize(
+    ("current", "reason"),
+    (
+        ("Example Title: A Novel (Penguin Classics)", None),
+        ("Saga 05 - Example Title (Unabridged)", None),
+        ("Example Title (Penguin Classics) (Saga, #2)", None),
+        ("Example Title (Saga, #2): A Novel", "decoration_tidy_series_unpreserved"),
+    ),
+    ids=("tail_and_imprint", "prefix_and_unabridged", "two_brackets", "unkept"),
+)
+def test_rule_3_keeps_brackets_it_would_drop_with_other_text(current, reason):
+    result = _title(
+        current=current,
+        titles=("Example Title", "Example Title"),
+        content_title=current,
+    )
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert "isbn_title_material_conflict" in result.reasons
+    assert "sources_agree_title" not in result.reasons
+    assert reason is None or reason in result.reasons
+    assert current in {a.value.value for a in result.alternatives}
+
+
+def test_rule_3_drops_a_kept_series_bracket_with_other_text() -> None:
+    current = "Example Title (Saga, #2): A Novel"
+    result = _title(
+        current=current,
+        titles=("Example Title", "Example Title"),
+        content_title=current,
+        target_series="Saga",
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.PROPOSE_CHANGE,
+        ("sources_agree_title",),
+    )
