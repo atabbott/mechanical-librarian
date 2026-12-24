@@ -45,7 +45,6 @@ from mechanical_librarian.adapters.persistence.field_effect_validation import (
 from mechanical_librarian.adapters.persistence.ledger_migrations import (
     LedgerMigration,
 )
-from mechanical_librarian.adapters.persistence.library_edits import LATEST_KEEP_SQL
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.field_effect import (
@@ -1617,18 +1616,12 @@ def test_the_frozen_v7_fixture_migrates_to_format_8_keeping_every_ledger_row(
     assert _format(path) == schema.LEDGER_FORMAT_VERSION == 8
     assert _audit(path)[-1] == (7, 8)
     assert _query(path, "SELECT count(*) FROM owner_library_edits") == [(0,)]
-    # The basis lookup reads the migrated store by index too (#2394 review).
-    assert [
-        row[3]
-        for row in _query(
-            path,
-            "EXPLAIN QUERY PLAN " + LATEST_KEEP_SQL,
-            ("c", "l", "i", "title"),
-        )
-    ] == [
-        "SEARCH field_effect_no_changes USING INDEX field_effect_no_changes_key "
-        "(connection_name=? AND library_name=? AND work_id=? AND destination=?)"
-    ]
+    # The basis lookup's index, whose plan test_library_edit_plans.py pins on
+    # a fresh store, which open requires this one to match (#2394 review).
+    assert _query(
+        path,
+        "SELECT sql FROM sqlite_master WHERE name='field_effect_no_changes_key'",
+    ) == [(ledger_migrations.V8_FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL,)]
     after = ledger_dump(path)
     assert {t: r for t, r in after.items() if t not in _WRITTEN_BY_A_RUN} == {
         t: r for t, r in before.items() if t not in _WRITTEN_BY_A_RUN
