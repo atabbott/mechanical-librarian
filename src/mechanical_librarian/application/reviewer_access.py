@@ -185,6 +185,8 @@ class ReviewerAccessRepository(Protocol):
     # at: one at any other revision is no pause.
     def holds(self) -> tuple[ReviewerHold, ...]: ...
 
+    def cover_checks(self, revision: int) -> frozenset[ReviewerEngine]: ...
+
     def claim_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool: ...
 
     def record_refusal(
@@ -1444,18 +1446,33 @@ class ReviewerAccessOperations:
 
     def paused_services(self) -> tuple[dict[str, object], ...]:
         """Each paused service, why, and when its next question goes through:
-        none for a service that asks about no cover, which only its next
-        question or a check of its key ends."""
+        none for a service that asks about no cover, or whose failed cover
+        answers no projection will reach, which only its next question or a
+        check of its key ends."""
         document, keys = self._keys()
         holds = cast(
             "tuple[ReviewerHold, ...]", self._serialized(self._repository.holds)
         )
         covers = _cover_engine(document, keys)
+        checked = (
+            frozenset()
+            if covers is None or not holds
+            else cast(
+                "frozenset[ReviewerEngine]",
+                self._serialized(
+                    lambda: self._repository.cover_checks(document.revision)
+                ),
+            )
+        )
         return tuple(
             {
                 "service": hold.engine,
                 "reason": hold.reason,
-                "next_check_at": hold.next_check_at if hold.engine == covers else None,
+                "next_check_at": (
+                    hold.next_check_at
+                    if hold.engine == covers and hold.engine in checked
+                    else None
+                ),
             }
             for hold in holds
         )

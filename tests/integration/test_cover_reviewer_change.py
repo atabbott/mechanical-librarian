@@ -1118,3 +1118,35 @@ def test_a_reviewer_out_of_credit_is_asked_nothing_more_until_its_check_answers(
     library.now += 100 * _HOUR
     library.read()
     assert sum(library.taken().values()) == 0
+
+
+def _pauses(library: _Library) -> tuple[dict[str, object], ...]:
+    """The paused services the preparation answer carries, read through real
+    reviewer access over the library's store."""
+    repository = open_repository(library.database)
+    try:
+        return library.access(repository).paused_services()
+    finally:
+        repository.close()
+
+
+def test_a_paused_cover_service_shows_its_next_check_only_while_a_cover_waits(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2279: the cover service's next check is shown while a failed cover
+    answer a projection will reach waits on it; once each case is kept, with
+    nothing actionable, no cover drives the check and none is shown, so the
+    owner is not told a retry is due that never comes.
+
+    Negative control: with `paused_services` showing the cover service's
+    next check whatever `cover_checks` says, the kept library shows one."""
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    library.taken()
+    library.refusal[0] = "quota_exhausted"
+    library.read(saved=True)
+    [(_engine, _reason, _refusals, check_at)] = _held(library)
+    pause = {"service": "openrouter", "reason": "quota_exhausted"}
+    assert _pauses(library) == ({**pause, "next_check_at": check_at},)
+    for report in library.reports.values():
+        _kept(monkeypatch, report.report_id)
+    assert _pauses(library) == ({**pause, "next_check_at": None},)

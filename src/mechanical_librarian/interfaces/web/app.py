@@ -3127,8 +3127,8 @@ class _PreparationThrottling(_ClosedModel):
 
 class _ReviewerPause(_ClosedModel):
     """A reviewer service paused after it refused for credit (#2279):
-    `next_check_at` is when its next question goes through, null for one
-    that asks about no cover."""
+    `next_check_at` is when its next question goes through, null when no
+    failed cover comparison a projection will reach waits on it."""
 
     service: Literal["anthropic", "openai", "openrouter"]
     reason: Literal["quota_exhausted", "spend_limit_reached"]

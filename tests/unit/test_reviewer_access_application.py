@@ -1714,6 +1714,17 @@ class _Refusing(_Lab):
         return self._ask("describe", profile)
 
 
+class _CoverChecks(ReviewerAccessStore):
+    """The store, with the services a failed cover answer waits on set by the
+    test: preparation's own reading of them is proved in
+    `test_cover_comparison_due` and `test_cover_reviewer_change`."""
+
+    checked: frozenset[str] = frozenset({"anthropic"})
+
+    def cover_checks(self, revision: int) -> frozenset[Any]:
+        return self.checked
+
+
 def _paused_operations() -> tuple[
     ReviewerAccessOperations,
     list[tuple[str, str, str]],
@@ -1736,7 +1747,7 @@ def _paused_operations() -> tuple[
         return client
 
     operations = ReviewerAccessOperations(
-        ReviewerAccessStore(connection),
+        _CoverChecks(connection),
         openrouter_factory=lambda key, model: _OpenRouter(key, model, []),
         lab_factory=cast("Any", lab),
         clock=lambda: now[0],
@@ -1836,9 +1847,13 @@ def test_a_credit_refusal_pauses_its_service_for_every_task_until_it_answers() -
 def test_a_pause_shows_its_check_only_for_the_cover_service_and_a_key_check_ends_it() -> (
     None
 ):
-    """S9: a paused service that asks about no cover has no next check; an
-    empty-key check of the saved key, the Settings "Check again", is a save
-    and so ends the pause, on a lab and on OpenRouter (#2279)."""
+    """S9: a paused service that asks about no cover, or whose failed cover
+    answers no projection will reach, has no next check; an empty-key check
+    of the saved key, the Settings "Check again", is a save and so ends the
+    pause, on a lab and on OpenRouter (#2279).
+
+    Negative control: showing the cover service's next check without
+    reading `cover_checks`, the pause with no cover to drive it shows one."""
     operations, _calls, refusal, now = _paused_operations()
     refusal[0] = "quota_exhausted"
     with pytest.raises(OpenRouterReviewerError):
@@ -1851,6 +1866,11 @@ def test_a_pause_shows_its_check_only_for_the_cover_service_and_a_key_check_ends
         {"service": "anthropic", "reason": "quota_exhausted", "next_check_at": 4_600},
         {"service": "openai", "reason": "spend_limit_reached", "next_check_at": None},
     )
+    cast("_CoverChecks", operations._repository).checked = frozenset({"openai"})
+    assert [pause["next_check_at"] for pause in operations.paused_services()] == [
+        None,
+        None,
+    ]
     operations.configure_lab("anthropic", revision, "")
     assert operations.paused_services() == ()
     assert operations._repository.snapshot()[1]["anthropic"] == "anthropic-key"

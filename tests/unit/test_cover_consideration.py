@@ -3409,9 +3409,10 @@ def test_no_provider_wording_from_a_credit_refusal_is_kept_shown_or_logged(
         "failed",
         "unavailable",
     ]
+    # These comparisons are kept outside the store, so none drives a check.
     pauses = operations.paused_services()
     assert pauses == (
-        {"service": "anthropic", "reason": "quota_exhausted", "next_check_at": 3_610},
+        {"service": "anthropic", "reason": "quota_exhausted", "next_check_at": None},
     )
     texts.append(
         _PreparationResponse.model_validate(

@@ -12,7 +12,8 @@ export type ReviewerPause = PreparationView['reviewer_pauses'][number]
 const serviceName = (pause: ReviewerPause) => reviewerServiceNames[pause.service]
 
 // When the paused service's next question goes through; nothing for a
-// service that asks about no cover, which only a question or a check ends.
+// service with no failed cover waiting on it, which only its next question or
+// a check ends.
 const retryCopy = (pause: ReviewerPause, now: Date) =>
   pause.next_check_at === null
     ? ''

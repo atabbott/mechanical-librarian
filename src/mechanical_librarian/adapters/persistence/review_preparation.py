@@ -453,7 +453,8 @@ _ANSWER_HOLD_SQL = (
     "AND hold.access_revision=:ready)"
 )
 # Whether `consideration` is its paused service's check, one of the
-# answers `paused_answer_checks` names in the JSON array `:checks` (#2279).
+# answers `paused_service_checks` names, given as the JSON array `:checks`
+# (#2279).
 _CHECKED_ANSWER_SQL = (
     "consideration.consideration_id IN (SELECT value FROM json_each(:checks))"
 )
@@ -544,15 +545,14 @@ _PAUSED_ANSWERS_SQL = (
 )
 
 
-def paused_answer_checks(
+def paused_service_checks(
     connection: sqlite3.Connection, ready_revision: int | None
-) -> str:
-    """The failed answer each paused service's check asks (#2279), as the
-    JSON array `_FAILED_ANSWER_DUE_SQL` reads as `:checks`: its oldest that
-    a projection will reach (`_PAUSED_ANSWERS_SQL`, of a case whose
-    ProposalSet has anything actionable), so an answer of a case no longer
-    current, or kept, never holds the check. Read once for a discovery pass,
-    a reviewer save or a projection, not once per comparison."""
+) -> dict[str, str]:
+    """The failed answer each paused service's check asks (#2279), by
+    service: its oldest that a projection will reach (`_PAUSED_ANSWERS_SQL`,
+    of a case whose ProposalSet has anything actionable), so an answer of a
+    case no longer current, or kept, never holds the check. A paused service
+    with none has no cover to drive its next question."""
     if (
         ready_revision is None
         or connection.execute(
@@ -561,14 +561,23 @@ def paused_answer_checks(
         ).fetchone()
         is None
     ):
-        return "[]"
+        return {}
     checks: dict[str, str] = {}
     for engine, consideration_id, proposal_set_id in connection.execute(
         _PAUSED_ANSWERS_SQL, {"ready": ready_revision}
     ).fetchall():
         if engine not in checks and _proposal_actionable(connection, proposal_set_id):
             checks[engine] = consideration_id
-    return json.dumps(sorted(checks.values()))
+    return checks
+
+
+def _checks(connection: sqlite3.Connection, ready_revision: int | None) -> str:
+    """`paused_service_checks` as the JSON array `_FAILED_ANSWER_DUE_SQL`
+    reads as `:checks`, read once for a discovery pass, a reviewer save or a
+    projection, not once per comparison."""
+    return json.dumps(
+        sorted(paused_service_checks(connection, ready_revision).values())
+    )
 
 
 def _requeue_cover_comparisons(
@@ -625,7 +634,7 @@ def request_cover_comparison(
             "replay": replay_reference,
             "ready": ready_revision,
             "now": updated_at,
-            "checks": paused_answer_checks(connection, ready_revision),
+            "checks": _checks(connection, ready_revision),
         },
         updated_at,
         PreparationTrigger.REVIEWER_CHANGED,
@@ -693,7 +702,7 @@ def cover_answer_due(
             "replay": replay_reference,
             "ready": ready_revision,
             "now": now,
-            "checks": paused_answer_checks(connection, ready_revision),
+            "checks": _checks(connection, ready_revision),
         },
     ).fetchone()
     return row is not None and bool(row[0])
@@ -1641,7 +1650,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                             "WHERE scan_id=? AND item_id=?",
                             (action.scan_id, candidate[0]),
                         )
-            checks = paused_answer_checks(self._connection, cover_ready_revision)
+            checks = _checks(self._connection, cover_ready_revision)
             for ordinal, entry in enumerate(
                 sorted(eligible, key=lambda value: value.item_id)
             ):
@@ -1838,7 +1847,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         replay reference and ready reviewer (#2289), goes back to projection,
         which compares it again. ``cover_authority`` is that policy
         reference, replay reference and ready revision, and the paused
-        services' checks (`paused_answer_checks`).
+        services' checks (`_checks`).
         An unchanged failed work keeps its failure until it is due (#2198).
         Runs inside `complete_review_discovery`'s transaction.
         """

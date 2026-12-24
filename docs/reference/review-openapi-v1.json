@@ -14987,7 +14987,7 @@
       },
       "_ReviewerPause": {
         "additionalProperties": false,
-        "description": "A reviewer service paused after it refused for credit (#2279):\n`next_check_at` is when its next question goes through, null for one\nthat asks about no cover.",
+        "description": "A reviewer service paused after it refused for credit (#2279):\n`next_check_at` is when its next question goes through, null when no\nfailed cover comparison a projection will reach waits on it.",
         "properties": {
           "next_check_at": {
             "anyOf": [
