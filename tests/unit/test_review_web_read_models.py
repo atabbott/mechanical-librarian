@@ -79,13 +79,18 @@ from mechanical_librarian.domain import audiobook_decision_qualification
 from mechanical_librarian.domain.activity_records import readable_activity_event
 from mechanical_librarian.domain.audio_health import (
     AUDIO_HEALTH_BOUNDS,
+    AWAITING_OWNER_QUALIFICATION,
     MAX_HEALTH_OBSERVATIONS,
     AudioHealthKind,
+    derive_audio_health,
 )
 from mechanical_librarian.domain.audio_inspection import (
     AudioChapter,
+    AudioChapterComposition,
     AudioEvidenceSurface,
     AudioInspectionLimits,
+    AudioObservation,
+    AudioObservationKind,
     AudioTrackDigest,
 )
 from mechanical_librarian.domain.audiobook_decision_qualification import (
@@ -120,6 +125,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     TargetField,
     TargetFieldState,
+    audio_set_content_digest,
     default_target_fields,
 )
 from mechanical_librarian.domain.owner_settings import (
@@ -3510,6 +3516,72 @@ def test_an_audiobook_case_states_its_media_health_beside_its_fields() -> None:
         )["media_health"]
         == []
     )
+
+
+def _numbered_audiobook_report(*, library: str, item: str) -> MetadataReport:
+    """An admitted two-track recording whose audio states both numbering kinds.
+
+    A container observation rides beside them, so the gate is seen to hold back
+    exactly the two kinds awaiting qualification and nothing else.
+    """
+    admitted = admitted_audiobook_report(library=library, item=item)
+    digests = (f"{1:064x}", f"{2:064x}")
+    return MetadataReport.create(
+        target=admitted.target,
+        file=FileFacts(0, "a" * 64, audio_set_content_digest(digests), "m4b"),
+        local_claims=admitted.local_claims,
+        local_reasons=admitted.local_reasons,
+        providers=admitted.providers,
+        audio=AudioFacts(
+            composition=AudioChapterComposition.PER_TRACK,
+            tracks=(
+                AudioTrackDigest(1, "c" * 64, digests[0], "mp3", "01.mp3", 2),
+                AudioTrackDigest(2, "d" * 64, digests[1], "mp3", "02.mp3", 2),
+            ),
+            observations=(
+                AudioObservation(AudioObservationKind.TRACK_SEQUENCE_GAP, (1,)),
+                AudioObservation(AudioObservationKind.TRACK_SEQUENCE_DISORDER, (2,)),
+                AudioObservation(AudioObservationKind.CONTAINER_UNEXPECTED, (2,)),
+            ),
+        ),
+    )
+
+
+def test_the_numbering_kinds_are_held_out_of_a_works_media_health(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """Until the owner-run qualification of #1343 passes, a work never states them.
+
+    The derivation still states both, so the file-health listing that reads it
+    keeps them; only the work's own section, on both surfaces that carry it,
+    leaves them out.
+    """
+    gated = {kind.value for kind in AWAITING_OWNER_QUALIFICATION}
+    assert gated == {"track_sequence_gap", "track_sequence_disorder"}
+    recorded = _numbered_audiobook_report(library="ebooks", item="item-11")
+    assert {value.kind.value for value in derive_audio_health(recorded)} == {
+        *gated,
+        "container_unexpected",
+    }
+    web.repository.browse_without_cases.append(recorded)
+    web.login()
+
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-11"
+    )
+
+    assert response.status_code == 200, response.text
+    assert [value["kind"] for value in response.json()["media_health"]] == [
+        "container_unexpected"
+    ]
+    report = _numbered_audiobook_report(library="audio", item="item-1")
+    case = ReviewCase.create(evaluate_report(report), report)
+    detail = InspectCurrentReviewCase(FakeReviewRepository(case, report)).run(
+        case.review_case_id
+    )
+    assert [
+        value["kind"] for value in cast(list[dict[str, Any]], detail["media_health"])
+    ] == ["container_unexpected"]
 
 
 def test_the_field_classification_wire_vocabulary_is_the_domain_vocabulary(
