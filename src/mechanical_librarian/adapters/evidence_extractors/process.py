@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable
 from typing import IO, cast
 
+from mechanical_librarian.adapters.child_confinement import protect_spawning_process
 from mechanical_librarian.domain.audio_inspection import (
     MAX_PUBLIC_REPORT_BYTES,
     AudioInspection,
@@ -176,6 +177,7 @@ def _run_epub_opening_protocol(
     process: subprocess.Popen[bytes] | None = None
     selector = selectors.DefaultSelector()
     try:
+        protect_spawning_process()
         process = subprocess.Popen(
             [
                 sys.executable,
@@ -406,6 +408,7 @@ def run_probe_child(
         return None, AudioInspectionOutcome.INVALID_CONFIGURATION
     process: subprocess.Popen[bytes] | None = None
     try:
+        protect_spawning_process()
         process = subprocess.Popen(
             [
                 sys.executable,
@@ -512,6 +515,7 @@ def run_audio_inspector_child(
     control_read, control_write = os.pipe()
     process: subprocess.Popen[bytes] | None = None
     try:
+        protect_spawning_process()
         process = subprocess.Popen(
             [
                 sys.executable,

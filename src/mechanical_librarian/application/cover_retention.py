@@ -89,7 +89,7 @@ class CoverRetention:
             raise CoverRetentionError("the original could not be kept") from error
 
     def run_removals(self, *, limit: int = 100) -> int:
-        """Remove the originals of plans that ended unverified; count successes."""
+        """Remove the originals of released and unverified plans; count successes."""
         completed = 0
         with self._lock:
             for (

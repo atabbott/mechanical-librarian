@@ -148,8 +148,6 @@ brackets are GitHub issues.
   answers kept and asked again until you dismiss it. A failed Resume automatic
   handling is said even where Resume is not offered, and Retry failed works
   shows only while failed works remain (#2039).
-  Automatic offers while Automatic is on. Withdraw works beside Automatic's
-  decision (#2038).
 - **Clean rebuild required.** After this rebuild, an upgrade that changes only
   what preparation rebuilds keeps your settings, consents and write history,
   and each answer and cover choice as its report lists. Startup says when one
@@ -1020,11 +1018,17 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
-- A cover cleanup that failed three times was never tried again, and
-  nothing showed it. It is now tried again once a day until it succeeds.
-  While it waits, signed-in status lists it as automatic recovery with
-  cause `cleanup_retry`. `/health/owner` does not count it and Activity
-  does not show it (#2211).
+- An automatic cover replacement keeps the original only while there is room
+  for it. A restore point's list names only the originals its copy can still
+  put back, and a released original it holds takes no room. Put back reaches
+  the newest 1,000 automatic switches whose originals fit in 1.5 GiB. A
+  removal that failed three times is tried again once a day (#1418).
+- Removing a cover recovery file (the private copy kept while a cover
+  write is checked) is now tried again once a day too after it fails
+  three times. Signed-in status lists every cleanup waiting for its
+  daily retry as automatic recovery, cause `cleanup_retry`, with a
+  count. `/health/owner` does not count it and Activity does not show
+  it. A restart does not try it sooner (#2211).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
