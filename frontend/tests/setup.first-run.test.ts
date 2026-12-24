@@ -3047,7 +3047,8 @@ it('checks the key on Enter without sending the form (#2142)', async () => {
   runSetup()
   await openReplace()
   fireEvent.input(keyBox(), { target: { value: 'sk-proj-synthetic' } })
-  const form = keyBox().closest('form')!
+  const form = keyBox().closest('form')
+  if (!form) throw new Error('no form')
   // The browser's own submission is cancelled, so the key never reaches the address.
   expect(fireEvent.submit(form)).toBe(false)
   await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus())
