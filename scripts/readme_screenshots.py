@@ -17,7 +17,7 @@ import re
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -154,14 +154,13 @@ def _case_id(page: Page, origin: str, item: str) -> str:
     raise CaptureError(f"Attention did not list {item}")
 
 
-# Preparation states that end without every demo work prepared.
-_UNCLEAN_ENDS = frozenset(
-    {
-        PreparationRunState.BLOCKED,
-        PreparationRunState.COMPLETED_WITH_FAILURES,
-        PreparationRunState.DISMISSED,
-    }
-)
+# Preparation states that end without every demo work prepared, and the reason
+# each one gives.
+_UNCLEAN_ENDS: Mapping[str, str] = {
+    PreparationRunState.BLOCKED: "Preparation was blocked",
+    PreparationRunState.COMPLETED_WITH_FAILURES: "Preparation finished with failures",
+    PreparationRunState.DISMISSED: "Preparation was dismissed",
+}
 
 
 def _wait_for_preparation(page: Page, origin: str) -> None:
@@ -176,7 +175,7 @@ def _wait_for_preparation(page: Page, origin: str) -> None:
             if state == PreparationRunState.COMPLETED_CLEAN:
                 return
             if state in _UNCLEAN_ENDS:
-                raise CaptureError(f"Preparation ended as {state}")
+                raise CaptureError(_UNCLEAN_ENDS[state])
         time.sleep(1)
     raise CaptureError("Preparation did not finish")
 
