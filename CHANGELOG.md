@@ -1020,11 +1020,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
-- Switched's Show menu in Covers now narrows the whole list, not only the page
-  on screen, and lists every version and fault in the tab (#2383).
-- Start 25 picks is offered only once enough works have covers to pick from
-  to finish the session; until then Taste profile says so in its place and To
-  decide shows no Start (#2384).
+- In Covers, Switched's Show menu now narrows the whole list, not only the page
+  on screen, and lists every taste profile version and fault in the tab
+  (#2383).
+- Covers offers the 25 picks only once enough works have two different covers
+  to finish them. Until then Taste profile says how many works are needed and
+  To decide shows no entry (#2384).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
