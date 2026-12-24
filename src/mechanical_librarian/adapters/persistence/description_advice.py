@@ -65,6 +65,7 @@ from mechanical_librarian.domain.human_decision import (
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.domain.validation import shows_visible_character
 
 # Whether the case's description field offers the owner a choice: the same
 # fact, read from the current offer, that makes the field editable and offers
@@ -562,7 +563,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         return (
             not self.current_settings().automatic_application
             or candidate.output.disposition != "ready"
-            or not automatic_description_floor_met(candidate.output.description)
+            or not automatic_floor_met(candidate.output.description)
             or self._connection.execute(
                 _OWNER_KEEPS_ADVICE_OUT_SQL, {"case": case_id}
             ).fetchone()
@@ -838,7 +839,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             if (
                 not self.current_settings().automatic_application
                 or candidate.output.disposition != "ready"
-                or not automatic_description_floor_met(candidate.output.description)
+                or not automatic_floor_met(candidate.output.description)
                 or owner_final is not None
                 or not choosable
                 or not linked
@@ -1300,6 +1301,21 @@ def advised_description(text: str) -> tuple[str, str | None] | None:
     """
     shown, _, formatted, _ = read_description(text)
     return (shown, formatted) if type(shown) is str else None
+
+
+def automatic_floor_met(text: str) -> bool:
+    """Whether Automatic may admit or write an adviser's text: the
+    description floor, and the text it writes, once the description reader
+    has read it, still shows a character (#2347). A reply whose encoded
+    markup renders away would otherwise pass the floor and write nothing
+    visible. Below this the text stays a choice for the owner.
+    """
+    advised = advised_description(text)
+    return (
+        automatic_description_floor_met(text)
+        and advised is not None
+        and shows_visible_character(advised[0])
+    )
 
 
 def _written_value(

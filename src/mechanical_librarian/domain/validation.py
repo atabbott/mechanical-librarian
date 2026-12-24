@@ -56,7 +56,8 @@ def nonempty_text(value: object) -> bool:
 
 
 # Code points that show nothing on their own, beyond whitespace and the
-# control, format and surrogate categories: Unicode's other default-ignorable
+# control, format, surrogate and unassigned categories (unassigned code points
+# include reserved default-ignorable ones): Unicode's other default-ignorable
 # code points (the combining grapheme joiner, the Hangul fillers, the Khmer
 # inherent vowels, the Mongolian free variation selectors and the variation
 # selectors) and the blank braille pattern.
@@ -70,14 +71,14 @@ _SHOWS_NOTHING = frozenset(
 def shows_visible_character(value: object) -> bool:
     """Accept exact text with at least one character a reader can see.
 
-    Whitespace, control, format and surrogate code points and the other
-    characters that render as nothing do not count, so text made only of
+    Whitespace, control, format, surrogate and unassigned code points and the
+    other characters that render as nothing do not count, so text made only of
     zero-width or filler characters is refused. One visible character is
     enough: this is not a length check.
     """
     return type(value) is str and any(
         not character.isspace()
-        and category(character) not in {"Cc", "Cf", "Cs"}
+        and category(character) not in {"Cc", "Cf", "Cs", "Cn"}
         and character not in _SHOWS_NOTHING
         for character in value
     )

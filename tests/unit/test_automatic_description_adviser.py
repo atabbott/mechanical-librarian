@@ -122,7 +122,9 @@ def test_turning_the_switch_on_applies_prepared_advice_without_asking_again(
 
 
 @pytest.mark.parametrize(
-    "description", ["\u200b", "&#8203;"], ids=["zero_width", "zero_width_reference"]
+    "description",
+    ["\u200b", "&#8203;", "&lt;br&gt;\u200b"],
+    ids=["zero_width", "zero_width_reference", "encoded_line_break"],
 )
 def test_advice_that_shows_nothing_never_replaces_the_description(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, description: str
@@ -138,9 +140,7 @@ def test_advice_that_shows_nothing_never_replaces_the_description(
     assert _decisions(repository) == 0
     # Admitted anyway, the write still refuses it.
     with monkeypatch.context() as floor:
-        floor.setattr(
-            description_advice, "automatic_description_floor_met", lambda _text: True
-        )
+        floor.setattr(description_advice, "automatic_floor_met", lambda _text: True)
         admit_staged_description(repository, action)
     ((document,),) = repository._connection.execute(
         "SELECT document FROM automatic_description_decisions"
