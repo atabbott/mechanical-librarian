@@ -230,5 +230,7 @@ records are evidence formats and cannot be loaded as application state.
 ## After the first release
 
 A public release will publish its own compatibility, migration and restore
-promises before anyone depends on them. Post-release migration and restore is
-tracked in [#57](https://github.com/atabbott/mechanical-librarian/issues/57).
+promises before anyone depends on them. Upgrades already carry the owner's
+state through ledger migrations and regeneration, with a restore point
+([ADR-0108](../architecture/decisions/0108-ledger-and-derived-state.md));
+[Upgrades](../operations/upgrades.md) says what an owner does.

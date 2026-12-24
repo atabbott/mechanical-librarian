@@ -390,7 +390,7 @@ brackets are GitHub issues.
   book kept, the evidence for which sources get a direct lookup of a dropped
   match. The rebuild checks run it too (#1353).
 
-## 0.38.0 — Owner-directed matching (in progress)
+## 0.38.0 — Owner-directed matching
 
 - **Clean rebuild required.** Find this book, in a work's header in Library,
   searches one source by title and authors, ISBN or ASIN and links the work to
@@ -423,7 +423,7 @@ brackets are GitHub issues.
   checked only after an upgrade, so it was neither written nor asked again
   (#2240, #2176).
 
-## 0.37.0 — Provider economy (in progress)
+## 0.37.0 — Provider economy
 
 - Mechanical Librarian keeps each source's answers and reuses them when it asks
   the same question again, so preparing a book again sends far fewer requests.
