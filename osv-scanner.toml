@@ -31,3 +31,8 @@
 # substantive reason -- so an acceptance cannot be written open-ended and cannot
 # rot unnoticed if the advisory itself is later withdrawn.
 #
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-01-23
+reason = "No fixed Pillow release exists (13.0.0 is the latest and affected). The advisory is in ImageMath, which nothing in src, scripts or tests imports. Remove when a fixed release lands; tracked in #2335."
