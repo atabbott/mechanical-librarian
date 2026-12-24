@@ -399,10 +399,14 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                         (requested_at, row[0]),
                     )
             else:
+                # A closed scan queued again moves past its close, as any
+                # reopen does: a request with no trigger, such as a Current
+                # covers change, leaves its finished cycle as history even
+                # within the second the scan closed.
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',discovery_failure=NULL,"
                     "library_id=?,producer_fingerprint=?,requested_at=?,"
-                    "updated_at=MAX(?,updated_at),"
+                    "updated_at=MAX(?,updated_at+(updated_at<9223372036854775807)),"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
                     "qualification_epoch=NULL,refresh_count=0,"
                     "rescan_requested=0 WHERE scan_id=?",
