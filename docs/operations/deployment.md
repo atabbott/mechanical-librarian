@@ -82,7 +82,7 @@ has one keeps its file. The fields are listed in
 
 Mechanical Librarian does not start while the file is mounted and a
 `MECHANICAL_LIBRARIAN_` variable is set, which is why the override clears
-them. The file is read at start: restart after an edit. It may still carry a
+them. `!reset` needs Docker Compose 2.24.4 or later. The file is read at start: restart after an edit. It may still carry a
 reviewer profile path from an earlier build, which
 [has no effect](../reference/configuration.md#retired-reviewer-profile).
 

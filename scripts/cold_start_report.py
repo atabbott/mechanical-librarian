@@ -2001,13 +2001,13 @@ _REFUSED_ENVIRONMENT = "The --environment file has a setting this checkout refus
 _ENVIRONMENT_LINE: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # Gives only the line's number: its content may hold a value.
 MALFORMED_ENVIRONMENT_LINE: Final = (
-    "Line {number} of the --environment file is not a NAME=VALUE line, so save "
-    "the file again with the docker inspect command in "
+    "Line {number} of the --environment file is not in the form NAME=VALUE, so "
+    "save the file again with the docker inspect command in "
     "docs/operations/cold-start-report.md."
 )
 REPEATED_ENVIRONMENT_VARIABLE: Final = (
-    "{variable} is given more than once in the --environment file, so keep "
-    "only the line the container starts with."
+    "{variable} appears more than once in the --environment file, so keep "
+    "only the line with the value the container uses."
 )
 _NO_SAVED_SETTINGS = (
     "The --database copy holds no saved settings. Finish setup in the app "

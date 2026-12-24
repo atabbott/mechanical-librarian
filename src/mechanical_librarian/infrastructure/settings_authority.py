@@ -88,13 +88,15 @@ BOTH_SOURCES: Final = (
     "file and remove the other."
 )
 UNCHECKED_PATH: Final = (
-    "{variable} is set, but Mechanical Librarian cannot check whether anything "
-    "is at {path}, so make sure nothing is mounted there or remove the variables."
+    "{variable} is set, but Mechanical Librarian cannot tell whether a file is "
+    "mounted at {path}, so keep the variables and remove what is mounted there, "
+    "or correct that mount and remove the variables."
 )
 # Fixed, because a name that cannot be printed is not echoed.
 UNPRINTABLE_VARIABLE: Final = (
-    f"A {VARIABLE_PREFIX} variable has a name with a character other than a "
-    "letter A to Z, a digit or an underscore, so correct its name or remove it."
+    f"A variable whose name starts with {VARIABLE_PREFIX} has a character "
+    "other than A to Z, 0 to 9 or an underscore in its name, so correct the "
+    "name or remove the variable."
 )
 
 _Configuration = TypeVar("_Configuration")

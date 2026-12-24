@@ -61,7 +61,7 @@ the media mounts. They come from one of two sources, never both:
 A mount variable's value is the path Audiobookshelf reports for the folder, a
 colon, then the folder's path in this container, such as
 `/library/books:/media/books`. When the two are the same, write the path once.
-The value is split at its last colon. `<NAME>` starts with a capital letter and
+The value is split at its last colon, and both paths start with `/`. `<NAME>` starts with a capital letter and
 holds up to 64 capital letters, digits and underscores. The mount's name is
 `<NAME>` in lower case: `MECHANICAL_LIBRARIAN_MOUNT_BOOKS` is the mount
 `books`. Every mount is read-only, as in [`mounts`](#mounts).
@@ -69,10 +69,15 @@ holds up to 64 capital letters, digits and underscores. The mount's name is
 - Names are case-exact. A name that starts with `MECHANICAL_LIBRARIAN_` and is
   not in the table stops startup, and so does a value that breaks its rule.
   The message names the variable and never its value.
+- A `MECHANICAL_LIBRARIAN_` name holds only the letters A to Z, the digits 0
+  to 9 and underscores. Any other character stops startup, and the message
+  does not repeat the name.
 - A name that does not start with exactly `MECHANICAL_LIBRARIAN_`, such as one
   in lower case, is not read.
 - When the bootstrap file is mounted, any `MECHANICAL_LIBRARIAN_` variable
-  beside it stops startup, an empty one included.
+  beside it stops startup, an empty one included. So does a variable set
+  while Mechanical Librarian cannot tell whether the file is mounted, such as
+  when `/run/secrets` is itself a file.
 - No variable holds a secret or an owner credential.
 - [File mode](#file-mode) reads none of them.
 

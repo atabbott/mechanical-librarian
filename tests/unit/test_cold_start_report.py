@@ -1345,15 +1345,15 @@ def _refusal_arguments(case: str, root: Path) -> list[str]:
         (
             "C15",
             "The --environment file has a setting this checkout refuses. "
-            "Line 3 of the --environment file is not a NAME=VALUE line, so save "
-            "the file again with the docker inspect command in "
+            "Line 3 of the --environment file is not in the form NAME=VALUE, so "
+            "save the file again with the docker inspect command in "
             "docs/operations/cold-start-report.md.",
         ),
         (
             "C16",
             "The --environment file has a setting this checkout refuses. "
-            f"{ORIGIN_VARIABLE} is given more than once in the --environment "
-            "file, so keep only the line the container starts with.",
+            f"{ORIGIN_VARIABLE} appears more than once in the --environment "
+            "file, so keep only the line with the value the container uses.",
         ),
     ),
 )
