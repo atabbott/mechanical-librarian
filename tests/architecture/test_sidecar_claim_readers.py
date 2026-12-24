@@ -80,8 +80,8 @@ _READERS: dict[str, str] = {
     "application/metadata_report.py::audiobook_discovery_plan": "asin_by_basis",
     "application/metadata_report.py::_asserted_asin_references": "asin_by_basis",
     "application/metadata_report.py::audiobook_asin_feed_plan": "asin_by_basis",
-    # Any local single series position makes the book one volume; a withheld
-    # echo reads absent, leaving the omnibus exclusion standing (#2385).
+    # Any local single series position makes the book one volume, as the
+    # library's own series position does, which it reads directly (#2385).
     "application/cover_policy.py::_omnibus": "per_source",
     "application/review_web.py::_review_unselectable_evidence": "display",
 }

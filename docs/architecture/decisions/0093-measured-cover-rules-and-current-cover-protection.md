@@ -357,12 +357,13 @@ omnibus apart from its volumes: omnibus, trilogy, collection, box set,
 complete, books, volumes, a number range such as 1-3, and others. It is not
 one when the title names one volume (book, volume, vol., part or # followed
 by a single number, number word or Roman numeral, such as "Book 2" or
-"Part II"), or when the library's series or the file states a single series
-position, such as 2 or 2.5.
+"Part II"), or when the library's series, the file, its tags or its sidecars
+state a single series position, such as 2 or 2.5.
 
 A candidate cover is one volume's when every provider record it comes from
-has a title that the word list does not mark. For an edition's cover the
-edition title is read first, then the work title. A cover with no titled
+that states a title has one the word list does not mark. For a cover of an
+exact or related edition the record's edition title is read first, then its
+work title; any other cover is read by its work title. A cover with no titled
 record behind it, such as the file's own cover, is never one volume's.
 
 For an omnibus, the stage leaves one volume's cover out, so it never fills,

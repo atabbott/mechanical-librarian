@@ -3296,7 +3296,12 @@ def _omnibus_record(
 
 
 def _omnibus_source(
-    index: int, width: int, height: int, *, embedded: bool = False
+    index: int,
+    width: int,
+    height: int,
+    *,
+    embedded: bool = False,
+    designation: CoverDesignation = CoverDesignation.EXACT_EDITION,
 ) -> tuple[CoverSource, bytes]:
     payload = _preview(index)
     kind = CoverSourceKind.EPUB if embedded else CoverSourceKind.HARDCOVER
@@ -3312,9 +3317,11 @@ def _omnibus_source(
             if embedded
             else CoverProvenance(
                 "hardcover",
-                CoverDesignation.EXACT_EDITION,
+                designation,
                 f"hardcover-work-{index}",
-                f"hardcover-edition-{index}",
+                None
+                if designation is CoverDesignation.WORK
+                else f"hardcover-edition-{index}",
             ),
         ),
         payload,
@@ -3324,13 +3331,14 @@ def _omnibus_source(
 def _omnibus_stage(
     title: str, sequence: str | None, library: str | None = None
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
-    """Adjudicate a real ebook report with an empty cover and five candidates.
+    """Adjudicate a real ebook report with an empty cover and six candidates.
 
-    Each edition cover is bound to its own provider record: (a) titled as the
+    Each provider cover is bound to its own provider record: (a) titled as the
     omnibus, (b) titled as one volume and the largest, so first in order, (c)
     titled as one volume for its work but as the omnibus for its edition, and
     (d) titled as the omnibus, so no title majority holds the stage. (e) is
-    the file's own cover, bound to no record.
+    the file's own cover, bound to no record. (f) is a work cover whose record
+    is titled like (c): a work cover is read by its work title only.
     """
     built = (
         _omnibus_source(1, 600, 900),
@@ -3338,6 +3346,7 @@ def _omnibus_stage(
         _omnibus_source(3, 500, 750),
         _omnibus_source(4, 400, 600),
         _omnibus_source(5, 350, 525, embedded=True),
+        _omnibus_source(6, 450, 675, designation=CoverDesignation.WORK),
     )
     local = tuple(
         LocalClaim.create(
@@ -3377,6 +3386,7 @@ def _omnibus_stage(
                     _omnibus_record(2, _VOLUME),
                     _omnibus_record(3, _VOLUME, _TRILOGY),
                     _omnibus_record(4, _TRILOGY),
+                    _omnibus_record(6, _VOLUME, _TRILOGY),
                 ),
                 query_kind=ProviderQueryKind.DISCOVERY,
                 authority="hardcover",
@@ -3426,13 +3436,14 @@ def test_the_omnibus_rule_reads_the_library_title_and_the_bound_records(
     title: str, sequence: str | None, library: str | None, omnibus: bool, outcome: str
 ) -> None:
     """#2385: an omnibus never takes one member volume's cover (ADR-0093 rule 5)."""
-    stage, (whole, volume, *_others) = _omnibus_stage(title, sequence, library)
+    stage, (whole, volume, *_others, work) = _omnibus_stage(title, sequence, library)
     assert stage["outcome"] == outcome
     if omnibus:
-        # Only (b) is a volume's cover: (c)'s edition title is read first, and
-        # (e) is bound to no titled record.
-        assert stage["exclusions"] == [
-            {"exclusion": "omnibus_volume", "reference": volume}
+        # (b) and (f) are volumes' covers: (c)'s edition title is read first,
+        # (f)'s is not, and (e) is bound to no titled record.
+        assert sorted(stage["exclusions"], key=lambda item: item["reference"]) == [
+            {"exclusion": "omnibus_volume", "reference": reference}
+            for reference in sorted((volume, work))
         ]
         assert stage["choice"] == whole
     else:

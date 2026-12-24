@@ -1098,7 +1098,7 @@ brackets are GitHub issues.
   counts, with its number missing, and that source's other series count too.
   Works asked again because of the order settle by themselves (#2364).
 - **Derived regeneration required.** One volume's cover is no longer suggested
-  for an omnibus or used to fill its empty ebook cover. A work is an omnibus
+  for an omnibus or used to fill or replace its cover. A work is an omnibus
   when its title says so, as in "omnibus", "trilogy", "box set" or
   "Books 1-3", unless the title names one volume, such as "Book 2", or its
   series gives one position. A cover is one volume's when every source that
