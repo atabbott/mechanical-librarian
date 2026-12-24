@@ -12,13 +12,12 @@ not ask either.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Final, Literal, get_args
 
 from mechanical_librarian.domain.proposal_set import (
     _bibliographic_tokens,
     _contains_exact_component,
-    subtitle_restates_series,
 )
 
 OfferRule = Literal[
@@ -26,7 +25,6 @@ OfferRule = Literal[
     "asin_confirmed",
     "date_year_kept",
     "subtitle_repeats_title",
-    "subtitle_restates_series",
     "subtitle_single_source",
     "single_source",
 ]
@@ -40,7 +38,6 @@ OFFER_RULE_ABSTENTIONS: Final[dict[OfferRule, tuple[str, ...]]] = {
     "asin_confirmed": (),
     "date_year_kept": (),
     "subtitle_repeats_title": ("ambiguous_evidence",),
-    "subtitle_restates_series": ("subtitle_local_corroboration_required",),
     "subtitle_single_source": ("subtitle_local_corroboration_required",),
     "single_source": ("insufficient_support",),
 }
@@ -53,7 +50,6 @@ def offer_rule(
     media_kind: str,
     asking: bool,
     current_title: object,
-    series_names: Callable[[], tuple[str, ...]],
 ) -> OfferRule | None:
     """The rule that offers one proposal result without asking, or None.
 
@@ -61,9 +57,10 @@ def offer_rule(
     result's). `asking` says the field's policy is Ask me: the owner asked to
     be asked, so no rule but the ASIN's applies, because ASIN is Ask me by
     default. #1310's single source reads as before on every posture: an Ask
-    me that names its field asks through the policy. `series_names` is read
-    only for an empty subtitle that one source offers and does not repeat the
-    title, because the case's series names need its whole report.
+    me that names its field asks through the policy. An empty subtitle one
+    source offers that only restates the series is `subtitle_single_source`
+    too: the work's page says which (`subtitle_restates_series`), because the
+    case's series names need its whole report and the facts read none.
 
     An empty target is one every alternative fills, a populated one none
     does, as the evaluator assesses them.
@@ -129,7 +126,6 @@ def offer_rule(
             reasons,
             material if empty else [],
             current_title,
-            series_names,
         )
         if subtitle is not None:
             return subtitle
@@ -149,7 +145,6 @@ def _subtitle_rule(
     reasons: object,
     material: list[Mapping[str, object]],
     current_title: object,
-    series_names: Callable[[], tuple[str, ...]],
 ) -> OfferRule | None:
     """An empty subtitle one uncorroborated source offers, with nothing in the
     file to attest it. One that repeats the title is read by the tokens the
@@ -179,11 +174,7 @@ def _subtitle_rule(
         return "subtitle_repeats_title" if repeats else None
     if outcome != "propose_change" or reasons != ["unique_typed_candidate"]:
         return None
-    if repeats:
-        return "subtitle_repeats_title"
-    if subtitle_restates_series(text, series_names()):
-        return "subtitle_restates_series"
-    return "subtitle_single_source"
+    return "subtitle_repeats_title" if repeats else "subtitle_single_source"
 
 
 def _local(alternative: Mapping[str, object]) -> bool:

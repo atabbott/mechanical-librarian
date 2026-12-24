@@ -1174,7 +1174,7 @@ def test_works_list_and_attention_facts_follow_the_offer(tmp_path: Path) -> None
     )
     # A description is offered by no rule, but the SQL derives the offer
     # rule for every field (#2252).
-    connection.create_function("ml_offer_rule", 7, _offer_rule)
+    connection.create_function("ml_offer_rule", 5, _offer_rule)
     live = {
         "destination": "description",
         "outcome": "propose_change",

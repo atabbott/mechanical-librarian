@@ -66,8 +66,12 @@ _SINGLE_SOURCE_REASON = (
     "Only one source suggests this, and nothing else confirms it, so it isn't "
     "used and no review is needed. You can still choose it."
 )
-# Why a field an offer rule names does not ask (#2252), one sentence each.
-OFFER_RULE_REASONS: Final[dict[OfferRule, str]] = {
+# Why a field an offer rule names does not ask (#2252), one sentence each. A
+# one-source subtitle that only restates the series is stored as
+# `subtitle_single_source`; the work's page, which holds the case's report,
+# says which.
+OfferReason = OfferRule | Literal["subtitle_restates_series"]
+OFFER_RULE_REASONS: Final[dict[OfferReason, str]] = {
     "isbn_editions": (
         "Several editions' ISBNs fit this book and nothing in the file picks "
         "one, so the field is left empty and no review is needed. You can "
@@ -132,7 +136,7 @@ def classify_review_field(
     kept_by_fill_policy: bool = False,
     kept_by_tags_off: bool = False,
     single_source: bool = False,
-    offer_rule: OfferRule | None = None,
+    offer_rule: OfferReason | None = None,
     pin: Literal["in_force", "changed"] | None = None,
     repeated_description: bool = False,
     held_in_preview: bool = False,
@@ -438,6 +442,7 @@ def _canonical_value(value: object) -> object:
 
 __all__ = [
     "OFFER_RULE_REASONS",
+    "OfferReason",
     "ReviewFieldClassification",
     "ReviewFieldClassificationCause",
     "ReviewFieldState",

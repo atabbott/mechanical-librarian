@@ -978,7 +978,7 @@ def test_connection_without_casefold_writes_and_validates_nothing(
         # The field facts' offer rule is read too (#2252); the fold alone is
         # missing here.
         unfolded.create_function(
-            "ml_offer_rule", 7, schema._offer_rule, deterministic=True
+            "ml_offer_rule", 5, schema._offer_rule, deterministic=True
         )
         # Facts are validated through the registered function only.
         with pytest.raises(sqlite3.OperationalError, match="ml_casefold"):

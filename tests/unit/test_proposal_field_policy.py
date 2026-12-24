@@ -2133,7 +2133,6 @@ def test_multiple_accepted_isbn_families_remain_an_owner_choice() -> None:
             media_kind="ebook",
             asking=False,
             current_title=None,
-            series_names=lambda: (),
         )
         == "isbn_editions"
     )

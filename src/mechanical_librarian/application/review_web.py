@@ -127,6 +127,8 @@ from mechanical_librarian.domain.owner_settings import (
 from mechanical_librarian.domain.proposal_set import (
     audiobook_review_scope,
     canonical_target_fields,
+    case_series_names,
+    subtitle_restates_series,
 )
 from mechanical_librarian.domain.review_browse import (
     CaseBrowseFacts,
@@ -147,6 +149,7 @@ from mechanical_librarian.domain.review_case import (
     level_offer_destinations,
 )
 from mechanical_librarian.domain.review_field_classification import (
+    OfferReason,
     ReviewFieldCause,
     ReviewFieldClassification,
     classify_review_field,
@@ -1624,7 +1627,7 @@ def _classify_field(
         kept_by_fill_policy=policy_settled and destination != "tags",
         kept_by_tags_off=policy_settled and destination == "tags",
         single_source=single_source,
-        offer_rule=offer,
+        offer_rule=_offer_reason(context, proposal, offer),
         pin=pin,
         repeated_description=repeated,
         # The record's earlier answer holds the field against Automatic and
@@ -4948,6 +4951,38 @@ def _kept_cover(proposal: dict[str, object]) -> bool:
     reasons = result["reasons"]
     assert type(reasons) is list
     return proposal["destination"] == "cover" and "current_cover_verified" in reasons
+
+
+def _offer_reason(
+    context: _ReviewCaseReadContext,
+    proposal: dict[str, object],
+    offer: OfferRule | None,
+) -> OfferReason | None:
+    """The sentence an offer rule's field reads by (#2252).
+
+    The facts store a one-source subtitle that only restates the series as
+    `subtitle_single_source`, because they read no report; the page holds the
+    case's report and proposal set, so it says which, by the same test the
+    automatic subtitle guard reads (`subtitle_restates_series`).
+    """
+    if offer != "subtitle_single_source":
+        return offer
+    result = proposal["result"]
+    assert type(result) is dict
+    alternatives = result["alternatives"]
+    assert type(alternatives) is list
+    values = [
+        alternative["value"].get("value")
+        for alternative in alternatives
+        if alternative["assessment"] != "preserves_target"
+        and type(alternative["value"]) is dict
+    ]
+    if len(values) == 1 and subtitle_restates_series(
+        values[0],
+        case_series_names(context.report, context.case.proposal_set),
+    ):
+        return "subtitle_restates_series"
+    return offer
 
 
 def _single_source_choice(proposal: dict[str, object]) -> bool:

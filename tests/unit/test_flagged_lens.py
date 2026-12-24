@@ -525,7 +525,7 @@ def test_a_connection_without_the_flag_function_writes_and_validates_nothing(
             "ml_casefold", 1, schema._review_casefold, deterministic=True
         )
         unflagged.create_function(
-            "ml_offer_rule", 7, schema._offer_rule, deterministic=True
+            "ml_offer_rule", 5, schema._offer_rule, deterministic=True
         )
         with pytest.raises(sqlite3.OperationalError, match="ml_value_flags"):
             schema._validate_review_field_facts(unflagged)

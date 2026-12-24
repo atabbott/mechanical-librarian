@@ -48,9 +48,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.offer_without_asking import offer_rule
 from mechanical_librarian.domain.proposal_set import (
-    ProposalSet,
     canonical_target_fields,
-    case_series_names,
     evaluate_report,
 )
 from mechanical_librarian.domain.review_field_classification import (
@@ -340,8 +338,14 @@ def _python_rule(
         current_title=canonical_target_fields(report.target.fields)[
             TargetDestination.TITLE
         ].value,
-        series_names=lambda: case_series_names(report, proposal),
     )
+
+
+def _stored(rule: str) -> str:
+    """The code the facts store for a rule's sentence: a one-source subtitle
+    that restates the series is stored as one source, and the work's page
+    names the series (#2252, O1)."""
+    return "subtitle_single_source" if rule == "subtitle_restates_series" else rule
 
 
 def _non_preserving_value(
@@ -375,8 +379,8 @@ def test_each_rule_leaves_attention_and_can_still_be_chosen(
     with closing(open_repository(database)) as repository:
         case_id, resolved = _publish(repository, report)
     read = _read_field(database, case_id, destination)
-    assert read["offer_rule"] == rule
-    assert _python_rule(report, resolved, destination, asking=False) == rule
+    assert read["offer_rule"] == _stored(rule)
+    assert _python_rule(report, resolved, destination, asking=False) == _stored(rule)
     assert read["queued"] is False
     field = read["field"]
     assert field["classification"] == "owner_choosable"
@@ -629,8 +633,8 @@ _TABLE: tuple[tuple[str, tuple[str, list[str]], list, str, bool, str | None], ..
     ("subtitle", _UTC, [_subtitle("Secret History")], "ebook", False, "subtitle_repeats_title"),
     ("subtitle", _UTC, [_subtitle("Secret History")], "audiobook", False, "subtitle_repeats_title"),
     ("subtitle", _NO_SAFE, [_subtitle("Secret History")], "ebook", False, "subtitle_repeats_title"),
-    ("subtitle", _UTC, [_subtitle("Mistborn, Book 3")], "ebook", False, "subtitle_restates_series"),
-    ("subtitle", _UTC, [_subtitle("A Mistborn Novella")], "ebook", False, "subtitle_restates_series"),
+    ("subtitle", _UTC, [_subtitle("Mistborn, Book 3")], "ebook", False, "subtitle_single_source"),
+    ("subtitle", _UTC, [_subtitle("A Mistborn Novella")], "ebook", False, "subtitle_single_source"),
     ("subtitle", _UTC, [_subtitle("A Tale of Courage")], "ebook", False, "subtitle_single_source"),
     # A no-safe subtitle that does not repeat the title is a non-goal.
     ("subtitle", _NO_SAFE, [_subtitle("A Tale of Courage")], "ebook", False, None),
@@ -652,12 +656,6 @@ _TABLE: tuple[tuple[str, tuple[str, list[str]], list, str, bool, str | None], ..
 # fmt: on
 
 
-def _series_documents() -> tuple[str, str]:
-    """A real report and proposal whose case names the series "Mistborn"."""
-    report = _subtitle_report(*_SUBTITLE_RESTATES_SERIES, series="Mistborn")
-    return report.to_json(), evaluate_report(report).to_json()
-
-
 @pytest.mark.parametrize(
     ("destination", "shape", "alternatives", "medium", "asking", "expected"), _TABLE
 )
@@ -669,24 +667,14 @@ def test_the_rule_reads_one_shape_in_python_and_sql(
     asking: bool,
     expected: str | None,
 ) -> None:
-    """`offer_rule` and the `ml_offer_rule` the facts call agree, and only a
-    subtitle that neither repeats the title nor is read otherwise reads the
-    case's series names."""
+    """`offer_rule` and the `ml_offer_rule` the facts call agree; neither
+    reads a report, so open-time validation parses nothing for them."""
     result = {
         "destination": destination,
         "outcome": shape[0],
         "reasons": shape[1],
         "alternatives": alternatives,
     }
-    report_document, proposal_document = _series_documents()
-    report = MetadataReport.from_json(report_document)
-    proposal = ProposalSet.from_json(proposal_document)
-    read: list[bool] = []
-
-    def series_names() -> tuple[str, ...]:
-        read.append(True)
-        return case_series_names(report, proposal)
-
     assert (
         offer_rule(
             result,
@@ -694,28 +682,19 @@ def test_the_rule_reads_one_shape_in_python_and_sql(
             media_kind=medium,
             asking=asking,
             current_title=_TITLE,
-            series_names=series_names,
         )
         == expected
     )
-    if destination != "subtitle" or expected in {
-        "subtitle_repeats_title",
-        "single_source",
-    }:
-        assert read == []
     connection = sqlite3.connect(":memory:")
     schema._register_casefold(connection)
-    subtitle = destination == "subtitle"
     assert connection.execute(
-        "SELECT ml_offer_rule(?,?,?,?,?,?,?)",
+        "SELECT ml_offer_rule(?,?,?,?,?)",
         (
             json.dumps(result),
             json.dumps(alternatives),
             medium,
             int(asking),
-            _TITLE if subtitle else None,
-            report_document if subtitle else None,
-            proposal_document if subtitle else None,
+            _TITLE if destination == "subtitle" else None,
         ),
     ).fetchone() == (expected,)
 
@@ -732,10 +711,10 @@ def test_the_sql_function_refuses_what_the_facts_never_pass() -> None:
         }
     )
     for arguments in (
-        (1, "[]", "ebook", 0, None, None, None),
-        (result, "[]", "paperback", 0, None, None, None),
-        (result, "[]", "ebook", 2, None, None, None),
-        (result, "{}", "ebook", 0, None, None, None),
+        (1, "[]", "ebook", 0, None),
+        (result, "[]", "paperback", 0, None),
+        (result, "[]", "ebook", 2, None),
+        (result, "{}", "ebook", 0, None),
     ):
         with pytest.raises(sqlite3.OperationalError):
-            connection.execute("SELECT ml_offer_rule(?,?,?,?,?,?,?)", arguments)
+            connection.execute("SELECT ml_offer_rule(?,?,?,?,?)", arguments)

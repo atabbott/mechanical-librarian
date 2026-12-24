@@ -150,7 +150,6 @@ from mechanical_librarian.domain.proposal_set import (
     MEDIA_KINDS,
     POLICY_VERSION,
     ProposalSet,
-    case_series_names,
     evaluate_report,
 )
 from mechanical_librarian.domain.review_case import LEVEL_OFFER_SCHEMA, ReviewCase
@@ -419,14 +418,12 @@ def _offer_rule(
     media_kind: object,
     asking: object,
     title: object,
-    report: object,
-    proposal: object,
 ) -> str | None:
     """`offer_rule` over one case result as the field facts state it (#2252).
 
-    The facts pass the title, report and proposal documents for a subtitle
-    alone, the one rule that reads them; the series names they hold are read
-    only when that rule asks for them.
+    The facts pass the current title for a subtitle alone, the one rule that
+    reads it. They read no report or proposal document, so open-time
+    validation parses nothing for them (#1231).
     """
     if (
         type(result) is not str
@@ -441,21 +438,12 @@ def _offer_rule(
     offered = json.loads(alternatives)
     if type(data) is not dict or type(offered) is not list:
         raise ValueError("offer rule input is invalid")
-
-    def series_names() -> tuple[str, ...]:
-        if type(report) is not str or type(proposal) is not str:
-            raise ValueError("offer rule input is invalid")
-        return case_series_names(
-            MetadataReport.from_json(report), ProposalSet.from_json(proposal)
-        )
-
     return offer_rule(
         data,
         offered,
         media_kind=media_kind,
         asking=asking == 1,
         current_title=title,
-        series_names=series_names,
     )
 
 
@@ -476,7 +464,7 @@ def _register_casefold(connection: sqlite3.Connection) -> None:
     connection.create_function(
         "ml_pin_fingerprint", 2, _pin_fingerprint, deterministic=True
     )
-    connection.create_function("ml_offer_rule", 7, _offer_rule, deterministic=True)
+    connection.create_function("ml_offer_rule", 5, _offer_rule, deterministic=True)
 
 
 _CURRENT_SQL = (
@@ -707,8 +695,8 @@ def _offer_rule_asking_sql(proposal_set: str) -> str:
 
 def _offer_rule_sql(case_document: str, alternatives: str) -> str:
     """The rule that offers a case result without asking (#2252): the domain's
-    `offer_rule` through `ml_offer_rule`, with the documents a subtitle reads
-    passed for a subtitle alone."""
+    `offer_rule` through `ml_offer_rule`, with the current title passed for a
+    subtitle alone."""
     row = case_document.removesuffix(".document")
     subtitle = "json_extract(result.value,'$.destination')='subtitle'"
     return (
@@ -723,16 +711,7 @@ def _offer_rule_sql(case_document: str, alternatives: str) -> str:
         "'$.value') FROM json_each("
         + case_document
         + ",'$.target.fields') title_field "
-        "WHERE json_extract(title_field.value,'$.destination')='title') END,"
-        "CASE WHEN " + subtitle + " THEN (SELECT offer_report.document "
-        "FROM metadata_reports offer_report WHERE offer_report.report_id="
-        + row
-        + ".report_id) END,"
-        "CASE WHEN "
-        + subtitle
-        + " THEN json_extract("
-        + case_document
-        + ",'$.proposal_document') END)"
+        "WHERE json_extract(title_field.value,'$.destination')='title') END)"
     )
 
 
