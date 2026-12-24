@@ -60,11 +60,11 @@ from mechanical_librarian.application.review_web import (
 )
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain import cover_qualification_policy
+from mechanical_librarian.domain.cover_evidence import CoverArtifact, CoverSourceKind
 from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     FieldEffectOperation,
 )
-from mechanical_librarian.domain.cover_evidence import CoverArtifact, CoverSourceKind
 from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecisionError
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
@@ -509,14 +509,14 @@ def test_a_chosen_cover_is_asked_again_when_the_current_cover_changed(
         _service(prepared)
         decision, _chosen = _choose(prepared)
         chosen_over = json.loads(
-            str(repository.current_cover_consideration_document(prepared.review_case_id))
+            str(
+                repository.current_cover_consideration_document(prepared.review_case_id)
+            )
         )["incumbent_digest"]
         report = _with_new_current_cover(prepared.root, prepared.report)
         later, service = _read_again(prepared.root, repository, report, prepared.report)
         assert later.review_case_id != prepared.review_case_id
-        document = repository.current_cover_consideration_document(
-            later.review_case_id
-        )
+        document = repository.current_cover_consideration_document(later.review_case_id)
         assert document is not None
         (incumbent,) = (
             row for row in json.loads(document)["candidates"] if row["incumbent"]

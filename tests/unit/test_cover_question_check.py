@@ -83,6 +83,11 @@ def test_the_same_picture_offered_again_is_carried() -> None:
             [_INCUMBENT, _candidate()],
             "target_changed",
         ),
+        (
+            dataclasses.replace(_ANSWER, chosen_over=(None,), cover_file_same=False),
+            [_candidate()],
+            "target_changed",
+        ),
     ],
     ids=[
         "another_current_cover",
@@ -92,6 +97,7 @@ def test_the_same_picture_offered_again_is_carried() -> None:
         "same_picture_in_another_file",
         "comparison_gone_same_file",
         "comparison_gone_another_file",
+        "an_unread_cover_in_another_file",
     ],
 )
 def test_the_choice_stands_only_over_the_cover_it_was_chosen_over(

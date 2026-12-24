@@ -233,12 +233,13 @@ def check_cover_question(
         return QuestionStep("question_changed")
     # The cover Audiobookshelf holds is no longer the one the owner chose
     # over, as `check_question` compares the target the owner saw: by its
-    # picture where the comparison chosen on is stored, else by its file
-    # (#2332).
-    if (
-        answer.chosen_over is not None
-        and (current_cover_digest(candidates),) != answer.chosen_over
-    ) or (answer.chosen_over is None and not answer.cover_file_same):
+    # picture where the comparison chosen on is stored, and by its file too
+    # where neither reading read a picture or that comparison is gone (#2332).
+    if answer.chosen_over is not None and (
+        (current_cover_digest(candidates),) != answer.chosen_over
+    ):
+        return QuestionStep("target_changed")
+    if answer.chosen_over in {None, (None,)} and not answer.cover_file_same:
         return QuestionStep("target_changed")
     return QuestionStep("carried")
 
