@@ -329,7 +329,7 @@ def test_only_a_pushed_tag_with_the_variable_publishes(
 
 
 def test_the_labels_carry_what_release_engineering_requires() -> None:
-    labels = dict(image_labels("1.0.0", "a" * 40, 0, ("config-v14", "x-v2"), 7, 18))
+    labels = dict(image_labels("1.0.0", "a" * 40, 0, ("first-v3", "second-v2"), 7, 18))
     assert labels == {
         "org.opencontainers.image.title": "Mechanical Librarian",
         "org.opencontainers.image.version": "1.0.0",
@@ -339,7 +339,7 @@ def test_the_labels_carry_what_release_engineering_requires() -> None:
         "org.opencontainers.image.source": "https://github.com/atabbott/mechanical-librarian",
         "io.github.atabbott.mechanical-librarian.ledger-format": "7",
         "io.github.atabbott.mechanical-librarian.derived-version": "18",
-        "io.github.atabbott.mechanical-librarian.document-versions": "config-v14,x-v2",
+        "io.github.atabbott.mechanical-librarian.document-versions": "first-v3,second-v2",
     }
 
 
