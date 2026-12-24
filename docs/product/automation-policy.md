@@ -53,10 +53,12 @@ Your decision on a field always overrides Automatic for that field. It holds
 the field, whatever the mode or setting when you gave it: Automatic leaves the
 field alone on every later read of the work until you choose Resume automatic
 handling and its checks finish. The field offers Resume while Automatic is on
-and the field is set to Automatic; the description offers it while
-**Automatically apply ready description advice** is on
+and the field is set to Automatic; the description offers it only while
+**Automatically apply ready description advice** is on as well
 ([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
-Amendment 1). A later read that gives the work a new case keeps your answer
+Amendment 1;
+[ADR-0115](../architecture/decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md),
+the #2354 amendment). A later read that gives the work a new case keeps your answer
 on a field when that case asks the same question, and writes a choice not yet
 written once. It asks you again when the choices or the value in
 Audiobookshelf changed, even where Automatic decided the field there; with no

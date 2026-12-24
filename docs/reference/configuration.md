@@ -615,7 +615,8 @@ not truncated. What is and is not sent is in
 `authored_content` and `advised`.
 
 With `description_automatic_application` off, ordinary description fill
-still applies. With it on, a current `ready` result that passes the
+still applies. With it on, and Description set to Automatic in the policy
+for the book's library, a current `ready` result that passes the
 description floor is admitted through the normal policy and write rules on a
 field that offers the owner a choice, and may replace a populated description.
 The floor is valid plain text with no markup or visible cut-off, not a

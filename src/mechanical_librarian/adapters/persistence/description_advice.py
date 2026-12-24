@@ -30,6 +30,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _CASE_AUTHORS_SQL,
     _CASE_TITLE_SQL,
     _authored_description_sql,
+    _description_field_automatic_sql,
 )
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
@@ -545,8 +546,10 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         """Whether automatic advice may not become the case's description
         decision (17b).
 
-        Automatic application, ready advice above the floor from whichever
-        adviser the owner chose (ADR-0115), a choosable field, the book link
+        Automatic application, Description set to Automatic in the active
+        policy (the #2354 amendment of ADR-0115), ready advice above the floor from
+        whichever adviser the owner chose (ADR-0115), a choosable field, the
+        book link
         the case's report was prepared with, the Automatic posture and the
         shared safety row must all hold, and no owner answer
         Resume has not taken back, nor a pin, may stand: an owner description
@@ -561,6 +564,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         ).fetchone()
         return (
             not self.current_settings().automatic_application
+            or not self._description_field_automatic(case_id)
             or candidate.output.disposition != "ready"
             or not automatic_description_floor_met(candidate.output.description)
             or self._connection.execute(
@@ -573,6 +577,13 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             or safety is None
             or not automatic_safety_row_permits(safety, "description")
         )
+
+    def _description_field_automatic(self, case_id: str) -> bool:
+        """Whether Description is Automatic for the case's library, so Ask me
+        and Ignore hold against the advice switch (the #2354 amendment of ADR-0115)."""
+        return self._connection.execute(
+            "SELECT " + _description_field_automatic_sql("?"), (case_id,)
+        ).fetchone() == (1,)
 
     def _description_choosable(self, case_id: str) -> bool:
         """Whether the description offers the owner a choice with its advice.
@@ -837,6 +848,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 raise FieldEffectError("persistence") from error
             if (
                 not self.current_settings().automatic_application
+                or not self._description_field_automatic(decision.review_case_id)
                 or candidate.output.disposition != "ready"
                 or not automatic_description_floor_met(candidate.output.description)
                 or owner_final is not None

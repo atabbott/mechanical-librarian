@@ -562,6 +562,15 @@ def test_description_sites_check_their_declared_sets(
             )
             held = {C.DESCRIPTION_APPLICATION: False}
             assert _mismatches(site, connection, "description", acts, held) == []
+        # Description set to Ask me or Ignore (the #2354 amendment of
+        # ADR-0115); test_automatic_description_adviser.py reads it from a
+        # real policy.
+        with monkeypatch.context() as varied:
+            varied.setattr(
+                type(store), "_description_field_automatic", lambda *_: False
+            )
+            held = {C.FIELD_AUTOMATIC: False}
+            assert _mismatches(site, connection, "description", acts, held) == []
 
     check("description_admission", admits, floor)
     with monkeypatch.context() as bypassed:
@@ -732,8 +741,9 @@ def test_the_description_resume_offer_reads_its_advice_setting(tmp_path: Path) -
     description, not by the policy's category (C2b-13). Here the policy sets
     no Automatic description, the owner kept the description on the work's
     earlier case, and Automatic's advice is recorded on its next case: Resume
-    is offered and taken exactly while Automatic is on and the setting is,
-    saved or, before any owner settings are saved, bound."""
+    is offered and taken exactly while Automatic is on, Description is set to
+    Automatic (the #2354 amendment of ADR-0115) and the setting is, saved or,
+    before any owner settings are saved, bound."""
     access: list[Any] = []
     repository, store, binding, _, _ = _prepared(
         tmp_path,
@@ -762,7 +772,10 @@ def test_the_description_resume_offer_reads_its_advice_setting(tmp_path: Path) -
         store, access[0], store.current_settings, lambda: 12
     ).prepare(report, fresh, lambda: store.binding_is_current(fresh))
     assert candidate is not None
-    store.admit(candidate.candidate_id, fresh, "automatic_policy", "a" * 64, 15)
+    # The policy sets Description to Ask me; the advice is admitted as if it
+    # were Automatic, and Resume reads the field setting below.
+    with patch.object(type(store), "_description_field_automatic", lambda *_: True):
+        store.admit(candidate.candidate_id, fresh, "automatic_policy", "a" * 64, 15)
     assert connection.execute(
         "SELECT automatic_destination FROM shadow_outcome_field_facts "
         "WHERE review_case_id=? AND destination='description'",
@@ -776,9 +789,16 @@ def test_the_description_resume_offer_reads_its_advice_setting(tmp_path: Path) -
     scan = repository.request_review_scan(
         connection_name, library_name, f"library-{library_name}", "a" * 64, 16
     ).scan_id
-    acts = _resume_offer_acts(
+    asked = _resume_offer_acts(
         repository, fresh.review_case_id, owner.decision_id, scan, "description"
     )
+
+    def acts() -> bool:
+        # Description set to Automatic: Resume needs it too (the #2354
+        # amendment of ADR-0115).
+        with patch.object(schema, "_description_field_automatic_sql", lambda _: "1"):
+            return asked()
+
     bound = store.current_settings()
     assert bound.automatic_application is True
 
@@ -806,6 +826,8 @@ def test_the_description_resume_offer_reads_its_advice_setting(tmp_path: Path) -
     off = {C.FIELD_AUTOMATIC: False}
     assert _mismatches("resume_offer", connection, "description", acts) == []
     assert _mismatches("resume_offer", connection, "description", unbound, off) == []
+    # The real field setting, Ask me, holds Resume back in every row.
+    assert _mismatches("resume_offer", connection, "description", asked, off) == []
     assert (
         _mismatches("resume_offer", connection, "description", saved(False), off) == []
     )
