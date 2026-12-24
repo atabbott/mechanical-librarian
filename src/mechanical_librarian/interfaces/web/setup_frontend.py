@@ -801,7 +801,7 @@ const renderMounts=async()=>{
     // The name may wrap after an underscore and nowhere else.
     const variable=document.createElement('code');
     variable.className='variable';
-    for(const part of ['MECHANICAL_','LIBRARIAN_','MOUNT_'])variable.append(part,document.createElement('wbr'));
+    for(const part of ['ML_','MOUNT_'])variable.append(part,document.createElement('wbr'));
     const command=document.createElement('code');
     command.className='command';
     command.textContent=mountCommand;

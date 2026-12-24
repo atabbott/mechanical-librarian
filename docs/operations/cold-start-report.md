@@ -20,11 +20,11 @@ container's variables instead. Save it while the app is running, from the
 folder that holds `compose.yaml`:
 
 ```
-docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q mechanical-librarian)" | grep '^MECHANICAL_LIBRARIAN_' > /copy/environment.txt
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q mechanical-librarian)" | grep '^ML_' > /copy/environment.txt
 ```
 
 The report reads the saved settings from the `--database` copy and the media
-mounts from the file's `MECHANICAL_LIBRARIAN_` lines, and no other line:
+mounts from the file's `ML_` lines, and no other line:
 
 ```
 uv run python scripts/cold_start_report.py \

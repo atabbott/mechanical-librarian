@@ -64,7 +64,7 @@ short, from a clone of this repository:
 
 ```text
 # in compose.yaml, add each media folder as a read-only volume with its
-# MECHANICAL_LIBRARIAN_MOUNT_ variable (see the deployment guide)
+# ML_MOUNT_ variable (see the deployment guide)
 docker compose up --build -d
 docker compose logs mechanical-librarian   # shows the setup claim token
 ```

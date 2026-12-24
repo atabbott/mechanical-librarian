@@ -36,10 +36,10 @@ mkdir -m 700 ~/ml-copies
 
 While the app is running, from the folder that holds `compose.yaml`, save the
 container's variables. The checks read only the lines that start with
-`MECHANICAL_LIBRARIAN_`:
+`ML_`:
 
 ```
-docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q mechanical-librarian)" | grep '^MECHANICAL_LIBRARIAN_' > ~/ml-copies/environment.txt
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q mechanical-librarian)" | grep '^ML_' > ~/ml-copies/environment.txt
 ```
 
 Then find the volume name, or the folder, mounted at `/data`:

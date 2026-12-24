@@ -454,7 +454,7 @@ it, unless that folder is there.
 - **Open pages must be reloaded.** A page from an older bundle is refused on
   every unsafe request.
 - **An install that mounts `review-bootstrap.json` moves its values or keeps
-  the file.** The supplied `compose.yaml` sets `MECHANICAL_LIBRARIAN_ORIGIN`
+  the file.** The supplied `compose.yaml` sets `ML_ORIGIN`
   and does not mount the file. Either write the file's values as
   [variables](../reference/configuration.md#startup-variables) in
   `compose.yaml`, giving each mount the name it has in the file, or keep the

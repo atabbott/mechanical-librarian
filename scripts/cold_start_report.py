@@ -10,7 +10,7 @@ install whose settings are saved in the app gives its startup settings
 instead: ``--environment`` a file of the container's variables, one
 ``KEY=VALUE`` line each as ``docker inspect --format
 '{{range .Config.Env}}{{println .}}{{end}}' <container> | grep
-'^MECHANICAL_LIBRARIAN_'`` prints them, or ``--bootstrap`` a copy of its
+'^ML_'`` prints them, or ``--bootstrap`` a copy of its
 ``review-bootstrap.json``. The owner settings are then read from
 the ``--database`` copy through ``OwnerSettingsStore.read`` on the read-only
 connection, and the mounts from those startup settings, and both are projected

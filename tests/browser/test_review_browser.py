@@ -10437,7 +10437,7 @@ def test_first_run_installed_semantics_responsiveness_and_handoff() -> None:
                 expect(remedy).to_contain_text(
                     "Mechanical Librarian cannot see the folder for Books. In "
                     "compose.yaml, add it as a read-only volume with a "
-                    "MECHANICAL_LIBRARIAN_MOUNT_ variable, then run this command "
+                    "ML_MOUNT_ variable, then run this command "
                     "and check again."
                 )
                 expect(remedy.locator("code.command")).to_have_text(

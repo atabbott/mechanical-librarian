@@ -23,13 +23,13 @@ the threat model is in [security](../architecture/security.md).
 
 From a clone of the repository:
 
-1. In `compose.yaml`, set `MECHANICAL_LIBRARIAN_ORIGIN` to the exact address
+1. In `compose.yaml`, set `ML_ORIGIN` to the exact address
    your browser will use. The supplied value, `http://localhost:8080`, is
    right for a browser on the Docker host. For another machine or HTTPS, see
    [network access](#network-access).
 
 2. Add your media folders: a read-only volume and a
-   `MECHANICAL_LIBRARIAN_MOUNT_` variable for each. See
+   `ML_MOUNT_` variable for each. See
    [media mounts](#media-mounts).
 
 3. Build and start:
@@ -71,8 +71,8 @@ them. Each mount needs two things in `compose.yaml`:
 
    ```yaml
    environment:
-     MECHANICAL_LIBRARIAN_ORIGIN: http://localhost:8080
-     MECHANICAL_LIBRARIAN_MOUNT_BOOKS: /library/books:/media/books
+     ML_ORIGIN: http://localhost:8080
+     ML_MOUNT_BOOKS: /library/books:/media/books
    ```
 
    When Audiobookshelf runs in Docker, the path it reports is the one inside
@@ -133,7 +133,7 @@ has one keeps its file. The fields are listed in
    ```
 
 Mechanical Librarian does not start while the file is mounted and a
-`MECHANICAL_LIBRARIAN_` variable is set, which is why the override clears
+`ML_` variable is set, which is why the override clears
 them. `!reset` needs Docker Compose 2.24.4 or later. The file is read at start: restart after an edit. It may still carry a
 reviewer profile path from an earlier build, which
 [has no effect](../reference/configuration.md#retired-reviewer-profile).
@@ -158,28 +158,28 @@ To reach it from your LAN, override the port binding and set the matching
 origin. For a host at `192.0.2.10` (replace with your address):
 
 - port: `192.0.2.10:8080:8443`
-- `MECHANICAL_LIBRARIAN_ORIGIN`: `http://192.0.2.10:8080`
+- `ML_ORIGIN`: `http://192.0.2.10:8080`
 
 The browser's "not secure" indicator is accurate for HTTP; there is nothing to
 bypass.
 
 ### Direct HTTPS
 
-Set `MECHANICAL_LIBRARIAN_ORIGIN` to an `https://` address, and set both
-`MECHANICAL_LIBRARIAN_TLS_CERTIFICATE_FILE` and
-`MECHANICAL_LIBRARIAN_TLS_PRIVATE_KEY_FILE`. Mount those files read-only at
+Set `ML_ORIGIN` to an `https://` address, and set both
+`ML_TLS_CERTIFICATE_FILE` and
+`ML_TLS_PRIVATE_KEY_FILE`. Mount those files read-only at
 the paths you name, and publish the host port you want. Use a certificate the browser already trusts.
 The key must be an unencrypted PEM; passphrases are not supported.
 
 ### HTTPS through a reverse proxy
 
-Set `MECHANICAL_LIBRARIAN_ORIGIN` to an `https://` address, leave both TLS
+Set `ML_ORIGIN` to an `https://` address, leave both TLS
 variables out, and list the proxy's exact address as seen by the container in
-`MECHANICAL_LIBRARIAN_TRUSTED_PROXIES`. The proxy must:
+`ML_TRUSTED_PROXIES`. The proxy must:
 
 - terminate browser-trusted TLS;
 - send exactly one `X-Forwarded-Host` and one `X-Forwarded-Proto`, matching
-  `MECHANICAL_LIBRARIAN_ORIGIN`;
+  `ML_ORIGIN`;
 - set or append the client address in one `X-Forwarded-For` line, so sign-in
   throttling is per client;
 - stream responses without buffering (see [live updates](#live-updates)).
@@ -211,7 +211,7 @@ address is the one the container sees. If Docker's port publishing hands every
 connection the same gateway address, as its userland proxy and rootless Docker
 can, all browsers share one allowance, and someone guessing passwords locks you
 out for up to five minutes at a time. A reverse proxy listed in
-`MECHANICAL_LIBRARIAN_TRUSTED_PROXIES` keeps clients apart through
+`ML_TRUSTED_PROXIES` keeps clients apart through
 `X-Forwarded-For`.
 
 ## First-run setup

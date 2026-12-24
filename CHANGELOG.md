@@ -22,7 +22,7 @@ brackets are GitHub issues.
 ## 0.40.0 — Upgrades without a command
 
 - A new install needs only `compose.yaml`: the address, trusted proxies, TLS
-  files and media folders are `MECHANICAL_LIBRARIAN_` variables there, read
+  files and media folders are `ML_` variables there, read
   when `review-bootstrap.json` is not mounted. The file still works alone.
   The file with a variable, or a variable with an unknown name, stops
   startup. An install that mounts the file moves its values or keeps it, as

@@ -435,7 +435,7 @@ def test_an_unreadable_environment_file_names_the_variable(
     copies = tmp_path / "copies"
     _store_copies(copies)
     (copies / "review-bootstrap.json").unlink()
-    _write_environment(copies / "environment.txt", "MECHANICAL_LIBRARIAN_X=secret")
+    _write_environment(copies / "environment.txt", "ML_X=secret")
     _no_replay(monkeypatch)
 
     code, printed = _run(["--copies", str(copies), "--output", str(tmp_path / "r")])
@@ -443,7 +443,7 @@ def test_an_unreadable_environment_file_names_the_variable(
     assert code == 1
     assert printed.splitlines()[0] == (
         "Did not write cold-start-report.json: The --environment file has a "
-        "setting this checkout refuses. MECHANICAL_LIBRARIAN_X is not a setting "
+        "setting this checkout refuses. ML_X is not a setting "
         "Mechanical Librarian reads, so correct its name or remove it."
     )
     assert printed.splitlines()[4] == (

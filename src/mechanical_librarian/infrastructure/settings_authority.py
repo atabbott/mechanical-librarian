@@ -43,7 +43,7 @@ REVIEW_BOOTSTRAP_PATH: Final = Path("/run/secrets/review-bootstrap.json")
 # The store-mode bootstrap as environment variables, read only when no
 # bootstrap file is mounted. The prefix is a closed set: a name under it that
 # is not one of these is refused rather than ignored.
-VARIABLE_PREFIX: Final = "MECHANICAL_LIBRARIAN_"
+VARIABLE_PREFIX: Final = "ML_"
 ORIGIN_VARIABLE: Final = VARIABLE_PREFIX + "ORIGIN"
 TRUSTED_PROXIES_VARIABLE: Final = VARIABLE_PREFIX + "TRUSTED_PROXIES"
 TLS_CERTIFICATE_VARIABLE: Final = VARIABLE_PREFIX + "TLS_CERTIFICATE_FILE"
@@ -51,6 +51,25 @@ TLS_PRIVATE_KEY_VARIABLE: Final = VARIABLE_PREFIX + "TLS_PRIVATE_KEY_FILE"
 MOUNT_VARIABLE_PREFIX: Final = VARIABLE_PREFIX + "MOUNT_"
 _MOUNT_NAME: Final = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 _PRINTABLE_NAME: Final = re.compile(r"[A-Za-z0-9_]*")
+# The repository's own build and test harness names, which a developer's
+# shell or CI may export where the application also runs. They are not
+# settings and never reach a container from the supplied compose.yaml, so the
+# closed set passes over them rather than refusing them. A test keeps this
+# list equal to the ML_ names the repository uses.
+DEVELOPMENT_VARIABLES: Final = frozenset(
+    {
+        "ML_BROWSER_SCREENSHOT_DIR",
+        "ML_FRONTEND_OUT_DIR",
+        "ML_FRONTEND_PREBUILT_DIR",
+        "ML_GENERATED_DTO_PATH",
+        "ML_OPENAPI_PATH",
+        "ML_PROBE_TOKEN",
+        "ML_REACT_ASSET_DIR",
+        "ML_SCREENSHOT_DIR",
+        "ML_VISUAL_CAPTURE_DIR",
+        "ML_WRITE_WIRE_FIXTURES",
+    }
+)
 _TRANSPORT_VARIABLES: Final = (
     ORIGIN_VARIABLE,
     TRUSTED_PROXIES_VARIABLE,
@@ -185,8 +204,15 @@ def load_review_bootstrap(path: Path) -> ReviewBootstrap:
 
 
 def _prefixed_names(environment: Mapping[str, str]) -> list[str]:
-    """The names under the prefix, sorted; refuses one that cannot be printed."""
-    names = sorted(name for name in environment if name.startswith(VARIABLE_PREFIX))
+    """The names under the prefix, sorted; refuses one that cannot be printed.
+
+    The repository's development names are left out, as if unset.
+    """
+    names = sorted(
+        name
+        for name in environment
+        if name.startswith(VARIABLE_PREFIX) and name not in DEVELOPMENT_VARIABLES
+    )
     if any(not _PRINTABLE_NAME.fullmatch(name) for name in names):
         raise ConfigurationError(UNPRINTABLE_VARIABLE)
     return names

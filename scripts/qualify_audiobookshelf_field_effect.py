@@ -39,7 +39,7 @@ from unittest.mock import patch
 AUDIOBOOKSHELF_FIELD_EFFECT_SCHEMA: Final = "audiobookshelf-field-effect-v6"
 
 ROOT = Path(__file__).resolve().parents[1]
-INSTALLED_ROOT = os.environ.get("ML_QUALIFICATION_INSTALL")
+INSTALLED_ROOT = os.environ.get("MECHANICAL_LIBRARIAN_QUALIFICATION_INSTALL")
 IMPORT_ROOT = Path(INSTALLED_ROOT).resolve() if INSTALLED_ROOT else ROOT / "src"
 if str(IMPORT_ROOT) not in sys.path:
     sys.path.insert(0, str(IMPORT_ROOT))
@@ -136,6 +136,7 @@ IMAGES = {
     "2.37.1": "ghcr.io/advplyr/audiobookshelf:2.37.1@sha256:581d68b2a6fc7ebf58d81c878a9f387cbbc0d88ac9d37b298b9cee10168af85b",
     "2.37.2": "ghcr.io/advplyr/audiobookshelf:2.37.2@sha256:b897c33f05972fb1bf484f7487bc878fa91ec8691335c1db6e2929c3a7658efa",
     "2.39.0": "ghcr.io/advplyr/audiobookshelf:2.39.0@sha256:2a75a62a6f03133ec03a9464f925269fb97c9ccc2d044a469641d79297cf10ed",
+    "3.0.1": "ghcr.io/advplyr/audiobookshelf:3.0.1@sha256:75bb72d40f0bc36791f24c3a1aef95cd4ddab3e1e39ad5eab9ea4fca91a9ef69",
 }
 OWNERSHIP_LABEL = "org.mechanical-librarian.qualification-run"
 
@@ -658,7 +659,7 @@ def _snapshot(
             str(wheels[0]),
         )
         environment = os.environ.copy()
-        environment["ML_QUALIFICATION_INSTALL"] = str(installed)
+        environment["MECHANICAL_LIBRARIAN_QUALIFICATION_INSTALL"] = str(installed)
         environment.pop("PYTHONPATH", None)
         command = [
             sys.executable,
@@ -1474,6 +1475,20 @@ class _ObservedRecovery:
 
     def exists(self, plan_id: str) -> bool:
         return self._delegate.exists(plan_id)
+
+
+def _root_access_token(login: object) -> str:
+    """The scratch root user's bearer token from its sign-in answer.
+
+    Audiobookshelf returns a short-lived ``accessToken`` at sign-in from
+    2.26.0; 3.0.0 removed the legacy per-user ``token`` this once read.
+    """
+    return _string(
+        _mapping(
+            _mapping(login, "root_login_invalid").get("user"), "root_login_invalid"
+        ).get("accessToken"),
+        "root_login_invalid",
+    )
 
 
 def _latest_stable() -> str:
@@ -5017,12 +5032,7 @@ def _start_canary_service(
     login = _request(
         "POST", base, "/login", payload={"username": username, "password": password}
     )
-    root_token = _string(
-        _mapping(
-            _mapping(login, "root_login_invalid").get("user"), "root_login_invalid"
-        ).get("token"),
-        "root_login_invalid",
-    )
+    root_token = _root_access_token(login)
     run.root_token = root_token
     created = _mapping(
         _request(

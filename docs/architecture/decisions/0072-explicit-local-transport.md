@@ -98,7 +98,7 @@ Status: proposed (#2370)
 
 **Decision.** The canonical origin, the TLS identity paths and the trusted
 proxy peers come from the mounted `review-bootstrap-v2` file or, when none is
-mounted, from the `MECHANICAL_LIBRARIAN_` environment variables, never both,
+mounted, from the `ML_` environment variables, never both,
 as the amendment to
 [ADR-0058](0058-settings-authority-and-first-boot.md) decides. Either source
 passes the same validation, so the three closed modes and every transport rule
@@ -106,7 +106,7 @@ above are unchanged, and readiness reads the source the listener read.
 File-managed mode is unchanged.
 
 Fresh Compose still publishes `127.0.0.1:8080:8443`. It sets
-`MECHANICAL_LIBRARIAN_ORIGIN` to `http://localhost:8080` and mounts no
+`ML_ORIGIN` to `http://localhost:8080` and mounts no
 bootstrap file, which replaces the statement above that it mounts a prepared
 owner-only bootstrap. The variables carry no secret, and whoever can set them
 already controls the deployment.

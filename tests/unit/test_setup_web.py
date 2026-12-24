@@ -2040,7 +2040,7 @@ def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes()
     )
     assert "const mountCommand='docker compose up -d';" in SETUP_JS
     assert (
-        "for(const part of ['MECHANICAL_','LIBRARIAN_','MOUNT_'])"
+        "for(const part of ['ML_','MOUNT_'])"
         "variable.append(part,document.createElement('wbr'));" in SETUP_JS
     )
     assert "remedy.append(before,variable,after,command,guide);" in SETUP_JS

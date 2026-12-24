@@ -51,6 +51,7 @@ from mechanical_librarian.infrastructure.settings_authority import (
     TLS_CERTIFICATE_VARIABLE,
     TLS_PRIVATE_KEY_VARIABLE,
     TRUSTED_PROXIES_VARIABLE,
+    VARIABLE_PREFIX,
     resolve_review_bootstrap,
 )
 from mechanical_librarian.interfaces.web.upgrade_waiting import Waiting
@@ -656,6 +657,11 @@ def test_the_waiting_page_serves_on_the_servers_listener(
         config, bootstrap = _listener_document(
             tmp_path, mode, transport, port, environment
         )
+        # The listener reads the process environment, so a setting a
+        # developer's shell happens to export must not reach this one.
+        for name in list(os.environ):
+            if name.startswith(VARIABLE_PREFIX):
+                monkeypatch.delenv(name)
         for name, value in environment.items():
             monkeypatch.setenv(name, value)
         certificate = tmp_path / "review.crt"

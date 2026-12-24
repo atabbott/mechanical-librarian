@@ -23,11 +23,11 @@ services:
     # `docker compose up -d`; a plain restart keeps the old values.
     environment:
       # The exact address your browser uses to open Mechanical Librarian.
-      MECHANICAL_LIBRARIAN_ORIGIN: http://localhost:8080
+      ML_ORIGIN: http://localhost:8080
       # One line for each media folder: the path Audiobookshelf reports for
       # it, a colon, then its path in this container. The folder also needs
       # its read-only line under volumes below.
-      # MECHANICAL_LIBRARIAN_MOUNT_BOOKS: /library/books:/media/books
+      # ML_MOUNT_BOOKS: /library/books:/media/books
     healthcheck:
       test:
         ["CMD", "/opt/mechanical-librarian/bin/mechanical-librarian-container-health"]

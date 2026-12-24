@@ -1236,7 +1236,7 @@ def _refusal_arguments(case: str, root: Path) -> list[str]:
         config.write_text("{", encoding="utf-8")
         bootstrap_path.write_text("{", encoding="utf-8")
     if case == "C12":
-        _write_environment(environment, f"{ORIGIN_VARIABLE}=https://secret.test")
+        _write_environment(environment, f"{ORIGIN_VARIABLE}=http://secret.test/path")
     if case == "C13":
         environment.write_bytes(b"\xff")
     if case == "C15":

@@ -1860,11 +1860,11 @@ describe('shipped first-run setup script', () => {
   it.each([
     [
       ['missing', 'missing'],
-      'Mechanical Librarian cannot see the folders for Books and History. In compose.yaml, add each as a read-only volume with a MECHANICAL_LIBRARIAN_MOUNT_ variable, then run this command and check again.',
+      'Mechanical Librarian cannot see the folders for Books and History. In compose.yaml, add each as a read-only volume with a ML_MOUNT_ variable, then run this command and check again.',
     ],
     [
       ['missing', 'missing', 'missing'],
-      'Mechanical Librarian cannot see the folders for Books, History and Essays. In compose.yaml, add each as a read-only volume with a MECHANICAL_LIBRARIAN_MOUNT_ variable, then run this command and check again.',
+      'Mechanical Librarian cannot see the folders for Books, History and Essays. In compose.yaml, add each as a read-only volume with a ML_MOUNT_ variable, then run this command and check again.',
     ],
     [['ambiguous', 'unavailable'], null],
   ] as const)(
@@ -1978,7 +1978,7 @@ describe('shipped first-run setup script', () => {
     const [remedy] = shared
     if (!remedy) throw new Error('shared remedy missing')
     expect(remedy.textContent).toBe(
-      'Mechanical Librarian cannot see the folder for History. In compose.yaml, add it as a read-only volume with a MECHANICAL_LIBRARIAN_MOUNT_ variable, then run this command and check again.docker compose up -dMedia mounts in the deployment guide',
+      'Mechanical Librarian cannot see the folder for History. In compose.yaml, add it as a read-only volume with a ML_MOUNT_ variable, then run this command and check again.docker compose up -dMedia mounts in the deployment guide',
     )
     expect(remedy.previousElementSibling).toContainElement(
       screen.getByLabelText('Archive folder in Audiobookshelf'),
@@ -1987,12 +1987,12 @@ describe('shipped first-run setup script', () => {
     expect(remedy.querySelector('code.command')?.textContent).toBe('docker compose up -d')
     // The variable's name may wrap after an underscore and nowhere else.
     const variable = remedy.querySelector('code.variable')
-    expect(variable?.textContent).toBe('MECHANICAL_LIBRARIAN_MOUNT_')
+    expect(variable?.textContent).toBe('ML_MOUNT_')
     expect(
       [...(variable?.childNodes ?? [])].map((node) =>
         node.nodeName === 'WBR' ? 'WBR' : node.textContent,
       ),
-    ).toEqual(['MECHANICAL_', 'WBR', 'LIBRARIAN_', 'WBR', 'MOUNT_', 'WBR'])
+    ).toEqual(['ML_', 'WBR', 'MOUNT_', 'WBR'])
     const guide = within(remedy).getByRole('link', {
       name: 'Media mounts in the deployment guide',
     })

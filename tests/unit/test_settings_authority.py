@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, get_args
 
@@ -37,6 +38,7 @@ from mechanical_librarian.domain.owner_settings import (
 from mechanical_librarian.domain.validation import OWNER_PASSWORD_MINIMUM_CHARACTERS
 from mechanical_librarian.infrastructure.settings_authority import (
     BOTH_SOURCES,
+    DEVELOPMENT_VARIABLES,
     HTTPS_WITHOUT_PROXY_OR_TLS,
     INVALID_MOUNT_NAME,
     INVALID_MOUNT_VALUE,
@@ -754,7 +756,12 @@ def test_variables_state_the_same_bootstrap_as_the_file(tmp_path: Path) -> None:
 def test_any_bootstrap_path_but_an_absent_one_follows_the_file_rules(
     tmp_path: Path,
 ) -> None:
-    unrelated = {"PATH": "/usr/bin", "ML_X": "1"}
+    unrelated = {
+        "PATH": "/usr/bin",
+        "MLX": "1",
+        "MECHANICAL_LIBRARIAN_X": "1",
+        "ML_REACT_ASSET_DIR": "/tmp/assets",
+    }
     valid = _file_bootstrap(
         tmp_path / "valid.json", canonical_origin="http://review.test"
     )
@@ -864,9 +871,9 @@ def test_a_mount_variable_with_a_name_outside_the_rule_is_told_the_rule(
         variable=name, prefix=MOUNT_VARIABLE_PREFIX
     )
     assert str(refusal.value) == (
-        f"Rename {name}. After MECHANICAL_LIBRARIAN_MOUNT_, write up to 64 "
+        f"Rename {name}. After ML_MOUNT_, write up to 64 "
         "capital letters, digits and underscores, starting with a letter, such "
-        "as MECHANICAL_LIBRARIAN_MOUNT_BOOKS."
+        "as ML_MOUNT_BOOKS."
     )
     assert "secret" not in str(refusal.value)
     assert refusal.value.__cause__ is None
@@ -894,7 +901,7 @@ def test_a_name_that_cannot_be_printed_is_refused_without_it(
             resolve()
         assert str(refusal.value) == UNPRINTABLE_VARIABLE
         assert str(refusal.value) == (
-            "A MECHANICAL_LIBRARIAN_ variable name has a character other than "
+            "A ML_ variable name has a character other than "
             "A to Z, 0 to 9 or an underscore. Correct the name or remove the "
             "variable."
         )
@@ -908,9 +915,9 @@ def test_names_outside_the_exact_prefix_are_not_read() -> None:
         {
             ORIGIN_VARIABLE: "http://review.test",
             "PATH": "/usr/bin",
-            "ML_X": "1",
-            "mechanical_librarian_mount_books": "/media/books",
-            "MECHANICAL_LIBRARIANX": "1",
+            "MLX": "1",
+            "ml_mount_books": "/media/books",
+            "MECHANICAL_LIBRARIAN_MOUNT_BOOKS": "/media/books",
         }
     )
     assert bootstrap.mounts == []
@@ -1118,7 +1125,7 @@ def test_the_fixed_refusals_read_as_written() -> None:
             }
         )
     assert str(refusal.value) == (
-        "Write MECHANICAL_LIBRARIAN_MOUNT_BOOKS as the path Audiobookshelf "
+        "Write ML_MOUNT_BOOKS as the path Audiobookshelf "
         "reports, a colon, then the path in the container, such as "
         "/library/books:/media/books. Leave :ro off."
     )
@@ -1127,10 +1134,10 @@ def test_the_fixed_refusals_read_as_written() -> None:
     with pytest.raises(ConfigurationError) as refusal:
         review_bootstrap_from_environment({ORIGIN_VARIABLE: "https://secret.test"})
     assert str(refusal.value) == (
-        "MECHANICAL_LIBRARIAN_ORIGIN is an https:// address. Also set "
-        "MECHANICAL_LIBRARIAN_TRUSTED_PROXIES for a reverse proxy, or both "
-        "MECHANICAL_LIBRARIAN_TLS_CERTIFICATE_FILE and "
-        "MECHANICAL_LIBRARIAN_TLS_PRIVATE_KEY_FILE for direct HTTPS."
+        "ML_ORIGIN is an https:// address. Also set "
+        "ML_TRUSTED_PROXIES for a reverse proxy, or both "
+        "ML_TLS_CERTIFICATE_FILE and "
+        "ML_TLS_PRIVATE_KEY_FILE for direct HTTPS."
     )
     assert "secret" not in str(refusal.value)
     assert refusal.value.__cause__ is None
@@ -1143,7 +1150,7 @@ def test_the_fixed_refusals_read_as_written() -> None:
         )
     assert str(refusal.value) == (
         "Mechanical Librarian cannot use the value of "
-        "MECHANICAL_LIBRARIAN_TRUSTED_PROXIES, so check it against "
+        "ML_TRUSTED_PROXIES, so check it against "
         "docs/reference/configuration.md."
     )
     assert ORIGIN_VARIABLE not in str(refusal.value)
@@ -1245,3 +1252,51 @@ def test_every_variable_is_documented() -> None:
         Path(__file__).parents[2] / "docs/reference/configuration.md"
     ).read_text(encoding="utf-8")
     assert [name for name in _VARIABLES if name not in reference] == []
+
+
+def test_the_repository_development_names_are_passed_over_in_both_modes(
+    tmp_path: Path,
+) -> None:
+    development = dict.fromkeys(DEVELOPMENT_VARIABLES, "/tmp/value")
+    valid = _file_bootstrap(
+        tmp_path / "valid.json", canonical_origin="http://review.test"
+    )
+    assert resolve_review_bootstrap(development, valid) == load_review_bootstrap(valid)
+    assert resolve_review_bootstrap(
+        {**development, ORIGIN_VARIABLE: "http://review.test"},
+        tmp_path / "absent.json",
+    ) == load_review_bootstrap(valid)
+    with pytest.raises(ConfigurationError, match=f"^Set {ORIGIN_VARIABLE} "):
+        resolve_review_bootstrap(development, tmp_path / "absent.json")
+
+
+_EXAMPLE_UNKNOWN_NAMES = frozenset({"ML_X"})
+
+
+def test_development_names_are_exactly_the_ml_names_the_repository_uses() -> None:
+    root = Path(__file__).parents[2]
+    pattern = re.compile(r"\bML_[A-Z0-9_]+")
+    skipped = {"node_modules", "dist", ".git", ".venv"}
+    found: set[str] = set()
+    for directory in ("src", "scripts", "tests", "frontend", ".github"):
+        for path in (root / directory).rglob("*"):
+            if skipped.intersection(path.relative_to(root).parts) or not path.is_file():
+                continue
+            if path.suffix not in {".py", ".ts", ".tsx", ".mjs", ".js", ".yml"}:
+                continue
+            found.update(pattern.findall(path.read_text(encoding="utf-8")))
+    found.update(pattern.findall((root / "Dockerfile").read_text(encoding="utf-8")))
+    settings = {
+        ORIGIN_VARIABLE,
+        TRUSTED_PROXIES_VARIABLE,
+        TLS_CERTIFICATE_VARIABLE,
+        TLS_PRIVATE_KEY_VARIABLE,
+    }
+    others = {
+        name
+        for name in found
+        if name not in settings
+        and not name.startswith(MOUNT_VARIABLE_PREFIX)
+        and name != MOUNT_VARIABLE_PREFIX
+    }
+    assert others - _EXAMPLE_UNKNOWN_NAMES == DEVELOPMENT_VARIABLES
