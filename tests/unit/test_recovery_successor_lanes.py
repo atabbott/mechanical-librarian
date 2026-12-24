@@ -206,11 +206,20 @@ def test_successor_finishes_when_another_lane_holds_the_gate_at_an_advance(
     assert not recovery.owned_claims
 
 
-@pytest.mark.parametrize("draining", [False, True], ids=("finishes", "draining"))
+@pytest.mark.parametrize(
+    ("draining", "renewal_seconds"),
+    [(False, 0.0), (False, 3600.0), (True, 0.0)],
+    ids=("finishes", "finishes-between-renewals", "draining"),
+)
 def test_successor_waits_for_the_lane_that_claimed_it_first(
-    staged: _Staged, draining: bool, monkeypatch: pytest.MonkeyPatch
+    staged: _Staged,
+    draining: bool,
+    renewal_seconds: float,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(review_pipeline, "_SUCCESSOR_HANDOVER_HEARTBEAT_SECONDS", 0.0)
+    monkeypatch.setattr(
+        review_pipeline, "_SUCCESSOR_HANDOVER_HEARTBEAT_SECONDS", renewal_seconds
+    )
     pipeline = staged.pipeline_for(staged.successor, 30)
     waiting = threading.Event()
     results: list[bool | BaseException] = []
@@ -272,9 +281,13 @@ def test_successor_waits_for_the_lane_that_claimed_it_first(
         assert restarted.run_recovery_successor(staged.successor.report_id)
     else:
         assert results == [True]
-        # The member's lease is renewed while lane 0 waits.
+        # The member's lease is renewed while lane 0 waits, and no more often
+        # than the renewal interval.
         assert len(beats_at_waits) >= 2
-        assert beats_at_waits[1] > beats_at_waits[0]
+        if renewal_seconds:
+            assert beats_at_waits[1] == beats_at_waits[0]
+        else:
+            assert beats_at_waits[1] > beats_at_waits[0]
     assert staged.proposals.count(staged.successor.report_id) == 1
     assert staged.package_is_successor()
 
