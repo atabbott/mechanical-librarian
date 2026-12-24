@@ -179,9 +179,12 @@ nothing has changed. Letting a match go is #1353's subject.
   whether or not a third source had already failed; the owner's waiting choice
   stays queued; a source that had already failed holds nothing back, so two
   sources that now agree take the ordinary path; `_newly_failed` lane by lane,
-  over a source whose status is a failing aggregate, over a record lost beside
-  a failing lane, and over a source that had failed as a whole or was not in
-  the report.
+  over a source whose status is a failing aggregate, over a title lost beside
+  a failing lane by a source that matched no record, and over a source that
+  had failed as a whole or was not in the report.
+- `tests/unit/test_record_lookup.py` (#2357): through the Hardcover adapter,
+  a carried book no longer admitted beside an ISBN lane that is down at both
+  searches fails anew, though its edition is still listed.
 
 ## Amendment: a search reads the current book link (#2246)
 
@@ -210,10 +213,13 @@ none, by its status, fails anew when any of these holds:
 - one of its lanes fails in the new report, and that lane had not failed in
   the prior report. A lane is one query, and it is the same lane when its
   identity is the same;
-- one of its lanes fails in the new report, and a record it held in the prior
-  report is gone: a source with a failed lane is not asked for a record its
-  search dropped
-  ([ADR-0111](0111-look-a-matched-record-up-before-letting-it-go.md)).
+- one of its lanes fails in the new report, and a record it matched in the
+  prior report, or that the new report carried for it, is no longer matched
+  there as
+  [ADR-0111](0111-look-a-matched-record-up-before-letting-it-go.md) matches a
+  record (an edition still listed does not count once its book is no longer
+  admitted): a source with a failed lane is not asked for a record its search
+  let go.
 
 A source that asked lanes is compared lane by lane and never by its own
 status, which is an aggregate: one lane that could not answer can outrank
@@ -222,7 +228,8 @@ another lane's `no_match`.
 When any source fails anew, everything stays and the mark is a week on
 (decision 3), as under the old rule. A source that the prior report did not
 have, or that answered nothing there, supported no value there, and neither
-did a lane that had already failed there unless a record is gone as above.
+did a lane that had already failed there unless a record goes unmatched as
+above.
 Their failure now changes nothing, and the other rules of decision 5 decide.
 
 One case changes the other way: a failing source that the prior report did not

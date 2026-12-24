@@ -103,6 +103,7 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.metadata_report import (
     PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
+    CarriedRecord,
     MetadataReport,
 )
 from mechanical_librarian.domain.preparation_presentation import (
@@ -111,6 +112,7 @@ from mechanical_librarian.domain.preparation_presentation import (
 from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
     ProposalValueError,
+    admitted_source_records,
     evaluate_report,
     proposal_set_content_address,
 )
@@ -743,14 +745,21 @@ def _newly_failed(report: MetadataReport, prior: MetadataReport) -> bool:
     compared by its status. A source fails anew when it answered in `prior`
     and now fails where it had not failed there: on a lane that was not a
     failing lane in `prior`, or, without lanes, as a whole. It also fails
-    anew when a lane fails now and a record it held in `prior` is gone,
-    because a source with a failed lane is not asked for a record its search
-    dropped (ADR-0111). A source absent
+    anew when a lane fails now and a record it matched in `prior`, or that
+    `report` carried, is no longer matched, because a source with a failed
+    lane is not asked for a record its search let go (ADR-0111). A source
+    absent
     from `prior`, or one that answered nothing there, supported no value in
     it, so its failure now changes nothing.
     """
     failing = PROVIDER_RECOVERY_ELIGIBLE_STATUSES
     before = {provider.provider: provider for provider in prior.providers}
+    matched_before = admitted_source_records(prior)
+    matched_now = admitted_source_records(report)
+
+    def records(values: tuple[CarriedRecord, ...], name: str) -> set[str]:
+        return {value.identity for value in values if value.provider == name}
+
     for provider in report.providers:
         earlier = before.get(provider.provider)
         if earlier is None or (
@@ -770,11 +779,15 @@ def _newly_failed(report: MetadataReport, prior: MetadataReport) -> bool:
         if any(lane.identity not in failed_lanes for lane in now_failing):
             return True
         # A source with a failed lane is not asked for a record its search
-        # dropped (ADR-0111, `record_lookup_permitted`), so a record it held
-        # in `prior` and lost beside a failing lane may be the failure's doing.
-        if now_failing and {value.identity for value in earlier.candidates} - {
-            value.identity for value in provider.candidates
-        }:
+        # let go (ADR-0111, `record_lookup_permitted`), so a record it matched
+        # in `prior`, or carried into `report`, and no longer matches beside a
+        # failing lane was never checked. Matching is ADR-0111's own
+        # (`admitted_source_records`), not a candidate still being listed: an
+        # edition can stay listed while its book is no longer admitted.
+        name = provider.provider
+        if now_failing and (
+            records(matched_before, name) | records(report.carried_records, name)
+        ) - records(matched_now, name):
             return True
     return False
 

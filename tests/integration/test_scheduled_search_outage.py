@@ -31,6 +31,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderObservation,
     ProviderStatus,
 )
+from mechanical_librarian.domain.proposal_set import admitted_source_records
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.rereading_library import Reader, reader
 
@@ -227,17 +228,17 @@ def test_a_lane_is_compared_by_its_own_status_not_the_sources() -> None:
     assert _newly_failed(_lanes(("open_library", 0), ("open_library", 1)), one_empty)
 
 
-def test_a_record_lost_beside_a_failing_lane_is_a_failure_anew() -> None:
+def test_a_candidate_lost_beside_a_failing_lane_is_an_answer() -> None:
     """Lane 1 was down before and still is, and lane 0 now finds nothing
-    where it found the record. A source with a failed lane is not asked for
-    a record its search dropped (ADR-0111), so the loss may be the outage's
-    doing, and the search keeps everything."""
+    where it listed a title. The source matched no record it could carry
+    (ADR-0111), so no lookup was held back: the loss is its answer. A carried
+    record lost this way is a failure anew; `tests/unit/test_record_lookup.py`
+    proves that through the Hardcover adapter."""
     lost = _lanes(("open_library", 1), empty=(("open_library", 0),))
     before = _lanes(("open_library", 1))
     assert before.providers[1].candidates and not lost.providers[1].candidates
-    assert _newly_failed(lost, before)
-    # With every lane answering, a lost record is an answer.
-    assert not _newly_failed(_lanes(empty=(("open_library", 0),)), _lanes())
+    assert admitted_source_records(before) == ()
+    assert not _newly_failed(lost, before)
 
 
 def test_a_source_down_as_a_whole_before_holds_nothing_back() -> None:

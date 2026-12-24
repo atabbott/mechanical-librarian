@@ -70,6 +70,7 @@ from mechanical_librarian.domain.metadata_report import (
     PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
     CarriedRecord,
     ClaimKind,
+    ClaimScope,
     LocalClaim,
     MetadataReport,
     ProviderQueryKind,
@@ -113,6 +114,20 @@ ITEM = "item-1"
 HARDCOVER = "hardcover-work-0000004321"
 OPEN_LIBRARY = "open-library-edition-OL9M"
 INVENTAIRE = "inventaire-work-wd-Q100"
+SECOND_ISBN = "9781861972712"
+
+
+def _second_isbn_claim() -> LocalClaim:
+    return LocalClaim.create(
+        kind=ClaimKind.ISBN,
+        observed=SECOND_ISBN,
+        canonical=SECOND_ISBN,
+        excerpt=f"eBook ISBN: {SECOND_ISBN}",
+        applicability="ebook",
+        checksum="valid_isbn_13",
+        applicability_basis="ebook",
+        scope=ClaimScope.EDITION,
+    )
 
 
 def _json(value: object, status: int = 200) -> httpx.Response:
@@ -693,6 +708,47 @@ def test_a_vetoed_sibling_edition_of_the_carried_book_still_asks(
     lane = _record_lane(again, "hardcover")
     assert lane is not None and lane.status is ProviderStatus.CANDIDATES
     assert admitted_source_records(again) == carry
+
+
+def test_a_carried_book_no_longer_admitted_beside_a_repeated_outage_keeps_the_case(
+    tmp_path: Path,
+) -> None:
+    """The second ISBN lane is down at both searches. The first lists edition
+    77 of the carried book, then 77 beside a sibling the variant veto refuses,
+    so the report no longer admits the book. The failed lane stops the lookup
+    that would have checked it, so the search fails anew and keeps the case,
+    though 77 is still listed (ADR-0102 decision 5, #2357)."""
+
+    class _SecondIsbnDown(_Hardcover):
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            if SECOND_ISBN in json.dumps(json.loads(request.content)["variables"]):
+                return _json({}, 503)
+            return super().handle(request)
+
+    path = _store(tmp_path)
+    claims = (isbn_claim(), _second_isbn_claim())
+    edition = {"id": 77, "book_id": 4321, "isbn_13": "9780306406157"}
+    sibling = {**edition, "id": 78, "title": f"{TITLE} (Abridged)"}
+    prior = _prepare(
+        path, _SecondIsbnDown([], editions=[edition]).binding(), claims=claims
+    )
+    carry = (CarriedRecord("hardcover", "hardcover", HARDCOVER),)
+    assert admitted_source_records(prior) == carry
+    endpoint = _SecondIsbnDown([], [_hc_book()], editions=[edition, sibling])
+    again = _prepare(path, endpoint.binding(), research=True, claims=claims)
+    assert endpoint.lookups == 0 and _record_lane(again, "hardcover") is None
+    assert again.carried_records == carry
+    assert admitted_source_records(again) == ()
+    # The failing lane failed at both searches, and edition 77 is listed both
+    # times; only the record comparison sees the book go unchecked.
+    lanes = [
+        [lane.status for lane in provider.lanes if lane.kind is ProviderQueryKind.ISBN]
+        for report in (prior, again)
+        for provider in report.providers
+    ]
+    assert lanes == [[ProviderStatus.CANDIDATES, ProviderStatus.UNAVAILABLE]] * 2
+    assert _newly_failed(again, prior)
+    assert not _same(path, prior, again)
 
 
 def test_a_carried_edition_beside_a_sibling_is_carried_again(tmp_path: Path) -> None:
