@@ -1020,6 +1020,10 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Resuming preparation now reads every work whose book link changed while
+  preparation was paused: a work you linked, a link you changed or withdrew,
+  and links from an imported identifiers file. Such a work stayed
+  "Linked, preparing" until the next library scan (#2259).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
