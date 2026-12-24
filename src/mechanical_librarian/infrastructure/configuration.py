@@ -87,8 +87,26 @@ Marketplace = Literal["us", "uk", "de", "fr", "au", "in", "ca", "jp", "it", "es"
 _MARKETPLACE_DEFAULT: list[Marketplace] = list(get_args(Marketplace))
 
 
+_BOOLEAN_CONSTANTS: tuple[object, ...] = (Literal[True], Literal[False])
+
+
 class _Closed(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _constant_booleans_are_booleans(cls, value: object) -> object:
+        """A boolean `Literal` compares by equality, which 1 and 0.0 pass; the
+        published schema's `const` admits the boolean alone."""
+        if isinstance(value, dict):
+            for name, field in cls.model_fields.items():
+                if (
+                    field.annotation in _BOOLEAN_CONSTANTS
+                    and name in value
+                    and type(value[name]) is not bool
+                ):
+                    raise ValueError("a boolean constant is required")
+        return value
 
 
 class ConnectionInput(_Closed):
