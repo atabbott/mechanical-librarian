@@ -73,7 +73,7 @@ describe('captured wire fixtures', () => {
   // reads of covers beside a close link (#2220) and the two reads of covers
   // while a recording is not admitted (#2239).
   it('has a capture for every operation 2a-i records', () => {
-    expect(Object.keys(captures)).toHaveLength(40)
+    expect(Object.keys(captures)).toHaveLength(41)
   })
 
   it.each(Object.entries(captures))('%s decodes by operation and status', (_file, wire) => {
