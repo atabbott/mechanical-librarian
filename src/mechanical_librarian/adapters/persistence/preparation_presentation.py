@@ -461,6 +461,10 @@ def accept_preparation_trigger(
     if not repeated:
         material = f"preparation-cycle-v1\0{run_id}\0{scan_id}\0{accepted_at}\0{previous_scan_state or 'new'}"
         cycle_id = "preparation_cycle_" + hashlib.sha256(material.encode()).hexdigest()
+        if enrollment is not None and enrollment[0] == cycle_id:
+            # The same request again within the second: its cycle, accepted
+            # pending, has since been opened by a triggered requeue.
+            return
         ordinal = (
             deferred[1]
             if deferred is not None
@@ -640,7 +644,8 @@ def reopen_preparation_projection(
             raise MetadataReportError("review preparation persistence failed")
         scan_id, ordinal, connection_name, library_name, title = row
         enrollment = connection.execute(
-            "SELECT cycle_id,ordinal FROM review_preparation_presentation "
+            "SELECT COALESCE(cycle_id,pending_cycle_id),ordinal,cycle_id IS NULL "
+            "FROM review_preparation_presentation "
             "WHERE row_kind='enrollment' AND scan_id=?",
             (scan_id,),
         ).fetchone()
@@ -669,11 +674,16 @@ def reopen_preparation_projection(
                 ),
             )
         else:
-            cycle_id, enrollment_ordinal = enrollment
+            # An enrollment accepted while its scan ran under an earlier run
+            # has only its pending cycle; the projection opens that cycle, as
+            # the scan's next discovery would have.
+            cycle_id, enrollment_ordinal, pending_only = enrollment
             connection.execute(
-                "UPDATE review_preparation_presentation SET cycle_state='processing',updated_at=? "
+                "UPDATE review_preparation_presentation SET cycle_id=?,"
+                "pending_cycle_id=CASE WHEN ? THEN NULL ELSE pending_cycle_id END,"
+                "cycle_state='processing',updated_at=? "
                 "WHERE row_kind='enrollment' AND scan_id=?",
-                (updated_at, scan_id),
+                (cycle_id, pending_only, updated_at, scan_id),
             )
         connection.execute(
             "INSERT INTO review_preparation_presentation("
@@ -902,8 +912,14 @@ def _adopt_enrollment_states(connection: sqlite3.Connection, updated_at: int) ->
         }:
             _reconcile_terminal_preparation_recovery(connection, scan_id, cycle_id)
             _clear_preparation_recovery(connection, scan_id, cycle_id)
+            # An enrollment accepted while its scan was active but with no
+            # cycle in this run (the run had replaced a terminal one) has only
+            # the pending cycle. A scan that ends without being queued again
+            # absorbed that request, so the pending cycle ends with it rather
+            # than leave the enrollment with no cycle at all.
             connection.execute(
-                "UPDATE review_preparation_presentation SET pending_cycle_id=NULL,"
+                "UPDATE review_preparation_presentation SET "
+                "cycle_id=COALESCE(cycle_id,pending_cycle_id),pending_cycle_id=NULL,"
                 "cycle_state=?,updated_at=? WHERE row_id=?",
                 (scan_state, updated_at, row_id),
             )
@@ -1689,7 +1705,14 @@ def validate_preparation_presentation(connection: sqlite3.Connection) -> None:
                         _enrollment_updated_at < scan_updated_at
                     ):
                         raise ValueError("invalid terminal presentation cycle")
-                    if cycle_state != scan_state:
+                    # A finished cycle is history once its scan moved on:
+                    # to another state, or through a later run of its own
+                    # that no trigger enrolled, such as a requeue reopening
+                    # the closed scan and closing it again in the same state.
+                    if (
+                        cycle_state != scan_state
+                        or _enrollment_updated_at < scan_updated_at
+                    ):
                         historical_cycles.add((scan_id, cycle_id))
                 elif (
                     cycle_state

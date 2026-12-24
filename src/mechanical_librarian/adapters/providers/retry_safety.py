@@ -36,8 +36,22 @@ _SAFE_OS_ERRNOS = frozenset(
 _Result = TypeVar("_Result")
 
 
+_MAX_PACING_COST = 10
+
+
+def _pacing_cost(cost: int) -> int:
+    if type(cost) is not int or not 1 <= cost <= _MAX_PACING_COST:
+        raise ValueError("provider pacing cost is invalid")
+    return cost
+
+
 class ProviderRequestPacer:
-    """Serialize request starts behind one shared provider-authority clock."""
+    """Serialize request starts behind one shared provider-authority clock.
+
+    A request of cost n holds the next start for n intervals, so a source
+    that counts some requests as several (Hardcover counts each top-level
+    GraphQL field) is asked no faster than its per-minute limit allows.
+    """
 
     def __init__(
         self,
@@ -55,7 +69,7 @@ class ProviderRequestPacer:
         self._minimum_interval_seconds = float(minimum_interval_seconds)
         self._clock = clock
         self._sleep = sleep
-        self._last_start: float | None = None
+        self._next_start: float | None = None
         self._burst_until: float | None = None
         self._lock = threading.Lock()
 
@@ -75,7 +89,8 @@ class ProviderRequestPacer:
                 else max(0, math.ceil(self._burst_until - self._clock()))
             )
 
-    def wait(self, deadline: float | None = None) -> bool:
+    def wait(self, deadline: float | None = None, *, cost: int = 1) -> bool:
+        cost = _pacing_cost(cost)
         with self._lock:
             now = self._clock()
             if self._burst_until is not None and now < self._burst_until:
@@ -85,12 +100,7 @@ class ProviderRequestPacer:
                     retry_after=math.ceil(self._burst_until - now),
                 )
             delay = (
-                0.0
-                if self._last_start is None
-                else max(
-                    0.0,
-                    self._minimum_interval_seconds - (now - self._last_start),
-                )
+                0.0 if self._next_start is None else max(0.0, self._next_start - now)
             )
             if deadline is not None and now + delay >= deadline:
                 return False
@@ -99,7 +109,7 @@ class ProviderRequestPacer:
             now = self._clock()
             if deadline is not None and now >= deadline:
                 return False
-            self._last_start = now
+            self._next_start = now + self._minimum_interval_seconds * cost
             return True
 
 
