@@ -281,7 +281,10 @@ def requeue_projection_work(
 
     With no ``trigger`` nothing new is recorded for Preparation to show: the
     work joins its library's latest scan as any requeued work does, with no
-    trigger and no run reopened for it (ADR-0108, Resume's request).
+    trigger and no run reopened for it (ADR-0108, Resume's request). A work
+    an open run already shows still has its row follow it back to the queue,
+    as every other change to such a work does: the store refuses a row of
+    an open run that says complete over queued work.
     """
     for work_id, _scan_id in rows:
         connection.execute(
@@ -298,6 +301,11 @@ def requeue_projection_work(
             connection, tuple(row[0] for row in rows), updated_at, trigger
         )
         refresh_preparation_presentation(connection, updated_at)
+    elif trigger is None:
+        # Only a row under an open enrollment changes; a finished run's
+        # rows keep the outcome they finished with.
+        for work_id, _scan_id in rows:
+            refresh_preparation_work(connection, work_id, updated_at)
 
 
 def requeue_case_projection(

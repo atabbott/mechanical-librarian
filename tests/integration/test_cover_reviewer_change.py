@@ -34,6 +34,7 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
 )
 from mechanical_librarian.application import review_pipeline
+from mechanical_librarian.application.catalogue import TargetConnectionError
 from mechanical_librarian.application.operation_admission import OperationAdmission
 from mechanical_librarian.application.review_application import (
     compose_review_application,
@@ -87,6 +88,10 @@ class _Library(_Volume):
     # How many more cover requests each see a reviewer save to a new model
     # before they are answered.
     interrupts: int = 0
+    # Whether Audiobookshelf no longer lists the library, as after it was
+    # deleted and added again under a new id: each discovery is held as a
+    # connection condition.
+    library_gone: bool = False
 
     def access(
         self, repository: SQLiteMetadataReportRepository
@@ -173,6 +178,12 @@ class _Library(_Volume):
             pipeline.request(
                 "primary", "ebooks", trigger=PreparationTrigger.MANUAL_SCAN
             )
+        if self.library_gone:
+
+            def gone(*_args: Any) -> Any:
+                raise TargetConnectionError("unavailable")
+
+            cast(Any, pipeline)._discover = gone
         return pipeline
 
     def comparisons(self) -> list[tuple[str, str, str | None, str, int]]:
@@ -412,6 +423,86 @@ def test_each_scan_now_scans_a_library_whose_cover_answer_keeps_failing(
         ("failed", 7),
         ("failed", 7),
     ]
+
+
+def test_scan_now_while_a_rescan_waits_on_a_missing_library_keeps_the_store(
+    library: _Library,
+) -> None:
+    """Scan now asks each failed cover answer again by putting its work back
+    in the queue. When the run that shows those works is still open, here
+    because its rescan found the library gone from Audiobookshelf (deleted
+    and added again under a new id), Preparation's rows for the works follow
+    them back to the queue. They once kept saying complete: the store
+    refused the mismatch at the next start, so the service could not start
+    and the owner could not reach Settings to correct the library id.
+
+    Negative control: with the `refresh_preparation_work` loop dropped from
+    `requeue_projection_work`, the open after Scan now fails with "database
+    is unavailable or incompatible"."""
+    _failed_twice(library)
+    library.now += 60
+    # A reviewer save's requeue opens a run over both works; the read's own
+    # request then asks for a rescan, which finds the library gone once the
+    # works are complete.
+    repository = open_repository(library.database)
+    try:
+        connection = repository._connection
+        rows = connection.execute(
+            "SELECT work_id,scan_id FROM review_preparation_work ORDER BY work_id"
+        ).fetchall()
+        connection.execute("BEGIN IMMEDIATE")
+        review_preparation.requeue_projection_work(
+            connection, rows, library.now, PreparationTrigger.REVIEWER_CHANGED
+        )
+        connection.execute("COMMIT")
+    finally:
+        repository.close()
+    library.now += 60
+    library.library_gone = True
+    library.read()
+    with sqlite3.connect(library.database) as connection:
+        assert connection.execute(
+            "SELECT state,refresh_count FROM review_preparation_scans"
+        ).fetchall() == [("queued", 1)]
+        assert connection.execute(
+            "SELECT cycle_state FROM review_preparation_presentation "
+            "WHERE row_kind='enrollment'"
+        ).fetchall() == [("queued",)]
+        assert connection.execute(
+            "SELECT current_work_state FROM review_preparation_presentation "
+            "WHERE row_kind='work'"
+        ).fetchall() == [("complete",), ("complete",)]
+
+    library.now += 60
+    repository = open_repository(library.database)
+    try:
+        repository.request_review_scan(
+            "primary",
+            "ebooks",
+            "lib-1",
+            PRODUCER,
+            library.now,
+            trigger=PreparationTrigger.MANUAL_SCAN,
+        )
+    finally:
+        repository.close()
+
+    reopened = open_repository(library.database)
+    try:
+        assert reopened._connection.execute(
+            "SELECT w.state,p.current_work_state,p.work_outcome "
+            "FROM review_preparation_work w JOIN review_preparation_presentation p "
+            "ON p.work_id=w.work_id ORDER BY w.work_id"
+        ).fetchall() == [("queued", "queued", "ready")] * 2
+    finally:
+        reopened.close()
+    # Once Audiobookshelf lists the library again, the works are prepared
+    # and their failed cover answers asked again.
+    library.library_gone = False
+    library.covers_fail = False
+    library.read()
+    assert library.asked() == 2
+    assert [row[3] for row in library.comparisons()] == ["completed", "completed"]
 
 
 def _queue(library: _Library) -> None:
