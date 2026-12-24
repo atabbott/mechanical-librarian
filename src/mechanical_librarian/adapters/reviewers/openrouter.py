@@ -10,7 +10,10 @@ from decimal import Decimal, InvalidOperation
 
 import httpx
 
-from mechanical_librarian.adapters.reviewers.transport import BoundedTransport
+from mechanical_librarian.adapters.reviewers.transport import (
+    BoundedTransport,
+    error_object,
+)
 from mechanical_librarian.application.contained_reviewer_contract import (
     ContainedReviewRequest,
     admit_cover_review_request,
@@ -60,6 +63,13 @@ _MAX_CATALOGUE_ENTRY = 65_536
 # the provider envelope.
 _MAX_CHAT_RESPONSE = 1_048_576
 _MAX_ERROR_RESPONSE = 8_192
+# A 402's documented `limit_source`: the account's credit, the key's own
+# limit the owner set, or an in-flight budget that frees up (#2279).
+_LIMIT_SOURCES: dict[str, OpenRouterFailure] = {
+    "openrouter_credits": "quota_exhausted",
+    "openrouter_key_limit": "spend_limit_reached",
+    "openrouter_in_flight_budget": "rate_limited",
+}
 # One taste build sends up to 100 images and asks for up to 4,096 tokens, so
 # its completion phase gets a longer bound than the 30-second default.
 _TASTE_SECONDS = 300.0
@@ -466,17 +476,25 @@ class OpenRouterReviewer:
 
 
 def _refusal(status_code: int, body: bytes) -> OpenRouterFailure | None:
-    """Recognise two documented refusals; the provider's words never leave here."""
-    try:
-        error = json.loads(body.decode("utf-8", "strict"))["error"]
-        message = error["message"]
-        if type(message) is not str:
-            return None
-    except (UnicodeError, ValueError, KeyError, TypeError):
-        return None
+    """Recognise the documented refusals; the provider's words never leave here."""
+    error = error_object(body)
     # Metadata is optional context: a missing, null or misshapen one is ignored.
-    metadata = error.get("metadata")
-    raw = metadata.get("raw") if type(metadata) is dict else None
+    metadata = None if error is None else error.get("metadata")
+    if type(metadata) is not dict:
+        metadata = {}
+    if status_code == 402:
+        # Which limit the request reached (#2279); a 402 that names none is
+        # the account's credit.
+        source = metadata.get("limit_source")
+        return (
+            _LIMIT_SOURCES.get(source, "quota_exhausted")
+            if type(source) is str
+            else "quota_exhausted"
+        )
+    message = None if error is None else error.get("message")
+    if type(message) is not str:
+        return None
+    raw = metadata.get("raw")
     text = (message + ("\n" + raw if type(raw) is str else "")).casefold()
     if status_code == 404 and "no endpoints found matching your data policy" in text:
         return "data_policy_refused"

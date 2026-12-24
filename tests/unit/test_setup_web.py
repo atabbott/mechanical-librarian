@@ -80,6 +80,9 @@ SETUP_JS = re.sub(r"\n *", "", SHIPPED_SETUP_JS)
                 "response_too_large",
                 "data_policy_refused",
                 "image_limit_exceeded",
+                "spend_limit_reached",
+                "request_refused",
+                "quota_exhausted",
             )
         ),
         (

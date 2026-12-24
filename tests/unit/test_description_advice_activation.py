@@ -2745,6 +2745,8 @@ def test_automatic_history_values_survive_authored_selection_reversal_and_reopen
                 "timed_out",
                 "data_policy_refused",
                 "image_limit_exceeded",
+                "spend_limit_reached",
+                "request_refused",
             )
         ],
         ("access", "not_configured", "unavailable"),

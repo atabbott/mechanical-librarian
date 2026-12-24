@@ -137,6 +137,8 @@ def test_openrouter_configuration_validates_then_atomically_maps_without_disclos
         "timed_out",
         "data_policy_refused",
         "image_limit_exceeded",
+        "spend_limit_reached",
+        "request_refused",
     ),
 )
 def test_ordinary_read_does_not_probe_but_explicit_refresh_maps_typed_failure(
@@ -175,6 +177,8 @@ def test_ordinary_read_does_not_probe_but_explicit_refresh_maps_typed_failure(
         ("timed_out", "timed_out"),
         ("data_policy_refused", "data_policy_refused"),
         ("image_limit_exceeded", "image_limit_exceeded"),
+        ("spend_limit_reached", "spend_limit_reached"),
+        ("request_refused", "request_refused"),
     ),
 )
 def test_configuration_preserves_closed_value_free_provider_failure(

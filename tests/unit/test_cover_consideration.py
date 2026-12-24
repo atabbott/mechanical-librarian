@@ -2012,6 +2012,9 @@ def test_base_produced_observation_is_refused_and_current_semantics_create_one_s
         # A direct lab's failure is the same closed code (ADR-0109 s4).
         ("lab", "invalid_key", "invalid_key"),
         ("lab", "rate_limited", "rate_limited"),
+        ("lab", "quota_exhausted", "quota_exhausted"),
+        ("lab", "spend_limit_reached", "spend_limit_reached"),
+        ("lab", "request_refused", "request_refused"),
         ("lab", "transport", None),
         ("untyped", "timeout", None),
     ),
