@@ -46,6 +46,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     local_operation,
+    released_plain_busy,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_pipeline import (
@@ -54,6 +55,7 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPipelineError,
     ReviewPipelineGuardContention,
     ReviewPipelineScanRequestContention,
+    ReviewPipelineStartContention,
     TargetConnectionCondition,
     is_first_boot_scan_id,
     pipeline_scan_id,
@@ -726,6 +728,11 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             failure = error
         else:
             failure = None
+        if isinstance(failure, sqlite3.Error) and released_plain_busy(
+            failure, transaction
+        ):
+            # Nothing was taken in, so the start tries again (#2466).
+            raise ReviewPipelineStartContention() from failure
         if isinstance(failure, Exception):
             raise MetadataReportError("review preparation persistence failed") from None
         if failure is not None:
@@ -1032,12 +1039,15 @@ class SQLiteReviewScanRepository(ConnectionScoped):
         except BaseException as error:
             transaction.rollback()
             if isinstance(error, sqlite3.Error):
-                sqlite_failure = True
+                sqlite_failure: sqlite3.Error | None = error
             else:
                 raise
         else:
-            sqlite_failure = False
-        if sqlite_failure:
+            sqlite_failure = None
+        if sqlite_failure is not None:
+            if released_plain_busy(sqlite_failure, transaction):
+                # Nothing was reset, so the start tries again (#2466).
+                raise ReviewPipelineStartContention() from sqlite_failure
             raise MetadataReportError("review preparation recovery failed") from None
 
     @local_operation

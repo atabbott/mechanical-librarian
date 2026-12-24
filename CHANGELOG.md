@@ -1577,6 +1577,9 @@ brackets are GitHub issues.
   again for each field left unchanged. Every check still runs, and a damaged
   database is refused as before. On a synthetic library of 10,000 works the
   server was live in about 155 seconds instead of about 220 (#2368).
+- If the database is busy with another task just as preparation starts, it
+  recovers interrupted work and takes in newly added libraries a moment later
+  instead of stopping until a restart (#2466).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

@@ -2600,13 +2600,16 @@ def test_start_step_blocked_by_another_connection_is_tried_again_before_any_clai
     path = tmp_path / "application.sqlite3"
     # An earlier process claimed the work and stopped before settling it.
     assert root.claim_review_pipeline_action(4) is not None
-    root.set_review_pipeline_paused(True, 5)
+    # A second library was added while preparation was paused, and its addition
+    # is still to be taken in. Each is at the work's own last time, since
+    # recovery refreshes the run from the latest scan or work time.
+    root.set_review_pipeline_paused(True, 4)
     assert (
-        root.request_library_addition("primary", "fiction", "lib-1", _PRODUCER, 6)
+        root.request_library_addition("primary", "nonfiction", "lib-2", _PRODUCER, 4)
         is None
     )
-    root.set_review_pipeline_paused(False, 7)
-    assert root.deferred_library_additions() == (("primary", "fiction"),)
+    root.set_review_pipeline_paused(False, 4)
+    assert root.deferred_library_additions() == (("primary", "nonfiction"),)
     assert {
         state
         for (state,) in root._connection.execute(
@@ -2614,16 +2617,33 @@ def test_start_step_blocked_by_another_connection_is_tried_again_before_any_clai
         )
     } == {"running"}
     pipeline = _pipeline(root, path)
+    # The added library is configured now.
+    pipeline._libraries[("primary", "nonfiction")] = ("lib-2", _PRODUCER)
     pipeline._observation_repository_factory = lambda: open_repository(
         path, authority=root.authority, cross_thread=True
     )
     blocker = sqlite3.connect(
         path, timeout=0, isolation_level=None, check_same_thread=False
     )
+    observer = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+
+    def stored() -> tuple[object, ...]:
+        # The stored preparation and its deferred additions, read from any lane.
+        return tuple(
+            tuple(observer.execute(f"SELECT * FROM {table} ORDER BY 1"))
+            for table in (
+                "review_preparation_scans",
+                "review_preparation_work",
+                "review_preparation_control",
+                "review_preparation_owner_control",
+                "review_preparation_presentation",
+            )
+        )
+
     blocking = threading.Lock()
     attempts = threading.Semaphore(0)
     events: list[tuple[str, bool, bool]] = []
-    originals = {
+    originals: dict[str, Callable[..., object]] = {
         "recover": SQLiteMetadataReportRepository.recover_review_pipeline,
         "drain": SQLiteMetadataReportRepository.drain_library_additions,
     }
@@ -2633,9 +2653,10 @@ def test_start_step_blocked_by_another_connection_is_tried_again_before_any_clai
 
         def call(repository: SQLiteMetadataReportRepository, *args: object) -> object:
             with blocking:
-                if name == step and not events:
+                if name == step and not any(event[0] == step for event in events):
                     # Another connection takes the database just as the step
-                    # first runs.
+                    # first runs, after any step before it has succeeded.
+                    before.append(stored())
                     if holder == "writer":
                         blocker.execute("BEGIN IMMEDIATE")
                     else:
@@ -2651,7 +2672,7 @@ def test_start_step_blocked_by_another_connection_is_tried_again_before_any_clai
             if blocked:
                 connection.execute("PRAGMA busy_timeout=1")
             try:
-                result = original(repository, *args)  # type: ignore[arg-type]
+                result = original(repository, *args)
             except BaseException:
                 events.append((name, blocked, False))
                 raise
@@ -2680,7 +2701,7 @@ def test_start_step_blocked_by_another_connection_is_tried_again_before_any_clai
     monkeypatch.setattr(
         SQLiteMetadataReportRepository, "claim_review_pipeline_action", claim
     )
-    before = (_preparation_rows(root), root.deferred_library_additions())
+    before: list[object] = []
     supervisor = ReviewPreparationSupervisor(pipeline)
     released = False
     try:
@@ -2701,9 +2722,7 @@ def test_start_step_blocked_by_another_connection_is_tried_again_before_any_clai
             assert not any(ok for _, _, ok in blocked)
             # Nothing was claimed and the failed attempts changed nothing.
             assert not any(name == "claim" for name, _, _ in events)
-            assert (_preparation_rows(root), root.deferred_library_additions()) == (
-                before
-            )
+            assert before == [stored()]
             blocker.execute("ROLLBACK")
             released = True
         deadline = time.monotonic() + 10
@@ -2729,9 +2748,11 @@ def test_start_step_blocked_by_another_connection_is_tried_again_before_any_clai
     finally:
         if not released:
             with blocking:
-                blocker.execute("ROLLBACK")
+                if blocker.in_transaction:
+                    blocker.execute("ROLLBACK")
         supervisor.stop()
         blocker.close()
+        observer.close()
     assert any(blocked and not ok for _, blocked, ok in events)
     lines = capsys.readouterr().err.splitlines()
     assert lines.count(_START_CONTENTION_LOG) >= 2
@@ -2839,7 +2860,7 @@ def test_only_released_plain_busy_start_step_waits_and_every_other_failure_latch
     def unreleased(scope: TransactionScope) -> bool:
         if step_scope(scope) and fault == "busy_unreleased_scope":
             return True
-        return original_started.fget(scope)  # type: ignore[union-attr]
+        return original_started.fget(scope)
 
     claims: list[int] = []
     original_claim = SQLiteMetadataReportRepository.claim_review_pipeline_action
