@@ -25,7 +25,10 @@ from mechanical_librarian.adapters.persistence import ledger_migrations, schema
 from mechanical_librarian.adapters.persistence.reviewer_access import (
     ReviewerAccessStore,
 )
-from mechanical_librarian.domain.reviewer_access import ReviewerAccessDocument
+from mechanical_librarian.domain.reviewer_access import (
+    REVIEWER_ACCESS_SCHEMA,
+    ReviewerAccessDocument,
+)
 from tests.support.ledger_fixture import FIXTURE
 
 # --- Format 1: what its builds admitted as `reviewer-access-v6` ---------------
@@ -290,7 +293,7 @@ def test_generated_reviewer_access_reads_back_after_the_whole_chain(
             == held
         )
         upgraded = json.loads(expected)
-        assert upgraded["schema_version"] == "reviewer-access-v7"
+        assert upgraded["schema_version"] == REVIEWER_ACCESS_SCHEMA
         assert upgraded["revision"] == revision + 1
         for task in _TASKS:
             kept = None if value[task] == {"engine": "codex"} else value[task]
