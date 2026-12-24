@@ -1020,6 +1020,15 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Ledger migration.** Automatic no longer writes over a value you changed by
+  hand in Audiobookshelf after Mechanical Librarian wrote it or found it
+  already right. Automatic decides nothing for that field until you answer, and
+  the field is asked with the Audiobookshelf value as current. Your answer then
+  holds it like any other until Resume automatic handling. A change by another
+  tool counts the same, and covers are unchanged (#2367).
+- **Derived regeneration required.** A field asked because its value was
+  changed in Audiobookshelf is listed in Attention. Its question says
+  `This value was changed in Audiobookshelf, so it is left to you.` (#2367).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a

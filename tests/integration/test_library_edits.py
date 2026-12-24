@@ -1,0 +1,157 @@
+"""A value changed in Audiobookshelf is the owner's (ADR-0085, Amendment 7).
+
+Before the amendment Automatic wrote its value again over a field the owner
+had changed by hand in Audiobookshelf after Automatic's own write: the next
+read of the book saw the hand-typed value as just another current value,
+and the sources still agreed on theirs. The audit of automatic decision paths
+proved it on main 0b1290a, where each test marked so here failed. Synthetic
+fixtures only.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from mechanical_librarian.adapters.persistence.ledger_migrations import (
+    LEDGER_MIGRATIONS,
+)
+from mechanical_librarian.application.review_web import LIBRARY_EDIT_HELD_TEXT
+from tests.integration.test_asked_again_reasons import _attention
+from tests.support.automatic_no_change import _automatic_no_change_inputs
+from tests.support.owner_field_record import (
+    record_recomputes,  # noqa: F401
+    resume,
+)
+from tests.support.owner_values import OwnerStore, rewritten
+from tests.unit.test_owner_answer_holds import (
+    SOURCES,
+    _automatic_writes_first,
+    _field,
+    _queued,
+    _store,
+)
+
+TYPED = "Typed In Audiobookshelf"
+
+
+def _edits(store: OwnerStore) -> list[tuple[str, str, str]]:
+    return [
+        (str(row[0]), str(row[1]), str(row[2]))
+        for row in store.repository._connection.execute(
+            "SELECT destination,basis_kind,observed_value_document "
+            "FROM owner_library_edits ORDER BY ordinal"
+        )
+    ]
+
+
+def _edited(tmp_path: Path):
+    store, report, _ = _store(tmp_path)
+    _automatic_writes_first(store, report)
+    edited = rewritten(report, title=TYPED)
+    store.publish(edited)
+    return store, report, edited
+
+
+# Failed on 0b1290a: Automatic queued "Example Title" over the hand edit.
+def test_automatic_leaves_a_title_changed_in_audiobookshelf(tmp_path: Path) -> None:
+    store, _, edited = _edited(tmp_path)
+    assert _queued(store) is None
+    assert _edits(store) == [("title", "write", f'"{TYPED}"')]
+    field = _field(store, "title")
+    assert field["automatic_withheld_reason"] == LIBRARY_EDIT_HELD_TEXT
+    assert field["automatic_decision"] is None
+    assert "keep_current" in field["decision_actions"]
+    # A later read of the book, with another field changed, still holds it.
+    store.publish(rewritten(edited, publisher="Changed Elsewhere"))
+    assert _queued(store) is None
+    assert len(_edits(store)) == 1
+    store.close()
+
+
+def test_the_changed_title_is_asked_in_attention(tmp_path: Path) -> None:
+    store, _, _ = _edited(tmp_path)
+    assert _attention(store, "title") is not None
+    store.close()
+
+
+def test_a_value_read_back_unchanged_is_not_an_edit(tmp_path: Path) -> None:
+    store, report, _ = _store(tmp_path)
+    _automatic_writes_first(store, report)
+    store.publish(rewritten(report, title=SOURCES, publisher="Changed Elsewhere"))
+    assert _edits(store) == []
+    store.close()
+
+
+def test_a_value_the_product_never_wrote_is_not_an_edit(tmp_path: Path) -> None:
+    store, report, _ = _store(tmp_path)
+    store.publish(report)
+    assert _queued(store) is not None
+    assert _edits(store) == []
+    store.close()
+
+
+# The owner's answer replaces the edit as the field's hold, which Resume then
+# hands back to Automatic like any answer; a later hand edit is noticed anew.
+def test_an_answer_holds_until_resume_and_a_new_edit_is_noticed(
+    tmp_path: Path,
+) -> None:
+    store, _, edited = _edited(tmp_path)
+    store.decide("keep_current")
+    assert store.patches == [store.patches[0]]  # keeping writes nothing
+    store.publish(rewritten(edited, publisher="Changed Elsewhere"))
+    assert _queued(store) is None
+    assert _field(store, "title")["automatic_withheld_reason"] != (
+        LIBRARY_EDIT_HELD_TEXT
+    )
+    assert resume(store.repository, store.case.review_case_id, "title", store.clock())
+    queued = _queued(store)
+    assert queued is not None
+    written = store.write(queued)
+    assert (written.plan.pre_value, written.plan.desired_value) == (TYPED, SOURCES)
+    store.publish(rewritten(edited, title=SOURCES, publisher="Changed Elsewhere"))
+    assert len(_edits(store)) == 1
+    store.publish(rewritten(edited, title="Typed Again", publisher="Changed Elsewhere"))
+    assert _queued(store) is None
+    assert [value[2] for value in _edits(store)] == [f'"{TYPED}"', '"Typed Again"']
+    store.close()
+
+
+# Automatic found the library already right and wrote nothing; a hand edit
+# after that keep is the owner's too.
+def test_a_change_after_an_automatic_keep_is_the_owners(tmp_path: Path) -> None:
+    report, category, option, destination = _automatic_no_change_inputs(
+        "ordinary_title"
+    )
+    store = OwnerStore(tmp_path, None)
+    store.automatic(category, option, report.target.library)
+    store.publish(report)
+    keep = _queued(store, destination)
+    assert keep is not None and keep.outcome == "keep_current"
+    assert store.repository.record_current_field_effect_no_change(keep, store.clock())
+    store.publish(rewritten(report, title=TYPED))
+    assert _edits(store) == [("title", "no_change", f'"{TYPED}"')]
+    assert _field(store, "title")["automatic_withheld_reason"] == (
+        LIBRARY_EDIT_HELD_TEXT
+    )
+    store.close()
+
+
+# A write planned before the hand edit needs no check of its own: the guard
+# reads the library before sending and finds the planned pre-image gone.
+def test_a_write_planned_before_the_edit_goes_stale(tmp_path: Path) -> None:
+    store, report, _ = _store(tmp_path)
+    store.publish(report)
+    queued = _queued(store)
+    assert queued is not None
+    operation = store.plan(queued)
+    store.target._write(operation.plan, TYPED)  # the owner's edit
+    applied = store.service.apply(operation.plan.plan_id)
+    assert (applied.state, applied.failure) == ("stale", "target_changed")
+    assert store.patches == []
+    store.close()
+
+
+def test_the_ledger_migration_adds_the_table() -> None:
+    migration = LEDGER_MIGRATIONS[-1]
+    assert migration.source == 7
+    assert ("table", "owner_library_edits") in migration.created

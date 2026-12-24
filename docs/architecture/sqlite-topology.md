@@ -678,6 +678,10 @@ cannot see update-only changes or rolled-back work.
   to a later case asking the same question or leaves the field to be asked
   again; since ledger format 4 a cover's row too, checked at the later case's
   first complete comparison.
+- `owner_library_edits` (ledger format 8) keeps one append-only row for each
+  value noticed changed in the library since the product last wrote or kept
+  it, on a field the record holds no answer for. Its latest row holds the
+  field from Automatic until the owner answers (ADR-0085, Amendment 7).
 - `ledger_meta` records the ledger format version (`LEDGER_FORMAT_VERSION`),
   the derived version (`DERIVED_VERSION`) and schema digest, and the derived
   epoch, which proposal identity binds so no case id recurs across a

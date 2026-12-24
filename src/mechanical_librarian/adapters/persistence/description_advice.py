@@ -30,6 +30,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _CASE_AUTHORS_SQL,
     _CASE_TITLE_SQL,
     _authored_description_sql,
+    library_edit_hold_sql,
 )
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
@@ -90,7 +91,9 @@ _OWNER_KEEPS_ADVICE_OUT_SQL = (
     + resumed_ordinal_sql("authored", "'description'")
     + ",0) UNION ALL "
     + case_record_sql(":case", "'description'")
-    + " AND record.pin_fingerprint IS NOT NULL LIMIT 1"
+    + " AND record.pin_fingerprint IS NOT NULL UNION ALL SELECT 1 WHERE "
+    + library_edit_hold_sql(":case", "'description'")
+    + " LIMIT 1"
 )
 
 

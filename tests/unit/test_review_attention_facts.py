@@ -906,6 +906,27 @@ def _steps(repository: SQLiteMetadataReportRepository) -> Iterator[_Step]:
         (("owner_field_answers", "delete"),),
         lambda: run(f"DELETE FROM owner_field_answers {key}", (pinned,)),
     )
+    # A value changed in Audiobookshelf asks the quiet field
+    # again (ADR-0085, Amendment 7).
+    yield (
+        "a value changed in Audiobookshelf asks",
+        (("owner_library_edits", "insert"),),
+        lambda: run(
+            "INSERT INTO owner_library_edits(edit_id,connection_name,library_name,"
+            "item_id,destination,ordinal,basis_kind,basis_id,basis_version,"
+            "observed_version,observed_value_document,review_case_id,recorded_at) "
+            "SELECT ?,connection_name,library_name,item_id,'isbn',?,'write',"
+            "'plan',?,?,'\"Typed\"',review_case_id,1 "
+            "FROM current_review_case_lineages WHERE review_case_id=?",
+            (
+                "library_edit_" + _hex("edited"),
+                next_ordinal(connection),
+                "a" * 64,
+                "b" * 64,
+                pinned,
+            ),
+        ),
+    )
 
 
 def _columns(connection: sqlite3.Connection, table: str) -> list[str]:

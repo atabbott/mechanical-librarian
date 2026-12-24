@@ -515,3 +515,53 @@ file (an audiobook's title and subtitle are decided as one bundle under the
 title's hold), and
 `test_a_pin_taken_back_in_preview_shows_the_hold_once_automatic_is_on` in
 `tests/browser/test_review_browser.py`.
+
+## Amendment 7: a value changed in Audiobookshelf is the owner's (2026-12-24, #2367)
+
+- Status: proposed (awaiting the owner's answer; the owner chose the
+  behaviour on a decision card on 2026-12-24, "Treat a hand edit as mine").
+
+A value the owner typed in Audiobookshelf itself, after the product wrote or
+kept the field, was one source among others: the next reading of the work
+decided the field from its sources again, and Automatic wrote over the edit.
+Only an answer given in Mechanical Librarian, or a pin, held a field.
+
+- **Noticed before Automatic decides.** When a case is projected, before
+  Automatic decides, each field but the cover is checked where the record
+  holds no answer for it (ADR-0108). Where the library's value is not what
+  the product last left there, the change is recorded in the ledger. What the
+  product last left is the value the field's latest verified write sent,
+  whatever its origin and with a title's subtitle companion counting for the
+  subtitle, or the value a no-change row recorded later kept. Values compare
+  exactly, as a write's read-back does, and a description also compares
+  without spacing, case or a leading header line. A change is recorded once:
+  nothing is recorded for a field it already holds, or whose latest change
+  names the same write or keep and the same library value.
+- **Automatic leaves the field.** While the field's latest change is above
+  every Resume asked of the field and the record holds no answer for it,
+  Automatic records no decision for the field, or for the bundle it belongs
+  to, and admits no automatic description advice for it. Nothing is planned,
+  so nothing writes over the change.
+- **The field is asked.** It joins Attention where the case offers a
+  decision, with the library's value as the current one and the reason "This
+  value was changed in Audiobookshelf, so it is left to you." The owner
+  answers as on any field: Keep current keeps the library's value and a
+  choice writes the chosen one. Either is the record's answer, which holds
+  the field until Resume automatic handling (Amendment 1). Resume is not
+  offered on the change alone. Resume over the answer that follows hands the
+  field back, and Automatic may then write over the library's value.
+- **Unchanged.** A field the record holds keeps ADR-0108's question check: a
+  changed library value asks it again, and Automatic stays off it until
+  Resume. A pin keeps comparing with its own fingerprint. Covers are not
+  checked, as Automatic never replaces a populated cover. A change made by
+  another tool is treated the same way. The change grants no authority: it
+  only withholds Automatic's, so it forms no owner decision and plans no
+  write.
+
+The ledger gains `owner_library_edits` (format 8; ADR-0108, amendment "a
+value changed in Audiobookshelf holds its field"). An existing database
+gains the empty table when the container's start migrates the ledger and
+regenerates derived state; each book's changes are noticed at its next
+reading. No clean rebuild is needed.
+
+Proof: `tests/integration/test_library_edits.py`.

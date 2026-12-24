@@ -410,6 +410,11 @@ class CurrentReviewCaseSnapshot:
     # This case's owner decisions a completed Resume took back: they no
     # longer decide their field, and keep only a recorded line (D3).
     covered_decision_ids: tuple[str, ...] = ()
+    # Fields whose value changed in Audiobookshelf since the product last
+    # left it and that no answer has replaced: Automatic decides nothing for
+    # them, and they are asked where the case offers a decision (ADR-0085,
+    # Amendment 7).
+    library_edit_destinations: tuple[str, ...] = ()
     # Each pin on the record: its destination, whether it is in force here,
     # and the pinned case's target field as JSON (ADR-0085, Amendment 2).
     pins: tuple[tuple[str, bool, str], ...] = ()
@@ -1533,6 +1538,7 @@ def _classify_field(
             (
                 destination in snapshot.asked_again_destinations
                 or destination in snapshot.withdrawn_destinations
+                or destination in snapshot.library_edit_destinations
             )
             and bool(actions)
         )
@@ -2573,6 +2579,11 @@ class InspectCurrentReviewCase:
                     and isinstance(advice.get("selected_advice"), dict)
                     and advice["selected_advice"].get("current") is True
                 ):
+                    continue
+                # A value changed in Audiobookshelf holds the field whatever
+                # Automatic would choose (ADR-0085, Amendment 7).
+                if destination in snapshot.library_edit_destinations:
+                    field["automatic_withheld_reason"] = LIBRARY_EDIT_HELD_TEXT
                     continue
                 if outcome is not None and outcome.disposition not in {
                     "abstention",
@@ -3850,6 +3861,13 @@ def _withheld_by_owner_band(
         and f"{outcome.policy_category}:{outcome.policy_option}"
         in audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
     )
+
+
+# Why Automatic leaves a field whose value changed in Audiobookshelf since
+# the product last set it (ADR-0085, Amendment 7).
+LIBRARY_EDIT_HELD_TEXT = (
+    "This value was changed in Audiobookshelf, so it is left to you."
+)
 
 
 def _automatic_withheld(

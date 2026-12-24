@@ -257,6 +257,30 @@ def _consent_bases_admit_upgrades(_connection: sqlite3.Connection) -> None:
     """Change nothing; format 7 only admits the two upgrade bases."""
 
 
+# --- Format 7 -> 8: values changed in Audiobookshelf (ADR-0085 Amendment 7) --
+# The table, its index and triggers, frozen as format 8 creates them. It
+# starts empty: the next reading of each book notices a field the library
+# changed since the product last left it.
+V8_OWNER_LIBRARY_EDITS_SQL = "CREATE TABLE owner_library_edits (edit_id TEXT PRIMARY KEY NOT NULL CHECK(edit_id GLOB 'library_edit_[0-9a-f]*' AND length(edit_id)=77), connection_name TEXT NOT NULL, library_name TEXT NOT NULL, item_id TEXT NOT NULL, destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64 AND destination<>'cover'), ordinal INTEGER NOT NULL UNIQUE CHECK(typeof(ordinal)='integer' AND ordinal>0), basis_kind TEXT NOT NULL CHECK(basis_kind IN ('write','no_change')), basis_id TEXT NOT NULL CHECK(length(basis_id) BETWEEN 1 AND 128), basis_version TEXT NOT NULL CHECK(length(basis_version)=64 AND basis_version NOT GLOB '*[^0-9a-f]*'), observed_version TEXT NOT NULL CHECK(length(observed_version)=64 AND observed_version NOT GLOB '*[^0-9a-f]*'), observed_value_document TEXT NOT NULL CHECK(typeof(observed_value_document)='text' AND json_valid(observed_value_document) AND length(CAST(observed_value_document AS BLOB)) BETWEEN 4 AND 32768), review_case_id TEXT NOT NULL CHECK(review_case_id GLOB 'review_case_[0-9a-f]*' AND length(review_case_id)=76), recorded_at INTEGER NOT NULL CHECK(typeof(recorded_at)='integer' AND recorded_at>=0), CHECK(basis_version<>observed_version)) WITHOUT ROWID"
+V8_OWNER_LIBRARY_EDITS_KEY_INDEX_SQL = "CREATE INDEX owner_library_edits_key ON owner_library_edits(connection_name,library_name,item_id,destination,ordinal)"
+V8_OWNER_LIBRARY_EDIT_TRIGGERS = {
+    f"owner_library_edits_no_{operation}": (
+        f"CREATE TRIGGER owner_library_edits_no_{operation} BEFORE "
+        f"{operation.upper()} ON owner_library_edits BEGIN SELECT "
+        "RAISE(ABORT, 'owner library edits are append-only'); END"
+    )
+    for operation in ("update", "delete")
+}
+
+
+def _create_owner_library_edits(connection: sqlite3.Connection) -> None:
+    """Create the empty table, its index and triggers; no row is written."""
+    connection.execute(V8_OWNER_LIBRARY_EDITS_SQL)
+    connection.execute(V8_OWNER_LIBRARY_EDITS_KEY_INDEX_SQL)
+    for statement in V8_OWNER_LIBRARY_EDIT_TRIGGERS.values():
+        connection.execute(statement)
+
+
 # Each format's consent envelope inputs, frozen as that format's build had
 # them: (envelope schema, sorted destination set). A run reads the earlier
 # format's entry to know which consents were current before it, and which
@@ -290,6 +314,7 @@ CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
     5: _V1_CONSENT_ENVELOPE,
     6: _V1_CONSENT_ENVELOPE,
     7: _V1_CONSENT_ENVELOPE,
+    8: _V1_CONSENT_ENVELOPE,
 }
 
 
@@ -357,6 +382,17 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
         created=frozenset({("table", "field_effect_hold_steps")}),
     ),
     LedgerMigration(6, _consent_bases_admit_upgrades),
+    LedgerMigration(
+        7,
+        _create_owner_library_edits,
+        created=frozenset(
+            {
+                ("table", "owner_library_edits"),
+                ("index", "owner_library_edits_key"),
+                *(("trigger", name) for name in V8_OWNER_LIBRARY_EDIT_TRIGGERS),
+            }
+        ),
+    ),
 )
 
 

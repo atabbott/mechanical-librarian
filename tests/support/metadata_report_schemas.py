@@ -819,6 +819,12 @@ _RECORD_ANSWER_STEPS = (
     ),
 )
 _RECORD_ATTENTION_STEPS = (
+    # Nor did a value changed in Audiobookshelf ask its field (ADR-0085,
+    # Amendment 7).
+    (
+        " OR " + review_sql.library_edit_item_hold_sql("c", "result.destination"),
+        "",
+    ),
     # Nor did a cover the cover check asked again keep the case's own choice
     # from settling it (#2289).
     (

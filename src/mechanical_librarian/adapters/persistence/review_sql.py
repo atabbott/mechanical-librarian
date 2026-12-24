@@ -824,10 +824,57 @@ def _record_asks_sql(item: str = "c") -> str:
     )
 
 
+def library_edit_held_sql(edit: str) -> str:
+    """Whether `owner_library_edits` row `edit`, a value changed in
+    Audiobookshelf since the product last left it, holds its field against
+    Automatic (ADR-0085, Amendment 7): it is the field's latest, no Resume
+    asked of the field since covers it, and the record holds no answer."""
+    return (
+        f"{edit}.ordinal=(SELECT MAX(latest_edit.ordinal) FROM owner_library_edits "
+        "latest_edit WHERE "
+        + _record_key_sql("latest_edit", edit, f"{edit}.destination")
+        + ") AND NOT EXISTS (SELECT 1 FROM owner_field_events edit_resume WHERE "
+        + _record_key_sql("edit_resume", edit, f"{edit}.destination")
+        + " AND edit_resume.kind='resume_requested' "
+        f"AND edit_resume.over_ordinal>={edit}.ordinal AND NOT EXISTS (SELECT 1 "
+        "FROM owner_field_events edit_superseded "
+        "WHERE edit_superseded.request_id=edit_resume.event_id "
+        "AND edit_superseded.kind='resume_superseded')) "
+        "AND NOT EXISTS (SELECT 1 FROM owner_field_answers edit_record WHERE "
+        + _record_key_sql("edit_record", edit, f"{edit}.destination")
+        + ")"
+    )
+
+
+def library_edit_item_hold_sql(item: str, destination: str) -> str:
+    """Whether a value changed in Audiobookshelf holds the field
+    `destination` of the book whose item key columns row `item` names."""
+    return (
+        "EXISTS (SELECT 1 FROM owner_library_edits edit WHERE "
+        + _record_key_sql("edit", item, destination)
+        + " AND "
+        + library_edit_held_sql("edit")
+        + ")"
+    )
+
+
+def library_edit_hold_sql(case: str, destination: str) -> str:
+    """Whether a value changed in Audiobookshelf holds the field of the
+    case's book, by the case's current lineage; `case` and `destination`
+    are SQL expressions."""
+    return (
+        "EXISTS (SELECT 1 FROM current_review_case_lineages edit_case "
+        f"WHERE edit_case.review_case_id={case} AND "
+        + library_edit_item_hold_sql("edit_case", destination)
+        + ")"
+    )
+
+
 # Asked by a reason beside the proposal's own, as the Attention list flags
 # it: the policy's Ask me, the record's answer from an earlier case or
-# episode that nothing carried (C2b-15, C2b-18, S16), or a withdrawal beside
-# Automatic's decision.
+# episode that nothing carried (C2b-15, C2b-18, S16), a withdrawal beside
+# Automatic's decision, or a value changed in Audiobookshelf (ADR-0085,
+# Amendment 7).
 _ASKED_BESIDE_PROPOSAL_SQL = (
     "(" + _POLICY_ASK_ATTENTION_SQL + " OR EXISTS (SELECT 1 FROM "
     "current_review_case_lineages asked_case WHERE "
@@ -835,6 +882,8 @@ _ASKED_BESIDE_PROPOSAL_SQL = (
     + _record_asks_sql(item="asked_case")
     + ") OR "
     + _withdrawn_asks_sql(None)
+    + " OR "
+    + library_edit_hold_sql("rc.review_case_id", "result.destination")
     + ")"
 )
 
@@ -864,6 +913,8 @@ _REVIEW_FIELD_ATTENTION_REASON_SQL = (
     + _AUTOMATIC_SAFETY_ATTENTION_SQL
     + " OR "
     + _SHADOW_ABSTENTION_SQL
+    + " OR "
+    + library_edit_item_hold_sql("c", "result.destination")
     + ") OR "
     + _PIN_CHANGED_SQL
     + " OR "
