@@ -1220,6 +1220,9 @@ class ReviewPreparationPipeline:
                 # and dormant start, once recovery has reset the pipeline
                 # (ADR-0108).
                 self._retry_question_checks(repository, None, at_start=True)
+                # The skip holds only within one start: the next recovery,
+                # such as a supervisor started again, resets afresh.
+                self._recovery_reset = False
             except ReviewPipelineError:
                 raise
             except Exception as error:
