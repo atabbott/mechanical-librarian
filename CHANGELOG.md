@@ -1020,6 +1020,10 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A provider retry that got an answer is no longer recorded as a failure,
+  given up for good, because the other preparation lane was busy or the
+  service was stopping. Recovery waits for that lane, or keeps the item and
+  finishes it after restart without asking the provider again (#2301).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a

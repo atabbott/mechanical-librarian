@@ -32,6 +32,7 @@ __all__ = [
     "PipelineAction",
     "PipelineProgress",
     "ReviewPipelineClaimContention",
+    "ReviewPipelineDraining",
     "ReviewPipelineError",
     "ReviewPipelineGuardContention",
     "ReviewPipelineRepository",
@@ -54,6 +55,11 @@ _STAGES = (
 )
 
 _COOPERATIVE_ACTION_DWELL_SECONDS = 0.01
+# How long a recovery successor waits, and how often it looks, while the other
+# preparation lane settles the staged work it claimed first (#2301). The
+# recovery member's lease is renewed on each look.
+_SUCCESSOR_HANDOVER_SECONDS = 300.0
+_SUCCESSOR_HANDOVER_DWELL_SECONDS = 0.25
 
 # Seconds from an unavailable connection's last change to its next automatic
 # check, by how many automatic checks this process has made; the last repeats
@@ -120,6 +126,17 @@ class ReviewPipelineGuardContention(ReviewPipelineError):
 
     def __init__(self) -> None:
         super().__init__("contention")
+
+
+class ReviewPipelineDraining(ReviewPipelineError):
+    """The pipeline stopped admitting claims before a staged successor ran.
+
+    Nothing was claimed or changed: the staged work stays queued for the next
+    process, so its recovery member is held rather than settled.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("draining")
 
 
 def _log_claim_contention() -> None:
@@ -868,6 +885,9 @@ class ReviewPreparationPipeline:
         self._cooperative_wait: Callable[[], None] = lambda: time.sleep(
             _COOPERATIVE_ACTION_DWELL_SECONDS
         )
+        self._handover_wait: Callable[[], None] = lambda: time.sleep(
+            _SUCCESSOR_HANDOVER_DWELL_SECONDS
+        )
         self._draining = threading.Event()
         self._claim_lock = threading.Lock()
         self._observation_lock = threading.RLock()
@@ -906,6 +926,15 @@ class ReviewPreparationPipeline:
     def _owned(self) -> PipelineAction | None:
         with self._owners_lock:
             return self._owners.get(threading.get_ident())
+
+    def _claimed_elsewhere(self, work_id: str) -> bool:
+        """Whether another thread of this process holds the work's claim."""
+        current = threading.get_ident()
+        with self._owners_lock:
+            return any(
+                owner != current and action.action_id == work_id
+                for owner, action in self._owners.items()
+            )
 
     def _owner_requires_recovery(self) -> bool:
         with self._owners_lock:
@@ -1411,7 +1440,16 @@ class ReviewPreparationPipeline:
     def run_recovery_successor(
         self, report_id: str, heartbeat: Callable[[], None] = lambda: None
     ) -> bool:
-        """Complete one staged successor through ordinary F22 stages."""
+        """Complete one staged successor through ordinary F22 stages.
+
+        The other lane keeps preparing meanwhile. It may hold the claim gate
+        when a stage here advances, which leaves the next stage queued
+        unclaimed, or claim the staged work itself, since the ordinary claim
+        takes it in discovery order. Neither is a failure: the work is claimed
+        again here, or the other lane is waited for while it settles the work
+        (#2301). Raises ``ReviewPipelineDraining`` when claims stop first, so
+        the staged work is left for the next process.
+        """
         if not callable(heartbeat):
             raise ReviewPipelineError("state")
         heartbeat()
@@ -1421,27 +1459,50 @@ class ReviewPreparationPipeline:
                 self._own, self._publication_claim_guard
             )
             work_id = repository.provider_retry_work_id(report_id)
-            with self._claim_lock:
-                if self._draining.is_set():
+            # provider, proposal, admission and projection each run once; an
+            # empty claim is looked at again a few times.
+            stages, looks = 4, 4
+            handover_ends = time.monotonic() + _SUCCESSOR_HANDOVER_SECONDS
+            while True:
+                if self._claimed_elsewhere(work_id):
+                    if self._draining.is_set():
+                        raise ReviewPipelineDraining()
+                    if time.monotonic() >= handover_ends:
+                        return False
+                    heartbeat()
+                    self._handover_wait()
+                    continue
+                if stages <= 0 or looks <= 0:
                     return False
-                action = repository.claim_review_pipeline_work(work_id, self._clock())
-                self._own(action)
-            if action is None:
-                return repository.provider_retry_complete(report_id)
-            for _index in range(4):
+                with self._claim_lock:
+                    if self._draining.is_set():
+                        raise ReviewPipelineDraining()
+                    action = repository.claim_review_pipeline_work(
+                        work_id, self._clock()
+                    )
+                    self._own(action)
                 if action is None:
-                    return False
-                heartbeat()
-                action = self._run_claimed_action(
-                    repository,
-                    action,
-                    claim_next=False,
-                    exact_next=True,
-                )
-                heartbeat()
-                if action is None:
-                    return repository.provider_retry_complete(report_id)
-            return False
+                    if repository.provider_retry_complete(report_id):
+                        return True
+                    # Failed, delayed or no longer claimable, or the other
+                    # lane let it go after this claim found it running: look
+                    # again, a few times.
+                    looks -= 1
+                    continue
+                # The stage graph bounds one claim's chain; the budget bounds
+                # how often a stage that failed and was delayed is claimed.
+                while action is not None:
+                    stages -= 1
+                    heartbeat()
+                    action = self._run_claimed_action(
+                        repository,
+                        action,
+                        claim_next=False,
+                        exact_next=True,
+                    )
+                    heartbeat()
+                if repository.provider_retry_complete(report_id):
+                    return True
         except Exception as error:
             owned = self._owned()
             if owned is not None and not self._owner_requires_recovery():

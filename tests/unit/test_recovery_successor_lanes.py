@@ -1,0 +1,328 @@
+"""A recovery successor finishes while the other preparation lane is busy.
+
+Recovery runs on lane 0 while lane 1 keeps preparing (the supervisor's
+``_run``). A successor the provider answered must not be reported as an
+incomplete package because lane 1 happened to hold the claim gate, or had
+already claimed the staged work, at the moment lane 0 wanted it. Lane 1
+finishes that work in both cases, so the answer was good and the package
+completes; only the recovery job's record was wrong.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+from types import TracebackType
+
+import pytest
+
+from mechanical_librarian.adapters.persistence.metadata_reports import (
+    SQLiteMetadataReportRepository,
+    open_repository,
+)
+from mechanical_librarian.application.review_pipeline import (
+    PipelineAction,
+    ReviewPipelineDraining,
+    ReviewPreparationPipeline,
+)
+from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.proposal_set import evaluate_report
+from tests.support.preparation_pipeline import PRODUCER, entry
+from tests.support.review_cases import _report
+
+
+class _GateHeldOnce:
+    """A claim gate another lane holds for one nonblocking acquisition.
+
+    Lane 1 holds the real gate while it claims, and a stage advance on lane 0
+    takes it only without blocking, so that acquisition fails exactly as this
+    one does when ``refuse`` is armed.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.refuse = False
+        self.refused = 0
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if not blocking and self.refuse:
+            self.refuse = False
+            self.refused += 1
+            return False
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(
+        self,
+        _type: type[BaseException] | None,
+        _value: BaseException | None,
+        _traceback: TracebackType | None,
+    ) -> None:
+        self.release()
+
+
+@pytest.fixture
+def staged(tmp_path: Path) -> Iterator[_Staged]:
+    value = _Staged(tmp_path / "reports.sqlite3")
+    try:
+        yield value
+    finally:
+        value.owner.close()
+
+
+class _Staged:
+    """One prepared predecessor and its staged, unfinished retry successor."""
+
+    def __init__(self, reports_path: Path) -> None:
+        self.reports_path = reports_path
+        self.predecessor = _report(
+            title="Visible predecessor", content_digest="a", file_identity="b"
+        )
+        self.successor = _report(
+            title="Recovered successor", content_digest="a", file_identity="b"
+        )
+        self.proposals: list[str] = []
+        self.on_propose: list[object] = []
+        self.on_providers: list[object] = []
+        # Every lane opens its own connection under the one binding the
+        # process holds, as the composition's repository factory does.
+        self.owner = open_repository(reports_path)
+        self.owner.enter_shadow_preview(1, ())
+        initial = self.pipeline_for(self.predecessor, 20)
+        initial.request("primary", "ebooks")
+        for _ in range(5):
+            assert initial.run_next(1)
+        repository = self.open()
+        package = repository.current_review_package("primary", "ebooks", "item-1")
+        assert package is not None
+        self.predecessor_package = package
+        repository.publish(
+            self.successor,
+            lambda: True,
+            self.predecessor.report_id,
+            after_publication=lambda bound, report: (
+                bound.stage_provider_retry_successor(
+                    self.predecessor.report_id, report, 30
+                )
+            ),
+            expected_package=package,
+        )
+        repository.close()
+
+    def pipeline_for(
+        self, report: MetadataReport, now: int
+    ) -> ReviewPreparationPipeline:
+        proposal = evaluate_report(report)
+
+        def extract(bound, action: PipelineAction, claim_next: bool):
+            bound.publish(
+                report,
+                lambda: True,
+                after_publication=lambda current, published: (
+                    current.complete_review_extraction_publication(
+                        action, published.report_id, now, 0, None, claim_next, None
+                    )
+                ),
+            )
+            return report.report_id, True
+
+        def propose(bound, _: str) -> str:
+            self.proposals.append(report.report_id)
+            for hook in self.on_propose:
+                hook()  # type: ignore[operator]
+            bound.publish_proposal(proposal)
+            return proposal.proposal_set_id
+
+        def providers(_bound, report_id: str) -> tuple[()]:
+            if report_id == self.successor.report_id:
+                for hook in self.on_providers:
+                    hook()  # type: ignore[operator]
+            return ()
+
+        def admit(bound, _: str) -> tuple[str, str | None]:
+            value = json.loads(bound.admit_review_case(proposal))
+            return value["status"], value.get("review_case_id")
+
+        def project(bound, action: PipelineAction) -> str:
+            outcome = bound.persist_shadow_outcome(
+                action.review_case_id or "", now, staged_action=action
+            )
+            return "stale" if outcome == "stale" else "complete"
+
+        return ReviewPreparationPipeline(
+            repository_factory=self.open,
+            libraries=(("primary", "ebooks", "lib-1", PRODUCER),),
+            discover=lambda *_: (
+                1,
+                report.file.content_digest,
+                (replace(entry("item-1", report.file.identity), library="ebooks"),),
+            ),
+            extract=extract,
+            providers=providers,
+            propose=propose,
+            admit=admit,
+            project=project,
+            clock=lambda: now,
+        )
+
+    def open(self) -> SQLiteMetadataReportRepository:
+        return open_repository(
+            self.reports_path, create=False, authority=self.owner.authority
+        )
+
+    def package_is_successor(self) -> bool:
+        repository = self.open()
+        try:
+            current = repository.current_review_package("primary", "ebooks", "item-1")
+            return current is not None and current[1] == self.successor.report_id
+        finally:
+            repository.close()
+
+
+def test_successor_finishes_when_another_lane_holds_the_gate_at_an_advance(
+    staged: _Staged,
+) -> None:
+    recovery = staged.pipeline_for(staged.successor, 30)
+    gate = _GateHeldOnce()
+    recovery._claim_lock = gate  # type: ignore[assignment]
+    # Lane 1 is claiming when lane 0's proposal stage advances.
+    staged.on_propose.append(lambda: setattr(gate, "refuse", True))
+
+    assert recovery.run_recovery_successor(staged.successor.report_id)
+
+    assert gate.refused == 1
+    assert staged.proposals.count(staged.successor.report_id) == 1
+    assert staged.package_is_successor()
+    assert not recovery.owned_claims
+
+
+def test_successor_waits_for_the_lane_that_claimed_it_first(staged: _Staged) -> None:
+    pipeline = staged.pipeline_for(staged.successor, 30)
+    waiting = threading.Event()
+    results: list[bool | BaseException] = []
+
+    def handover_wait() -> None:
+        waiting.set()
+        time.sleep(0.01)
+
+    pipeline._handover_wait = handover_wait
+
+    def recover() -> None:
+        try:
+            results.append(pipeline.run_recovery_successor(staged.successor.report_id))
+        except BaseException as error:  # noqa: BLE001 - reported below
+            results.append(error)
+
+    recovery_lane = threading.Thread(target=recover)
+
+    def lane_zero_arrives() -> None:
+        # Lane 1 already owns the staged work's provider stage, which holds
+        # no write transaction, when lane 0 asks for it; lane 1 then
+        # finishes it.
+        recovery_lane.start()
+        while not waiting.wait(0.01) and recovery_lane.is_alive():
+            pass
+
+    staged.on_providers.append(lane_zero_arrives)
+
+    # Lane 1: the ordinary claim takes the staged work first.
+    while pipeline.run_next(1):
+        pass
+    recovery_lane.join(10)
+
+    assert not recovery_lane.is_alive()
+    assert results == [True]
+    assert staged.proposals.count(staged.successor.report_id) == 1
+    assert staged.package_is_successor()
+    assert not pipeline.owned_claims
+
+
+def test_draining_holds_the_successor_for_after_restart(staged: _Staged) -> None:
+    recovery = staged.pipeline_for(staged.successor, 30)
+    recovery.begin_drain()
+
+    with pytest.raises(ReviewPipelineDraining):
+        recovery.run_recovery_successor(staged.successor.report_id)
+
+    assert staged.proposals.count(staged.successor.report_id) == 0
+    restarted = staged.pipeline_for(staged.successor, 30)
+    assert restarted.run_recovery_successor(staged.successor.report_id)
+    assert staged.package_is_successor()
+
+
+def test_successor_claims_again_when_the_other_lane_lets_it_go_mid_look(
+    staged: _Staged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lane 1 owns the work at lane 0's claim and releases it just after."""
+    pipeline = staged.pipeline_for(staged.successor, 30)
+    at_gate, lane1_owns, lane0_read, lane1_released = (
+        threading.Event() for _ in range(4)
+    )
+    results: list[bool | BaseException] = []
+    lane0: list[int] = []
+    real = pipeline._claim_lock
+
+    class Gate:
+        def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+            if lane0 and threading.get_ident() == lane0[0] and not at_gate.is_set():
+                # Lane 0 passed its ownership look and now waits for the gate.
+                at_gate.set()
+                assert lane1_owns.wait(10)
+            return real.acquire(blocking, timeout)
+
+        def release(self) -> None:
+            real.release()
+
+        def __enter__(self) -> bool:
+            return self.acquire()
+
+        def __exit__(self, *_args: object) -> None:
+            self.release()
+
+    pipeline._claim_lock = Gate()  # type: ignore[assignment]
+    original = SQLiteMetadataReportRepository.provider_retry_complete
+
+    def complete(self: SQLiteMetadataReportRepository, report_id: str) -> bool:
+        if lane0 and threading.get_ident() == lane0[0] and not lane0_read.is_set():
+            # Lane 0's claim found the work running in lane 1.
+            lane0_read.set()
+            assert lane1_released.wait(10)
+        return original(self, report_id)
+
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "provider_retry_complete", complete
+    )
+
+    def recover() -> None:
+        lane0.append(threading.get_ident())
+        try:
+            results.append(pipeline.run_recovery_successor(staged.successor.report_id))
+        except BaseException as error:  # noqa: BLE001 - reported below
+            results.append(error)
+
+    def in_provider() -> None:
+        lane1_owns.set()
+        assert lane0_read.wait(10)
+
+    staged.on_providers.append(in_provider)
+    recovery_lane = threading.Thread(target=recover)
+    recovery_lane.start()
+    assert at_gate.wait(10)
+    # Lane 1 runs the provider stage alone and claims nothing after it.
+    assert pipeline.run_next(1)
+    assert not pipeline.owned_claims
+    lane1_released.set()
+    recovery_lane.join(10)
+
+    assert not recovery_lane.is_alive()
+    assert results == [True]
+    assert staged.package_is_successor()
