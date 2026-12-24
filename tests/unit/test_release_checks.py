@@ -552,6 +552,9 @@ def test_prepare_reports_a_dry_run_of_the_checkout_version(
             "workflow_dispatch",
             "--ref",
             "refs/heads/main",
+            # Named, so the runner's own GITHUB_SHA is not the default.
+            "--commit",
+            "HEAD",
             "--repository",
             "atabbott/mechanical-librarian",
             "--publish-variable",
