@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 
@@ -42,8 +42,8 @@ function readPackage(directory) {
 }
 
 // Every module id must be a file in an npm package, a reviewed virtual module,
-// or own source in the repository that holds the frontend root (the bundle
-// imports src/mechanical_librarian/interfaces/web/settings_vocabulary.json).
+// or an existing own source file in the repository that holds the frontend root
+// (the bundle imports src/mechanical_librarian/interfaces/web/settings_vocabulary.json).
 // Anything else cannot be accounted for and fails.
 export function collectNotices(ids, root) {
   const require = createRequire(path.join(root, 'package.json'))
@@ -58,7 +58,7 @@ export function collectNotices(ids, root) {
       roots.add(path.dirname(require.resolve(`${owner}/package.json`)))
       continue
     }
-    const file = path.resolve(root, id)
+    const file = path.resolve(root, id.split('?', 1)[0])
     if (file.includes(marker)) {
       roots.add(packageRoot(file))
       continue
@@ -66,6 +66,9 @@ export function collectNotices(ids, root) {
     const relative = path.relative(repository, file)
     if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
       throw new Error(`Bundle module ${JSON.stringify(id)} is outside the repository`)
+    }
+    if (!existsSync(file)) {
+      throw new Error(`Bundle module ${JSON.stringify(id)} is not a file in the repository`)
     }
   }
   const packages = new Map()

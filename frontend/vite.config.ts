@@ -6,11 +6,15 @@ import { defineConfig } from 'vitest/config'
 import { thirdPartyNotices } from './scripts/third-party-notices.mjs'
 
 const outputDirectory = process.env.ML_FRONTEND_OUT_DIR ?? 'dist'
-const noticesOutput = process.env.ML_FRONTEND_NOTICES_OUT ?? 'build-notices/browser-packages.json'
 
 export default defineConfig({
   base: '/assets/review-app/',
-  plugins: [react(), thirdPartyNotices({ output: path.resolve(process.cwd(), noticesOutput) })],
+  plugins: [
+    react(),
+    thirdPartyNotices({
+      output: path.resolve(process.cwd(), 'build-notices/browser-packages.json'),
+    }),
+  ],
   build: {
     outDir: path.resolve(process.cwd(), outputDirectory),
     emptyOutDir: true,

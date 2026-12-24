@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import json
 import platform
@@ -159,7 +160,9 @@ def _rust_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         ),
         f"{library}/vendor/gimli-0.34.0/LICENSE-MIT": b"gimli MIT\n",
         f"{library}/vendor/gimli-0.34.0/src/LICENSE": b"nested\n",
-        f"{library}/vendor/rand-0.9.5/Cargo.toml": b'[package]\nname = "rand"\n',
+        f"{library}/vendor/rand-0.9.5/Cargo.toml": (
+            b'[package]\nname = "rand"\nlicense = "MIT OR Apache-2.0"\n'
+        ),
     }
     data = _tar(files, "w:xz")
     mirror = tmp_path / "mirror"
@@ -235,9 +238,17 @@ def test_vendored_libraries_need_a_section_in_the_licence(tmp_path: Path) -> Non
     text = "Pillow licence\n\n----\n\nLIBJPEG\n\njpeg text\n\n----\n\nLIBWEBP\n\nx\n"
     _dist(site, "pillow", licence="MIT-CMU", licences={"LICENSE": text}, record=record)
     components = _python(tmp_path, site)
-    assert [(c.name, c.version, c.text_from) for c in components[1:]] == [
-        ("libjpeg (in pillow)", "62.4.0", "pillow's licence, section LIBJPEG"),
-        ("libwebpmux (in pillow)", "3.1.2", "pillow's licence, section LIBWEBP"),
+    assert [(c.name, c.text_from, c.details) for c in components[1:]] == [
+        (
+            "libjpeg (in pillow)",
+            "pillow's licence, section LIBJPEG",
+            ("In the image: pillow.libs/libjpeg-6dc8d115.so.62.4.0",),
+        ),
+        (
+            "libwebpmux (in pillow)",
+            "pillow's licence, section LIBWEBP",
+            ("In the image: pillow.libs/libwebpmux-8fb1c9f6.so.3.1.2",),
+        ),
     ]
 
 
@@ -366,6 +377,7 @@ def test_rust_standard_library_comes_from_the_reviewed_toolchain(
     rand = crates[f"rand ({owner})"]
     assert not rand.in_image
     assert rand.reason == "used only by the standard library's tests"
+    assert rand.licence == "MIT OR Apache-2.0"
     # Path crates under the Rust project's own licence need no entry of their own.
     assert f"core ({owner})" not in crates
 
@@ -374,10 +386,16 @@ def test_rust_standard_library_comes_from_the_reviewed_toolchain(
     ("rustc", "linked", "message"),
     [
         ("2" * 40, (), "not a reviewed toolchain"),
+        (f"{RUSTC}/library/std/x.rs /rustc/{'3' * 40}", (), "names 2 Rust toolchains"),
         (RUSTC, ("tokio-1.0.0",), "crate tokio 1.0.0, which neither its SBOM"),
         (RUSTC, ("rand-0.9.5",), "crate rand 0.9.5, which neither its SBOM"),
     ],
-    ids=["unreviewed_toolchain", "unlisted_crate", "crate_listed_as_not_linked"],
+    ids=[
+        "unreviewed_toolchain",
+        "two_toolchains",
+        "unlisted_crate",
+        "crate_listed_as_not_linked",
+    ],
 )
 def test_rust_code_nothing_accounts_for_stops_the_build(
     tmp_path: Path, rustc: str, linked: tuple[str, ...], message: str
@@ -471,13 +489,72 @@ def test_file_no_package_owns_stops_the_build(tmp_path: Path, stray: str) -> Non
         notices.virtualenv_components(environment, [site], _texts(tmp_path))
 
 
-def _ffprobe(tmp_path: Path, *, version: str = "9.0.2", gpl: bool = False) -> Path:
-    statement = (
-        "ffprobe is free software; you can redistribute it and/or modify it "
-        "under the terms of the GNU Lesser General Public License as published "
-        "by the Free Software Foundation; either version 2.1 of the License, or "
-        "(at your option) any later version."
+def test_file_no_package_owns_in_another_site_stops_the_build(tmp_path: Path) -> None:
+    environment, site = _venv(tmp_path)
+    system = tmp_path / "system"
+    system.mkdir()
+    (system / "README.txt").write_text("")
+    (system / "sitecustomize.py").write_text("")
+    with pytest.raises(notices.NoticeError, match="system/sitecustomize.py"):
+        notices.virtualenv_components(environment, [site, system], _texts(tmp_path))
+
+
+def test_record_paths_are_read_as_csv(tmp_path: Path) -> None:
+    site = tmp_path / "site"
+    info = _dist(site, "commas", licences={"LICENSE": MIT})
+    (info / "RECORD").write_text('"commas/a,b.py",sha256=x,1\n')
+    (distribution,) = notices.distributions(site)
+    assert distribution.record == ("commas/a,b.py",)
+
+
+def test_sbom_licences_without_an_identifier_read_as_not_declared() -> None:
+    assert notices._sbom_licence([{"license": {"url": "x"}}]) == "not declared"
+    assert notices._sbom_licence(None) == "not declared"
+    assert (
+        notices._sbom_licence([{"license": {"id": "MIT"}}, {"expression": "Zlib"}])
+        == "(MIT) AND (Zlib)"
     )
+
+
+def test_licence_file_that_is_not_utf8_stops_the_build(tmp_path: Path) -> None:
+    site = tmp_path / "site"
+    info = _dist(site, "latin", licences={"LICENSE": MIT})
+    (info / "licenses" / "LICENSE").write_bytes(b"Copyright \xa9 Someone\n")
+    with pytest.raises(notices.NoticeError, match="is not UTF-8"):
+        _python(tmp_path, site)
+
+
+def test_download_is_retried_then_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = []
+
+    def cut(url: str, timeout: int) -> object:
+        calls.append(url)
+        raise http.client.IncompleteRead(b"partial")
+
+    monkeypatch.setattr(notices.urllib.request, "urlopen", cut)
+    monkeypatch.setattr(notices.time, "sleep", lambda seconds: None)
+    with pytest.raises(notices.NoticeError, match="cannot download https://x/y"):
+        notices.fetch("https://x/y", "0" * 64)
+    assert len(calls) == notices.FETCH_ATTEMPTS
+
+
+LGPL_STATEMENT = (
+    "ffprobe is free software; you can redistribute it and/or modify it "
+    "under the terms of the GNU Lesser General Public License as published "
+    "by the Free Software Foundation; either version 2.1 of the License, or "
+    "(at your option) any later version."
+)
+
+
+def _ffprobe(
+    tmp_path: Path,
+    *,
+    version: str = "9.0.2",
+    gpl: bool = False,
+    statement: str = LGPL_STATEMENT,
+) -> Path:
     flags = "--disable-everything --enable-ffprobe" + (" --enable-gpl" if gpl else "")
     script = tmp_path / "ffprobe"
     script.write_text(
@@ -492,6 +569,8 @@ def _ffprobe(tmp_path: Path, *, version: str = "9.0.2", gpl: bool = False) -> Pa
     directory = tmp_path / "ffmpeg"
     directory.mkdir()
     (directory / "COPYING.LGPLv2.1").write_text("GNU LESSER GENERAL PUBLIC LICENSE\n")
+    (directory / "LICENSE.md").write_text("# License\n")
+    (directory / "IJG-notice.txt").write_text("Independent JPEG Group\n")
     (directory / "source.json").write_text(
         json.dumps(
             {
@@ -509,7 +588,12 @@ def test_ffmpeg_notice_names_its_source_and_configuration(tmp_path: Path) -> Non
     assert component.licence == "LGPL-2.1-or-later"
     assert "SHA-256 of that archive: " + "a" * 64 in component.details
     assert "  --enable-ffprobe" in component.details
-    assert component.texts[0].name == "COPYING.LGPLv2.1"
+    assert [t.name for t in component.texts] == [
+        "COPYING.LGPLv2.1",
+        "LICENSE.md",
+        "IJG-notice.txt",
+    ]
+    assert "based in part on the work of the Independent JPEG" in component.details[0]
 
 
 @pytest.mark.parametrize(
@@ -517,8 +601,12 @@ def test_ffmpeg_notice_names_its_source_and_configuration(tmp_path: Path) -> Non
     [
         ({"gpl": True}, "configured with --enable-gpl"),
         ({"version": "8.0"}, "not FFmpeg 9.0.2"),
+        (
+            {"statement": LGPL_STATEMENT.replace("version 2.1", "version 3")},
+            "not licensed under LGPL-2.1-or-later",
+        ),
     ],
-    ids=["gpl_build", "other_version"],
+    ids=["gpl_build", "other_version", "other_licence"],
 )
 def test_ffmpeg_outside_the_lgpl_pin_stops_the_build(
     tmp_path: Path, options: dict[str, object], message: str

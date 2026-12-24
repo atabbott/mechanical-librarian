@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { collectNotices } from '../scripts/third-party-notices.mjs'
+import { collectNotices, thirdPartyNotices } from '../scripts/third-party-notices.mjs'
 
 let repository: string
 let root: string
@@ -29,6 +29,11 @@ const install = (
   }
 }
 const modules = (...names: string[]) => path.join(root, 'node_modules', ...names)
+const ownFile = (file: string) => {
+  mkdirSync(path.dirname(file), { recursive: true })
+  writeFileSync(file, '')
+  return file
+}
 
 describe('browser bundle notices', () => {
   it('lists each bundled package once with its root licence files, sorted', () => {
@@ -52,14 +57,16 @@ describe('browser bundle notices', () => {
       license: 'ISC',
     })
 
+    ownFile(path.join(root, 'src', 'fonts', 'inter.woff2'))
     const ids = [
       modules('zeta', 'index.js'),
       modules('zeta', 'lib', 'deep.js?commonjs-proxy'),
       modules('@scope', 'pkg', 'dist', 'esm', 'index.mjs'),
       modules('zeta', 'node_modules', 'alpha', 'index.js'),
-      path.join(root, 'src', 'main.tsx'),
+      ownFile(path.join(root, 'src', 'main.tsx')),
+      `${ownFile(path.join(root, 'src', 'styles.css'))}?inline`,
       'src/fonts/inter.woff2',
-      path.join(repository, 'src', 'shared.json'),
+      ownFile(path.join(repository, 'src', 'shared.json')),
     ]
     const notices = collectNotices(ids, root)
 
@@ -161,5 +168,69 @@ describe('browser bundle notices', () => {
   it('fails on a module outside the repository', () => {
     const outside = path.join(path.dirname(repository), 'elsewhere', 'index.js')
     expect(() => collectNotices([outside], root)).toThrow('is outside the repository')
+  })
+
+  it('fails on an id that names no file in the repository', () => {
+    expect(() => collectNotices(['virtual:helper'], root)).toThrow(
+      'Bundle module "virtual:helper" is not a file in the repository',
+    )
+  })
+
+  it('writes the notices of every chunk and asset when the bundle is generated', () => {
+    install(modules('zeta'), { name: 'zeta', version: '2.0.0', license: 'MIT' })
+    install(modules('font'), { name: 'font', version: '5.0.0', license: 'OFL-1.1' })
+    const output = path.join(repository, 'out', 'notices.json')
+    const plugin = thirdPartyNotices({ output })
+    const hooks = plugin as unknown as {
+      configResolved: (config: { root: string }) => void
+      generateBundle: (
+        this: { error: (message: string) => never },
+        options: unknown,
+        bundle: Record<string, unknown>,
+      ) => void
+    }
+    hooks.configResolved({ root })
+    const error = vi.fn((message: string): never => {
+      throw new Error(message)
+    })
+    hooks.generateBundle.call(
+      { error },
+      {},
+      {
+        'index.js': { type: 'chunk', moduleIds: [modules('zeta', 'index.js')] },
+        'font.woff2': { type: 'asset', originalFileNames: ['node_modules/font/a.woff2'] },
+      },
+    )
+    const written = JSON.parse(readFileSync(output, 'utf8')) as { packages: { name: string }[] }
+    expect(written.packages.map(({ name }) => name)).toEqual(['font', 'zeta'])
+    expect(() =>
+      hooks.generateBundle.call(
+        { error },
+        {},
+        {
+          'index.js': { type: 'chunk', moduleIds: ['\0unknown'] },
+        },
+      ),
+    ).toThrow('unreviewed virtual module')
+    expect(error).toHaveBeenCalledOnce()
+  })
+})
+
+// Vite inlines a stylesheet's `@import` without a module the plugin can see,
+// so a package imported from own CSS would ship unattributed.
+describe('own stylesheets', () => {
+  it('import no package', () => {
+    const source = path.resolve(process.cwd(), 'src')
+    const sheets = readdirSync(source, { recursive: true, encoding: 'utf8' }).filter((file) =>
+      file.endsWith('.css'),
+    )
+    expect(sheets.length).toBeGreaterThan(0)
+    for (const sheet of sheets) {
+      const text = readFileSync(path.join(source, sheet), 'utf8')
+      for (const match of text.matchAll(/@import\s+(?:url\()?\s*["']?([^"')\s;]+)/g)) {
+        const specifier = match[1] ?? ''
+        expect(specifier, `${sheet} imports ${specifier}`).toMatch(/^\.{0,2}\//)
+      }
+    }
   })
 })

@@ -194,8 +194,10 @@ with its licence, text source and whether it is in the image. The same inputs
 give the same bytes. The sections, in order:
 
 - **FFmpeg.** The `ffprobe` build, with the URL and SHA-256 of its source
-  release. The stage runs `ffprobe -L` and `-buildconf`, requires LGPL version
-  2.1 and refuses `--enable-gpl`, `--enable-nonfree` or `--enable-version3`.
+  release, its `COPYING.LGPLv2.1` and `LICENSE.md`, and the Independent JPEG
+  Group notice and acknowledgement its libjpeg-derived DCT code needs. The
+  stage runs `ffprobe -L` and `-buildconf`, requires LGPL version 2.1 and
+  refuses `--enable-gpl`, `--enable-nonfree` or `--enable-version3`.
 - **Inter.** The OFL-1.1 text described above.
 - **Browser interface packages.** A Vite plugin,
   `frontend/scripts/third-party-notices.mjs`, records every module in the
@@ -203,7 +205,8 @@ give the same bytes. The sections, in order:
   frontend build on a module it cannot attribute or a package without a
   licence file. It writes `frontend/build-notices/browser-packages.json`,
   outside `dist/`, which the asset bundle check keeps to the manifest and
-  assets; `ML_FRONTEND_NOTICES_OUT` moves it.
+  assets. Vite inlines a stylesheet's `@import` where the plugin cannot see
+  it, so a frontend test fails if own CSS imports a package.
 - **Python packages.** Every distribution in the virtual environment
   (`/opt/mechanical-librarian`), and the base image's own `pip`. Texts come
   from `.dist-info/licenses/` (PEP 639), else the legacy licence-named files.
@@ -219,7 +222,8 @@ give the same bytes. The sections, in order:
   CycloneDX SBOM in its wheel (PEP 770); each is downloaded from
   static.crates.io and checked against the SBOM's SHA-256. Build-only crates,
   compile-time macros and two crates built only for UEFI or WebAssembly
-  targets are listed as not in the image, with the reason. Its binary also
+  targets are listed as not in the image, with the reason; any other crate
+  counts as in the image, so the list errs towards too many. Its binary also
   contains the Rust standard library. The rustc commit it names must be in a
   reviewed table giving the Rust release and its `rust-src` archive's SHA-256;
   the archive, from static.rust-lang.org, is checked against both. The library

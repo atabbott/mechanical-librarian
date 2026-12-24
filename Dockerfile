@@ -43,9 +43,13 @@ RUN ./configure \
     && make -j"$(nproc)" ffprobe \
     && strip ffprobe \
     && install -m 0755 ffprobe /usr/local/bin/ffprobe
-# The licence this build is distributed under, and the release it came from,
-# for the notices stage below.
+# The licences this build is distributed under (with the IJG notice its
+# libjpeg-derived DCT code carries), and the release it came from, for the
+# notices stage below.
 RUN install -D -m 0644 COPYING.LGPLv2.1 /licenses/ffmpeg/COPYING.LGPLv2.1 \
+    && install -m 0644 LICENSE.md /licenses/ffmpeg/LICENSE.md \
+    && sed -n '1,/\*\//p' libavcodec/jrevdct.c > /licenses/ffmpeg/IJG-notice.txt \
+    && grep -q "Independent JPEG Group" /licenses/ffmpeg/IJG-notice.txt \
     && printf '{"version": "%s", "url": "https://ffmpeg.org/releases/ffmpeg-%s.tar.xz", "sha256": "%s"}\n' \
         "${FFMPEG_VERSION}" "${FFMPEG_VERSION}" "${FFMPEG_SHA256}" > /licenses/ffmpeg/source.json
 

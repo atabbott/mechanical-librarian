@@ -17,8 +17,10 @@ environment must belong to a component; anything else stops the build.
 from __future__ import annotations
 
 import argparse
+import csv
 import fnmatch
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -70,7 +72,9 @@ SECTION_INTROS = {
         "standard library of the toolchain that built it. Components marked as "
         "not in the image are named by a package's own bill of materials or "
         "the standard library's lockfile but are only used to build or test "
-        "it, or are built only for other platforms."
+        "it, or are built only for other platforms. A crate is listed as in "
+        "the image unless that is known, so the list may name more than the "
+        "binaries hold."
     ),
     "interpreter": (
         "The Python interpreter comes from the official python image. The "
@@ -78,7 +82,7 @@ SECTION_INTROS = {
         "the image records."
     ),
     "debian": (
-        "The base image is Debian 12. Each package's copyright and licence "
+        "The base image is Debian. Each package's copyright and licence "
         "file is in the image at the path given. Debian publishes the source "
         "of every package version at the address given."
     ),
@@ -235,6 +239,7 @@ CPYTHON_SBOM_NOTICES: dict[str, tuple[str, str | None]] = {
     "macholib": ("MIT", None),
     "mpdecimal": ("BSD-2-Clause", "libmpdec"),
 }
+FETCH_ATTEMPTS = 3
 SNAPSHOT_URL = "https://snapshot.debian.org/package/{source}/{version}/"
 
 
@@ -265,15 +270,15 @@ def canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def fetch(url: str, sha256: str, *, attempts: int = 3) -> bytes:
+def fetch(url: str, sha256: str) -> bytes:
     """Download `url` and refuse it unless its SHA-256 is `sha256`."""
-    for attempt in range(attempts):
+    for attempt in range(FETCH_ATTEMPTS):
         try:
             with urllib.request.urlopen(url, timeout=120) as response:
                 data: bytes = response.read()
             break
-        except OSError as error:
-            if attempt == attempts - 1:
+        except (OSError, http.client.HTTPException) as error:
+            if attempt == FETCH_ATTEMPTS - 1:
                 raise NoticeError(f"cannot download {url}: {error}") from error
             time.sleep(2**attempt)
     if hashlib.sha256(data).hexdigest() != sha256:
@@ -306,9 +311,16 @@ def archive_file(archive: tarfile.TarFile, name: str) -> str:
     return extracted.read().decode("utf-8")
 
 
+def _decode(data: bytes, name: str) -> str:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise NoticeError(f"licence file {name} is not UTF-8") from error
+
+
 def licence_texts(files: Iterable[tuple[str, bytes]]) -> tuple[Text, ...]:
     return tuple(
-        Text(name, data.decode("utf-8", errors="replace"))
+        Text(name, _decode(data, name))
         for name, data in sorted(files)
         if LICENCE_NAME.fullmatch(name)
     )
@@ -346,15 +358,24 @@ def ffmpeg_component(directory: Path, ffprobe: Path) -> Component:
     for flag in ("--enable-gpl", "--enable-nonfree", "--enable-version3"):
         if flag in flags:
             raise NoticeError(f"ffprobe was configured with {flag}")
-    text = (directory / "COPYING.LGPLv2.1").read_text(encoding="utf-8")
+    texts = tuple(
+        Text(name, (directory / name).read_text(encoding="utf-8"))
+        for name in ("COPYING.LGPLv2.1", "LICENSE.md", "IJG-notice.txt")
+    )
     return Component(
         section="ffmpeg",
         name="FFmpeg (ffprobe)",
         version=version,
         licence="LGPL-2.1-or-later",
-        text_from=f"COPYING.LGPLv2.1 in the FFmpeg {version} source release",
-        texts=(Text("COPYING.LGPLv2.1", text),),
+        text_from=(
+            f"COPYING.LGPLv2.1, LICENSE.md and the notice at the top of "
+            f"libavcodec/jrevdct.c in the FFmpeg {version} source release"
+        ),
+        texts=texts,
         details=(
+            "This software is based in part on the work of the Independent JPEG "
+            "Group (FFmpeg's libavcodec/jrevdct.c, jfdctfst.c and "
+            "jfdctint_template.c; see LICENSE.md below).",
             f"Built from the FFmpeg {version} source release: {url}",
             f"SHA-256 of that archive: {sha256}",
             "Build configuration, as ffprobe -buildconf reports it:",
@@ -444,14 +465,14 @@ def distributions(site: Path) -> Iterator[Distribution]:
             (info / "METADATA").read_text(encoding="utf-8")
         )
         licence = metadata.get("License-Expression") or metadata.get("License")
-        record = (info / "RECORD").read_text(encoding="utf-8").splitlines()
+        rows = csv.reader((info / "RECORD").read_text(encoding="utf-8").splitlines())
         yield Distribution(
             name=canonical(metadata["Name"]),
             version=metadata["Version"],
             licence=(licence or "not declared").strip(),
             site=site,
             info=info,
-            record=tuple(line.rsplit(",", 2)[0] for line in record if line),
+            record=tuple(row[0] for row in rows if row),
         )
 
 
@@ -462,7 +483,7 @@ def distribution_texts(distribution: Distribution) -> tuple[Text, ...]:
         texts = tuple(
             Text(
                 path.relative_to(licences).as_posix(),
-                path.read_text(encoding="utf-8", errors="replace"),
+                _decode(path.read_bytes(), str(path)),
             )
             for path in paths
         )
@@ -502,9 +523,10 @@ def vendored_libraries(
             Component(
                 section="bundled",
                 name=f"{stem} (in {distribution.name})",
-                version=(matched["version"] or "") if matched else "",
+                version="",
                 licence=f"given in {distribution.name}'s licence",
                 text_from=f"{distribution.name}'s licence, section {heading}",
+                details=(f"In the image: {directory}/{file}",),
             )
         )
     return components
@@ -610,9 +632,18 @@ def rust_std_components(
             licence="",
             text_from="",
         )
+        vendored = f"{RUST_LIBRARY}/vendor/{name}-{crate_version}"
         if name in RUST_STD_NOT_LINKED:
+            licence = "not declared"
+            if f"{vendored}/Cargo.toml" in files:
+                licence = _crate_licence(files, f"{vendored}/Cargo.toml")
             components.append(
-                replace(item, in_image=False, reason=RUST_STD_NOT_LINKED[name])
+                replace(
+                    item,
+                    licence=licence,
+                    in_image=False,
+                    reason=RUST_STD_NOT_LINKED[name],
+                )
             )
         elif "source" not in package:
             if name not in RUST_STD_PATH_CRATES:
@@ -633,7 +664,6 @@ def rust_std_components(
                     )
                 )
         else:
-            vendored = f"{RUST_LIBRARY}/vendor/{name}-{crate_version}"
             texts = licence_texts(
                 (path.rsplit("/", 1)[1], data)
                 for path, data in files.items()
@@ -719,21 +749,29 @@ def _crate_licence(files: dict[str, bytes], manifest: str) -> str:
     return str(package.get("license", "not declared"))
 
 
+def _sbom_licence(licences: object) -> str:
+    """A CycloneDX `licenses` list as one expression (joined with AND)."""
+    found = []
+    for item in licences if isinstance(licences, list) else []:
+        if not isinstance(item, dict):
+            continue
+        declared = item.get("expression") or item.get("license") or {}
+        if isinstance(declared, dict):
+            declared = declared.get("id") or declared.get("name")
+        if isinstance(declared, str) and declared:
+            found.append(declared)
+    if not found:
+        return "not declared"
+    return found[0] if len(found) == 1 else " AND ".join(f"({x})" for x in found)
+
+
 def crate_component(
     distribution: Distribution, entry: dict[str, object], crates_url: str
 ) -> Component:
     name, version = str(entry.get("name")), str(entry.get("version"))
     if not str(entry.get("purl", "")).startswith("pkg:cargo/"):
         raise NoticeError(f"{distribution.name} SBOM lists non-crate {name} {version}")
-    licences = entry.get("licenses") or []
-    licence = "not declared"
-    if isinstance(licences, list) and licences:
-        first = licences[0]
-        if isinstance(first, dict):
-            declared = first.get("expression") or first.get("license", {})
-            if isinstance(declared, dict):
-                declared = declared.get("id") or declared.get("name")
-            licence = str(declared)
+    licence = _sbom_licence(entry.get("licenses"))
     owner = f"in {distribution.name}"
     if entry.get("scope") == "excluded":
         return Component(
