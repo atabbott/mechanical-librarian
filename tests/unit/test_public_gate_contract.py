@@ -112,7 +112,8 @@ def test_qualifies_pull_request_heads_and_merged_main() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert "pull_request:" in workflow
     assert "types: [opened, synchronize, reopened]" in workflow
-    assert "  push:\n    branches: [main]\n" in workflow
+    assert '    branches: [main, "release/**"]\n' in workflow
+    assert workflow.count("branches:") == 1
     assert "ready_for_review" not in workflow
 
 
@@ -282,7 +283,13 @@ def test_the_documented_check_set_matches_the_gate_workflow() -> None:
     directory = ROOT / ".github" / "workflows"
     assert sorted(
         path.name for path in directory.iterdir() if path.suffix in {".yml", ".yaml"}
-    ) == ["public-gate.yml", "scheduled-audit.yml"]
+    ) == ["public-gate.yml", "release.yml", "scheduled-audit.yml"]
+    # The release workflow builds releases and gates nothing: no pull request
+    # or branch push starts it (its own contract is
+    # `test_release_workflow_contract.py`).
+    release = (directory / "release.yml").read_text(encoding="utf-8")
+    assert "pull_request" not in release
+    assert "branches:" not in release
     # The weekly audit reruns one gate scan on `main` and gates nothing: it is
     # started by the clock or by hand, never by a pull request or a push.
     scheduled = (directory / "scheduled-audit.yml").read_text(encoding="utf-8")

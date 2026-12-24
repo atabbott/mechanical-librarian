@@ -309,30 +309,52 @@ def _matches(manager: dict[str, object], path: str) -> list[re.Match[str]]:
     return list(re.finditer(pattern.replace("(?<", "(?P<"), (ROOT / path).read_text()))
 
 
-def test_custom_managers_are_exactly_the_osv_and_ffmpeg_pins() -> None:
+def test_custom_managers_are_exactly_the_image_and_ffmpeg_pins() -> None:
     assert CONFIG["ignorePresets"] == ["customManagers:tsconfigNodeVersions"]
     assert sorted(m["depNameTemplate"] for m in CONFIG["customManagers"]) == [
         "ffmpeg",
+        "ghcr.io/anchore/syft",
         "ghcr.io/google/osv-scanner",
+        "registry",
     ]
 
 
 def test_osv_custom_manager_is_narrow_and_digest_bound() -> None:
     manager = _custom_manager("ghcr.io/google/osv-scanner")
     assert manager["managerFilePatterns"] == [
-        r"/^\.github/workflows/(?:public-gate|scheduled-audit)\.yml$/"
+        r"/^\.github/workflows/(?:public-gate|release|scheduled-audit)\.yml$/"
     ]
     assert manager["datasourceTemplate"] == "docker"
     pins = set()
     for path in (
         ".github/workflows/public-gate.yml",
+        ".github/workflows/release.yml",
         ".github/workflows/scheduled-audit.yml",
     ):
         (match,) = _matches(manager, path)
         assert re.fullmatch(r"sha256:[a-f0-9]{64}", match["currentDigest"])
         pins.add(match[0])
-    # Both workflows run one scanner, so Renovate moves them together.
+    # The three workflows run one scanner, so Renovate moves them together.
     assert len(pins) == 1
+
+
+@pytest.mark.parametrize(
+    ("dep_name", "image"),
+    (
+        ("ghcr.io/anchore/syft", "ghcr.io/anchore/syft"),
+        ("registry", "docker.io/library/registry"),
+    ),
+    ids=("syft", "registry"),
+)
+def test_release_tool_images_are_each_watched_once_by_digest(
+    dep_name: str, image: str
+) -> None:
+    manager = _custom_manager(dep_name)
+    assert manager["managerFilePatterns"] == [r"/^\.github/workflows/release\.yml$/"]
+    assert manager["datasourceTemplate"] == "docker"
+    (match,) = _matches(manager, ".github/workflows/release.yml")
+    assert match[0].startswith(f"{image}:")
+    assert re.fullmatch(r"sha256:[a-f0-9]{64}", match["currentDigest"])
 
 
 @pytest.mark.parametrize(
