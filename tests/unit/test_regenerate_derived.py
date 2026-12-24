@@ -3100,10 +3100,12 @@ def test_a_report_whose_release_fails_prints_failed_and_shows_again(
 
 # --- A commit whose last step fails (crash finding C) ---------------------------
 
-# How the session's `COMMIT` fails: before it saves anything; once it has
-# written the database, unable to delete the journal, which a later read then
-# finds hot and rolls back, as SQLite does when that delete fails; or after
-# the change is saved and the journal is gone.
+# How the session's `COMMIT` fails: before it saves anything, with the
+# transaction still open for the run's own ROLLBACK (SQLite itself would
+# already have rolled it back); once it has written the database, unable to
+# delete the journal, which a later read then finds hot and rolls back, as
+# SQLite does when that delete fails; or after the change is saved and the
+# journal is gone.
 _BEFORE, _JOURNAL_LEFT, _SAVED = "before", "journal_left", "saved"
 
 
