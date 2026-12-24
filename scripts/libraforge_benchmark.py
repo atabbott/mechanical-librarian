@@ -692,12 +692,18 @@ def feed(
 
     Each batch of ``batch`` books moves at once, then the library is asked to
     scan, then the feed sleeps until the next batch is due. Books already in
-    the library are skipped, so a stopped feed can be started again.
+    the library are skipped, so a stopped feed can be started again; when
+    none is left to move, it asks for one scan, in case the stop came before
+    the last batch's scan.
     """
     staging, library = staging.resolve(), library.resolve()
     if staging == library or staging in library.parents or library in staging.parents:
         raise BenchmarkError("The staging and library folders must not overlap.")
     pending = _pending(books, staging, library)
+    if not pending and scan is not None:
+        # Every book has moved, but a stopped run may have missed its last
+        # scan; ask once more so the final batch is found.
+        scan()
     moved = 0
     for start in range(0, len(pending), batch):
         for book in pending[start : start + batch]:

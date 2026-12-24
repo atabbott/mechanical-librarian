@@ -389,6 +389,32 @@ def test_feed_refuses_to_replace_a_book_already_in_the_library(tmp_path: Path) -
         )
 
 
+def test_a_feed_started_again_after_its_last_move_still_scans(tmp_path: Path) -> None:
+    staging, library = tmp_path / "staging", tmp_path / "library"
+    books = benchmark.parse_book_list(_list(_entry()))
+    benchmark.generate(books, staging, io.StringIO(), resume=False)
+
+    def unreachable() -> None:
+        raise benchmark.BenchmarkError("Audiobookshelf cannot be reached for a scan.")
+
+    with pytest.raises(benchmark.BenchmarkError, match="scan"):
+        benchmark.feed(
+            books, staging, library, 60, io.StringIO(), batch=1, scan=unreachable
+        )
+    scans: list[int] = []
+    again = benchmark.feed(
+        books,
+        staging,
+        library,
+        60,
+        io.StringIO(),
+        batch=1,
+        scan=lambda: scans.append(len(list(library.rglob("*.m4b")))),
+    )
+    assert (again, scans) == (0, [1])
+    assert not list(staging.rglob("*.m4b"))
+
+
 def test_feed_checks_every_book_before_moving_any(tmp_path: Path) -> None:
     staging, library = tmp_path / "staging", tmp_path / "library"
     books = benchmark.parse_book_list(
