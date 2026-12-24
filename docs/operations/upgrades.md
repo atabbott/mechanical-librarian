@@ -495,7 +495,9 @@ one device, and 100 in all, in any five minutes.
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | As in [What is refused](#what-is-refused). |
 | "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your backup. |
 | "A database was partly moved to /data/set-aside/. Do not restore a backup. Free space on /data or fix its ownership, then restart the container to finish the move." | Free space, or give the runtime user ownership of `/data`, then restart. |
-| "Nothing has been changed yet. This upgrade resets what it cannot keep:" and a list | Read the list, enter the owner password and choose Finish upgrade. The server starts a few minutes later. To keep everything as it is, start the previous build again. If the page says the database has no owner password, do that and finish setup first. |
+| "Nothing has been changed yet. This upgrade resets what it cannot keep:" and a list | Read the list, enter the owner password and choose Finish upgrade. Mechanical Librarian starts a few minutes later, and the link on the next page opens it then. To keep everything as it is, start the previous build again. |
+| "This database has no owner password yet, so the upgrade cannot finish. Start the previous build, finish setup, then start this build again." | Start the previous build, finish setup there so the database has an owner password, then start this build again. |
+| "The owner password hash file could not be read, or holds no usable Argon2id hash, so the upgrade cannot finish. Correct the file, then restart the container." | Check that `review.owner_password_hash_file` names the file, that it is a regular file only its owner can read, and that it holds one Argon2id hash. [Forgotten owner password](deployment.md#forgotten-owner-password) shows how to write one. Then restart the container. |
 
 ## What is refused
 

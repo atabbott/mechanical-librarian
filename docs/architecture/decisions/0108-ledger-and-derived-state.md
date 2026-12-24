@@ -1224,10 +1224,12 @@ smallest upgrade also needs it run by hand.
    never runs by itself: the waiting page asks for the owner password, with
    the exact Host and Origin, a token made for that process and the digest
    of the ledger and the steps the page showed. It is not an import, a
-   generic migration or a downgrade. **Clean rebuild required** remains only
-   for a database with no `ledger_meta` or an altered object. The mechanism
-   is built ahead of its first use, and this build's chain has no reset
-   step. The [amendment](#amendment-the-reset-step-is-built-before-its-first-use-2156) gives the rules.
+   generic migration or a downgrade. **Clean rebuild required** remains
+   for a database with no `ledger_meta` or an altered object, and for a
+   change that cannot keep a table no reset may empty
+   ([amendment](#amendment-the-reset-step-is-built-before-its-first-use-2156)).
+   The mechanism is built ahead of its first use, and this build's chain
+   has no reset step. The [amendment](#amendment-the-reset-step-is-built-before-its-first-use-2156) gives the rules.
 9. **The command stays**, with its report and flag. Without the flag it
    still stops at its report when a Resume request or policy check would
    be closed. Decisions 7 (#2154) and 10 (#2153) have landed, so a cover
@@ -1628,8 +1630,10 @@ cannot tell apart.
 It replaces three parts of decision 8 of the
 [upgrade-on-start amendment](#amendment-upgrade-on-start-2155): "after the
 revocation", "the signed-in owner … with the session, Host, Origin, CSRF
-token, an idempotency key and the digest of the report shown", and "No reset
-step is built until a change needs one". It also replaces decision 4's "which
+token, an idempotency key and the digest of the report shown", "**Clean
+rebuild required** remains only for a database with no `ledger_meta` or an
+altered object", and "No reset step is built until a change needs one". It
+also replaces decision 4's "which
 exists only once a change ships a reset step" and its one attempt per start
 where a confirmation is given, the Stages sentence on decision 8, and "A
 change whose meaning cannot be preserved is not migrated" under
@@ -1725,27 +1729,42 @@ not be built as written:
 7. **The page.** While a reset is pending the waiting page lists the words
    under "Nothing has been changed yet. This upgrade resets what it cannot
    keep:", then says "Your settings, write permissions, API keys and owner
-   password are kept.", "A copy of the database as it is now is kept as the
-   restore point. Delete it in Settings once you are satisfied." and "To
-   keep everything as it is, start the previous build again." It has one
-   form, the owner password and a Finish upgrade button, sent to
-   `POST /finish-update`. The readiness and owner health words are the
+   password are kept.", "Finish upgrade first takes a copy of the database
+   as it is now, the restore point. It is kept for 30 days, or until you
+   delete it in Settings." and "To keep everything as it is, start the
+   previous build again." It has one form, the owner password and a Finish
+   upgrade button, sent to `POST /finish-update`. A form from before a
+   restart says "The container restarted after this page was shown, so
+   nothing was reset. This page is now current: enter the owner password
+   again to finish the upgrade."; the start's own second attempt that finds
+   another ledger says "The database changed after this page was shown, so
+   nothing was reset. Check the list above, then finish the upgrade." With
+   no usable verifier the page leaves out the restore point and previous
+   build lines and gives the reason as its alert; with no owner password
+   its kept line is "Your settings, write permissions and API keys are
+   kept." The finishing page says "Mechanical Librarian starts in a few
+   minutes. Until then the link below does not answer." over a plain link
+   to `/`, "Open Mechanical Librarian", since reloading the answer to a
+   form would send it again. The readiness and owner health words are the
    waiting page's own, and the log reason is `reset`.
 8. **The password is the authority, for that one request.** The form is
    answered without a session or a cookie. The route checks, in this order:
    the exact Host, as on every request but the health words (`400`); the
-   exact Origin (`403`); a body of at most 4 KiB (`413`); exactly one `password`, `token` and `digest` and
-   nothing else (`400`); that the token is the one made for this process
-   and the digest is the page's, both compared in constant time (`409`,
-   with the page and its out-of-date line, not counted as an attempt); the
-   attempt limit, five from one client and 100 in all in 300 seconds,
-   counted in the process's memory (`429`); a password of 1 to 1,024 UTF-8
-   bytes (`400`); and the password against the owner's Argon2 verifier
-   (`401`). The verifier is the hash file's in file mode and the stored
+   exact Origin (`403`); a body of at most 4 KiB (`413`; a client that
+   leaves mid-body gets `400`); exactly one `password`, `token` and
+   `digest` and nothing else (`400`); that the token is the one made for
+   this process and the digest is the page's, both compared in constant
+   time (`409`, with the page and its restart line, not counted as an
+   attempt); a password of 1 to 1,024 UTF-8 bytes (`400`, not counted, since
+   it is never verified); the attempt limit, five from one client and 100
+   in all in 300 seconds, counted in the process's memory (`429`); and the
+   password against the owner's Argon2 verifier (`401`). The verifier is the hash file's in file mode and the stored
    one, read at admission, in store mode. Without a usable verifier the
    page has no form and no such route, and says why. On success the route
    answers the "Upgrading" page, the waiting server stops and the start
-   gets the digest.
+   gets the digest. The page validates the field itself (`novalidate`), so
+   an empty one gets its own line, and focus returns to the field whenever
+   a line is shown.
 9. **One more attempt for each confirmation.** A start makes its one
    attempt. When that attempt ends at a pending reset and the page hands
    back a confirmed digest, the start makes one more attempt with it. If
@@ -1816,9 +1835,10 @@ to do; the digest moves with the rows, either format, the tables and the
 words, and one made by another process is out of date. A kill inside a
 confirmed reset, after the deletes and at commit, rolls back, and the rerun
 completes. The form's refusals are each tested in
-order, with the body at 4,096 and 4,097 bytes, both attempt limits and
-their window, a stale token or digest not counted, and the password
-checked off the event loop. A real listener in file and store mode, direct,
+order, with the body at 4,096 and 4,097 bytes, a client that leaves
+mid-body, both attempt limits and their window, a stale token or digest
+and a password outside its bounds not counted, and the password checked
+off the event loop. A real listener in file and store mode, direct,
 behind a proxy and over `http`, answers the page, refuses a wrong password,
 accepts the right one, stops by itself and returns the digest. The container
 start runs the confirmed reset once and serves; left unconfirmed, it changes
@@ -1826,5 +1846,7 @@ nothing. The command stops before its report with and without the flag.
 The notice lists what each run since the dismissal reset, in run order,
 through a later run that resets nothing, and lists nothing for a run whose
 audit row names no migration. A browser run covers the page at three
-widths, light and dark, at 200% text, in keyboard order, with the wrong and
-the right password.
+widths, light and dark, at 200% text, in keyboard order, with an empty
+field, the wrong password, a form from before a restart and the right
+password, each refusal returning focus to the field, the finishing page's
+link as a plain `GET`, and the two pages without a form.
