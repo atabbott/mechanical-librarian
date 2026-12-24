@@ -1292,6 +1292,10 @@ def test_leaving_automatic_reconciles_a_store_whose_only_automatic_record_is_a_d
     ).fetchone() == (policy_id, generation + kept)
     transition = repository.metadata_policy_transition()
     if kept:
+        assert connection.execute(
+            "SELECT count(*) FROM current_review_case_lineages "
+            "WHERE review_case_id IS NOT NULL"
+        ).fetchone() == (0,)
         assert transition is not None
         assert (
             transition.from_policy_id,

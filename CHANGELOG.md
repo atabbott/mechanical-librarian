@@ -1023,8 +1023,9 @@ brackets are GitHub issues.
 - Automatically apply ready description advice now writes the adviser's text
   only where your policy sets Description to Automatic, the default. Before,
   it also wrote under Ask me. Under Ask me you can still choose the text in
-  Library. A description offers Resume automatic handling only while both
-  hold. No rebuild or regeneration is needed (#2354).
+  Library. Resume automatic handling is offered for a description only with
+  the switch on and Description set to Automatic. No rebuild or regeneration
+  is needed (#2354).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
