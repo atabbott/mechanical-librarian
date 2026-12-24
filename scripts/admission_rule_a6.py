@@ -499,6 +499,8 @@ def table_for(version: str) -> Table | None:
     (#1477), which no measured snapshot's packet can meet: each predates the
     owner link, so its summaries never mark a value link-only. v29 extends that
     gate to the rich fields' Automatic outcome, outside the mirrored clauses.
+    v30 widens only the title reason sets the clauses read (#2250), which the
+    replay takes from the engine itself.
     """
     matched = _ENGINE.match(version)
     if matched is None:
@@ -508,7 +510,7 @@ def table_for(version: str) -> Table | None:
         return "v9"
     if number == 22:
         return "v22"
-    if 23 <= number <= 29:
+    if 23 <= number <= 30:
         return "v23"
     return None
 
