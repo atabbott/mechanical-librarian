@@ -1423,22 +1423,30 @@ class ReviewerAccessOperations:
         changed or it is not the question ``expected``; while its service is
         paused, it takes the due check now, so one that fails before it is
         sent never spends it, or is refused if another question took it.
-        Whether it is the check."""
+        Whether it is the check. A store that fails meanwhile closes it too."""
         revision, engine = identity[0], cast("ReviewerEngine", identity[1])
-        if not self._repository.revision_is_current(revision) or (
-            expected is not None and identity != expected
-        ):
+        try:
+            current = self._repository.revision_is_current(revision)
+        except BaseException:
+            close()
+            raise
+        if not current or (expected is not None and identity != expected):
             close()
             raise ReviewerAccessApplicationError("access_changed", identity)
         if paused is None:
             return False
         now = int(self._clock())
-        if cast(
-            "bool",
-            self._serialized(
-                lambda: self._repository.claim_hold(engine, revision, now)
-            ),
-        ):
+        try:
+            claimed = cast(
+                "bool",
+                self._serialized(
+                    lambda: self._repository.claim_hold(engine, revision, now)
+                ),
+            )
+        except BaseException:
+            close()
+            raise
+        if claimed:
             return True
         close()
         raise ReviewerAccessApplicationError(paused, identity)

@@ -1955,3 +1955,30 @@ def test_a_question_that_fails_before_it_is_sent_leaves_the_check_untaken() -> N
     operations.dispatch_description_rewrite().close()
     with pytest.raises(ReviewerAccessApplicationError, match="^quota_exhausted$"):
         operations.dispatch_description_rewrite()
+
+
+@pytest.mark.parametrize("failing", ["revision_is_current", "claim_hold"])
+def test_a_question_whose_store_fails_as_it_is_handed_out_is_closed(
+    failing: str,
+) -> None:
+    """A built client is closed when the store fails while the question is
+    handed out, reading the access revision or taking the due check, and
+    the store's failure is what the caller sees (#2279).
+
+    Negative control: without closing on the store's failure, no close is
+    recorded."""
+    operations, calls, refusal, now = _paused_operations()
+    refusal[0] = "quota_exhausted"
+    with pytest.raises(OpenRouterReviewerError):
+        _ask(operations)
+    refusal[0] = None
+    now[0] = 4_600
+    calls.clear()
+
+    def fault(*_args: object) -> bool:
+        raise ReviewerAccessStoreError("reviewer access is unavailable")
+
+    setattr(operations._repository, failing, fault)
+    with pytest.raises(ReviewerAccessStoreError):
+        operations.dispatch_cover_observation()
+    assert [call[:2] for call in calls] == [("close", "anthropic")]
