@@ -6353,19 +6353,28 @@ def _alternatives(
         ):
             # A list that holds the current memberships in another order
             # names the same series, so it is offered in the current order,
-            # each membership as the source spells it: a source that reorders
+            # each membership as a source spells it: a source that reorders
             # its list between reads never reopens a written series (#2364).
-            offered = list(cast("tuple[TargetSeries, ...]", proposal_value.value))
-            ordered: list[TargetSeries] = []
-            for current in cast("tuple[TargetSeries, ...]", target.value):
-                match = next(
-                    item
-                    for item in offered
-                    if _series_order((item,)) == _series_order((current,))
+            # Every grouped list is put in that order before one is taken, so
+            # which source reordered never decides the spelling.
+            in_current_order: list[ProposalValue] = []
+            for listed in proposal_values:
+                offered = list(cast("tuple[TargetSeries, ...]", listed.value))
+                ordered: list[TargetSeries] = []
+                for current in cast("tuple[TargetSeries, ...]", target.value):
+                    match = next(
+                        item
+                        for item in offered
+                        if _series_order((item,)) == _series_order((current,))
+                    )
+                    offered.remove(match)
+                    ordered.append(match)
+                in_current_order.append(
+                    ProposalValue(ProposalValueKind.SERIES, tuple(ordered))
                 )
-                offered.remove(match)
-                ordered.append(match)
-            reordered = ProposalValue(ProposalValueKind.SERIES, tuple(ordered))
+            reordered = min(
+                in_current_order, key=lambda listed: canonical_json(listed.to_data())
+            )
             respelled = reordered != proposal_value
             proposal_value = reordered
         if (

@@ -21,6 +21,7 @@ from mechanical_librarian.adapters.providers.audible_catalog_metadata import (
 from mechanical_librarian.adapters.providers.audnexus_metadata import (
     AudnexusMetadataProvider,
 )
+from mechanical_librarian.domain.decision_question import decision_question
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     FieldState,
@@ -31,7 +32,6 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
     TargetSeries,
 )
-from mechanical_librarian.domain.decision_question import decision_question
 from mechanical_librarian.domain.proposal_set import (
     ProposalAssessment,
     ProposalOutcome,
@@ -48,7 +48,10 @@ from tests.support.audiobook_reports import (
 _ASIN = "B0SYNE7P1K"
 _LANTERN = {"title": "Lantern Coast", "sequence": "1"}
 _HARBOR = {"title": "Harbor Lights Cycle", "sequence": "4"}
-_WRITTEN = (TargetSeries("Lantern Coast", "1"), TargetSeries("Harbor Lights Cycle", "4"))
+_WRITTEN = (
+    TargetSeries("Lantern Coast", "1"),
+    TargetSeries("Harbor Lights Cycle", "4"),
+)
 
 
 def _audible(series: list[dict[str, str]]) -> ProviderCandidate:
@@ -113,12 +116,15 @@ def _report(
     source: str,
     series: list[dict[str, str]],
     written: tuple[TargetSeries, ...] | None,
+    *others: tuple[str, list[dict[str, str]]],
 ) -> MetadataReport:
-    observe, authority = _SOURCES[source]
     report = admitted_audiobook_report(
         local_claims(_ASIN),
-        additional_providers=(
-            manual_audiobook_observation(source, authority, observe(series)),
+        additional_providers=tuple(
+            manual_audiobook_observation(
+                name, _SOURCES[name][1], _SOURCES[name][0](listed)
+            )
+            for name, listed in ((source, series), *others)
         ),
     )
     if written is None:
@@ -152,9 +158,7 @@ def _question(report: MetadataReport) -> object:
     report = MetadataReport.from_json(report.to_json())
     case = ReviewCase.create(evaluate_report(report), report)
     target = next(
-        field
-        for field in case.target["fields"]
-        if field.get("destination") == "series"
+        field for field in case.target["fields"] if field.get("destination") == "series"
     )
     return decision_question(case.proposals, target, "series")
 
@@ -230,3 +234,16 @@ def test_a_respelled_list_keeps_its_spelling_in_the_current_order(source):
             TargetSeries("Harbor Lights Cycle", "4"),
         )
     assert _question(reordered) == _question(same_order)
+
+
+def test_which_of_two_sources_reorders_never_changes_the_offer():
+    respelled = dict(_LANTERN, title="The Lantern Coast Series")
+    offers = set()
+    for audible in ([respelled, _HARBOR], [_HARBOR, respelled]):
+        for audnexus in ([_LANTERN, _HARBOR], [_HARBOR, _LANTERN]):
+            report = _report("audible", audible, _WRITTEN, ("audnexus", audnexus))
+            result = _series(evaluate_report(report))
+            assert result.outcome is ProposalOutcome.KEEP
+            (option,) = result.alternatives
+            offers.add((option.value.value, _question(report)))
+    assert len(offers) == 1
