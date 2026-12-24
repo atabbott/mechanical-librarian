@@ -7,8 +7,9 @@ the case it was chosen on once that comparison is replaced, after a reviewer
 change for one (#2289).
 `check_cover_answer` runs inside the comparison's own transaction, before
 Automatic's admission, and writes the answer's `carry_outcomes` row: `carried`
-where the comparison offers the same picture, by its transport digest, and
-the carried decision, formed by the decision store's recorder, moves the
+where the comparison offers the same picture, by its transport digest, over
+the cover the owner chose it over (as the comparison they chose on read it,
+or by its file once that comparison is gone), and the carried decision, formed by the decision store's recorder, moves the
 pointer to its own owner selection; otherwise the cover is asked again on the
 case, with the pointer kept and settling nothing there. While a write of the
 answer is under way or a Resume over it is open, or after a published case's
@@ -21,6 +22,7 @@ carried answer is the record's answer then, and is checked in its turn.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable, Mapping
 from typing import Final, cast
@@ -102,8 +104,9 @@ _ANSWERED_HERE_SQL = (
 # accept not yet written, not answered here (`_ANSWERED_HERE_SQL`), with no
 # final outcome on the case and episode; with the case's document, its chosen
 # picture's digest, whether it took the cover over, whether its owner
-# confirmed an unverified match, and its provisional outcome there. Bound by
-# the comparison's case and that case's episode.
+# confirmed an unverified match, its provisional outcome there, the
+# comparison it was chosen on and the work as read then. Bound by the
+# comparison's case and that case's episode.
 _OWED_SQL = (
     "SELECT record.answer_id,record.connection_name,record.library_name,"
     "record.item_id,record.carry_eligible,review.document,"
@@ -111,7 +114,9 @@ _OWED_SQL = (
     "json_extract(selection.document,'$.confirmation.confirm_unverified_match') "
     "IS 1,(SELECT waiting.outcome FROM carry_outcomes waiting "
     "WHERE waiting.answer_id=record.answer_id AND waiting.review_case_id=:case "
-    "AND waiting.episode=:episode) FROM current_review_case_lineages lineage "
+    "AND waiting.episode=:episode),selection.consideration_id,"
+    "json_extract(selection.document,'$.target') "
+    "FROM current_review_case_lineages lineage "
     "JOIN review_cases review ON review.review_case_id=lineage.review_case_id "
     "JOIN owner_field_answers record ON record.connection_name=lineage.connection_name "
     "AND record.library_name=lineage.library_name "
@@ -191,12 +196,16 @@ def check_cover_answer(
     connection.execute("SAVEPOINT cover_question_check")
     try:
         plan, _written = _chain_plan(connection, answer_id, "cover")
+        case = ReviewCase.from_json(str(row[5]))
         answer = CheckedCover(
             resume=resume_state(connection, key),
             carry_eligible=bool(row[4]),
             plan=plan,
             transport_sha256=cast("str | None", row[6]),
             confirmed_unverified=bool(row[8]),
+            chosen_over=_chosen_over(connection, str(row[10])),
+            cover_file_same=_cover_file(json.loads(str(row[11])))
+            == _cover_file(case.target),
         )
         candidates = cast(
             "list[Mapping[str, object]]", consideration.get("candidates") or []
@@ -212,7 +221,7 @@ def check_cover_answer(
         if outcome == "carried":
             outcome, carried = _carry(
                 connection,
-                ReviewCase.from_json(str(row[5])),
+                case,
                 consideration,
                 (answer_id, key),
                 (answer, bool(row[7])),
@@ -234,6 +243,38 @@ def check_cover_answer(
         connection.execute("ROLLBACK TO cover_question_check")
         connection.execute("RELEASE cover_question_check")
         put_off_refused_check(connection, case_id, at)
+
+
+def _chosen_over(
+    connection: sqlite3.Connection, consideration_id: str
+) -> tuple[str | None] | None:
+    """What comparison ``consideration_id``, the one an owner chose a cover
+    on, read of the cover Audiobookshelf held then: ``(digest,)``, None in it
+    where none read; None where the comparison is no longer stored, as after
+    `regenerate-derived`, which keeps the choice and not its comparison."""
+    row = connection.execute(
+        "SELECT json_extract(document,'$.incumbent_digest') "
+        "FROM cover_considerations WHERE consideration_id=?",
+        (consideration_id,),
+    ).fetchone()
+    return None if row is None else (cast("str | None", row[0]),)
+
+
+def _cover_file(target: object) -> object:
+    """The cover field of ``target``, a work as read: the cover file
+    Audiobookshelf names, by its path's digest, and its state; None where
+    ``target`` names none."""
+    fields = target.get("fields") if isinstance(target, Mapping) else None
+    if not isinstance(fields, list):
+        return None
+    return next(
+        (
+            field
+            for field in fields
+            if isinstance(field, Mapping) and field.get("destination") == "cover"
+        ),
+        None,
+    )
 
 
 def put_off_refused_check(

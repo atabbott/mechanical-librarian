@@ -64,8 +64,14 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     FieldEffectOperation,
 )
+from mechanical_librarian.domain.cover_evidence import CoverArtifact, CoverSourceKind
 from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecisionError
-from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.metadata_report import (
+    MetadataReport,
+    TargetDestination,
+    TargetField,
+    TargetFieldState,
+)
 from mechanical_librarian.domain.owner_link import OwnerLinkTarget
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.cli import regenerate as cli
@@ -83,6 +89,7 @@ from tests.integration.test_regenerate_derived_owner_state import (
     _run,
 )
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+from tests.support.cover_producers import _preview
 from tests.support.cover_reviewer_results import _observer_result
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.ledger_partition import rewrite
@@ -176,6 +183,42 @@ def _without(report: MetadataReport, artifact_id: str) -> MetadataReport:
     )
 
 
+def _with_new_current_cover(
+    root: Path, report: MetadataReport, *, moved: bool = False
+) -> MetadataReport:
+    """The report a later reading makes after the owner put another picture
+    on the work as its cover in Audiobookshelf itself: other bytes in the
+    same cover file, or (`moved`) in another file."""
+    payload = _preview(9)
+    original = b"owner-uploaded-in-audiobookshelf"
+    artifact = CoverArtifact.create(original, payload, "image/png", 1600, 2400)
+    CoverArtifactStore(root / "artifacts").stage(artifact, original, payload)
+    target = report.target
+    if moved:
+        target = dataclasses.replace(
+            target,
+            fields=tuple(
+                TargetField(TargetDestination.COVER, TargetFieldState.VALUE, "e" * 64)
+                if field.destination is TargetDestination.COVER
+                else field
+                for field in target.fields
+            ),
+        )
+    return MetadataReport.create(
+        target=target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+        cover_sources=tuple(
+            dataclasses.replace(source, artifact=artifact)
+            if source.kind is CoverSourceKind.ABS
+            else source
+            for source in report.cover_sources
+        ),
+    )
+
+
 def _read_again(
     root: Path,
     repository: SQLiteMetadataReportRepository,
@@ -210,6 +253,7 @@ def _upgraded(
     candidate_size: tuple[int, int] = (3000, 4500),
     epoch_never_increments: bool = False,
     read_again: bool = True,
+    cover_moved: bool = False,
 ) -> Iterator[_Upgraded]:
     """Choose a cover of `kind` and leave it unwritten, upgrade, then read
     the work again with the chosen picture still offered or (`gone`) not.
@@ -220,7 +264,9 @@ def _upgraded(
     control (contract S9): a test-side rewrite puts the epoch back after the
     run, so every real reader addresses derived rows as before it. Without
     `read_again` the work is not read after the run, and `later` is the
-    work as chosen, its repository the reopened one."""
+    work as chosen, its repository the reopened one. With `cover_moved`,
+    the owner has put another picture in another file as the work's cover
+    in Audiobookshelf before that reading."""
     monkeypatch.setattr(
         cover_qualification_policy,
         "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
@@ -252,11 +298,11 @@ def _upgraded(
     repository = open_repository(path, create=False, cross_thread=True)
     try:
         if read_again:
-            later, service = _read_again(
-                tmp_path,
-                repository,
-                _without(report, chosen["artifact_id"]) if gone else report,
-            )
+            if gone:
+                report = _without(report, chosen["artifact_id"])
+            elif cover_moved:
+                report = _with_new_current_cover(tmp_path, report, moved=True)
+            later, service = _read_again(tmp_path, repository, report)
         else:
             later = dataclasses.replace(prepared, repository=repository)
             service = None
@@ -441,6 +487,86 @@ def test_an_unwritten_cover_stands_when_its_picture_is_offered_again(
             (upgraded.root.decision_id,),
         ).fetchone() == (0,)
         assert _automatic_covers(repository) == []
+
+
+# --- The cover Audiobookshelf holds changed (#2332) ----------------------------
+
+
+def test_a_chosen_cover_is_asked_again_when_the_current_cover_changed(
+    tmp_path: Path,
+) -> None:
+    """The owner chooses a cover over the current one and it is not written,
+    then puts another picture on the work in Audiobookshelf. The next
+    reading offers the chosen picture again, but over a cover the owner did
+    not choose it over, so the check asks again (`target_changed`), as every
+    other field does: the cover is in Attention, and the earlier choice
+    writes nothing over the owner's new cover.
+
+    Negative control (main at 0b1290a): the choice was carried and its write
+    replaced the cover the owner had just set."""
+    with _cover_prepared(tmp_path, duplicate_size=(1200, 1800)) as prepared:
+        repository = prepared.repository
+        _service(prepared)
+        decision, _chosen = _choose(prepared)
+        chosen_over = json.loads(
+            str(repository.current_cover_consideration_document(prepared.review_case_id))
+        )["incumbent_digest"]
+        report = _with_new_current_cover(prepared.root, prepared.report)
+        later, service = _read_again(prepared.root, repository, report, prepared.report)
+        assert later.review_case_id != prepared.review_case_id
+        document = repository.current_cover_consideration_document(
+            later.review_case_id
+        )
+        assert document is not None
+        (incumbent,) = (
+            row for row in json.loads(document)["candidates"] if row["incumbent"]
+        )
+        assert incumbent["original_sha256"] != chosen_over
+
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome, carried) == (
+            decision.decision_id,
+            later.review_case_id,
+            "target_changed",
+            None,
+        )
+        assert "cover" in [item["destination"] for item in _attention(repository)]
+        detail = InspectCurrentReviewCase(repository, service).run(later.review_case_id)
+        cover = next(
+            row
+            for row in cast("list[dict[str, Any]]", detail["fields"])
+            if row["destination"] == "cover"
+        )
+        assert cover["asked_again"] is not None
+        assert cover["asked_again"]["earlier"]["outcome"] == "accept"
+        with pytest.raises(FieldEffectError, match="authority"):
+            PersistedFieldEffectAuthority(repository).resolve(decision)
+        assert_record_recomputes(repository._connection)
+
+
+@pytest.mark.parametrize("retire_pending", [False, True], ids=["command", "on_start"])
+def test_after_an_upgrade_a_cover_in_another_file_asks_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retire_pending: bool
+) -> None:
+    """`regenerate-derived` keeps the owner's choice but not the comparison
+    it was made on, so the check compares the cover file Audiobookshelf
+    names instead: another file asks again, and nothing writes the earlier
+    choice. The same file is carried, as
+    `test_an_unwritten_cover_stands_when_its_picture_is_offered_again`
+    shows."""
+    with _upgraded(
+        tmp_path, monkeypatch, retire_pending=retire_pending, cover_moved=True
+    ) as upgraded:
+        repository = upgraded.later.repository
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome, carried) == (
+            upgraded.root.decision_id,
+            upgraded.later.review_case_id,
+            "target_changed",
+            None,
+        )
+        assert "cover" in [item["destination"] for item in _attention(repository)]
+        assert _pending(repository) == []
 
 
 # --- AC2, AC4, AC6: the picture is gone -------------------------------------------

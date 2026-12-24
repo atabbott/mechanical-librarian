@@ -10,8 +10,8 @@ pin-only answers and covers are skipped with no outcome (contract T6).
 A cover the owner chose and that is not yet written is checked instead when
 the first complete comparison of each new case is recorded
 (`check_cover_question`, #2154, #2240): it stands only where that comparison
-offers the same picture, by its transport digest, and is asked again
-otherwise.
+offers the same picture, by its transport digest, over the cover the owner
+chose it over, and is asked again otherwise.
 """
 
 from __future__ import annotations
@@ -166,6 +166,13 @@ class CheckedCover:
     its selection when the owner chose it, and None for a Put back or a
     larger copy of the current cover. ``confirmed_unverified`` is whether the
     owner confirmed an unverified match when choosing.
+
+    ``chosen_over`` is what the comparison the owner chose on read of the
+    cover Audiobookshelf held: ``(digest,)``, the original's digest or None
+    where it held none that read, or None where that comparison is no longer
+    stored (after `regenerate-derived`). ``cover_file_same`` is whether
+    Audiobookshelf names the same cover file as when the owner chose, the only
+    fact the record itself keeps of that cover.
     """
 
     resume: Literal["none", "open", "failed"]
@@ -173,6 +180,8 @@ class CheckedCover:
     plan: Literal["none", "in_flight", "stopped"]
     transport_sha256: str | None
     confirmed_unverified: bool
+    chosen_over: tuple[str | None] | None
+    cover_file_same: bool
 
 
 def offered_cover(
@@ -196,8 +205,8 @@ def check_cover_question(
 ) -> QuestionStep:
     """The cover check for ``answer`` against the new case's first complete
     comparison, whose ``candidates`` it reads (ADR-0108 amendment, decision
-    7). Only the same picture stands; anything else asks again, once no
-    Resume is open and no write of it is under way."""
+    7). Only the same picture over the same current cover stands; anything
+    else asks again, once no Resume is open and no write of it is under way."""
     # 0 to 2, as `check_question`.
     if answer.resume == "open":
         return QuestionStep("resume_pending")
@@ -222,7 +231,27 @@ def check_cover_question(
         and not answer.confirmed_unverified
     ):
         return QuestionStep("question_changed")
+    # The cover Audiobookshelf holds is no longer the one the owner chose
+    # over, as `check_question` compares the target the owner saw: by its
+    # picture where the comparison chosen on is stored, else by its file
+    # (#2332).
+    if (
+        answer.chosen_over is not None
+        and (current_cover_digest(candidates),) != answer.chosen_over
+    ) or (answer.chosen_over is None and not answer.cover_file_same):
+        return QuestionStep("target_changed")
     return QuestionStep("carried")
+
+
+def current_cover_digest(candidates: Sequence[Mapping[str, object]]) -> str | None:
+    """The original digest of the cover Audiobookshelf holds, as the
+    comparison read it: its incumbent's, or None where none read."""
+    incumbent = next(
+        (candidate for candidate in candidates if candidate.get("incumbent") is True),
+        None,
+    )
+    digest = None if incumbent is None else incumbent.get("original_sha256")
+    return digest if type(digest) is str else None
 
 
 def carry_refusal_outcome(code: str) -> CarryOutcome | None:

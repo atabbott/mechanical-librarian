@@ -1,7 +1,7 @@
 """The cover check's steps for the record's unwritten cover answer (#2154).
 
-Only the same picture, by its transport digest, stands; every other answer is
-asked again, or left for later while a Resume is open or its own write is
+Only the same picture, by its transport digest, over the cover the owner
+chose it over stands; every other answer is asked again, or left for later while a Resume is open or its own write is
 under way (ADR-0108, upgrade-on-start amendment, decision 7; #2240).
 """
 
@@ -21,13 +21,22 @@ from mechanical_librarian.domain.question_check import (
 )
 
 _DIGEST = "a" * 64
+_CURRENT = "c" * 64
 _ANSWER = CheckedCover(
     resume="none",
     carry_eligible=True,
     plan="none",
     transport_sha256=_DIGEST,
     confirmed_unverified=False,
+    chosen_over=(_CURRENT,),
+    cover_file_same=True,
 )
+_INCUMBENT: dict[str, Any] = {
+    "candidate_kind": "candidate",
+    "transport_sha256": "d" * 64,
+    "original_sha256": _CURRENT,
+    "incumbent": True,
+}
 
 
 def _candidate(**changes: Any) -> dict[str, Any]:
@@ -43,7 +52,53 @@ def _candidate(**changes: Any) -> dict[str, Any]:
 
 
 def test_the_same_picture_offered_again_is_carried() -> None:
-    assert check_cover_question(_ANSWER, [_candidate()]) == QuestionStep("carried")
+    assert check_cover_question(_ANSWER, [_INCUMBENT, _candidate()]) == (
+        QuestionStep("carried")
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "candidates", "outcome"),
+    [
+        (
+            _ANSWER,
+            [{**_INCUMBENT, "original_sha256": "e" * 64}, _candidate()],
+            "target_changed",
+        ),
+        (_ANSWER, [_candidate()], "target_changed"),
+        (dataclasses.replace(_ANSWER, chosen_over=(None,)), [_candidate()], "carried"),
+        (
+            dataclasses.replace(_ANSWER, chosen_over=(None,)),
+            [_INCUMBENT, _candidate()],
+            "target_changed",
+        ),
+        (
+            dataclasses.replace(_ANSWER, cover_file_same=False),
+            [_INCUMBENT, _candidate()],
+            "carried",
+        ),
+        (dataclasses.replace(_ANSWER, chosen_over=None), [_candidate()], "carried"),
+        (
+            dataclasses.replace(_ANSWER, chosen_over=None, cover_file_same=False),
+            [_INCUMBENT, _candidate()],
+            "target_changed",
+        ),
+    ],
+    ids=[
+        "another_current_cover",
+        "the_current_cover_no_longer_reads",
+        "still_no_current_cover",
+        "a_current_cover_where_there_was_none",
+        "same_picture_in_another_file",
+        "comparison_gone_same_file",
+        "comparison_gone_another_file",
+    ],
+)
+def test_the_choice_stands_only_over_the_cover_it_was_chosen_over(
+    answer: CheckedCover, candidates: list[dict[str, Any]], outcome: str
+) -> None:
+    step = check_cover_question(answer, candidates)
+    assert step == QuestionStep(outcome)  # type: ignore[arg-type]  # reason: a parametrized outcome literal.
 
 
 @pytest.mark.parametrize(
@@ -105,7 +160,9 @@ def test_an_unconfirmed_match_the_owner_confirmed_is_carried() -> None:
         identity={"outcome": "plausible_match"}, match_state="match_not_confirmed"
     )
     answer = dataclasses.replace(_ANSWER, confirmed_unverified=True)
-    assert check_cover_question(answer, [candidate]) == QuestionStep("carried")
+    assert check_cover_question(answer, [_INCUMBENT, candidate]) == (
+        QuestionStep("carried")
+    )
 
 
 @pytest.mark.parametrize(
