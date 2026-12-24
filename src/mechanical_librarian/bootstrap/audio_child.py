@@ -34,6 +34,11 @@ from mechanical_librarian.domain.identifiers import Fingerprint, SchemaVersion
 
 _ADDRESS_SPACE = 256 * 1024 * 1024
 _CPU_SECONDS = 30
+# The kernel answers the soft CPU limit with SIGXCPU, which `main` turns into
+# exit 71, and the hard one with SIGKILL.  Set to one value, only the kill is
+# ever delivered and the parent reads a breach as a child failure, so the hard
+# limit sits this far above the soft one.
+_CPU_GRACE_SECONDS = 2
 _OPEN_FILES = 64
 _CONTEXT_LIMIT = 12_582_912
 # One newline past the protocol's own ceiling, so exactly the largest report
@@ -42,16 +47,16 @@ _STDOUT_LIMIT = MAX_PUBLIC_REPORT_BYTES + 1
 
 
 def _apply_limits() -> None:
-    for limit, value in (
-        (resource.RLIMIT_CORE, 0),
-        (resource.RLIMIT_NOFILE, _OPEN_FILES),
-        (resource.RLIMIT_CPU, _CPU_SECONDS),
+    for limit, value, grace in (
+        (resource.RLIMIT_CORE, 0, 0),
+        (resource.RLIMIT_NOFILE, _OPEN_FILES, 0),
+        (resource.RLIMIT_CPU, _CPU_SECONDS, _CPU_GRACE_SECONDS),
     ):
         current_soft, current_hard = resource.getrlimit(limit)
         hard = (
-            value
+            value + grace
             if current_hard == resource.RLIM_INFINITY
-            else min(value, current_hard)
+            else min(value + grace, current_hard)
         )
         resource.setrlimit(limit, (min(value, hard), hard))
     try:
