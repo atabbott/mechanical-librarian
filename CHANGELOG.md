@@ -1041,6 +1041,18 @@ brackets are GitHub issues.
   some answers failed once, the retry an hour later no longer leaves the app
   reporting its database as unavailable or incompatible at the next start;
   it opens normally (#2350).
+- Three cases no longer leave Mechanical Librarian stopping at every start
+  with `first boot state is unavailable`, which also kept you from opening
+  Settings. One was pressing Scan now on a library with a failed cover
+  review while preparation waited because Audiobookshelf no longer listed
+  the library, for example after it was deleted and added again and
+  Settings still named the old library ID. Another was pressing Scan now,
+  or Resume on a work, while preparation was still running or waiting, if
+  Mechanical Librarian then stopped running before preparation finished.
+  The third was Mechanical Librarian stopping just after preparation picked
+  up one of several works whose retries had come due at the same time. In
+  each case it now starts normally and preparation carries on. An install
+  that already stops this way is not repaired by this build (#2444).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as

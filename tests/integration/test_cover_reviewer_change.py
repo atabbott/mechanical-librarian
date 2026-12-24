@@ -439,9 +439,9 @@ def test_scan_now_while_a_rescan_waits_on_a_missing_library_keeps_the_store(
     refused the mismatch at the next start, so the service could not start
     and the owner could not reach Settings to correct the library id.
 
-    Negative control: with the `refresh_preparation_work` loop dropped from
-    `requeue_projection_work`, the open after Scan now fails with "database
-    is unavailable or incompatible"."""
+    Negative control: without the no-trigger branch of
+    `requeue_projection_work` (main's function before this fix), the open
+    after Scan now fails with "database is unavailable or incompatible"."""
     _failed_twice(library)
     library.now += 60
     # A reviewer save's requeue opens a run over both works; the read's own
