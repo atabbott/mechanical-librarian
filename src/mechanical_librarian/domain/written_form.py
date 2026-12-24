@@ -56,6 +56,22 @@ STRAIGHT_QUOTES: Final = str.maketrans(
 # ADR-0067's closed generic lexicon: a segment that only says what kind of
 # book it is.
 GENERIC_SUBTITLES: Final = frozenset({"a novel", "stories"})
+# Headings of the EPUB front matter (EPUB Structural Semantics: copyright-page,
+# toc, dedication, acknowledgments, epigraph, titlepage). An opening-page
+# heading that is one of these names a page, never the book (#2250, rule 1).
+FRONT_MATTER_HEADINGS: Final = frozenset(
+    {
+        "acknowledgements",
+        "acknowledgments",
+        "contents",
+        "copyright",
+        "copyright page",
+        "dedication",
+        "epigraph",
+        "table of contents",
+        "title page",
+    }
+)
 # The words that name an edition beside ADR-0018's edition label.
 _EDITION_WORDS: Final = re.compile(
     r"\b(?:illustrated|anniversary|deluxe|omnibus|abridged|collector['\u2019]?s)\b",
@@ -70,6 +86,15 @@ def title_key(value: str) -> str:
     )
     folded = _latin_combining_marks_fold(text)
     return _comparison_text(text if folded is None else folded)
+
+
+def front_matter_heading(value: str) -> bool:
+    """Whether a heading only names a front-matter page: "Copyright",
+    "Contents.", "TABLE OF CONTENTS". Trailing punctuation is ignored."""
+    key = title_key(value)
+    while key and unicodedata.category(key[-1]).startswith("P"):
+        key = key[:-1].rstrip()
+    return key in FRONT_MATTER_HEADINGS
 
 
 def name_key(value: str) -> str:
@@ -268,11 +293,13 @@ def titles_written_alike(left: str, right: str) -> bool:
 
 
 __all__ = [
+    "FRONT_MATTER_HEADINGS",
     "GENERIC_SUBTITLES",
     "STRAIGHT_QUOTES",
     "DecorationFamily",
     "TitleDecoration",
     "edition_named",
+    "front_matter_heading",
     "lists_written_alike",
     "name_key",
     "names_written_alike",

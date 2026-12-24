@@ -432,6 +432,7 @@ class EpubInspection:
             EpubOpeningReport,
             OpeningField,
         )
+        from mechanical_librarian.domain.written_form import front_matter_heading
 
         if type(report) is not EpubOpeningReport:
             raise ValueError("EPUB inspection requires a typed opening report")
@@ -456,6 +457,12 @@ class EpubInspection:
         contributor_index: int | None = None
         creator_index: int | None = None
         for claim in report.claims:
+            if claim.field is OpeningField.TITLE and (
+                front_matter_heading(claim.raw_value)
+                or front_matter_heading(claim.normalized_value or "")
+            ):
+                # A front-matter heading names a page, not the book (#2250).
+                continue
             if (
                 claim.field is OpeningField.TITLE
                 and (claim.normalized_value is not None or claim.state != "valid")
