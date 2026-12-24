@@ -8417,7 +8417,7 @@ describe('the upgrade notice wire (#2039)', () => {
       { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset: ['x'.repeat(201)] } },
       {
         schema_version: 'upgrade-notice-v5',
-        notice: { ...notice, reset: Array.from({ length: 17 }, (_, n) => `word ${n}`) },
+        notice: { ...notice, reset: Array.from({ length: 17 }, (_, n) => `word ${String(n)}`) },
       },
     ])
       await expect(answering(body).client.getUpgradeNotice()).rejects.toMatchObject({
@@ -8426,7 +8426,7 @@ describe('the upgrade notice wire (#2039)', () => {
   })
 
   it('reads a reset list at its bounds: 16 words, one of 200 characters', async () => {
-    const reset = ['x'.repeat(200), ...Array.from({ length: 15 }, (_, n) => `word ${n}`)]
+    const reset = ['x'.repeat(200), ...Array.from({ length: 15 }, (_, n) => `word ${String(n)}`)]
     const body = { schema_version: 'upgrade-notice-v5', notice: { ...notice, reset } }
     await expect(answering(body).client.getUpgradeNotice()).resolves.toMatchObject({
       notice: { reset },
