@@ -1025,8 +1025,7 @@ brackets are GitHub issues.
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
   which opens the key box. Keep current key closes it again (#2142).
 - Pressing Enter in the key box of setup's AI advice step now checks the key,
-  as Check key does. It used to reload setup with the key in the page's
-  address, which the browser shows and keeps in its history (#2142).
+  as Check key does (#2142).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a

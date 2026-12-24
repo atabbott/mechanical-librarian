@@ -40,8 +40,8 @@ const renderReviewer=async()=>{
   const intro=section.querySelector('.intro');
   const form=document.createElement('form');
   section.append(form);
-  // Enter in the key box checks the key; the form itself never submits, so a
-  // key never reaches the address bar.
+  // Enter in the key box checks the key, as Check key does; the form itself
+  // never submits.
   form.addEventListener('submit',event=>{
     event.preventDefault();
     if(check?.isConnected&&!check.closest('[hidden]'))check.click()

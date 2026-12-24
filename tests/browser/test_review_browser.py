@@ -7762,10 +7762,10 @@ def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
                     page.get_by_role("button", name="Keep current key")
                 ).to_be_visible()
                 key_field.fill("sk-ant-second")
-                # Enter checks the key; the form never sends it in the address.
+                # Enter checks the key, as Check key does, and the page stays.
                 key_field.press("Enter")
                 expect(proceed).to_be_focused()
-                assert "reviewer-key" not in page.url
+                assert page.url == origin + "/"
                 expect(result).to_be_in_viewport()
                 expect(key_field).to_be_hidden()
                 assert sent[1] == {"expected_revision": 3, "api_key": "sk-ant-second"}
