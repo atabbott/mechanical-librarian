@@ -461,6 +461,10 @@ def accept_preparation_trigger(
     if not repeated:
         material = f"preparation-cycle-v1\0{run_id}\0{scan_id}\0{accepted_at}\0{previous_scan_state or 'new'}"
         cycle_id = "preparation_cycle_" + hashlib.sha256(material.encode()).hexdigest()
+        if enrollment is not None and enrollment[0] == cycle_id:
+            # The same request again within the second: its cycle, accepted
+            # pending, has since been opened by a triggered requeue.
+            return
         ordinal = (
             deferred[1]
             if deferred is not None

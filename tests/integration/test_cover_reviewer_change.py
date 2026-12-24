@@ -442,11 +442,13 @@ def test_a_triggered_requeue_opens_the_cycle_of_a_scan_now_on_a_reopened_scan(
     """A Scan now made while Resume's requeue has the closed scan open again
     under a finished run is enrolled with only its pending cycle; a reviewer
     save's requeue then opens that cycle for the projections it shows,
-    instead of refusing the save's comparison request.
+    instead of refusing the save's comparison request, and a further press
+    within that second is the same request again.
 
     Negative control: with the enrollment's `cycle_id` alone read in
     `reopen_preparation_projection`, the requeue fails the presentation
-    table's CHECK constraint."""
+    table's CHECK constraint; without the same-cycle return in
+    `accept_preparation_trigger`, the further press fails it."""
     _queue(library)
     repository = open_repository(library.database)
     try:
@@ -475,6 +477,15 @@ def test_a_triggered_requeue_opens_the_cycle_of_a_scan_now_on_a_reopened_scan(
             "SELECT cycle_id IS NULL,pending_cycle_id IS NULL,cycle_state "
             "FROM review_preparation_presentation WHERE row_kind='enrollment'"
         ).fetchall() == [(0, 1, "processing")]
+        # A second press in the same second is the same request again.
+        repository.request_review_scan(
+            "primary",
+            "ebooks",
+            "lib-1",
+            PRODUCER,
+            library.now,
+            trigger=PreparationTrigger.MANUAL_SCAN,
+        )
     finally:
         repository.close()
     library.read()
