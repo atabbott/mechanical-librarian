@@ -152,6 +152,24 @@ def test_real_decoder_child_rejects_pixel_and_decompression_bombs(
     assert CoverSourceState.OVERSIZED == raised.value.state
 
 
+@pytest.mark.parametrize("kind", ("JPEG", "PNG"))
+def test_real_decoder_child_decodes_an_image_at_the_pixel_bound(kind: str) -> None:
+    # 4,096 by 4,096 is exactly the 16,777,216-pixel bound the decoder states.
+    artifact = decode_cover(_image(kind, (4096, 4096))).artifact
+    assert (4096, 4096) == (artifact.width, artifact.height)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="the address-space limit is enforced on Linux only",
+)
+def test_real_decoder_child_calls_pixels_past_its_memory_oversized() -> None:
+    # A WebP at the pixel bound needs more than the child's address space.
+    with pytest.raises(CoverDecodeRejected) as raised:
+        decode_cover(_image("WEBP", (4096, 4096)))
+    assert CoverSourceState.OVERSIZED == raised.value.state
+
+
 def test_accepts_static_webp_and_rejects_multiframe_input() -> None:
     assert "image/webp" == decode_cover(_image("WEBP")).artifact.media_type
     animation = io.BytesIO()
