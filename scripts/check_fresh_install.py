@@ -12,7 +12,9 @@ pages call, with no metadata source and no reviewer, so nothing is sent to a
 source or an AI service. It then checks that the book was prepared and nothing
 was written to Audiobookshelf, that health answers, that the container runs
 with the hardening Compose gives it, and that the image carries the licences
-the bundle ships. Everything it creates is removed afterwards unless `--keep`.
+the bundle ships, and that the port override the notes give replaces the
+supplied binding. Everything it creates, except the pulled Audiobookshelf
+image, is removed afterwards unless `--keep`, also when stopped by SIGTERM.
 
 Run it as root (installing makes the bootstrap owned by UID 65532), with
 `127.0.0.1:8080` free, on a Docker host that uses the containerd image store,
@@ -30,6 +32,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -48,7 +51,7 @@ from typing import Final
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.assemble_release_bundle import LICENCE_SOURCES, assemble
+from scripts.assemble_release_bundle import LICENCE_SOURCES, BundleError, assemble
 from scripts.qualify_audiobookshelf_field_effect import IMAGES
 
 ROOT: Final = Path(__file__).resolve().parents[1]
@@ -679,6 +682,48 @@ def check_licences(compose: list[str], install: Path, report: Report) -> None:
     )
 
 
+def check_port_override(install: Path, project: str, report: Report) -> None:
+    """Merge the notes' own port override and require it to replace the binding."""
+    notes = (install / "INSTALL.md").read_text(encoding="utf-8")
+    snippets = [
+        block
+        for block in re.findall(r"```yaml\n(.*?)```", notes, flags=re.DOTALL)
+        if "!override" in block
+    ]
+    if len(snippets) != 1:
+        raise CheckError("port_override_missing")
+    lines = snippets[0].splitlines()
+    indent = min(len(line) - len(line.lstrip()) for line in lines if line.strip())
+    override_file = install.parent / "port-override.yaml"
+    override_file.write_text(
+        "\n".join(line[indent:] for line in lines).rstrip() + "\n", encoding="utf-8"
+    )
+    merged = json.loads(
+        run(
+            "docker",
+            "compose",
+            "--project-name",
+            project,
+            "-f",
+            "compose.yaml",
+            "-f",
+            str(override_file),
+            "config",
+            "--format",
+            "json",
+            cwd=install,
+            step="port_override_invalid",
+        )
+    )
+    ports = merged["services"][SERVICE].get("ports") or []
+    bindings = [(port.get("host_ip"), port.get("published")) for port in ports]
+    report.record(
+        "port_override_replaces_binding",
+        bindings == [("192.0.2.10", "8080")],
+        str(bindings),
+    )
+
+
 # --- the run ---------------------------------------------------------------
 
 
@@ -708,6 +753,7 @@ def install_and_check(
 ) -> None:
     checksum, chown, chmod, start, claim = INSTALL_COMMANDS
     project = f"ml-fresh-install-{uuid.uuid4().hex[:8]}"
+    report.facts["compose_project"] = project
     compose = ["docker", "compose", "--project-name", project]
     install: Path | None = None
     try:
@@ -727,6 +773,7 @@ def install_and_check(
         )
         install = unpack(bundle.archive, work / "install")
         report.record("bundle_checked_and_unpacked", True, install.name)
+        check_port_override(install, project, report)
         media = work / "media"
         write_media(media)
         add_media_mount(install / "review-bootstrap.json")
@@ -822,6 +869,11 @@ def source_revision() -> dict[str, object]:
     }
 
 
+def _terminated(signum: int, frame: object) -> None:
+    # Unwinds through the teardown in `install_and_check` into a verdict.
+    raise CheckError("terminated")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -838,6 +890,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     arguments = parser.parse_args(argv)
     report = Report(facts=source_revision())
+    previous = signal.signal(signal.SIGTERM, _terminated)
     work = Path(tempfile.mkdtemp(prefix="ml-fresh-install-"))
     started = time.monotonic()
     try:
@@ -845,12 +898,13 @@ def main(argv: list[str] | None = None) -> int:
         install_and_check(
             arguments.image, arguments.version, work, report, arguments.keep
         )
-    except CheckError as error:
+    except (CheckError, BundleError) as error:
         report.record("stopped", False, str(error))
     except Exception as error:
         # Anything else still ends in a verdict, named by its type only.
         report.record("stopped", False, type(error).__name__)
     finally:
+        signal.signal(signal.SIGTERM, previous)
         report.facts["seconds"] = round(time.monotonic() - started)
         if not arguments.keep:
             shutil.rmtree(work, ignore_errors=True)

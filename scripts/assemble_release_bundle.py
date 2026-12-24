@@ -5,8 +5,9 @@ The bundle runs the published image by digest. Its Compose file is this
 repository's `compose.yaml` with the source build replaced by that image, so it
 carries exactly the same hardening; the rest is the bootstrap example, the
 install notes and the licences. The tarball is reproducible: the same inputs
-and `SOURCE_DATE_EPOCH` (else the commit time of `HEAD`) give the same bytes,
-so its `SHA256SUMS` line can be checked against a rebuild.
+and `SOURCE_DATE_EPOCH` (else the commit time of `HEAD`) give the same bytes
+with the same Python and zlib, so its `SHA256SUMS` line can be checked against
+a rebuild on the release toolchain.
 """
 
 from __future__ import annotations
@@ -119,7 +120,8 @@ def source_date_epoch(root: Path) -> int:
             text=True,
         )
         value = completed.stdout.strip() if completed.returncode == 0 else ""
-    if re.fullmatch(r"[0-9]{1,12}", value) is None:
+    # USTAR holds an mtime of at most eleven octal digits.
+    if re.fullmatch(r"[0-9]{1,12}", value) is None or int(value) > 0o77777777777:
         raise BundleError("source_date_epoch_invalid")
     return int(value)
 

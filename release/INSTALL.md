@@ -10,16 +10,19 @@ This folder runs the published image `{{image}}` with Docker Compose.
 
 ## Check the download
 
-Run this in the folder that holds
-`mechanical-librarian-{{version}}-bundle.tar.gz` and `SHA256SUMS`:
+Do this check in the download folder, not in this unpacked folder. The
+download folder is the one that holds
+`mechanical-librarian-{{version}}-bundle.tar.gz` and `SHA256SUMS`. It is
+one level above this folder. Run this there:
 
 ```text
 sha256sum -c SHA256SUMS
 ```
 
 It prints `mechanical-librarian-{{version}}-bundle.tar.gz: OK` when the
-download matches the release. On any other result, delete this folder and
-download both files again.
+download matches the release. On any other result, delete both downloaded
+files and the `mechanical-librarian-{{version}}` folder, and download both
+files again.
 
 ## Install
 

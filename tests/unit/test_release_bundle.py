@@ -115,11 +115,27 @@ def test_install_notes_are_rendered_for_the_release(tmp_path: Path) -> None:
     assert "{{" not in notes
     assert notes.startswith("# Install Mechanical Librarian 1.0.0-rc.1\n")
     assert f"`{REF}@{DIGEST}`" in notes
-    assert "folder that holds\n`mechanical-librarian-1.0.0-rc.1-bundle.tar.gz`" in notes
+    assert (
+        "holds\n`mechanical-librarian-1.0.0-rc.1-bundle.tar.gz` and `SHA256SUMS`"
+        in notes
+    )
     for link in re.findall(r"https://github\.com/[^)\s]+", notes):
         assert "/blob/v1.0.0-rc.1/docs/" in link
-        path = link.split("/blob/v1.0.0-rc.1/", 1)[1].split("#", 1)[0]
+        path, _, anchor = link.split("/blob/v1.0.0-rc.1/", 1)[1].partition("#")
         assert (ROOT / path).is_file(), path
+        if anchor:
+            assert anchor in _heading_anchors(ROOT / path), link
+
+
+def _heading_anchors(document: Path) -> set[str]:
+    """The anchors GitHub gives a document's headings."""
+    headings = re.findall(
+        r"^#{1,6} (.+)$", document.read_text(encoding="utf-8"), flags=re.MULTILINE
+    )
+    return {
+        re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+        for heading in headings
+    }
 
 
 def test_the_check_runs_exactly_the_commands_of_the_install_notes() -> None:
@@ -200,6 +216,25 @@ def test_a_changed_compose_build_block_stops_assembly(tmp_path: Path) -> None:
     )
     with pytest.raises(bundle.BundleError, match="compose_source_changed"):
         _assemble(tmp_path / "out", root=root)
+
+
+@pytest.mark.parametrize(
+    "epoch", ["8589934592", "99999999999", "-1", "1e9", ""], ids=str
+)
+def test_a_source_date_a_tarball_cannot_hold_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, epoch: str
+) -> None:
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", epoch)
+    with pytest.raises(bundle.BundleError, match="source_date_epoch_invalid"):
+        _assemble(tmp_path)
+
+
+def test_the_largest_source_date_a_tarball_holds_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", str(0o77777777777))
+    with tarfile.open(_assemble(tmp_path).archive) as contents:
+        assert {member.mtime for member in contents} == {0o77777777777}
 
 
 def test_the_command_prints_one_summary_line_or_a_fixed_refusal(
@@ -398,3 +433,100 @@ def test_engine_and_compose_versions_are_compared_by_number(
     value: str, minimum: tuple[int, ...], supported: bool
 ) -> None:
     assert check.version_at_least(value, minimum) is supported
+
+
+def _inspected(**changes: object) -> str:
+    container: dict[str, dict[str, object] | str] = {
+        "Image": DIGEST,
+        "Config": {"User": "65532:65532"},
+        "HostConfig": {
+            "ReadonlyRootfs": True,
+            "CapDrop": ["ALL"],
+            "SecurityOpt": ["no-new-privileges:true"],
+            "PortBindings": {"8443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]},
+        },
+    }
+    host = container["HostConfig"]
+    assert isinstance(host, dict)
+    host.update(changes)
+    return json.dumps([container])
+
+
+@pytest.mark.parametrize(
+    ("changes", "failed"),
+    [
+        ({}, set()),
+        ({"ReadonlyRootfs": False}, {"read_only_root"}),
+        ({"CapDrop": ["NET_RAW"]}, {"capabilities_dropped"}),
+        ({"SecurityOpt": None}, {"no_new_privileges"}),
+        (
+            {
+                "PortBindings": {
+                    "8443/tcp": [
+                        {"HostIp": "127.0.0.1", "HostPort": "8080"},
+                        {"HostIp": "0.0.0.0", "HostPort": "8080"},
+                    ]
+                }
+            },
+            {"loopback_port_only"},
+        ),
+    ],
+    ids=["hardened", "writable_root", "capabilities", "privileges", "second_binding"],
+)
+def test_hardening_fails_on_each_missing_protection(
+    monkeypatch: pytest.MonkeyPatch, changes: dict[str, object], failed: set[str]
+) -> None:
+    monkeypatch.setattr(check, "run", lambda *command, **options: _inspected(**changes))
+    report = check.Report()
+    check.check_hardening("container", DIGEST, report)
+    assert {result["check"] for result in report.results if not result["passed"]} == (
+        failed
+    )
+    assert len(report.results) == 6
+
+
+def test_the_check_merges_the_notes_own_port_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = tmp_path / "install"
+    install.mkdir()
+    shutil.copy(ROOT / bundle.INSTALL_SOURCE, install / "INSTALL.md")
+    merged: list[str] = []
+
+    def compose_config(*command: str, **options: object) -> str:
+        merged.append((tmp_path / "port-override.yaml").read_text(encoding="utf-8"))
+        assert command[-3:] == ("config", "--format", "json")
+        return json.dumps(
+            {
+                "services": {
+                    check.SERVICE: {
+                        "ports": [{"host_ip": "192.0.2.10", "published": "8080"}]
+                    }
+                }
+            }
+        )
+
+    monkeypatch.setattr(check, "run", compose_config)
+    report = check.Report()
+    check.check_port_override(install, "project", report)
+    assert merged == [
+        "services:\n  mechanical-librarian:\n    ports: !override\n"
+        '      - "192.0.2.10:8080:8443"\n'
+    ]
+    assert report.passed
+
+
+def test_a_refused_bundle_stops_the_check_with_its_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(check, "preflight", lambda report: None)
+
+    def refused(*arguments: object) -> None:
+        raise bundle.BundleError("version_invalid")
+
+    monkeypatch.setattr(check, "install_and_check", refused)
+    assert check.main(["--image", "local", "--output", str(tmp_path / "v.json")]) == 1
+    verdict = json.loads((tmp_path / "v.json").read_text(encoding="utf-8"))
+    assert {"check": "stopped", "passed": False, "detail": "version_invalid"} in (
+        verdict["checks"]
+    )
