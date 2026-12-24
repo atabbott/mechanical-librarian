@@ -202,7 +202,7 @@ from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkQuery,
     WorkTitleTransformationLineage,
-    comparison_authors,
+    comparison_author,
     replay_provider_work_identity_admission,
     work_query_ladder,
 )
@@ -3454,20 +3454,24 @@ def metadata_lookup(
         or type(authors.value) is not tuple
         or not authors.value
         or any(type(value) is not str for value in authors.value)
+        or len(
+            {
+                # Reached only once every author entry is a ``str``.
+                normalize_title(comparison_author(cast("str", value))).casefold()
+                for value in authors.value
+            }
+        )
+        != len(authors.value)
     ):
         return MetadataLookup(ProviderQueryKind.NONE, local_claims)
-    # Reached only once every author entry is a ``str``.
-    compared = tuple(
-        normalize_title(value)
-        for value in comparison_authors(
-            cast("tuple[str, ...]", authors.value),
-            audiobook=target.media_kind == "audiobook",
-        )
-    )
-    if not compared or len({value.casefold() for value in compared}) != len(compared):
-        return MetadataLookup(ProviderQueryKind.NONE, local_claims)
     return MetadataLookup(
-        ProviderQueryKind.WORK, local_claims, normalize_title(title.value), compared
+        ProviderQueryKind.WORK,
+        local_claims,
+        normalize_title(title.value),
+        tuple(
+            normalize_title(comparison_author(cast("str", value)))
+            for value in authors.value
+        ),
     )
 
 
@@ -5122,8 +5126,7 @@ class GenerateMetadataReport:
             record_context=target_work_identity_context(
                 TargetFacts(
                     self._connection.name, self._library.name, item, initial.fields
-                ),
-                audiobook=False,
+                )
             ),
         )
         observations = phase.merged((plan,), observations)
@@ -5488,8 +5491,7 @@ class GenerateMetadataReport:
             record_context=target_work_identity_context(
                 TargetFacts(
                     self._connection.name, self._library.name, item, initial.fields
-                ),
-                audiobook=True,
+                )
             ),
         )
         # Hardcover's audio editions of the book a work link names are leads

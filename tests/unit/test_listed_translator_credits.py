@@ -4,9 +4,11 @@ Audible and Audnexus give a translator inside a product's authors, the role
 after the name: "Name — Translator". These cases prove the closed suffix table,
 the adapters' translator claims and their readback, the one predicate that
 lifts the translation veto for a listed translator on an audiobook, the paths
-that read it, the audiobook-only local drop, the stored-author keep rule, and
-that a recording its own ASIN names loses nothing. Every title, name and
-identifier here is synthetic.
+that read it, the local drop against a listing naming the same translator,
+the stored-author keep rule, and that nothing main c95cf4e matched is lost
+(settlement 12): a recording its own ASIN names, stored authors naming the
+listed credits, and the corroborated rule. Every title, name and identifier
+here is synthetic.
 """
 
 from __future__ import annotations
@@ -74,7 +76,6 @@ from mechanical_librarian.domain.work_identity import (
     PRODUCER_CREDIT_SUFFIXES,
     TRANSLATOR_CREDIT_SUFFIXES,
     comparison_author,
-    comparison_authors,
     split_credit_suffix,
 )
 from tests.support.audiobook_providers import payload
@@ -410,17 +411,43 @@ def test_a_credit_without_a_seen_translator_word_is_an_author(credit: str) -> No
     assert split_credit_suffix(credit, TRANSLATOR_CREDIT_SUFFIXES) is None
 
 
-def test_the_compared_authors_leave_a_translator_out_on_an_audiobook_only() -> None:
-    stored = (_AUTHOR, _CREDIT)
-    assert comparison_authors(stored, audiobook=True) == (_AUTHOR,)
-    assert comparison_authors(stored, audiobook=False) == stored
-    # A producer suffix is still read for every medium (#1880).
-    produced = ("Author A - Graphic Audio", _CREDIT)
-    assert comparison_authors(produced, audiobook=True) == (_AUTHOR,)
-    assert comparison_authors(produced, audiobook=False) == (_AUTHOR, _CREDIT)
-    # The one-credit reading is the producer reading alone.
+_HYPHENED = "Trans T - translator"
+
+
+def test_a_local_translator_credit_is_left_out_only_against_its_own_listing() -> None:
+    listed = _audible_candidate(_product())
+    plain = _audible_candidate(_product(authors=(_AUTHOR,)))
+    other = _audible_candidate(_product(authors=(_AUTHOR, "Other O — Translator")))
+    stored = (_AUTHOR, _HYPHENED)
+
+    # Left out only where the product lists that same translator (#1878, 13).
+    assert d.listed_translation_local_authors(listed, stored) == (_AUTHOR,)
+    assert d.listed_translation_local_authors(plain, stored) == stored
+    assert d.listed_translation_local_authors(other, stored) == stored
+    # A local credit naming the translator without a suffix is kept ("Not now").
+    assert d.listed_translation_local_authors(listed, (_AUTHOR, _TRANSLATOR)) == (
+        _AUTHOR,
+        _TRANSLATOR,
+    )
+    # The one-credit reading is still the producer reading alone (#1880).
     assert comparison_author(_CREDIT) == _CREDIT
-    assert comparison_authors((_CREDIT,), audiobook=True) == ()
+
+
+def test_a_product_is_read_as_listed_only_where_the_stored_authors_name_it() -> None:
+    listed = _audible_candidate(_product(authors=(_CREDIT, _AUTHOR)))
+
+    # The credits as the source listed them, in its own order.
+    assert d.listed_credit_authors(listed) == (_CREDIT, _AUTHOR)
+    assert (
+        d.listed_credit_authors(_audible_candidate(_product(authors=(_AUTHOR,)))) == ()
+    )
+    sole = _audible_candidate(_product(authors=(_CREDIT,)))
+    assert d.listed_credit_authors(sole) == (_CREDIT,)
+    for stored in ((_AUTHOR, _HYPHENED), (_HYPHENED, _AUTHOR), (_AUTHOR, _CREDIT)):
+        assert d.listed_credits_compared(listed, stored, audiobook=True)
+        assert not d.listed_credits_compared(listed, stored, audiobook=False)
+    for other in ((_AUTHOR,), (_AUTHOR, _TRANSLATOR), (_AUTHOR, _HYPHENED, "B B")):
+        assert not d.listed_credits_compared(listed, other, audiobook=True)
 
 
 # -- T2: Audible's projection, its round trip and a sole translator ----------
@@ -805,15 +832,52 @@ def test_a_listed_translation_outside_the_tight_band_is_refused() -> None:
     )
 
 
-def test_the_corroborated_rule_never_lifts_a_listed_translator() -> None:
+def _corroborated(
+    authors: tuple[str, ...], local_authors: tuple[str, ...] = (_AUTHOR,)
+) -> bool:
     from mechanical_librarian.domain.audiobook_corroboration import (
         corroborated_recording_candidate,
     )
 
-    candidate = _audible_candidate(_product(title="Plain Work Retold"), _claims())
-    assert (
+    candidate = _audible_candidate(
+        _product(title="Plain Work Saga", authors=authors), _claims()
+    )
+    return (
         corroborated_recording_candidate(
             (candidate,),
+            _TITLE,
+            local_authors,
+            _claims(),
+            d.RecordingCorroboration(narrators=(_NARRATOR,)),
+        )
+        is candidate
+    )
+
+
+def test_the_corroborated_rule_reads_the_authors_a_listed_translator_leaves() -> None:
+    # The positive control: the rule admits this title without a translator.
+    assert _corroborated((_AUTHOR,))
+    # A listed translator no longer vetoes it, as when the translator was one
+    # more author (#1878, settlement 12a).
+    assert _corroborated((_AUTHOR, _CREDIT))
+    assert _corroborated((_AUTHOR, _CREDIT), (_AUTHOR, _HYPHENED))
+    # The authors left must still meet the local ones: a listing that shares
+    # only its translator with the item names another author's book.
+    assert not _corroborated(("Author B", _CREDIT), (_AUTHOR, _HYPHENED))
+    assert not _corroborated(("Author B", _CREDIT), (_AUTHOR, _TRANSLATOR))
+    assert not _corroborated(("Author B", _CREDIT))
+    assert not _corroborated(("Author B",))
+    # Any other veto still refuses.
+    from mechanical_librarian.domain.audiobook_corroboration import (
+        corroborated_recording_candidate,
+    )
+
+    abridged = _adapter_claim(
+        _audible_candidate(_product(title="Plain Work Saga"), _claims()), "abridger"
+    )
+    assert (
+        corroborated_recording_candidate(
+            (abridged,),
             _TITLE,
             (_AUTHOR,),
             _claims(),
@@ -855,16 +919,16 @@ def test_an_ebook_never_lifts_a_listed_translator() -> None:
     ).admitted
 
 
-def test_a_local_translator_credit_is_left_out_on_an_audiobook_only() -> None:
+def test_a_local_translator_credit_is_compared_as_stored() -> None:
+    # The lanes ask with the stored credit, for every medium, as before: a
+    # local translator credit is left out only against a product listing that
+    # same translator (#1878, settlement 13).
     stored = (_AUTHOR, _CREDIT)
     plan = _plan(_claims(), stored)
     (lane,) = (value for value in plan.lanes if value.kind is ProviderQueryKind.WORK)
-    assert (_AUTHOR,) == lane.authors
-
-    ebook = m.metadata_lookup(_snapshot(stored, media="ebook"), ())
-    assert (_AUTHOR, _CREDIT) == ebook.authors
-    audiobook = m.metadata_lookup(_snapshot(stored), ())
-    assert (_AUTHOR,) == audiobook.authors
+    assert stored == lane.authors
+    assert stored == m.metadata_lookup(_snapshot(stored, media="ebook"), ()).authors
+    assert stored == m.metadata_lookup(_snapshot(stored), ()).authors
 
     observation = _searched(plan, _product())
     report = _report(plan, observation, stored)
@@ -873,14 +937,208 @@ def test_a_local_translator_credit_is_left_out_on_an_audiobook_only() -> None:
         report, provider, provider.candidates[0]
     )
     # The record keeps its credit: the listing's authors preserve it.
-    result = next(
-        value
-        for value in evaluate_report(report).results
-        if value.destination is TargetDestination.AUTHORS
-    )
-    assert [(alt.assessment, alt.value.value) for alt in result.alternatives] == [
+    assert _alternatives(report, TargetDestination.AUTHORS) == [
         (ProposalAssessment.PRESERVES_TARGET, stored)
     ]
+
+
+# -- Settlements 12 and 13: nothing main matched is lost ----------------------
+
+
+def _walk_admits(
+    stored: tuple[str, ...],
+    product: dict[str, Any],
+    claims: tuple[LocalClaim, ...],
+) -> bool:
+    """Whether the catalogue walk admits `product`, and the report replays it."""
+    plan = _plan(claims, stored)
+    observation = _searched(plan, product)
+    if ProviderStatus.CANDIDATES is not observation.status:
+        return False
+    report = _report(plan, observation, stored)
+    (provider,) = report.providers
+    return all(
+        p.provider_candidate_represents_target_work(report, provider, candidate)
+        for candidate in provider.candidates
+    )
+
+
+@pytest.mark.parametrize("credit", (_CREDIT, _HYPHENED))
+@pytest.mark.parametrize(
+    ("product", "claims"),
+    (
+        (_product(), _claims(narrator=None)),
+        (_product(minutes=None), _claims()),
+        (_product(narrators=()), _claims()),
+    ),
+    ids=("no_local_narrator", "listing_states_no_runtime", "listing_names_no_narrator"),
+)
+def test_stored_authors_naming_the_listed_credits_still_match(
+    credit: str, product: dict[str, Any], claims: tuple[LocalClaim, ...]
+) -> None:
+    # Reviewer probe (a): main matched these, the translator one more author
+    # on both sides, and 93e24a7 refused them for want of the lift's narrator
+    # or band guards. Read as listed, they match exactly as before.
+    assert _walk_admits((_AUTHOR, credit), product, claims)
+
+
+def test_a_fed_asin_lane_keeps_stored_authors_naming_the_listed_credits() -> None:
+    # Reviewer probe (b): the ASIN comes from the target's metadata, the tags
+    # credit no narrator, and the stored authors are the listing's credits.
+    stored = (_CORIN, "Trans T — Translator")
+    plan = _fed_plan(_fed_claims(narrator=None), stored)
+    observation = _audnexus_observation(plan, _book())
+
+    assert _kept(observation)
+    report = _report(plan, observation, stored, title=_EMBER, asin=_NEXUS_ASIN)
+    (provider,) = report.providers
+    (candidate,) = provider.candidates
+    assert p.provider_candidate_represents_target_work(report, provider, candidate)
+    # Stored authors that name only the author still need the narrators.
+    assert not _kept(
+        _audnexus_observation(_fed_plan(_fed_claims(narrator=None)), _book())
+    )
+
+
+def test_the_corroborated_rule_still_admits_a_translated_listing() -> None:
+    # Reviewer probe (c): a title only the corroborated rule relates.
+    assert _walk_admits(
+        (_AUTHOR,),
+        _product(title="Plain Work Saga", authors=(_AUTHOR, _CREDIT)),
+        _claims(),
+    )
+    assert not _walk_admits(
+        (_AUTHOR,),
+        _product(title="Plain Work Saga", authors=("Author B", _CREDIT)),
+        _claims(),
+    )
+
+
+def test_a_translated_tag_matches_a_listing_naming_the_same_translator() -> None:
+    # The Season-of-Storms shape: the tags and the listing both credit the
+    # translator, each in its own form, inside the band, narrators agreeing.
+    stored = (_AUTHOR, _HYPHENED)
+    plan = _plan(_claims(), stored)
+    observation = _searched(plan, _product())
+
+    assert ProviderStatus.CANDIDATES is observation.status
+    report = _report(plan, observation, stored)
+    (provider,) = report.providers
+    assert p.provider_candidate_represents_target_work(
+        report, provider, provider.candidates[0]
+    )
+    assert _alternatives(report, TargetDestination.AUTHORS) == [
+        (ProposalAssessment.PRESERVES_TARGET, stored)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("product", "claims"),
+    (
+        (
+            _product(authors=(_AUTHOR,), language="english", narrators=("X Y",)),
+            _claims(language="german"),
+        ),
+        (_product(authors=(_AUTHOR,), minutes=None), _claims(narrator=None)),
+    ),
+    ids=("languages_apart", "listing_states_no_runtime"),
+)
+def test_a_translated_tag_never_matches_a_listing_naming_no_translator(
+    product: dict[str, Any], claims: tuple[LocalClaim, ...]
+) -> None:
+    # Reviewer finding 4: the item's own translator credit is evidence that it
+    # is a translation, so against a listing that lists no translator it is
+    # compared as stored, and the original's listing is refused, as before.
+    plan = _plan(claims, (_AUTHOR, _HYPHENED))
+
+    assert ProviderStatus.CANDIDATES is not _searched(plan, product).status
+
+
+def _main_walk_admits(
+    stored: tuple[str, ...],
+    product: dict[str, Any],
+    claims: tuple[LocalClaim, ...],
+) -> bool:
+    """The walk as main c95cf4e projected the product: no translator read.
+
+    With no listed translator in its candidates, this build admits exactly as
+    main did; the fix round checked that against main's own tree on a wider
+    grid of the same shape.
+    """
+
+    def unread(value: object) -> str | None:
+        return None
+
+    original = audible_catalog_metadata.listed_translator_name
+    audible_catalog_metadata.listed_translator_name = unread
+    try:
+        return _walk_admits(stored, product, claims)
+    finally:
+        audible_catalog_metadata.listed_translator_name = original
+
+
+def _grid() -> tuple[
+    tuple[tuple[str, ...], dict[str, Any], tuple[LocalClaim, ...]], ...
+]:
+    return tuple(
+        (
+            stored,
+            _product(
+                title=title, authors=authors, minutes=minutes, narrators=narrators
+            ),
+            _claims(narrator=narrator),
+        )
+        for stored in (
+            (_AUTHOR,),
+            (_AUTHOR, _CREDIT),
+            (_HYPHENED, _AUTHOR),
+            (_AUTHOR, _TRANSLATOR),
+            (_HYPHENED,),
+            ("Author B",),
+        )
+        for authors in (
+            (_AUTHOR,),
+            (_AUTHOR, _CREDIT),
+            (_CREDIT, _AUTHOR),
+            (_AUTHOR, "Author B", _CREDIT),
+            ("Author B", _CREDIT),
+        )
+        for title in (_TITLE, "Plain Work Saga")
+        for minutes in (970, None)
+        for narrators, narrator in (
+            ((_NARRATOR,), _NARRATOR),
+            ((_NARRATOR,), None),
+            ((), _NARRATOR),
+        )
+    )
+
+
+def test_every_match_main_made_is_kept_and_any_other_is_the_lift() -> None:
+    # Property over a synthetic grid of 360 items: main's projection against
+    # this one, through the whole walk and the report's replay.
+    lost = set()
+    for stored, product, claims in _grid():
+        before = _main_walk_admits(stored, product, claims)
+        after = _walk_admits(stored, product, claims)
+        if after and not before:
+            # A gain is only ever the guarded lift.
+            assert listed_translation_admissible(
+                _audible_candidate(product, claims),
+                product["title"],
+                stored,
+                claims,
+                (),
+            ), (stored, product)
+        if before and not after:
+            lost.add((stored, tuple(value["name"] for value in product["authors"])))
+    # The one loss is the corroborated rule's author check (12a): the listing
+    # shares only its translator with the item, and its one remaining author
+    # is another.
+    assert lost == {
+        ((_AUTHOR, _CREDIT), ("Author B", _CREDIT)),
+        ((_HYPHENED, _AUTHOR), ("Author B", _CREDIT)),
+        ((_AUTHOR, _TRANSLATOR), ("Author B", _CREDIT)),
+    }
 
 
 # -- T9 and T13: the keep rule and the recording its own ASIN names -----------

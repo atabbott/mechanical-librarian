@@ -100,8 +100,9 @@ from mechanical_librarian.domain.work_identity import (
     WorkTitleTransformationLineage,
     _creator_display_pair_possible,
     admit_provider_work_identity,
+    closed_author_multiset_equal,
     closed_creator_display_possibility,
-    comparison_authors,
+    comparison_author,
     direct_work_title_election_matches,
     fold_lone_apostrophes,
     initials_folded_name,
@@ -4025,6 +4026,8 @@ def _matched_audiobook_variant(
     local_authors: tuple[str, ...],
     title: str,
     authors: tuple[str, ...],
+    *,
+    as_listed: bool = False,
 ) -> bool:
     return (
         normalize_title(local_title) == normalize_title(title)
@@ -4035,6 +4038,8 @@ def _matched_audiobook_variant(
         and not any(
             claim.kind is ClaimKind.CONTRIBUTOR
             and claim.role in {"abridger", "adapter", "translator"}
+            # Read as listed, a listed translator is one more author (#1878).
+            and not (as_listed and claim.listed_credit is not None)
             for claim in candidate.claims
         )
         and not any(
@@ -4064,18 +4069,30 @@ def provider_candidate_work_identity_admission(
 
     `translation_lifted` is set only where `listed_translation_admissible`
     admitted the product (#1878): its listed translator does not veto.
+
+    On an audiobook, a product whose listed credits the local authors name
+    exactly is read as its source listed them (`listed_credits_compared`);
+    against any other product a local translator credit is left out only
+    where the product lists that translator (#1878).
     """
-    lifted = audiobook and translation_lifted
+    as_listed = listed_credits_compared(candidate, local_authors, audiobook=audiobook)
+    if audiobook and not as_listed:
+        local_authors = listed_translation_local_authors(candidate, local_authors)
+    lifted = audiobook and translation_lifted and not as_listed
     claims = (
-        _linked_edition_work_identity_claims(candidate, local_title, lifted=lifted)
+        _linked_edition_work_identity_claims(
+            candidate, local_title, lifted=lifted, as_listed=as_listed
+        )
         if audiobook
         else None
-    ) or _provider_candidate_work_identity_claims(candidate, lifted=lifted)
+    ) or _provider_candidate_work_identity_claims(
+        candidate, lifted=lifted, as_listed=as_listed
+    )
     if claims is None:
         return WorkIdentityAdmission(False)
     title, authors, work_identity, variant_excluded = claims
     if audiobook and _matched_audiobook_variant(
-        candidate, local_title, local_authors, title, authors
+        candidate, local_title, local_authors, title, authors, as_listed=as_listed
     ):
         return WorkIdentityAdmission(True)
     ordered = tuple(sorted(candidate.claims, key=lambda claim: claim.raw_order))
@@ -4142,7 +4159,7 @@ def provider_candidate_work_identity_admission(
         admission.transformation is not None
         and admission.transformation.production in BAND_TITLE_PRODUCTIONS
         and provider_candidate_work_identity_contradiction(
-            candidate, local_title, local_authors, lifted=lifted
+            candidate, local_title, local_authors, lifted=lifted, as_listed=as_listed
         )
         is WorkIdentityContradiction.EXPLICIT
     ):
@@ -4161,16 +4178,23 @@ def provider_candidate_exact_work_identity_admission(
     """Admit one candidate against the exact target work without dispatch replay.
 
     `translation_lifted` is set only on an audiobook's ASIN lane work check
-    where `listed_translation_admissible` admitted the product (#1878).
+    where `listed_translation_admissible` admitted the product (#1878). The
+    local authors are read against the product as in
+    `provider_candidate_work_identity_admission`.
     """
+    as_listed = listed_credits_compared(candidate, local_authors, audiobook=audiobook)
+    if audiobook and not as_listed:
+        local_authors = listed_translation_local_authors(candidate, local_authors)
     claims = _provider_candidate_work_identity_claims(
-        candidate, lifted=audiobook and translation_lifted
+        candidate,
+        lifted=audiobook and translation_lifted and not as_listed,
+        as_listed=as_listed,
     )
     if claims is None:
         return WorkIdentityAdmission(False)
     title, authors, work_identity, variant_excluded = claims
     if audiobook and _matched_audiobook_variant(
-        candidate, local_title, local_authors, title, authors
+        candidate, local_title, local_authors, title, authors, as_listed=as_listed
     ):
         return WorkIdentityAdmission(True)
     return admit_provider_work_identity(
@@ -4185,13 +4209,9 @@ def provider_candidate_exact_work_identity_admission(
 
 
 def target_work_identity_context(
-    target: TargetFacts, *, audiobook: bool
+    target: TargetFacts,
 ) -> tuple[str, tuple[str, ...]] | None:
-    """Return the exact normalized target title and complete creator set.
-
-    The creators are the ones compared (`comparison_authors`): on an
-    audiobook a local translator credit is left out (#1878).
-    """
+    """Return the exact normalized target title and complete creator set."""
     if type(target) is not TargetFacts:
         return None
     fields = {field.destination: field for field in target.fields}
@@ -4208,14 +4228,11 @@ def target_work_identity_context(
         return None
     normalized_title = normalize_title(title.value)
     normalized_authors = tuple(
-        normalize_title(value)
-        for value in comparison_authors(
-            cast("tuple[str, ...]", authors.value), audiobook=audiobook
-        )
+        normalize_title(comparison_author(value))
+        for value in cast("tuple[str, ...]", authors.value)
     )
     if (
         not normalized_title
-        or not normalized_authors
         or any(not value for value in normalized_authors)
         or len({value.casefold() for value in normalized_authors})
         != len(normalized_authors)
@@ -4382,26 +4399,20 @@ def work_discovery_lane_payloads(
     values = {field.destination: field for field in fields}
     title = values[TargetDestination.TITLE]
     authors = values[TargetDestination.AUTHORS]
-    # An ebook has no discovery titles; only an audiobook leaves a local
-    # translator credit out of the authors it asks with (#1878).
-    compared = (
-        tuple(
-            normalize_title(value)
-            for value in comparison_authors(
-                cast("tuple[str, ...]", authors.value),
-                audiobook=discovery_titles is not None,
-            )
-        )
-        if authors.state is TargetFieldState.VALUE
-        and type(authors.value) is tuple
-        and all(type(value) is str for value in authors.value)
-        else ()
-    )
     complete_work = (
         title.state is TargetFieldState.VALUE
         and type(title.value) is str
-        and bool(compared)
-        and len({value.casefold() for value in compared}) == len(compared)
+        and authors.state is TargetFieldState.VALUE
+        and type(authors.value) is tuple
+        and bool(authors.value)
+        and all(type(value) is str for value in authors.value)
+        and len(
+            {
+                normalize_title(comparison_author(cast("str", value))).casefold()
+                for value in authors.value
+            }
+        )
+        == len(authors.value)
     )
     if not complete_work:
         # The one seam for the search fallbacks: an audiobook whose target
@@ -4417,7 +4428,10 @@ def work_discovery_lane_payloads(
     # ``complete_work`` is exactly the conjunction that proved the title is a
     # ``str`` and the authors are a non-empty tuple of ``str``.
     normalized_title = normalize_title(cast("str", title.value))
-    normalized_authors = compared
+    normalized_authors = tuple(
+        normalize_title(comparison_author(value))
+        for value in cast("tuple[str, ...]", authors.value)
+    )
     references = tuple(
         sorted(
             claim.reference
@@ -4893,6 +4907,7 @@ def provider_candidate_work_identity_contradiction(
     fold_initials: bool = False,
     partial_authors: bool = False,
     lifted: bool = False,
+    as_listed: bool = False,
 ) -> WorkIdentityContradiction:
     """Classify only explicit contradiction from one complete work identity.
 
@@ -4905,11 +4920,14 @@ def provider_candidate_work_identity_contradiction(
     title and work identity checks still run, and the verdict is `EXPLICIT`
     or `UNAVAILABLE`, never `NOT_CONTRADICTED`. Every live caller keeps both
     defaults, so its verdicts are unchanged. `lifted` reads a product whose
-    listed translator `listed_translation_admissible` set aside (#1878).
+    listed translator `listed_translation_admissible` set aside, and
+    `as_listed` one read as its source listed it (#1878).
     """
     if type(fold_initials) is not bool or type(partial_authors) is not bool:
         raise ReportValueError("work identity contradiction input is invalid")
-    claims = _provider_candidate_work_identity_claims(candidate, lifted=lifted)
+    claims = _provider_candidate_work_identity_claims(
+        candidate, lifted=lifted, as_listed=as_listed
+    )
     if (
         claims is None
         or type(target_title) is not str
@@ -5124,10 +5142,16 @@ def provider_candidate_series_identity_matches(
 
 
 def _linked_edition_work_identity_claims(
-    candidate: ProviderCandidate, local_title: str, *, lifted: bool = False
+    candidate: ProviderCandidate,
+    local_title: str,
+    *,
+    lifted: bool = False,
+    as_listed: bool = False,
 ) -> tuple[str, tuple[str, ...], str, bool] | None:
     """Use a retained edition title only through its single explicit work link."""
-    work = _provider_candidate_work_identity_claims(candidate, lifted=lifted)
+    work = _provider_candidate_work_identity_claims(
+        candidate, lifted=lifted, as_listed=as_listed
+    )
     work_creators = tuple(
         c
         for c in candidate.claims
@@ -5200,11 +5224,14 @@ def _linked_edition_work_identity_claims(
 
 
 def _provider_candidate_work_identity_claims(
-    candidate: ProviderCandidate, *, lifted: bool = False
+    candidate: ProviderCandidate, *, lifted: bool = False, as_listed: bool = False
 ) -> tuple[str, tuple[str, ...], str, bool] | None:
     """Return one complete candidate work claim set, or reject it closed.
 
     `lifted` sets a listed translator aside in the veto alone (#1878).
+    `as_listed` reads the product's authors as its source listed them
+    (`listed_credit_authors`), each listed translator one more author and
+    no veto, as an earlier build read them (#1878).
     """
     titles = tuple(
         claim.value
@@ -5229,13 +5256,19 @@ def _provider_candidate_work_identity_claims(
         and claim.role is None
     )
     creators = typed if typed else neutral
+    listed = listed_credit_authors(candidate) if as_listed else ()
+    if listed:
+        # The placeholder a listing naming no other author carries stands for
+        # no author once its translator is read as one.
+        creators = tuple(claim for claim in typed if claim.value is not None)
+        lifted = True
     variant_excluded = _provider_candidate_has_work_identity_veto(
         candidate, lifted=lifted
     )
     if (
         type(candidate) is not ProviderCandidate
         or len(titles) != 1
-        or not creators
+        or not (creators or listed)
         or bool(typed)
         and bool(neutral)
         or any(
@@ -5248,7 +5281,7 @@ def _provider_candidate_work_identity_claims(
         return None
     return (
         titles[0],
-        tuple(cast("str", claim.value) for claim in creators),
+        listed or tuple(cast("str", claim.value) for claim in creators),
         (
             candidate.identity
             if candidate.work_identity == "unresolved"
@@ -5259,15 +5292,16 @@ def _provider_candidate_work_identity_claims(
 
 
 def provider_candidate_identity_title_claims(
-    candidate: ProviderCandidate,
+    candidate: ProviderCandidate, *, as_listed: bool = False
 ) -> tuple[str, str | None, tuple[str, ...]] | None:
     """Read the title, one subtitle and authors the corroborated rule compares.
 
     The same complete work claim set exact admission reads, with the one valid
     work subtitle the product states beside it, or ``None`` for a product that
     states no complete set or carries a work-identity veto (#1307).
+    `as_listed` reads its authors as its source listed them (#1878).
     """
-    claims = _provider_candidate_work_identity_claims(candidate)
+    claims = _provider_candidate_work_identity_claims(candidate, as_listed=as_listed)
     if claims is None or claims[3]:
         return None
     subtitles = tuple(
@@ -5281,12 +5315,89 @@ def provider_candidate_identity_title_claims(
     return claims[0], subtitles[0] if len(subtitles) == 1 else None, claims[1]
 
 
-# Whether a translator a source listed inside its authors never vetoes a
-# recording the ASIN in its own files identifies (#1878, owner card pending:
-# recommended answer). That route compares no authors, so a recording it
-# matched before the translator became a translator stays matched. Setting
-# this to `False` lets the listed translator veto there too.
-OWN_ASIN_LISTED_TRANSLATOR_EXEMPT = True
+def _listed_translators(candidate: ProviderCandidate) -> tuple[ProviderClaim, ...]:
+    return tuple(
+        claim
+        for claim in candidate.claims
+        if claim.scope is ClaimScope.WORK
+        and claim.kind is ClaimKind.CONTRIBUTOR
+        and claim.listed_credit is not None
+    )
+
+
+def listed_credit_authors(candidate: ProviderCandidate) -> tuple[str, ...]:
+    """A product's authors as its source listed them, or `()` (#1878).
+
+    Its author credits and every translator it listed among them, each as
+    listed and in the source's order: the list an earlier build compared
+    the item's authors with, when the translator was one more author. Empty
+    for a product that lists no translator.
+    """
+    listed = _listed_translators(candidate)
+    if not listed:
+        return ()
+    return tuple(
+        claim.listed_credit if claim.listed_credit is not None else claim.value
+        for claim in sorted(
+            (
+                *listed,
+                *(
+                    claim
+                    for claim in candidate.claims
+                    if claim.scope is ClaimScope.WORK
+                    and claim.kind is ClaimKind.CREATOR
+                    and claim.role == "author"
+                    and claim.value is not None
+                ),
+            ),
+            key=lambda claim: claim.raw_order,
+        )
+        if claim.value is not None
+    )
+
+
+def listed_credits_compared(
+    candidate: ProviderCandidate, local_authors: tuple[str, ...], *, audiobook: bool
+) -> bool:
+    """Whether a recording's authors are read as its source listed them (#1878).
+
+    Where the local authors as stored name exactly the product's credits
+    with each listed translator among them, the product is read as an
+    earlier build read it, the translator one more author: a match made
+    that way before stays made, and nothing else is.
+    """
+    listed = listed_credit_authors(candidate)
+    return (
+        audiobook
+        and bool(listed)
+        and bool(local_authors)
+        and closed_author_multiset_equal(local_authors, listed)
+    )
+
+
+def listed_translation_local_authors(
+    candidate: ProviderCandidate, local_authors: tuple[str, ...]
+) -> tuple[str, ...]:
+    """The local authors one product is compared with, in stored order (#1878).
+
+    A local credit ending in a translator suffix is left out only where the
+    product lists that same translator among its authors; any other local
+    credit, and every credit against a product listing no translator, is
+    compared as stored.
+    """
+    names = tuple(
+        claim.value
+        for claim in _listed_translators(candidate)
+        if claim.value is not None
+    )
+    return tuple(
+        value
+        for value in local_authors
+        if not (
+            (name := listed_translator_name(value)) is not None
+            and any(closed_author_multiset_equal((name,), (other,)) for other in names)
+        )
+    )
 
 
 def _provider_candidate_has_work_identity_veto(
@@ -5369,12 +5480,17 @@ def provider_candidate_set_work_identity_admission(
     readings refuse is read again with a translator the source listed inside
     its authors set aside, where `listed_translation_admissible` admits the
     product (#1878), so every set admitted before keeps its candidates and
-    lineage.
+    lineage. On every reading a product whose listed credits the local
+    authors name exactly is read as its source listed them, so its listed
+    translator never vetoes it (`listed_credits_compared`).
     """
+
+    def as_listed(candidate: ProviderCandidate) -> bool:
+        return listed_credits_compared(candidate, local_authors, audiobook=audiobook)
 
     def admit(
         tight: Callable[[ProviderCandidate], bool],
-        lifted: Callable[[ProviderCandidate], bool] = lambda _candidate: False,
+        lifted: Callable[[ProviderCandidate], bool] = as_listed,
     ) -> ProviderWorkIdentitySetAdmission:
         return _provider_candidate_set_work_identity_admission(
             candidates,
@@ -5453,7 +5569,7 @@ def provider_candidate_set_work_identity_admission(
     if banded.admitted:
         return banded
     for reading in (tight_reading(False), tight):
-        lifted = admit(reading, listed)
+        lifted = admit(reading, lambda value: as_listed(value) or listed(value))
         if lifted.admitted:
             return lifted
     if corroboration is None or not audiobook:
@@ -5468,7 +5584,7 @@ def provider_candidate_set_work_identity_admission(
         tight,
         library_languages,
         echoed_languages,
-        listed,
+        lambda value: as_listed(value) or listed(value),
         narrators,
     )
 
@@ -5489,7 +5605,9 @@ def _corroborated_set_admission(
     """Try the band-first set rule, then the corroborated rule (#1307).
 
     The band-first rule reads a product `listed` admits with its listed
-    translator set aside (#1878); the corroborated rule never does.
+    translator set aside (#1878). The corroborated rule sets every listed
+    translator aside and reads the authors left (#1878): it admits only a
+    product it admitted when the translator was one more author.
     """
     from mechanical_librarian.domain.audiobook_corroboration import (
         band_first_candidate,
@@ -5504,7 +5622,7 @@ def _corroborated_set_admission(
     eligible = tuple(
         candidate
         for candidate in candidates
-        if not _provider_candidate_has_work_identity_veto(candidate)
+        if not _provider_candidate_has_work_identity_veto(candidate, lifted=True)
     )
     lifted = {candidate.identity for candidate in candidates if listed(candidate)}
     admitted = tuple(
@@ -5656,6 +5774,9 @@ def provider_candidate_set_exact_work_identity_admission(
             candidate, local_title, local_authors, audiobook=audiobook
         ),
         audiobook=audiobook,
+        lifted=lambda candidate: listed_credits_compared(
+            candidate, local_authors, audiobook=audiobook
+        ),
     )
 
 
@@ -5668,7 +5789,7 @@ def _provider_candidate_set_work_identity_admission(
 ) -> ProviderWorkIdentitySetAdmission:
     """Apply one semantic admission entry point to an exact candidate set.
 
-    A product `lifted` admits does not block its work identity for a
+    A product `lifted` holds does not block its work identity for a
     translator its source listed inside its authors (#1878).
     """
     if type(candidates) is not tuple or any(
@@ -5753,7 +5874,9 @@ def _identity_refused_set_admitted(
         provider.identity_refused_candidates,
         target.current_title or "",
         (
-            comparison_authors(cast("tuple[str, ...]", authors), audiobook=audiobook)
+            tuple(
+                comparison_author(value) for value in cast("tuple[str, ...]", authors)
+            )
             if type(authors) is tuple and all(type(value) is str for value in authors)
             else ()
         ),
@@ -5834,30 +5957,29 @@ def _bounded_identity_refused(
 def _target_backed_work_lookup(
     target: TargetFacts,
     provider: ProviderObservation,
-    *,
-    audiobook: bool,
 ) -> bool:
     if provider.query_kind is not ProviderQueryKind.WORK or provider.input_references:
         return False
     fields = {field.destination: field for field in target.fields}
     title = fields[TargetDestination.TITLE]
     authors = fields[TargetDestination.AUTHORS]
-    if (
-        title.state is not TargetFieldState.VALUE
-        or type(title.value) is not str
-        or authors.state is not TargetFieldState.VALUE
-        or type(authors.value) is not tuple
-        or not all(type(value) is str for value in authors.value)
-    ):
-        return False
-    # The guard above establishes that this AUTHORS field holds strings
-    # rather than TargetSeries values.
-    compared = comparison_authors(
-        cast("tuple[str, ...]", authors.value), audiobook=audiobook
+    return (
+        title.state is TargetFieldState.VALUE
+        and type(title.value) is str
+        and authors.state is TargetFieldState.VALUE
+        and type(authors.value) is tuple
+        and bool(authors.value)
+        and all(type(value) is str for value in authors.value)
+        # The guard above establishes that this AUTHORS field holds strings
+        # rather than TargetSeries values.
+        and len(
+            {
+                normalize_title(comparison_author(value)).casefold()
+                for value in cast("tuple[str, ...]", authors.value)
+            }
+        )
+        == len(authors.value)
     )
-    return bool(compared) and len(
-        {normalize_title(value).casefold() for value in compared}
-    ) == len(compared)
 
 
 def _unbound_manifestation_link_allowed(
@@ -5865,8 +5987,6 @@ def _unbound_manifestation_link_allowed(
     provider: ProviderObservation,
     evidence: ProviderEvidence,
     link: ComparisonLink,
-    *,
-    audiobook: bool,
 ) -> bool:
     return (
         link.local_reference is None
@@ -5880,7 +6000,7 @@ def _unbound_manifestation_link_allowed(
         and type(evidence.date_precision) is DatePrecision
         and evidence.date_event is DateEvent.MANIFESTATION_PUBLICATION
         and evidence.date_confidence is DateLinkConfidence.UNRESOLVED
-        and _target_backed_work_lookup(target, provider, audiobook=audiobook)
+        and _target_backed_work_lookup(target, provider)
     )
 
 
@@ -6215,9 +6335,7 @@ def report_work_identity_context(
     """
     if report.owner_link is not None and report.owner_link.stands:
         return report.owner_link.anchor
-    return target_work_identity_context(
-        report.target, audiobook=report.audio is not None
-    )
+    return target_work_identity_context(report.target)
 
 
 @dataclass(frozen=True, slots=True)
@@ -6277,9 +6395,10 @@ class MetadataReport:
         title_values = {field.destination: field.value for field in self.target.fields}
         authors_value = title_values.get(TargetDestination.AUTHORS)
         authors = (
-            comparison_authors(
-                tuple(value for value in authors_value if type(value) is str),
-                audiobook=is_audio,
+            tuple(
+                comparison_author(value)
+                for value in authors_value
+                if type(value) is str
             )
             if type(authors_value) is tuple
             else ()
@@ -6511,9 +6630,9 @@ class MetadataReport:
             None,
         )
         target_authors = (
-            comparison_authors(
-                cast("tuple[str, ...]", target_authors_value),
-                audiobook=self.audio is not None,
+            tuple(
+                comparison_author(value)
+                for value in cast("tuple[str, ...]", target_authors_value)
             )
             if type(target_authors_value) is tuple
             and all(type(value) is str for value in target_authors_value)
@@ -7140,7 +7259,6 @@ class MetadataReport:
                 provider,
                 evidence,
                 link,
-                audiobook=self.audio is not None,
             )
             for provider in self.providers
             for candidate in (
@@ -7177,9 +7295,7 @@ class MetadataReport:
                     self.local_claims,
                     provider.provider,
                     allow_unbound_manifestation_link=(
-                        _target_backed_work_lookup(
-                            self.target, provider, audiobook=self.audio is not None
-                        )
+                        _target_backed_work_lookup(self.target, provider)
                     ),
                 )
                 if candidate != expected:
@@ -7206,9 +7322,7 @@ class MetadataReport:
                     self.local_claims,
                     provider.provider,
                     allow_unbound_manifestation_link=(
-                        _target_backed_work_lookup(
-                            self.target, provider, audiobook=self.audio is not None
-                        )
+                        _target_backed_work_lookup(self.target, provider)
                     ),
                 )
                 for candidate in retained
@@ -7465,9 +7579,7 @@ class MetadataReport:
                         local_claims,
                         provider.provider,
                         allow_unbound_manifestation_link=(
-                            _target_backed_work_lookup(
-                                target, provider, audiobook=audio is not None
-                            )
+                            _target_backed_work_lookup(target, provider)
                         ),
                     )
                     for candidate in provider.recording_lookup_candidates
@@ -7478,9 +7590,7 @@ class MetadataReport:
                         local_claims,
                         provider.provider,
                         allow_unbound_manifestation_link=(
-                            _target_backed_work_lookup(
-                                target, provider, audiobook=audio is not None
-                            )
+                            _target_backed_work_lookup(target, provider)
                         ),
                     )
                     for candidate in provider.refused_products
@@ -7491,9 +7601,7 @@ class MetadataReport:
                         local_claims,
                         provider.provider,
                         allow_unbound_manifestation_link=(
-                            _target_backed_work_lookup(
-                                target, provider, audiobook=audio is not None
-                            )
+                            _target_backed_work_lookup(target, provider)
                         ),
                     )
                     for candidate in provider.audio_editions
@@ -7504,9 +7612,7 @@ class MetadataReport:
                         local_claims,
                         provider.provider,
                         allow_unbound_manifestation_link=(
-                            _target_backed_work_lookup(
-                                target, provider, audiobook=audio is not None
-                            )
+                            _target_backed_work_lookup(target, provider)
                         ),
                     )
                     for candidate in provider.candidates
@@ -7517,9 +7623,7 @@ class MetadataReport:
                         local_claims,
                         provider.provider,
                         allow_unbound_manifestation_link=(
-                            _target_backed_work_lookup(
-                                target, provider, audiobook=audio is not None
-                            )
+                            _target_backed_work_lookup(target, provider)
                         ),
                     )
                     for candidate in provider.identity_refused_candidates
@@ -7810,14 +7914,21 @@ def recording_association_references(
         and c.basis == "embedded_tag"
         and canonical_asin(c.canonical) == asins[0].value
     )
-    if item and not _provider_candidate_has_work_identity_veto(
-        candidate, lifted=OWN_ASIN_LISTED_TRANSLATOR_EXEMPT
-    ):
+    # A translator the source listed among the authors never vetoes the
+    # recording its own embedded ASIN names: that route compares no authors,
+    # so a recording matched before the translator became one stays matched
+    # (#1878, accepted 2026-12-24).
+    if item and not _provider_candidate_has_work_identity_veto(candidate, lifted=True):
         return tuple(sorted((*item, asins[0].reference)))
-    if _provider_candidate_has_work_identity_veto(candidate):
-        return ()
-    context = target_work_identity_context(target, audiobook=True)
+    context = target_work_identity_context(target)
     if context is None:
+        return ()
+    # A product read as its source listed it compares its listed translator
+    # as one more author, as before (#1878).
+    as_listed = listed_credits_compared(
+        candidate, context[1], audiobook=audio is not None
+    )
+    if _provider_candidate_has_work_identity_veto(candidate, lifted=as_listed):
         return ()
     admission = provider_candidate_set_exact_work_identity_admission(
         provider.candidates, *context, audiobook=audio is not None
@@ -7834,6 +7945,8 @@ def recording_association_references(
             c.kind is ClaimKind.TITLE
             or c.kind is ClaimKind.CREATOR
             and c.role in {None, "author"}
+            or as_listed
+            and c.listed_credit is not None
         )
     )
     return tuple(sorted((asins[0].reference, *work)))

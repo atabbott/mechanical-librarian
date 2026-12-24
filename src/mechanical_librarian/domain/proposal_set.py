@@ -130,9 +130,10 @@ from mechanical_librarian.domain.provider_value_language import (
 from mechanical_librarian.domain.work_identity import (
     WorkTitleElectionMatch,
     WorkTitleTransformationFamily,
-    comparison_authors,
+    comparison_author,
     direct_work_title_election_matches,
     initials_folded_name,
+    listed_translator_name,
     series_label_name,
     series_label_segment,
     work_title_election_matches,
@@ -4069,22 +4070,22 @@ def _target_backed_lookup_contains(
     )
     # The `all(type(value) is str ...)` guard below establishes that this AUTHORS
     # field holds a tuple of strings rather than a tuple of TargetSeries.
-    compared = (
+    expected_authors = (
         tuple(
-            normalize_title(value)
-            for value in comparison_authors(
-                cast("tuple[str, ...]", authors.value),
-                audiobook=report.audio is not None,
-            )
+            normalize_title(comparison_author(value))
+            for value in cast("tuple[str, ...]", authors.value)
         )
         if authors.state is TargetFieldState.VALUE
         and type(authors.value) is tuple
+        and authors.value
         and all(type(value) is str for value in authors.value)
-        else ()
-    )
-    expected_authors = (
-        compared
-        if len({value.casefold() for value in compared}) == len(compared)
+        and len(
+            {
+                normalize_title(comparison_author(value)).casefold()
+                for value in cast("tuple[str, ...]", authors.value)
+            }
+        )
+        == len(authors.value)
         else ()
     )
     target_title_references = tuple(
@@ -4616,14 +4617,14 @@ def provider_candidate_bound_identifiers(
 
 def _target_stored_authors(report: MetadataReport) -> tuple[str, ...]:
     """The target's AUTHORS value as stored, in order, each compared without a
-    producer suffix (#1880) and, on an audiobook, without a translator credit
-    (#1878); empty when not a value."""
+    producer suffix (#1880); empty when not a value."""
     for field in report.target.fields:
         if field.destination is TargetDestination.AUTHORS:
             if field.state is TargetFieldState.VALUE and type(field.value) is tuple:
-                return comparison_authors(
-                    tuple(value for value in field.value if type(value) is str),
-                    audiobook=report.audio is not None,
+                return tuple(
+                    comparison_author(value)
+                    for value in field.value
+                    if type(value) is str
                 )
             return ()
     return ()
@@ -5216,9 +5217,9 @@ def provider_candidate_represents_target_series_work(
             and provider_candidate_series_identity_matches(
                 source,
                 title.value,
-                comparison_authors(
-                    cast("tuple[str, ...]", authors.value),
-                    audiobook=report.audio is not None,
+                tuple(
+                    comparison_author(value)
+                    for value in cast("tuple[str, ...]", authors.value)
                 ),
             )
             for source in sources
@@ -6294,6 +6295,106 @@ def _field_policy_conflicts(
     )
 
 
+def _respelled_people(
+    destination: TargetDestination,
+    target: TargetField,
+    proposal_value: ProposalValue,
+    values: list[_Observed],
+    report: MetadataReport,
+) -> tuple[ProposalValue, bool]:
+    """The value one authors or narrators alternative states, and whether it
+    was respelled to the target's own: a stored listed translator kept
+    (#1878), an incumbent spelling (#1283), a recording's order (#1252) or a
+    producer-credited author's stored credit (#1880).
+    """
+    respelled = False
+    kept = _stored_translators_kept(destination, target, proposal_value, values, report)
+    if kept is not None:
+        proposal_value = kept
+        respelled = True
+    if (
+        destination in {TargetDestination.AUTHORS, TargetDestination.NARRATORS}
+        and target.state is TargetFieldState.VALUE
+        and type(target.value) is tuple
+        and type(proposal_value.value) is tuple
+    ):
+        # A candidate that only strips a current member's marks names the
+        # same people less exactly, so it states the current spelling and
+        # preserves it. Any other candidate keeps its own value; one that
+        # strips a mark is never automatic (#1283).
+        spellings = _value(
+            destination,
+            _incumbent_spellings(
+                cast("tuple[str, ...]", target.value),
+                cast("tuple[str, ...]", proposal_value.value),
+            ),
+        )
+        if spellings != proposal_value and (
+            _matches(destination, target.value, spellings)
+            or (
+                report.audio is not None
+                and destination is TargetDestination.AUTHORS
+                and creator_list_reordered(target.value, spellings.value)
+            )
+        ):
+            proposal_value = spellings
+            respelled = True
+    if (
+        report.audio is not None
+        and destination is TargetDestination.AUTHORS
+        and target.state is TargetFieldState.VALUE
+        and creator_list_reordered(target.value, proposal_value.value)
+    ):
+        # A recording's authors in another order name the same people, so
+        # the alternative states the target's own order and preserves it
+        # rather than adding to it; an ebook's order stays a difference
+        # (#1252). It is then one alternative with any source that names
+        # them in that order (#2074).
+        proposal_value = _value(
+            destination, tuple(cast("tuple[str, ...]", target.value))
+        )
+        respelled = True
+    if (
+        destination is TargetDestination.AUTHORS
+        and target.state is TargetFieldState.VALUE
+        and type(target.value) is tuple
+        and all(type(value) is str for value in target.value)
+        and type(proposal_value.value) is tuple
+        and (
+            folded := tuple(
+                comparison_author(value)
+                for value in cast("tuple[str, ...]", target.value)
+            )
+        )
+        != target.value
+        and (
+            folded_spellings := _value(
+                destination,
+                _incumbent_spellings(
+                    folded, cast("tuple[str, ...]", proposal_value.value)
+                ),
+            )
+        )
+        is not None
+        and (
+            _matches(destination, folded, folded_spellings)
+            or (
+                report.audio is not None
+                and creator_list_reordered(folded, folded_spellings.value)
+            )
+        )
+    ):
+        # Admission compares a producer-credited author by the name
+        # before the suffix, but the record keeps the stored credit: a
+        # candidate naming only that name states the stored value and
+        # preserves it, so no write strips the suffix (#1880).
+        proposal_value = _value(
+            destination, tuple(cast("tuple[str, ...]", target.value))
+        )
+        respelled = True
+    return proposal_value, respelled
+
+
 def _alternatives(
     destination: TargetDestination,
     target: TargetField,
@@ -6388,93 +6489,9 @@ def _alternatives(
                     canonical_json(value.to_data()),
                 ),
             )
-        respelled = False
-        kept = _stored_translators_kept(
+        proposal_value, respelled = _respelled_people(
             destination, target, proposal_value, values, report
         )
-        if kept is not None:
-            proposal_value = kept
-            respelled = True
-        if (
-            destination in {TargetDestination.AUTHORS, TargetDestination.NARRATORS}
-            and target.state is TargetFieldState.VALUE
-            and type(target.value) is tuple
-            and type(proposal_value.value) is tuple
-        ):
-            # A candidate that only strips a current member's marks names the
-            # same people less exactly, so it states the current spelling and
-            # preserves it. Any other candidate keeps its own value; one that
-            # strips a mark is never automatic (#1283).
-            spellings = _value(
-                destination,
-                _incumbent_spellings(
-                    cast("tuple[str, ...]", target.value),
-                    cast("tuple[str, ...]", proposal_value.value),
-                ),
-            )
-            if spellings != proposal_value and (
-                _matches(destination, target.value, spellings)
-                or (
-                    report.audio is not None
-                    and destination is TargetDestination.AUTHORS
-                    and creator_list_reordered(target.value, spellings.value)
-                )
-            ):
-                proposal_value = spellings
-                respelled = True
-        if (
-            report.audio is not None
-            and destination is TargetDestination.AUTHORS
-            and target.state is TargetFieldState.VALUE
-            and creator_list_reordered(target.value, proposal_value.value)
-        ):
-            # A recording's authors in another order name the same people, so
-            # the alternative states the target's own order and preserves it
-            # rather than adding to it; an ebook's order stays a difference
-            # (#1252). It is then one alternative with any source that names
-            # them in that order (#2074).
-            proposal_value = _value(
-                destination, tuple(cast("tuple[str, ...]", target.value))
-            )
-            respelled = True
-        if (
-            destination is TargetDestination.AUTHORS
-            and target.state is TargetFieldState.VALUE
-            and type(target.value) is tuple
-            and all(type(value) is str for value in target.value)
-            and type(proposal_value.value) is tuple
-            and (
-                folded := comparison_authors(
-                    cast("tuple[str, ...]", target.value),
-                    audiobook=report.audio is not None,
-                )
-            )
-            != target.value
-            and (
-                folded_spellings := _value(
-                    destination,
-                    _incumbent_spellings(
-                        folded, cast("tuple[str, ...]", proposal_value.value)
-                    ),
-                )
-            )
-            is not None
-            and (
-                _matches(destination, folded, folded_spellings)
-                or (
-                    report.audio is not None
-                    and creator_list_reordered(folded, folded_spellings.value)
-                )
-            )
-        ):
-            # Admission compares a producer-credited author by the name
-            # before the suffix, but the record keeps the stored credit: a
-            # candidate naming only that name states the stored value and
-            # preserves it, so no write strips the suffix (#1880).
-            proposal_value = _value(
-                destination, tuple(cast("tuple[str, ...]", target.value))
-            )
-            respelled = True
         if (
             destination is TargetDestination.LANGUAGE
             and type(proposal_value.value) is str
@@ -6538,13 +6555,6 @@ def _alternatives(
     return tuple(sorted(alternatives, key=lambda value: value.alternative_id))
 
 
-# Whether a stored author whom an audiobook listing credits as translator is
-# kept in that listing's authors alternative rather than offered for removal
-# (#1878, owner card pending: recommended answer). Setting this to `False`
-# offers the listing's authors as they stand.
-LISTED_TRANSLATOR_KEEPS_STORED_AUTHOR = True
-
-
 def _stored_translators_kept(
     destination: TargetDestination,
     target: TargetField,
@@ -6556,13 +6566,13 @@ def _stored_translators_kept(
 
     Audible and Audnexus list a translator inside a product's authors, and
     that credit is a translator claim, not an author. A stored author whom
-    the products behind one alternative credit that way, and whom the
-    alternative does not name, is added back after its authors in stored
-    order, so the alternative never removes them; `None` when none is.
+    the products behind one alternative credit that way, by name or by a
+    stored "Name - translator" credit, and whom the alternative does not
+    name, is added back after its authors in stored order, so the
+    alternative never removes them (accepted 2026-12-24); `None` when none is.
     """
     if (
-        not LISTED_TRANSLATOR_KEEPS_STORED_AUTHOR
-        or destination is not TargetDestination.AUTHORS
+        destination is not TargetDestination.AUTHORS
         or report.audio is None
         or target.state is not TargetFieldState.VALUE
         or type(target.value) is not tuple
@@ -6586,7 +6596,7 @@ def _stored_translators_kept(
     missing = tuple(
         value
         for value in cast("tuple[str, ...]", target.value)
-        if creator_comparison_key(value) in translators
+        if creator_comparison_key(listed_translator_name(value) or value) in translators
         and creator_comparison_key(value) not in named
     )
     if not missing:
@@ -8207,9 +8217,7 @@ def owner_link_reached(
     facts = report.owner_link
     if facts is None or not facts.stands or facts.anchor is None:
         return None
-    target = target_work_identity_context(
-        report.target, audiobook=report.audio is not None
-    )
+    target = target_work_identity_context(report.target)
     if target == facts.anchor:
         return None
     if _asin_admission_needs_anchor(report, provider, candidate, target):

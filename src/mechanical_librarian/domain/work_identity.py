@@ -1572,29 +1572,6 @@ def listed_translator_name(value: object) -> str | None:
     return None if split is None else split[0]
 
 
-# Whether only an audiobook leaves a local "Name - translator" credit out of
-# the authors it compares (#1878, owner card pending: recommended answer).
-# Ebook matching has no runtime or narrator check to stand beside the drop.
-# Setting this to `False` drops the credit for every medium instead.
-LOCAL_TRANSLATOR_DROP_AUDIOBOOK_ONLY = True
-
-
-def comparison_authors(values: tuple[str, ...], *, audiobook: bool) -> tuple[str, ...]:
-    """Return the local authors one item is compared by, in stored order.
-
-    Each credit is compared by `comparison_author` (#1880). On an audiobook a
-    credit ending in a translator suffix is left out (#1878): the source that
-    lists the same credit names a translator, not an author. The record and
-    every write keep the stored value.
-    """
-    drop = audiobook or not LOCAL_TRANSLATOR_DROP_AUDIOBOOK_ONLY
-    return tuple(
-        comparison_author(value)
-        for value in values
-        if not (drop and listed_translator_name(value) is not None)
-    )
-
-
 def work_dispatch_lineage_from_data(value: object) -> WorkDispatchLineage:
     if type(value) is not dict or set(value) != {
         "candidate_limit_narrowing_retry",

@@ -1177,7 +1177,7 @@ def test_a_discovery_title_replays_only_on_the_carried_lane() -> None:
             local_claims=local_claims,
             audio=report.audio,
             providers=report.providers,
-            work=target_work_identity_context(report.target, audiobook=True),
+            work=target_work_identity_context(report.target),
             companion=report.companion,
             library_languages=report.library_languages,
         )
@@ -1239,7 +1239,7 @@ def test_a_linked_route_replays_the_echoed_narrator_refusal() -> None:
             local_claims=unvoiced,
             audio=_narrator_echo_audio(),
             providers=report.providers,
-            work=target_work_identity_context(target, audiobook=True),
+            work=target_work_identity_context(target),
             companion=report.companion,
             library_languages=report.library_languages,
         )

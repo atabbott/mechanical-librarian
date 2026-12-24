@@ -72,6 +72,8 @@ from mechanical_librarian.domain.metadata_report import (
     duration_milliseconds,
     echoed_target_values,
     field_evidence_providers,
+    listed_credit_authors,
+    listed_translation_local_authors,
     local_identifier_asins,
     owner_link_lanes,
     plan_alternative_discovery_title,
@@ -83,7 +85,7 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     closed_author_multiset_equal,
-    comparison_authors,
+    comparison_author,
     work_title_extends,
     work_title_related,
 )
@@ -1269,7 +1271,9 @@ def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
     fields = {field.destination: field for field in report.target.fields}
     authors_value = fields[TargetDestination.AUTHORS].value
     authors = (
-        comparison_authors(cast("tuple[str, ...]", authors_value), audiobook=True)
+        tuple(
+            comparison_author(value) for value in cast("tuple[str, ...]", authors_value)
+        )
         if type(authors_value) is tuple
         else ()
     )
@@ -1673,10 +1677,15 @@ def _corroborated_distance(
     library_languages: tuple[str, ...],
     echoed_languages: tuple[str, ...] = (),
 ) -> int | None:
-    """The tight-band distance of one product the rule admits, or ``None``."""
+    """The tight-band distance of one product the rule admits, or ``None``.
+
+    A translator the source listed among the authors is read as one more
+    author here, as before #1878; `corroborated_recording_candidate` reads
+    the authors left beside it.
+    """
     local = local_claim_runtime_seconds(local_claims)
     stated = candidate_runtime_seconds(candidate)
-    claims = provider_candidate_identity_title_claims(candidate)
+    claims = provider_candidate_identity_title_claims(candidate, as_listed=True)
     if (
         local is None
         or not stated
@@ -1753,6 +1762,13 @@ def corroborated_recording_candidate(
     each must state a narrator and share narrators with every other, or none
     is admitted; of those that do, the closest runtime wins, then the
     identity.
+
+    A translator a source listed among a product's authors does not veto it
+    (#1878). The rule chooses as it did when that translator was one more
+    author, and the product it chooses is then admitted only when the
+    authors left beside the translator are not disjoint from the local
+    ones, a local credit for that same translator left out: it admits only
+    what it admitted before.
     """
     if (
         type(candidates) is not tuple
@@ -1793,7 +1809,21 @@ def corroborated_recording_candidate(
         )
     ):
         return None
-    return min(qualified, key=lambda value: (value[0], value[1].identity))[1]
+    chosen = min(qualified, key=lambda value: (value[0], value[1].identity))[1]
+    if listed_credit_authors(chosen) and narrator_cast_disjoint(
+        listed_translation_local_authors(chosen, authors),
+        tuple(
+            claim.value
+            for claim in chosen.claims
+            if claim.scope is ClaimScope.WORK
+            and claim.kind is ClaimKind.CREATOR
+            and claim.role == "author"
+            and claim.state is FieldState.VALID
+            and claim.value is not None
+        ),
+    ):
+        return None
+    return chosen
 
 
 def band_first_candidate(
@@ -1866,10 +1896,13 @@ def listed_translation_admissible(
     its stated runtime is inside the tight band; it has no recording
     conflict, so where both sides state a language they agree; and both
     sides state narrators that are not disjoint. `narrators` are the target's
-    own, read beside the recording's narrator credits.
+    own, read beside the recording's narrator credits. A local credit naming
+    a translator the product lists, with a translator suffix, is left out of
+    the local set (`listed_translation_local_authors`).
     """
     if type(candidate) is not ProviderCandidate:
         raise CorroborationValueError("corroboration input is invalid")
+    local_authors = listed_translation_local_authors(candidate, local_authors)
     creators = tuple(
         claim
         for claim in candidate.claims

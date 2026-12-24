@@ -530,7 +530,7 @@ class GenerateProviderRetrySuccessor:
                 ),
                 None,
             ),
-            target_work_identity_context(source.target, audiobook=_is_audio(source)),
+            target_work_identity_context(source.target),
         )
         if not link_ids:
             return _RetryScope(
