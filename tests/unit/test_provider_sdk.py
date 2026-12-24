@@ -254,11 +254,18 @@ def _retryable_429(facts: ProviderResponseFacts) -> ProviderFailure | None:
     ("status_code", "seconds", "delay", "held"),
     (
         (429, "3600", 3_600.0, ("rate_limited", 3_600)),
+        (503, "61", 61.0, ("transient", 61)),
         (503, "120", 120.0, ("transient", 120)),
         (429, "100000", 86_400.0, ("rate_limited", 86_400)),
         (503, "100000", 86_400.0, ("transient", 86_400)),
     ),
-    ids=("http_429", "http_503", "http_429_past_a_day", "http_503_past_a_day"),
+    ids=(
+        "http_429",
+        "http_503_past_a_minute",
+        "http_503",
+        "http_429_past_a_day",
+        "http_503_past_a_day",
+    ),
 )
 def test_a_long_retry_after_stops_without_short_retries_and_is_recorded(
     deadline: float | None,

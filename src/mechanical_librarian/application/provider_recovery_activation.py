@@ -411,12 +411,21 @@ class ProviderRecoveryActivation:
             # source, never an incomplete one.
             adapters = {job.connection: job.adapter for job in jobs}
             reader = self._retry_after_remaining
+            # One read per adapter and kind, so connections sharing an adapter
+            # see the same remaining wait.
+            read: dict[tuple[str, str], int | None] = {}
 
             def held(connection: str) -> Callable[[str], int | None] | None:
                 adapter = adapters.get(connection)
                 if reader is None or adapter is None:
                     return None
-                return lambda kind: reader(adapter, kind)
+
+                def remaining(kind: str) -> int | None:
+                    if (adapter, kind) not in read:
+                        read[adapter, kind] = reader(adapter, kind)
+                    return read[adapter, kind]
+
+                return remaining
 
             failures = (
                 {}
