@@ -1671,8 +1671,8 @@ def test_reviewer_change_compares_covers_again_before_the_scans(
         def attach_changes(self, _changed: object) -> None:
             return None
 
-        def cover_observation_ready(self) -> int | None:
-            return 7
+        def cover_observation_ready(self) -> tuple[int, str] | None:
+            return 7, "openrouter"
 
         def paused_services(self) -> tuple[dict[str, object], ...]:
             return ()
@@ -1685,7 +1685,9 @@ def test_reviewer_change_compares_covers_again_before_the_scans(
         def attach_updates(self, announce: object) -> None:
             return None
 
-        def request_cover_comparison(self, reference: str, ready: int | None) -> int:
+        def request_cover_comparison(
+            self, reference: str, ready: tuple[int, str] | None
+        ) -> int:
             calls.append(("compare", reference, ready))
             if refuses:
                 raise ReviewPipelineError("preparation_restart_required")
@@ -1720,7 +1722,7 @@ def test_reviewer_change_compares_covers_again_before_the_scans(
             application._reviewer_changed()
         assert calls == [
             ("refresh",),
-            ("compare", replay, 7),
+            ("compare", replay, (7, "openrouter")),
             ("scan", "primary", "ebooks"),
         ]
         assert {event.topic for event in subscription.take()} >= {

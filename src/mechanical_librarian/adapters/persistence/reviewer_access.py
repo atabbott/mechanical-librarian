@@ -5,14 +5,13 @@ from __future__ import annotations
 import sqlite3
 import time
 from threading import RLock
-from typing import cast
 
 from mechanical_librarian.adapters.persistence.description_advice import (
     request_description_preparation,
 )
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.review_preparation import (
-    paused_service_checks,
+    paused_service_check,
 )
 from mechanical_librarian.adapters.persistence.transactions import ConnectionScoped
 from mechanical_librarian.application.reviewer_access import (
@@ -203,18 +202,19 @@ class ReviewerAccessStore(ConnectionScoped):
 
         return self._serialized(read)
 
-    def cover_checks(self, revision: int) -> frozenset[ReviewerEngine]:
-        """Each service paused at ``revision`` that a failed cover answer
-        a projection will reach waits on: that answer is its check (#2279)."""
+    def cover_check_waits(self, revision: int, engine: ReviewerEngine) -> bool:
+        """Whether a failed cover answer a projection will reach waits on
+        the cover service ``engine``, paused at ``revision``: that answer is
+        its check (#2279)."""
 
-        def read() -> frozenset[ReviewerEngine]:
+        def read() -> bool:
             try:
-                checks = paused_service_checks(self._connection, revision)
+                check = paused_service_check(self._connection, (revision, engine))
             except sqlite3.Error as error:
                 raise ReviewerAccessStoreError(
                     "reviewer access is unavailable"
                 ) from error
-            return frozenset(cast("ReviewerEngine", engine) for engine in checks)
+            return check is not None
 
         return self._serialized(read)
 

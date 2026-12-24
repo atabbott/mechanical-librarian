@@ -5,7 +5,7 @@ comparison can carry what preparation does not store today: a failure with
 no access revision while a cover reviewer is ready. A paused reviewer service
 (#2279) is read from its pause, and its check from the current cases whose
 works a projection reaches, each case on its own item unless a test names
-one.
+one. Covers are on OpenRouter unless a test says otherwise.
 """
 
 from __future__ import annotations
@@ -23,7 +23,8 @@ from mechanical_librarian.adapters.persistence.cover_considerations import (
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
     _COVER_DUE_SQL,
-    _checks,
+    cover_answer_due,
+    paused_service_check,
 )
 
 _REPLAY = "cover_replay_" + "a" * 64
@@ -175,7 +176,14 @@ def _fail(
     return consideration_id
 
 
-def _due(connection: sqlite3.Connection, consideration_id: str, now: int) -> bool:
+def _due(
+    connection: sqlite3.Connection,
+    consideration_id: str,
+    now: int,
+    covers: str = "openrouter",
+) -> bool:
+    """Whether the comparison is due while the cover reviewer is ready at
+    revision 7 on the service ``covers``."""
     (due,) = connection.execute(
         "SELECT " + _COVER_DUE_SQL + " FROM cover_considerations consideration "
         "WHERE consideration_id=:id",
@@ -183,8 +191,9 @@ def _due(connection: sqlite3.Connection, consideration_id: str, now: int) -> boo
             "id": consideration_id,
             "replay": _REPLAY,
             "ready": 7,
+            "cover_engine": covers,
             "now": now,
-            "checks": _checks(connection, 7),
+            "check": paused_service_check(connection, (7, covers)),
         },
     ).fetchone()
     return bool(due)
@@ -298,13 +307,13 @@ def test_a_credit_refusal_is_due_at_once_and_never_counts_toward_the_pace() -> N
 def test_while_a_service_is_paused_only_its_oldest_failed_answer_is_due_at_its_check() -> (
     None
 ):
-    """A paused service's failed answers wait, a model failure at another
-    revision included; at its check only the oldest one the owner has not
-    decided is due. Another service's answers keep their own rule, and a
-    pause at another revision is no pause.
+    """While the cover service is paused every failed answer waits, a model
+    failure at another revision and one another service gave included; at
+    its check only the oldest one the owner has not decided is due. A pause
+    at another revision is no pause.
 
-    Negative control: without the check term every failed answer on the
-    paused service is due at the check."""
+    Negative control: without the check term every failed answer is due at
+    the check."""
     connection = _store()
     decided = _fail(connection, 900, 7, code="quota_exhausted", case="case-a")
     connection.execute(
@@ -323,15 +332,93 @@ def test_while_a_service_is_paused_only_its_oldest_failed_answer_is_due_at_its_c
     paused = (oldest, other_revision, credit)
     for now in (1_300, 4_999):
         assert [_due(connection, value, now) for value in paused] == [False] * 3
-        assert _due(connection, elsewhere, now)
-    assert [_due(connection, value, 5_000) for value in paused] == [
+        assert not _due(connection, elsewhere, now)
+    assert [_due(connection, value, 5_000) for value in (*paused, elsewhere)] == [
         True,
+        False,
         False,
         False,
     ]
     assert not _due(connection, decided, 5_000)
     connection.execute("UPDATE reviewer_service_holds SET access_revision=6")
     assert [_due(connection, value, 1_300) for value in paused] == [True] * 3
+
+
+def test_a_pause_of_a_service_covers_left_leaves_its_answers_to_the_cover_service() -> (
+    None
+):
+    """Failed answers Anthropic gave before covers moved to OpenAI are asked
+    of OpenAI by the normal rule while Anthropic is paused, as for its
+    descriptions: one given at another revision at once, credit refusals
+    included, and one that recorded none by its pace. Anthropic's pause
+    gives them no check.
+
+    Negative control: keying the pause on the service that gave the answer,
+    as before, the old Anthropic credit refusals wait for Anthropic's check
+    and are never due while it waits."""
+    connection = _store()
+    refused = [
+        _fail(connection, at, 6, code="quota_exhausted", engine="anthropic", case=case)
+        for at, case in ((1_000, "case-a"), (1_100, "case-b"))
+    ]
+    timed_out = _fail(
+        connection, 1_200, None, code="timed_out", engine="anthropic", case="case-c"
+    )
+    connection.execute("INSERT INTO reviewer_service_holds VALUES('anthropic',7,9_000)")
+    assert paused_service_check(connection, (7, "openai")) is None
+    assert [_due(connection, value, 1_300, "openai") for value in refused] == [
+        True,
+        True,
+    ]
+    assert not _due(connection, timed_out, 1_200 + _HOUR - 1, "openai")
+    assert _due(connection, timed_out, 1_200 + _HOUR, "openai")
+
+
+def test_a_projection_reads_the_check_only_when_it_can_decide_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`cover_answer_due` reads the paused cover service's check only for a
+    case whose answer failed while the pause lets a question through, and
+    answers as it would reading the check every time.
+
+    Negative control: reading the check for every projection while a pause
+    exists, the answered case and the waiting pause read it too."""
+    connection = _store()
+    oldest = _fail(connection, 1_000, 7, code="quota_exhausted", case="case-a")
+    _fail(connection, 1_100, 7, code="quota_exhausted", case="case-b")
+    connection.execute(
+        "INSERT INTO cover_considerations VALUES('answered',NULL,1_200,?)",
+        (json.dumps({"replay_reference": _REPLAY, "reviewer_engine": "openrouter"}),),
+    )
+    connection.execute(
+        "INSERT INTO current_cover_considerations VALUES('case-c','answered')"
+    )
+    _work(connection, "case-c", "case-c")
+    connection.execute(
+        "INSERT INTO reviewer_service_holds VALUES('openrouter',7,5_000)"
+    )
+    connection.execute(
+        "ALTER TABLE review_preparation_work ADD COLUMN cover_reask INTEGER DEFAULT 0"
+    )
+    read: list[object] = []
+
+    def counted(*arguments: Any) -> str | None:
+        read.append(arguments[1])
+        return paused_service_check(*arguments)
+
+    monkeypatch.setattr(review_preparation, "paused_service_check", counted)
+
+    def due(case: str, now: int) -> bool:
+        return cover_answer_due(connection, case, case, _REPLAY, (7, "openrouter"), now)
+
+    assert [due(case, 4_999) for case in ("case-a", "case-b", "case-c")] == [False] * 3
+    assert not due("case-c", 5_000)
+    assert read == []
+    assert [due(case, 5_000) for case in ("case-a", "case-b")] == [True, False]
+    assert read == [(7, "openrouter")] * 2
+    assert [due(case, 5_000) for case in ("case-a", "case-b")] == [
+        _due(connection, value, 5_000) for value in (oldest, "comparison-1")
+    ]
 
 
 _ITEM = "item-earlier"

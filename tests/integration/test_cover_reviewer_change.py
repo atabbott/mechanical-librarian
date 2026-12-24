@@ -165,7 +165,7 @@ class _Library(_Volume):
         self._queued = None
         if saved:
             replay, ready = cast(
-                "tuple[str, int | None]",
+                "tuple[str, tuple[int, str] | None]",
                 cast(Any, supervisor)._pipeline._cover_comparison(repository),
             )
             self._queued = pipeline.request_cover_comparison(replay, ready)
@@ -1139,7 +1139,8 @@ def test_a_paused_cover_service_shows_its_next_check_only_while_a_cover_waits(
     owner is not told a retry is due that never comes.
 
     Negative control: with `paused_services` showing the cover service's
-    next check whatever `cover_checks` says, the kept library shows one."""
+    next check whatever `cover_check_waits` says, the kept library shows
+    one."""
     library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
     library.taken()
     library.refusal[0] = "quota_exhausted"

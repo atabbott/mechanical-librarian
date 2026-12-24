@@ -52,7 +52,6 @@ aggregate moves, as long as its delegating stub stays on the repository.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import sqlite3
 import sys
@@ -445,19 +444,16 @@ _FAILED_ANSWER_PACE_SQL = (
     "SELECT max(depth)<=5 "
     "AND consideration.occurred_at+(3600<<(max(depth)-1))<=:now FROM failed)"
 )
-# The pause of the service that gave the failed answer, at the live access
-# revision `:ready` (#2279).
+# The pause of the service the ready cover reviewer runs on, `:cover_engine`,
+# at its access revision `:ready` (#2279). A failed answer is asked again of
+# that service, whichever service gave it.
 _ANSWER_HOLD_SQL = (
     "(SELECT hold.next_check_at FROM reviewer_service_holds hold "
-    "WHERE hold.engine=json_extract(consideration.document,'$.reviewer_engine') "
-    "AND hold.access_revision=:ready)"
+    "WHERE hold.engine=:cover_engine AND hold.access_revision=:ready)"
 )
-# Whether `consideration` is its paused service's check, one of the
-# answers `paused_service_checks` names, given as the JSON array `:checks`
-# (#2279).
-_CHECKED_ANSWER_SQL = (
-    "consideration.consideration_id IN (SELECT value FROM json_each(:checks))"
-)
+# Whether `consideration` is the paused cover service's check, the answer
+# `paused_service_check` names, given as `:check` (#2279).
+_CHECKED_ANSWER_SQL = "consideration.consideration_id IS :check"
 # Whether a current case's cover comparison `consideration` is due to be
 # compared again (#2289): it was made under another replay reference than the
 # live `:replay` (another cover policy, observer, contract or Book matching
@@ -465,9 +461,9 @@ _CHECKED_ANSWER_SQL = (
 # answer failed and either was given at another recorded revision, was
 # refused for credit, or is due by its pace. A failure that recorded no
 # revision is due by its pace alone, so it cannot be asked again at every
-# discovery. While the answer's service is paused (#2279), only its check
-# (`:checks`) is due, once the pause lets one question through. With no live
-# reference or no ready reviewer that half is false.
+# discovery. While the ready reviewer's service is paused (#2279), no failed
+# answer is due but its check (`:check`), once the pause lets one question
+# through. With no live reference or no ready reviewer that half is false.
 _FAILED_ANSWER_DUE_SQL = (
     "(:ready IS NOT NULL AND "
     + _FAILED_ANSWER_SQL
@@ -527,17 +523,14 @@ def _proposal_actionable(
     return row is not None and is_actionable(ProposalSet.from_json(row[0]))
 
 
-# The failed answers a paused service's check may ask (#2279): each current
-# case's, on a service paused at the live access revision `:ready`, that the
-# owner has not decided and whose work discovery or a reviewer save projects
-# again (`_COVER_COMPARISON_WORK_SQL`) or is projecting now, oldest first.
+# The failed answers a paused cover service's check may ask (#2279): each
+# current case's, whichever service gave it, that the owner has not decided
+# and whose work discovery or a reviewer save projects again
+# (`_COVER_COMPARISON_WORK_SQL`) or is projecting now, oldest first.
 _PAUSED_ANSWERS_SQL = (
-    "SELECT json_extract(consideration.document,'$.reviewer_engine'),"
-    "consideration.consideration_id,w.proposal_set_id "
+    "SELECT consideration.consideration_id,w.proposal_set_id "
     + _CURRENT_COVER_WORK_SQL
-    + "JOIN reviewer_service_holds hold "
-    "ON hold.engine=json_extract(consideration.document,'$.reviewer_engine') "
-    "AND hold.access_revision=:ready WHERE ("
+    + "WHERE ("
     + _COVER_COMPARISON_WORK_CONDITION_SQL
     + "OR (w.stage='projection' AND w.state IN ('queued','running'))) AND "
     + _FAILED_ANSWER_SQL
@@ -545,39 +538,39 @@ _PAUSED_ANSWERS_SQL = (
 )
 
 
-def paused_service_checks(
-    connection: sqlite3.Connection, ready_revision: int | None
-) -> dict[str, str]:
-    """The failed answer each paused service's check asks (#2279), by
-    service: its oldest that a projection will reach (`_PAUSED_ANSWERS_SQL`,
-    of a case whose ProposalSet has anything actionable), so an answer of a
-    case no longer current, or kept, never holds the check. A paused service
-    with none has no cover to drive its next question."""
+def _reviewer_parameters(ready_reviewer: tuple[int, str] | None) -> dict[str, object]:
+    """`:ready` and `:cover_engine`: the access revision of the ready cover
+    reviewer and the service it runs on, or both None."""
+    revision, engine = (None, None) if ready_reviewer is None else ready_reviewer
+    return {"ready": revision, "cover_engine": engine}
+
+
+def paused_service_check(
+    connection: sqlite3.Connection, ready_reviewer: tuple[int, str] | None
+) -> str | None:
+    """The failed answer the paused cover service's check asks (#2279):
+    while the service the ready cover reviewer (`_reviewer_parameters`) runs
+    on is paused at its revision, the oldest failed answer a projection will
+    reach (`_PAUSED_ANSWERS_SQL`, of a case whose ProposalSet has anything
+    actionable), so an answer of a case no longer current, or kept, never
+    holds the check. None with no such pause, or with no cover to drive its
+    next question. Read once for a discovery pass, a reviewer save or a
+    projection, not once per comparison."""
     if (
-        ready_revision is None
+        ready_reviewer is None
         or connection.execute(
-            "SELECT 1 FROM reviewer_service_holds WHERE access_revision=?",
-            (ready_revision,),
+            "SELECT 1 FROM reviewer_service_holds WHERE engine=? AND access_revision=?",
+            (ready_reviewer[1], ready_reviewer[0]),
         ).fetchone()
         is None
     ):
-        return {}
-    checks: dict[str, str] = {}
-    for engine, consideration_id, proposal_set_id in connection.execute(
-        _PAUSED_ANSWERS_SQL, {"ready": ready_revision}
+        return None
+    for consideration_id, proposal_set_id in connection.execute(
+        _PAUSED_ANSWERS_SQL
     ).fetchall():
-        if engine not in checks and _proposal_actionable(connection, proposal_set_id):
-            checks[engine] = consideration_id
-    return checks
-
-
-def _checks(connection: sqlite3.Connection, ready_revision: int | None) -> str:
-    """`paused_service_checks` as the JSON array `_FAILED_ANSWER_DUE_SQL`
-    reads as `:checks`, read once for a discovery pass, a reviewer save or a
-    projection, not once per comparison."""
-    return json.dumps(
-        sorted(paused_service_checks(connection, ready_revision).values())
-    )
+        if _proposal_actionable(connection, proposal_set_id):
+            return str(consideration_id)
+    return None
 
 
 def _requeue_cover_comparisons(
@@ -614,14 +607,14 @@ def _requeue_cover_comparisons(
 def request_cover_comparison(
     connection: sqlite3.Connection,
     replay_reference: str,
-    ready_revision: int | None,
+    ready_reviewer: tuple[int, str] | None,
     *,
     updated_at: int,
 ) -> int:
     """Compare covers again after a reviewer save (#2289).
 
     Each current cover due under the live replay reference and the ready
-    reviewer's access revision (`_COVER_DUE_SQL`) is projected again, which
+    reviewer's access revision and service (`_COVER_DUE_SQL`) is projected again, which
     prepares its comparison with the reviewer now set. Activity shows the run
     as started by the reviewer change, with the covers it compares. A work
     queued or running is left to finish; discovery's own test is the
@@ -632,9 +625,9 @@ def request_cover_comparison(
         _COVER_DUE_SQL,
         {
             "replay": replay_reference,
-            "ready": ready_revision,
+            **_reviewer_parameters(ready_reviewer),
             "now": updated_at,
-            "checks": _checks(connection, ready_revision),
+            "check": paused_service_check(connection, ready_reviewer),
         },
         updated_at,
         PreparationTrigger.REVIEWER_CHANGED,
@@ -678,7 +671,7 @@ def cover_answer_due(
     work_id: str,
     review_case_id: str,
     replay_reference: str | None,
-    ready_revision: int | None,
+    ready_reviewer: tuple[int, str] | None,
     now: int,
 ) -> bool:
     """Whether projecting this work asks the case's failed cover answer again
@@ -687,7 +680,34 @@ def cover_answer_due(
     Resume, a matching check, a failed projection's retry) keeps it. The
     owner's mark is consumed only by the next comparison of the case, in the
     transaction that records it, so a request made while a projection runs
-    past its comparison waits for the next."""
+    past its comparison waits for the next.
+
+    The paused cover service's check (`paused_service_check`) is read only
+    when it can decide the answer: the case's answer failed and the pause
+    lets a question through now. Otherwise no answer is the check."""
+    parameters = {
+        "work": work_id,
+        "case": review_case_id,
+        "replay": replay_reference,
+        **_reviewer_parameters(ready_reviewer),
+        "now": now,
+        "check": None,
+    }
+    if (
+        connection.execute(
+            "SELECT 1 FROM current_cover_considerations pointer "
+            "JOIN cover_considerations consideration "
+            "ON consideration.consideration_id=pointer.consideration_id "
+            "WHERE pointer.review_case_id=:case AND "
+            + _FAILED_ANSWER_SQL
+            + " AND "
+            + _ANSWER_HOLD_SQL
+            + "<=:now",
+            parameters,
+        ).fetchone()
+        is not None
+    ):
+        parameters["check"] = paused_service_check(connection, ready_reviewer)
     row = connection.execute(
         "SELECT w.cover_reask=1 OR EXISTS (SELECT 1 "
         "FROM current_cover_considerations pointer "
@@ -696,14 +716,7 @@ def cover_answer_due(
         "WHERE pointer.review_case_id=:case AND "
         + _FAILED_ANSWER_DUE_SQL
         + ") FROM review_preparation_work w WHERE w.work_id=:work",
-        {
-            "work": work_id,
-            "case": review_case_id,
-            "replay": replay_reference,
-            "ready": ready_revision,
-            "now": now,
-            "checks": _checks(connection, ready_revision),
-        },
+        parameters,
     ).fetchone()
     return row is not None and bool(row[0])
 
@@ -1561,7 +1574,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         *,
         cover_policy_reference: str | None = None,
         cover_replay_reference: str | None = None,
-        cover_ready_revision: int | None = None,
+        cover_ready_reviewer: tuple[int, str] | None = None,
     ) -> None:
         if action.stage != "discovery":
             raise MetadataReportError("review preparation state is invalid")
@@ -1650,7 +1663,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                             "WHERE scan_id=? AND item_id=?",
                             (action.scan_id, candidate[0]),
                         )
-            checks = _checks(self._connection, cover_ready_revision)
+            check = paused_service_check(self._connection, cover_ready_reviewer)
             for ordinal, entry in enumerate(
                 sorted(eligible, key=lambda value: value.item_id)
             ):
@@ -1664,8 +1677,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     (
                         cover_policy_reference,
                         cover_replay_reference,
-                        cover_ready_revision,
-                        checks,
+                        cover_ready_reviewer,
+                        check,
                     ),
                 )
             # This scan takes over every work of its library (#2023): each
@@ -1836,7 +1849,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         ordinal: int,
         entry: CatalogueEntry,
         completed_at: int,
-        cover_authority: tuple[str | None, str | None, int | None, str],
+        cover_authority: tuple[
+            str | None, str | None, tuple[int, str] | None, str | None
+        ],
     ) -> None:
         """Carry one eligible item's work forward, or queue it afresh.
 
@@ -1846,8 +1861,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         cover policy (#1363), or is due to be compared again under the live
         replay reference and ready reviewer (#2289), goes back to projection,
         which compares it again. ``cover_authority`` is that policy
-        reference, replay reference and ready revision, and the paused
-        services' checks (`_checks`).
+        reference, replay reference and ready reviewer's revision and
+        service, and the paused cover service's check
+        (`paused_service_check`).
         An unchanged failed work keeps its failure until it is due (#2198).
         Runs inside `complete_review_discovery`'s transaction.
         """
@@ -2007,7 +2023,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         action: PipelineAction,
         item_id: str,
         prepared: tuple[str | None, str | None, str | None],
-        cover_authority: tuple[str | None, str | None, int | None, str],
+        cover_authority: tuple[
+            str | None, str | None, tuple[int, str] | None, str | None
+        ],
         completed_at: int,
     ) -> tuple[str, str, str | None, str | None]:
         """Where an unchanged work prepared to the end resumes.
@@ -2061,7 +2079,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 (review_case_id,),
             )
             pending_description = False
-        policy, replay, ready, checks = cover_authority
+        policy, replay, ready, check = cover_authority
         stale_cover = (
             review_case_id is not None
             and (policy, replay, ready) != (None, None, None)
@@ -2085,9 +2103,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     "case": review_case_id,
                     "policy": policy,
                     "replay": replay,
-                    "ready": ready,
+                    **_reviewer_parameters(ready),
                     "now": completed_at,
-                    "checks": checks,
+                    "check": check,
                 },
             ).fetchone()
             is not None

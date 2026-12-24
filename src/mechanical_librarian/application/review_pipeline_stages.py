@@ -145,7 +145,7 @@ class ReviewStageRepository(ReviewPipelineRepository, Protocol):
         self,
         action: PipelineAction,
         replay_reference: str | None,
-        ready_revision: int | None,
+        ready_reviewer: tuple[int, str] | None,
         now: int,
     ) -> bool: ...
 
@@ -185,7 +185,7 @@ class ReviewPipelineStages:
         prepare_description: DescriptionPreparation | None = None,
         observation_repository_factory: Callable[[], ReviewPipelineRepository]
         | None = None,
-        cover_observation_ready: Callable[[], int | None] | None = None,
+        cover_observation_ready: Callable[[], tuple[int, str] | None] | None = None,
     ) -> None:
         self._google_burst_remaining = google_burst_remaining
         self._cover_observation_ready = cover_observation_ready
@@ -263,9 +263,10 @@ class ReviewPipelineStages:
 
     def cover_comparison(
         self, repository: ReviewPipelineRepository
-    ) -> tuple[str, int | None] | None:
+    ) -> tuple[str, tuple[int, str] | None] | None:
         """The live cover replay reference and the ready reviewer's access
-        revision, which discovery holds each current cover against (#2289).
+        revision and service, which discovery holds each current cover
+        against (#2289).
 
         Reading them composes the cover service over ``repository`` and reads
         reviewer access, either of which may fail: a reviewer save between

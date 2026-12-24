@@ -1755,7 +1755,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         *,
         cover_policy_reference: str | None = None,
         cover_replay_reference: str | None = None,
-        cover_ready_revision: int | None = None,
+        cover_ready_reviewer: tuple[int, str] | None = None,
     ) -> None:
         self._review_preparation.complete_review_discovery(
             action,
@@ -1765,7 +1765,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             completed_at,
             cover_policy_reference=cover_policy_reference,
             cover_replay_reference=cover_replay_reference,
-            cover_ready_revision=cover_ready_revision,
+            cover_ready_reviewer=cover_ready_reviewer,
         )
 
     def advance_review_pipeline_action(
@@ -2287,13 +2287,19 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     @local_operation
     def request_cover_comparison(
-        self, replay_reference: str, ready_revision: int | None, requested_at: int
+        self,
+        replay_reference: str,
+        ready_reviewer: tuple[int, str] | None,
+        requested_at: int,
     ) -> int:
         """Queue each current cover due to be compared again after a reviewer
         save (#2289); returns how many works were queued."""
         if (
             re.fullmatch(r"cover_replay_[0-9a-f]{64}", replay_reference) is None
-            or (ready_revision is not None and not non_negative_integer(ready_revision))
+            or (
+                ready_reviewer is not None
+                and not non_negative_integer(ready_reviewer[0])
+            )
             or not non_negative_integer(requested_at)
         ):
             raise MetadataReportError("cover comparison request is invalid")
@@ -2303,7 +2309,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             queued = request_cover_comparison(
                 self._connection,
                 replay_reference,
-                ready_revision,
+                ready_reviewer,
                 updated_at=requested_at,
             )
             transaction.commit()
@@ -2829,7 +2835,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         self,
         action: PipelineAction,
         replay_reference: str | None,
-        ready_revision: int | None,
+        ready_reviewer: tuple[int, str] | None,
         now: int,
     ) -> bool:
         """Whether this projection asks its case's failed cover answer again
@@ -2842,7 +2848,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 action.action_id,
                 action.review_case_id,
                 replay_reference,
-                ready_revision,
+                ready_reviewer,
                 now,
             )
         except sqlite3.Error as error:

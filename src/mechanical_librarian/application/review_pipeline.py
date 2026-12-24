@@ -742,11 +742,14 @@ class ReviewPipelineRepository(Protocol):
         *,
         cover_policy_reference: str | None = None,
         cover_replay_reference: str | None = None,
-        cover_ready_revision: int | None = None,
+        cover_ready_reviewer: tuple[int, str] | None = None,
     ) -> None: ...
 
     def request_cover_comparison(
-        self, replay_reference: str, ready_revision: int | None, requested_at: int
+        self,
+        replay_reference: str,
+        ready_reviewer: tuple[int, str] | None,
+        requested_at: int,
     ) -> int: ...
 
     def advance_review_pipeline_action(
@@ -827,7 +830,7 @@ class ReviewPreparationPipeline:
         admission: OperationAdmission | None = None,
         cover_policy_reference: str | None = None,
         cover_comparison: Callable[
-            [ReviewPipelineRepository], tuple[str, int | None] | None
+            [ReviewPipelineRepository], tuple[str, tuple[int, str] | None] | None
         ] = lambda _repository: None,
     ) -> None:
         if not libraries or len(libraries) != len(set(libraries)):
@@ -1025,7 +1028,7 @@ class ReviewPreparationPipeline:
         return progress
 
     def request_cover_comparison(
-        self, replay_reference: str, ready_revision: int | None
+        self, replay_reference: str, ready_reviewer: tuple[int, str] | None
     ) -> int:
         """Queue each current cover due to be compared again after a reviewer
         save (#2289); returns how many."""
@@ -1033,7 +1036,7 @@ class ReviewPreparationPipeline:
             raise ReviewPipelineError("preparation_restart_required")
         queued = self._with_foreground_repository(
             lambda repository: repository.request_cover_comparison(
-                replay_reference, ready_revision, self._clock()
+                replay_reference, ready_reviewer, self._clock()
             )
         )
         self._announce("preparation", None)
@@ -1671,7 +1674,7 @@ class ReviewPreparationPipeline:
                 self._clock(),
                 cover_policy_reference=self._cover_policy_reference,
                 cover_replay_reference=replay,
-                cover_ready_revision=ready,
+                cover_ready_reviewer=ready,
             )
             self._own(None)
         except ReviewPipelineError:
@@ -2052,10 +2055,10 @@ class ReviewPreparationSupervisor:
         return progress
 
     def request_cover_comparison(
-        self, replay_reference: str, ready_revision: int | None
+        self, replay_reference: str, ready_reviewer: tuple[int, str] | None
     ) -> int:
         queued = self._pipeline.request_cover_comparison(
-            replay_reference, ready_revision
+            replay_reference, ready_reviewer
         )
         self._wake.set()
         return queued

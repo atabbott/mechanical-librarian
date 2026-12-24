@@ -185,7 +185,7 @@ class ReviewerAccessRepository(Protocol):
     # at: one at any other revision is no pause.
     def holds(self) -> tuple[ReviewerHold, ...]: ...
 
-    def cover_checks(self, revision: int) -> frozenset[ReviewerEngine]: ...
+    def cover_check_waits(self, revision: int, engine: ReviewerEngine) -> bool: ...
 
     def claim_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool: ...
 
@@ -1374,13 +1374,15 @@ class ReviewerAccessOperations:
             ),
         )
 
-    def cover_observation_ready(self) -> int | None:
-        """The access revision while a cover reviewer is selected with its
-        key saved, else None (#2289). Preparation asks a failed cover answer
-        again only while it is ready; a paused service's due check (#2279) is
-        read from its pause beside it."""
+    def cover_observation_ready(self) -> tuple[int, ReviewerEngine] | None:
+        """The access revision and the service it runs on while a cover
+        reviewer is selected with its key saved, else None (#2289).
+        Preparation asks a failed cover answer again only while it is ready,
+        of that service, whichever service gave the answer: while that
+        service is paused (#2279), only its due check."""
         document, keys = self._keys()
-        return document.revision if _cover_engine(document, keys) else None
+        engine = _cover_engine(document, keys)
+        return None if engine is None else (document.revision, engine)
 
     # --- Pauses (#2279) ---------------------------------------------------------
 
@@ -1484,12 +1486,14 @@ class ReviewerAccessOperations:
         )
         covers = _cover_engine(document, keys)
         checked = (
-            frozenset()
-            if covers is None or not holds
-            else cast(
-                "frozenset[ReviewerEngine]",
+            covers is not None
+            and any(hold.engine == covers for hold in holds)
+            and cast(
+                "bool",
                 self._serialized(
-                    lambda: self._repository.cover_checks(document.revision)
+                    lambda: self._repository.cover_check_waits(
+                        document.revision, covers
+                    )
                 ),
             )
         )
@@ -1498,9 +1502,7 @@ class ReviewerAccessOperations:
                 "service": hold.engine,
                 "reason": hold.reason,
                 "next_check_at": (
-                    hold.next_check_at
-                    if hold.engine == covers and hold.engine in checked
-                    else None
+                    hold.next_check_at if hold.engine == covers and checked else None
                 ),
             }
             for hold in holds

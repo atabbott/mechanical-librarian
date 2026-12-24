@@ -628,8 +628,9 @@ def test_the_current_ledger_fixture_reads_its_lab_choices_without_transport(
 def test_cover_observation_ready_names_the_revision_only_with_a_keyed_observer() -> (
     None
 ):
-    """The cover reviewer is ready, at the access revision, only while a
-    cover observer is selected and its engine's key is kept (#2289)."""
+    """The cover reviewer is ready, at the access revision and on its
+    service, only while a cover observer is selected and its engine's key is
+    kept (#2289)."""
     operations, _calls, _keys = _lab_operations()
     assert operations.cover_observation_ready() is None
     revision = operations.configure_lab(
@@ -640,17 +641,17 @@ def test_cover_observation_ready_names_the_revision_only_with_a_keyed_observer()
     revision = operations.configure_openrouter(
         expected_revision=revision, api_key="secret-key", model="example/vision"
     ).revision
-    assert operations.cover_observation_ready() == revision
+    assert operations.cover_observation_ready() == (revision, "openrouter")
     revision = operations.configure_lab(
         "anthropic", revision, "anthropic-key", "claude_sonnet", "cover_observation"
     ).revision
-    assert operations.cover_observation_ready() == revision
+    assert operations.cover_observation_ready() == (revision, "anthropic")
     revision = operations.clear_lab("anthropic", revision).revision
     assert operations.cover_observation_ready() is None
     revision = operations.configure_openrouter(
         expected_revision=revision, api_key="", model="example/vision"
     ).revision
-    assert operations.cover_observation_ready() == revision
+    assert operations.cover_observation_ready() == (revision, "openrouter")
     operations.clear_openrouter(expected_revision=revision)
     assert operations.cover_observation_ready() is None
 
@@ -1715,13 +1716,13 @@ class _Refusing(_Lab):
 
 
 class _CoverChecks(ReviewerAccessStore):
-    """The store, with the services a failed cover answer waits on set by the
-    test: preparation's own reading of them is proved in
+    """The store, with whether a failed cover answer waits on the cover
+    service set by the test: preparation's own reading of it is proved in
     `test_cover_comparison_due` and `test_cover_reviewer_change`."""
 
-    checked: frozenset[str] = frozenset({"anthropic"})
+    checked = True
 
-    def cover_checks(self, revision: int) -> frozenset[Any]:
+    def cover_check_waits(self, revision: int, engine: Any) -> bool:
         return self.checked
 
 
@@ -1853,7 +1854,8 @@ def test_a_pause_shows_its_check_only_for_the_cover_service_and_a_key_check_ends
     pause, on a lab and on OpenRouter (#2279).
 
     Negative control: showing the cover service's next check without
-    reading `cover_checks`, the pause with no cover to drive it shows one."""
+    reading `cover_check_waits`, the pause with no cover to drive it shows
+    one."""
     operations, _calls, refusal, now = _paused_operations()
     refusal[0] = "quota_exhausted"
     with pytest.raises(OpenRouterReviewerError):
@@ -1866,7 +1868,7 @@ def test_a_pause_shows_its_check_only_for_the_cover_service_and_a_key_check_ends
         {"service": "anthropic", "reason": "quota_exhausted", "next_check_at": 4_600},
         {"service": "openai", "reason": "spend_limit_reached", "next_check_at": None},
     )
-    cast("_CoverChecks", operations._repository).checked = frozenset({"openai"})
+    cast("_CoverChecks", operations._repository).checked = False
     assert [pause["next_check_at"] for pause in operations.paused_services()] == [
         None,
         None,
