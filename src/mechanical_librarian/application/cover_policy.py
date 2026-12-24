@@ -670,9 +670,10 @@ def _omnibus_volume(
 ) -> bool:
     """Whether every titled record the sources bind to titles one member volume.
 
-    An edition cover's record names the manifestation by its edition title,
-    read before its work title; any other cover's record by its work title. A
-    candidate with no bound titled record is never one volume's (#2385).
+    An exact or related edition cover's record names the manifestation by its
+    edition title, read before its work title; any other cover's record by its
+    work title. A candidate with no bound titled record is never one volume's
+    (#2385).
     """
     titles: list[str] = []
     for source in sources:

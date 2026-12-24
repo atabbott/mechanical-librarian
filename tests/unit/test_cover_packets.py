@@ -3302,6 +3302,7 @@ def _omnibus_source(
     *,
     embedded: bool = False,
     designation: CoverDesignation = CoverDesignation.EXACT_EDITION,
+    record: int | None = None,
 ) -> tuple[CoverSource, bytes]:
     payload = _preview(index)
     kind = CoverSourceKind.EPUB if embedded else CoverSourceKind.HARDCOVER
@@ -3318,10 +3319,10 @@ def _omnibus_source(
             else CoverProvenance(
                 "hardcover",
                 designation,
-                f"hardcover-work-{index}",
+                f"hardcover-work-{record or index}",
                 None
                 if designation is CoverDesignation.WORK
-                else f"hardcover-edition-{index}",
+                else f"hardcover-edition-{record or index}",
             ),
         ),
         payload,
@@ -3331,14 +3332,16 @@ def _omnibus_source(
 def _omnibus_stage(
     title: str, sequence: str | None, library: str | None = None
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
-    """Adjudicate a real ebook report with an empty cover and six candidates.
+    """Adjudicate a real ebook report with an empty cover and seven candidates.
 
     Each provider cover is bound to its own provider record: (a) titled as the
     omnibus, (b) titled as one volume and the largest, so first in order, (c)
     titled as one volume for its work but as the omnibus for its edition, and
-    (d) titled as the omnibus, so no title majority holds the stage. (e) is
-    the file's own cover, bound to no record. (f) is a work cover whose record
-    is titled like (c): a work cover is read by its work title only.
+    (d) titled as the omnibus for its work, so no title majority holds the
+    stage, but as one volume for its edition. (e) is the file's own cover,
+    bound to no record. (f) is a work cover whose record is titled like (c): a
+    work cover is read by its work title only. (g) is a related edition cover
+    bound to (d)'s record (a provider returns at most five), read like (d).
     """
     built = (
         _omnibus_source(1, 600, 900),
@@ -3347,6 +3350,9 @@ def _omnibus_stage(
         _omnibus_source(4, 400, 600),
         _omnibus_source(5, 350, 525, embedded=True),
         _omnibus_source(6, 450, 675, designation=CoverDesignation.WORK),
+        _omnibus_source(
+            7, 420, 630, designation=CoverDesignation.RELATED_EDITION, record=4
+        ),
     )
     local = tuple(
         LocalClaim.create(
@@ -3385,7 +3391,7 @@ def _omnibus_stage(
                     _omnibus_record(1, _TRILOGY),
                     _omnibus_record(2, _VOLUME),
                     _omnibus_record(3, _VOLUME, _TRILOGY),
-                    _omnibus_record(4, _TRILOGY),
+                    _omnibus_record(4, _TRILOGY, _VOLUME),
                     _omnibus_record(6, _VOLUME, _TRILOGY),
                 ),
                 query_kind=ProviderQueryKind.DISCOVERY,
@@ -3436,14 +3442,17 @@ def test_the_omnibus_rule_reads_the_library_title_and_the_bound_records(
     title: str, sequence: str | None, library: str | None, omnibus: bool, outcome: str
 ) -> None:
     """#2385: an omnibus never takes one member volume's cover (ADR-0093 rule 5)."""
-    stage, (whole, volume, *_others, work) = _omnibus_stage(title, sequence, library)
+    stage, (whole, volume, _edition, member, _own, work, related) = _omnibus_stage(
+        title, sequence, library
+    )
     assert stage["outcome"] == outcome
     if omnibus:
-        # (b) and (f) are volumes' covers: (c)'s edition title is read first,
-        # (f)'s is not, and (e) is bound to no titled record.
+        # (b), (d), (f) and (g) are volumes' covers: (c)'s, (d)'s and (g)'s
+        # edition titles are read first, (f)'s is not, and (e) is bound to no
+        # titled record.
         assert sorted(stage["exclusions"], key=lambda item: item["reference"]) == [
             {"exclusion": "omnibus_volume", "reference": reference}
-            for reference in sorted((volume, work))
+            for reference in sorted((volume, member, work, related))
         ]
         assert stage["choice"] == whole
     else:
