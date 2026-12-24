@@ -6356,21 +6356,35 @@ def _alternatives(
             # each membership as a source spells it: a source that reorders
             # its list between reads never reopens a written series (#2364).
             # Every grouped list is put in that order before one is taken, so
-            # which source reordered never decides the spelling.
+            # which source reordered never decides the spelling. A membership
+            # takes its own spelling first and otherwise the least equivalent
+            # one left, so two spellings of one series never swap places.
+            current_series = cast("tuple[TargetSeries, ...]", target.value)
             in_current_order: list[ProposalValue] = []
             for listed in proposal_values:
                 offered = list(cast("tuple[TargetSeries, ...]", listed.value))
-                ordered: list[TargetSeries] = []
-                for current in cast("tuple[TargetSeries, ...]", target.value):
-                    match = next(
-                        item
-                        for item in offered
-                        if _series_order((item,)) == _series_order((current,))
-                    )
-                    offered.remove(match)
-                    ordered.append(match)
+                ordered: list[TargetSeries | None] = [None] * len(current_series)
+                for index, current in enumerate(current_series):
+                    if current in offered:
+                        offered.remove(current)
+                        ordered[index] = current
+                for index, current in enumerate(current_series):
+                    if ordered[index] is None:
+                        match = min(
+                            (
+                                item
+                                for item in offered
+                                if _series_order((item,)) == _series_order((current,))
+                            ),
+                            key=lambda item: (item.name, item.sequence or ""),
+                        )
+                        offered.remove(match)
+                        ordered[index] = match
                 in_current_order.append(
-                    ProposalValue(ProposalValueKind.SERIES, tuple(ordered))
+                    ProposalValue(
+                        ProposalValueKind.SERIES,
+                        tuple(item for item in ordered if item is not None),
+                    )
                 )
             reordered = min(
                 in_current_order, key=lambda listed: canonical_json(listed.to_data())

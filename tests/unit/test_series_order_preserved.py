@@ -247,3 +247,23 @@ def test_which_of_two_sources_reorders_never_changes_the_offer():
             (option,) = result.alternatives
             offers.add((option.value.value, _question(report)))
     assert len(offers) == 1
+
+
+@pytest.mark.parametrize("source", sorted(_SOURCES))
+def test_two_spellings_of_one_series_keep_their_places_in_any_order(source):
+    # Two memberships that compare the same, spelled differently: each is
+    # matched to its own spelling first, so the list's order never swaps them.
+    respelled = dict(_LANTERN, title="The Lantern Coast Series")
+    written = (
+        TargetSeries("Lantern Coast", "1"),
+        TargetSeries("The Lantern Coast Series", "1"),
+    )
+    as_written = _report(source, [_LANTERN, respelled], written)
+    reordered = _report(source, [respelled, _LANTERN], written)
+
+    for report in (as_written, reordered):
+        result = _series(evaluate_report(report))
+        assert result.outcome is ProposalOutcome.KEEP
+        (option,) = result.alternatives
+        assert option.value.value == written
+    assert _question(reordered) == _question(as_written)
