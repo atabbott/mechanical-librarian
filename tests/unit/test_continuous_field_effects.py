@@ -3409,6 +3409,37 @@ def test_running_loop_takes_a_third_value_and_its_reevaluation_without_failing(
     assert effects.repository.pending_field_effect_action_plan_ids(100) == ()
 
 
+def test_pause_holds_every_ready_write_until_the_owner_resumes(
+    effects: _EffectEnvironment,  # noqa: F811
+) -> None:
+    operation = _plan(effects, suffix="1")
+    plan_id = operation.plan.plan_id
+    service = ContinuousGuardedApplication(
+        effects.repository,
+        {("primary", "books"): effects.service},
+        {("primary", "books"): effects.capabilities},
+        effects.authority,
+        (("primary", "books"),),
+        effects.clock,
+        lambda *_: None,
+    )
+
+    service.set_paused(True)
+
+    assert effects.repository.field_effect_paused()
+    assert effects.repository.next_field_effect_plan_id(None) is None
+    service.run_cycle()
+    assert effects.service.status(plan_id).state == "planned"
+    assert effects.target.read(operation.plan).value == "old"
+
+    service.set_paused(False)
+
+    assert not effects.repository.field_effect_paused()
+    assert service.run_cycle()
+    assert effects.service.status(plan_id).state == "verified"
+    assert effects.target.read(operation.plan).value == operation.plan.desired_value
+
+
 def test_worker_survives_a_same_second_capability_refusal_and_retries(
     effects: _EffectEnvironment,  # noqa: F811
 ) -> None:

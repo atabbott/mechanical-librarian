@@ -485,7 +485,7 @@ def test_a_released_copy_waits_while_a_regeneration_restore_point_is_kept(
     backup = effects.database_path.parent / "regeneration-backup"
     backup.mkdir(mode=0o700)
     (backup / "epoch-0.sqlite3").write_bytes(b"restore point")
-    assert effects.repository.pending_retained_cover_removals(10) == ()
+    assert effects.repository.pending_retained_cover_removals(10, effects.clock()) == ()
     assert retention.run_removals() == 0
     assert RetainedCoverStore(_root(effects)).read(ORIGINAL_DIGEST) == ORIGINAL
     (backup / "epoch-0.sqlite3").unlink()
@@ -535,7 +535,10 @@ def test_a_released_copy_waits_only_while_a_kept_list_names_it(
     )
     (backup / "epoch-0.files").chmod(0o600)
     if listed:
-        assert effects.repository.pending_retained_cover_removals(10) == ()
+        assert (
+            effects.repository.pending_retained_cover_removals(10, effects.clock())
+            == ()
+        )
         assert retention.run_removals() == 0
         assert RetainedCoverStore(_root(effects)).read(ORIGINAL_DIGEST) == ORIGINAL
     else:

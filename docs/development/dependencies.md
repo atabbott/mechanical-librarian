@@ -146,7 +146,9 @@ use synthetic credentials, disposable databases and loopback HTTPS.
   `PYTHONPATH` names `mutants/src`.
 
   Neither coverage nor mutmut is a gate or ships, and neither has a threshold
-  or score. The container installs with `uv sync --frozen --no-dev`.
+  or score. The container installs with `uv sync --frozen --no-dev` and
+  compiles what it installed, and the standard library, to bytecode in the
+  image, because the running container cannot write any.
 - **HTTPX2** is the in-process ASGI transport for `TestClient`; without it,
   `starlette.testclient` warns and `scripts/qualify_exact_artifact.py` fails.
   It is a separate distribution and import name from the runtime `httpx`, and

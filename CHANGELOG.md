@@ -148,8 +148,6 @@ brackets are GitHub issues.
   answers kept and asked again until you dismiss it. A failed Resume automatic
   handling is said even where Resume is not offered, and Retry failed works
   shows only while failed works remain (#2039).
-  Automatic offers while Automatic is on. Withdraw works beside Automatic's
-  decision (#2038).
 - **Clean rebuild required.** After this rebuild, an upgrade that changes only
   what preparation rebuilds keeps your settings, consents and write history,
   and each answer and cover choice as its report lists. Startup says when one
@@ -1020,6 +1018,32 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A cover you chose that is not yet written was kept when its work was read
+  again and the same picture was offered, even if the cover in Audiobookshelf
+  had changed since, for example because you uploaded another there. Its
+  write then replaced the newer cover. The choice is now kept only while
+  Audiobookshelf still holds the cover you chose it over. Otherwise the cover
+  is asked again, in Attention and under To decide in Covers, with your
+  earlier choice, and nothing is written over the newer cover. After a
+  `regenerate-derived` run the app can tell a changed cover only by its file,
+  so a new picture saved under the same file name is still kept, which #2333
+  tracks (#2332).
+- A provider retry that got an answer is no longer recorded as a failure,
+  given up for good, because the other preparation lane was busy, a rescan was
+  still finding the library's items, or the service was stopping. Recovery
+  waits for that lane, or keeps the item and finishes it later without asking
+  the provider again (#2301).
+- iTunes Search and Hardcover are now paced inside their published limits:
+  iTunes starts at most one search every 3 seconds, and Hardcover requests
+  are spaced by the fields each one holds, counted against its 60 a minute.
+  An empty 403 from iTunes is Apple's rate limit, so the lookup now waits
+  and retries instead of stopping. An iTunes lookup that stopped this way
+  before the upgrade stays stopped: press **Retry now** once (#2300).
+- An automatic cover replacement keeps the original only while there is room
+  for it. A restore point's list names only the originals its copy can still
+  put back, and a released original it holds takes no room. Put back reaches
+  the newest 1,000 automatic switches whose originals fit in 1.5 GiB. A
+  removal that failed three times is tried again once a day (#1418).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
@@ -1374,6 +1398,12 @@ brackets are GitHub issues.
 - A workspace link opened from another site, a local file or a chat opens
   signed in instead of asking for the password again; a change sent from
   another site is still refused (#2109).
+- The image now carries compiled Python. The running container cannot keep
+  any, so until now the server at each start, the health check every 30
+  seconds and the reader started for each ebook, audiobook and cover compiled
+  everything they loaded. On amd64 a start fell from about 4.7 s to 1.8 s, a
+  health check from 1.3 s to 0.4 s and an ebook reader's start from 0.8 s to
+  0.2 s. The image is about 53 MB larger (#2324).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

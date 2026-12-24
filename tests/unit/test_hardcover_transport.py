@@ -912,8 +912,10 @@ def test_hardcover_requests_retries_and_instances_share_pacing() -> None:
         ProviderStatus.NO_MATCH
         == (first.observe(isbn_lookup((isbn_claim(),)))).observation.status
     )
-    assert [0.0, 1.0] == dispatch_times
-    assert [1.0] == sleeps
+    # The ISBN document has three top-level fields, so each send holds the
+    # next start three seconds: one second of retry backoff, then two more.
+    assert [0.0, 3.0] == dispatch_times
+    assert [1.0, 2.0] == sleeps
 
     second = HardcoverMetadataProvider(
         "catalogue",
@@ -938,8 +940,60 @@ def test_hardcover_requests_retries_and_instances_share_pacing() -> None:
         ProviderStatus.NO_MATCH
         == (second.observe(isbn_lookup((isbn_claim(),)))).observation.status
     )
-    assert [0.0, 1.0, 2.0] == dispatch_times
-    assert [1.0, 1.0] == sleeps
+    assert [0.0, 3.0, 6.0] == dispatch_times
+    assert [1.0, 2.0, 3.0] == sleeps
+
+
+def test_each_document_costs_its_top_level_fields() -> None:
+    # Hardcover counts every top-level field against its 60 a minute, aliases
+    # separately; nested selections and arguments are free.
+    assert {
+        "MetadataEvidenceByIsbn": 3,
+        "BooksByTitleAuthor": 2,
+        "BookById": 2,
+        "AudioEditions": 1,
+        "EditionCovers": 1,
+    } == {
+        document.split("(", 1)[0].removeprefix("query "): cost
+        for document, cost in hardcover_metadata._PACING_COST.items()
+    }
+    assert 2 == hardcover_metadata._top_level_fields(
+        "query Q{a:me{name} b:me(where:{x:{_eq:1}}){id}}"
+    )
+    with pytest.raises(ValueError, match="malformed"):
+        hardcover_metadata._top_level_fields("query Q{books(limit:1){id}")
+
+
+def test_a_books_search_holds_the_next_start_two_seconds() -> None:
+    now = [0.0]
+    sleeps: list[float] = []
+
+    def sleep(delay: float) -> None:
+        sleeps.append(delay)
+        now[0] += delay
+
+    pacer = HardcoverPacer(clock=lambda: now[0], sleep=sleep)
+    provider = HardcoverMetadataProvider(
+        "catalogue",
+        httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    200,
+                    headers={"content-type": "application/json"},
+                    json={"data": {"books": [], "tags": []}},
+                )
+            )
+        ),
+        65_536,
+        pacer=pacer,
+        clock=lambda: now[0],
+        sleep=sleep,
+    )
+    provider.observe(work_lookup())
+    started = now[0]
+    assert pacer.wait()
+    assert [2.0] == sleeps[-1:]
+    assert started + 2.0 == now[0]
 
 
 def test_hardcover_deadline_and_aggregate_attempt_bounds_are_exact() -> None:
