@@ -1421,6 +1421,23 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         return cast(str, row[0])
 
     @local_operation
+    def provider_retry_awaits_discovery(self, work_id: str) -> bool:
+        """Whether queued work waits on its scan's discovery to be claimable."""
+        try:
+            row = self._connection.execute(
+                "SELECT 1 FROM review_preparation_work w "
+                "JOIN review_preparation_scans s ON s.scan_id=w.scan_id "
+                "WHERE w.work_id=? AND w.state='queued' "
+                "AND s.state IN ('queued','discovering')",
+                (work_id,),
+            ).fetchone()
+        except sqlite3.Error as error:
+            raise MetadataReportError(
+                "provider retry staging is unavailable"
+            ) from error
+        return row is not None
+
+    @local_operation
     def provider_retry_complete(self, report_id: str) -> bool:
         try:
             row = self._connection.execute(

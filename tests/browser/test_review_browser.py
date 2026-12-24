@@ -2415,6 +2415,11 @@ def _login(page: Page, origin: str) -> None:
     page.get_by_label("Password").fill(_PASSWORD)
     page.get_by_role("button", name="Sign in").click()
     page.wait_for_url(f"{origin}/library")
+    # Library opens only once its consent read, and the settings read that
+    # names libraries, have answered; it sends its own settings read as it
+    # opens. Returning earlier lets those reads land in a route or a hold the
+    # caller installs next.
+    page.locator("main").get_by_role("heading", name="Library", exact=True).wait_for()
 
 
 @contextmanager
@@ -15204,13 +15209,24 @@ def test_review_complete_comes_into_view_and_fits_its_card() -> None:
             page.goto(f"{origin}/library?lens=all&preview={case_id}")
             heading = page.get_by_role("heading", name="Review complete", exact=True)
             choice = page.locator(".decision-canvas [role=radio][aria-checked=false]")
+            group = page.locator(".decision-canvas [role=radiogroup]")
             while not heading.count():
+                asked = group.get_attribute("aria-label")
                 choice.first.focus()
                 with page.expect_response(
                     lambda response: response.url.endswith("/decisions")
                 ):
                     page.keyboard.press("Space")
-                expect(heading.or_(choice.first)).to_be_visible()
+                # The decided field keeps its other option on screen until the
+                # next field, or Review complete, takes its place.
+                expect(
+                    heading.or_(
+                        page.locator(
+                            f".decision-canvas [role=radiogroup]:not([aria-label={json.dumps(asked)}])"
+                            " [role=radio][aria-checked=false]"
+                        ).first
+                    )
+                ).to_be_visible()
             failures = []
             for theme in ("light", "dark"):
                 toggle = page.get_by_role("button", name=f"Use {theme} mode")
