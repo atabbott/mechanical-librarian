@@ -5,8 +5,9 @@ The discovery scan keeps a finished item whose file has not moved, so before
 brings it back to extraction at its slot in `REFRESH_INTERVAL_SECONDS`, and an
 audiobook that admitted no recording also weekly, after
 `RESEARCH_INTERVAL_SECONDS`. A search whose proposals equal the current ones,
-one that failed over a complete report, and a weekly search that still admits
-no recording leave everything as it was, unless the search read a book link the
+one in which a source that answered before could not answer (compared source
+by source, #2357), and a weekly search that still admits no recording leave
+everything as it was, unless the search read a book link the
 owner changed while it was queued; any other search flows through like any
 refreshed preparation.
 
@@ -108,20 +109,30 @@ def _restamped(report: MetadataReport, accessed: int) -> MetadataReport:
 def _failed(
     report: MetadataReport, status: ProviderStatus = ProviderStatus.UNAVAILABLE
 ) -> MetadataReport:
-    """The same search with one more provider that ended on `status`: by
-    default one that could not be reached."""
+    """The same search with Open Library ending on `status`: by default
+    unreachable."""
     return MetadataReport.create(
         target=report.target,
         file=report.file,
         local_claims=report.local_claims,
         local_reasons=report.local_reasons,
         providers=(
-            *report.providers,
+            *(
+                value
+                for value in report.providers
+                if value.provider != "open_library_primary"
+            ),
             ProviderObservation(
                 "open_library_primary", status, authority="open_library"
             ),
         ),
     )
+
+
+def _answering(report: MetadataReport) -> MetadataReport:
+    """The same search with Open Library answering that it found nothing: a
+    source that answered, so its failure at a later search is one (#2357)."""
+    return _failed(report, ProviderStatus.NO_MATCH)
 
 
 def _item_report(item: str, title: str) -> MetadataReport:
@@ -778,7 +789,7 @@ def test_a_slot_search_with_different_proposals_takes_the_ordinary_path(
 def test_a_failed_search_over_a_complete_report_replaces_nothing(
     application_path: Path,
 ) -> None:
-    report = _report("Prepared once", "a", "b")
+    report = _answering(_report("Prepared once", "a", "b"))
     _drain(_pipeline(application_path, report, 20, unmatched=False))
     work, current, lineage, package = _state(application_path)
     before = _case_rows(application_path)
@@ -786,7 +797,7 @@ def test_a_failed_search_over_a_complete_report_replaces_nothing(
     assert type(due) is int
 
     # Even a search that would propose something else changes nothing when a
-    # provider failed, and it is asked again within the week.
+    # source that answered failed, and it is asked again within the week.
     failed = _failed(_report("Titled differently", "a", "b"))
     assert 2 == _drain(_pipeline(application_path, failed, due, unmatched=False))
     assert _case_rows(application_path) == before
@@ -802,6 +813,27 @@ def test_a_failed_search_over_an_incomplete_report_takes_the_ordinary_path(
     application_path: Path,
 ) -> None:
     report = _failed(_report("Prepared once", "a", "b"))
+    _drain(_pipeline(application_path, report, 20, unmatched=False))
+    work = _state(application_path)[0]
+    due = work[5]
+    assert type(due) is int
+
+    failed = _failed(_report("Titled differently", "a", "b"))
+    assert 5 == _drain(_pipeline(application_path, failed, due, unmatched=False))
+    after, current, _lineage, package = _state(application_path)
+    assert after[:4] == ("complete", "complete", "case", failed.report_id)
+    assert after[4] != work[4]
+    assert current == failed.report_id
+    assert package == (failed.report_id, after[4])
+
+
+def test_a_failure_of_a_source_the_report_did_not_have_holds_nothing_back(
+    application_path: Path,
+) -> None:
+    """Open Library is not in the kept report, so it supported no value
+    there: its failure now changes nothing, and the changed proposals take
+    the ordinary path (#2357)."""
+    report = _report("Prepared once", "a", "b")
     _drain(_pipeline(application_path, report, 20, unmatched=False))
     work = _state(application_path)[0]
     due = work[5]
@@ -990,7 +1022,7 @@ def _searched_while_relinking(
     """Prepare a work under `read`, then change its link to each of `links`
     while its due search waits in the queue, and let the search run under the
     last. Return the rows before it, its report and the first case."""
-    report = _report("Prepared once", "a", "b")
+    report = _answering(_report("Prepared once", "a", "b"))
     if read is not None:
         _relink(path, report, read)
     _drain(_pipeline(path, read_under(report, read), 20, unmatched=False))
@@ -1189,13 +1221,15 @@ def test_a_failed_search_over_complete_evidence_replaces_nothing(
 ) -> None:
     """A complete evidence-only report stays current through a failed search,
     whether or not an earlier preparation left a caseless lineage beside it."""
-    report = _report("Nothing to ask", "a", "b", actionable=False)
+    report = _answering(_report("Nothing to ask", "a", "b", actionable=False))
     if leftover:
         # Prepared to no case, then a search that identified nothing.
         _drain(_pipeline(application_path, report, 20, unmatched=False))
         due = _state(application_path)[0][5]
         assert type(due) is int
-        report = _report("Identified as nothing", "a", "b", actionable=False)
+        report = _answering(
+            _report("Identified as nothing", "a", "b", actionable=False)
+        )
         _drain(
             _pipeline(
                 application_path,

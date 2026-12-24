@@ -1,0 +1,220 @@
+"""A source that could not answer at a scheduled search is not evidence (#2357).
+
+docs/product/automation-policy.md, "Evidence": source outages are operational
+facts, never evidence that a value is absent. ADR-0102 decision 5 ("Failed
+search", as amended by #2357) compares a scheduled search with the report it
+would replace source by source: when a source that answered there could not
+answer now, the search keeps the case, its decisions and its report, and is
+asked again within the week. A source that had already failed there changes
+nothing either way, so the other sources' answers decide.
+
+Each work is driven through the real ReviewPreparationPipeline, publication
+receipt, proposal, admission, projection and guarded writer; only the library
+and the sources are fake (`tests/support/rereading_library.py`). These began
+as the December automatic-decisions audit's proofs.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from mechanical_librarian.adapters.persistence.review_preparation import (
+    RESEARCH_INTERVAL_SECONDS,
+    _newly_failed,
+)
+from mechanical_librarian.domain.metadata_report import (
+    MetadataReport,
+    ProviderObservation,
+    ProviderStatus,
+)
+from tests.support.evidence_led_titles import isbn_title_report
+from tests.support.rereading_library import Reader, reader
+
+LIBRARY_TITLE = "Example Series 03 - Example Title"
+FIRST = "Example Title"  # what Hardcover says
+SECOND = "Another Title"  # what Open Library says
+
+
+def _unavailable(report: MetadataReport, name: str) -> MetadataReport:
+    """The same read with source `name` unreachable this time: its
+    observation is the one an outage leaves, with no record."""
+    assert any(value.provider == name for value in report.providers)
+    return MetadataReport.create(
+        target=report.target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=tuple(
+            ProviderObservation(name, ProviderStatus.UNAVAILABLE, authority=name)
+            if value.provider == name
+            else value
+            for value in report.providers
+        ),
+    )
+
+
+def _two_sources_disagree(*, third_source_down: bool = False) -> MetadataReport:
+    return isbn_title_report(titles=(FIRST, SECOND), failed=third_source_down)
+
+
+def _automatic_title_reader(tmp_path: Path, report: MetadataReport) -> Reader:
+    work = reader(tmp_path, report, title_layout="automatic")
+    # Two sources name two titles: the title is the owner's to choose, and
+    # Automatic decides and queues nothing.
+    assert work.offered("title") == [FIRST, SECOND, LIBRARY_TITLE]
+    assert work.automatic("title") == [] and work.queued("title") is None
+    return work
+
+
+def _assert_nothing_decided_for_the_owner(work: Reader) -> None:
+    queued = work.queued("title")
+    if queued is not None:
+        work.load()
+        written = work.store.write(queued)
+        pytest.fail(
+            "Automatic wrote the title while a source that disagreed could not "
+            f"answer: {written.plan.pre_value!r} -> {written.plan.desired_value!r}"
+        )
+
+
+def _mark(work: Reader) -> int:
+    (mark,) = work.store.repository._connection.execute(
+        "SELECT research_not_before FROM review_preparation_work"
+    ).fetchone()
+    assert type(mark) is int
+    return mark
+
+
+@pytest.mark.parametrize(
+    "third_source_down", [False, True], ids=["complete", "earlier_failure"]
+)
+def test_a_scheduled_search_with_a_disagreeing_source_down_decides_nothing(
+    tmp_path: Path, third_source_down: bool
+) -> None:
+    """Over a complete report this held before #2357. A third source that
+    was already unreachable when the work was first read, and stays so, no
+    longer switches the protection off."""
+    report = _two_sources_disagree(third_source_down=third_source_down)
+    work = _automatic_title_reader(tmp_path, report)
+    case_before = work.case_id()
+    work.read(_unavailable(report, "open_library"), scheduled=True)
+    _assert_nothing_decided_for_the_owner(work)
+    assert work.case_id() == case_before
+    assert work.automatic("title") == []
+    # The source that could not answer is asked again within the week.
+    assert _mark(work) == work.now + RESEARCH_INTERVAL_SECONDS
+
+
+def test_a_source_down_holds_back_what_the_others_changed(tmp_path: Path) -> None:
+    """Hardcover now agrees with Open Library, but Open Library could not be
+    asked: its title still counts, so nothing changes until it answers."""
+    report = _two_sources_disagree(third_source_down=True)
+    work = _automatic_title_reader(tmp_path, report)
+    case_before = work.case_id()
+    agreeing = isbn_title_report(titles=(SECOND, SECOND), failed=True)
+    work.read(_unavailable(agreeing, "open_library"), scheduled=True)
+    _assert_nothing_decided_for_the_owner(work)
+    assert work.case_id() == case_before
+
+
+def test_a_source_that_had_already_failed_holds_nothing_back(tmp_path: Path) -> None:
+    """A source that could not answer at the earlier read either supported no
+    value there, so its failure now changes nothing: the two sources that
+    answered now agree, and the search takes the ordinary path."""
+    report = _two_sources_disagree(third_source_down=True)
+    work = _automatic_title_reader(tmp_path, report)
+    case_before = work.case_id()
+    agreeing = isbn_title_report(titles=(SECOND, SECOND), failed=True)
+    work.read(agreeing, scheduled=True)
+    assert work.case_id() != case_before
+    assert work.offered("title") == [SECOND, LIBRARY_TITLE]
+    queued = work.queued("title")
+    assert queued is not None
+    work.load()
+    assert work.store.write(queued).plan.desired_value == SECOND
+
+
+def test_a_scheduled_search_with_a_source_down_keeps_the_owners_waiting_choice(
+    tmp_path: Path,
+) -> None:
+    """The owner's answer stays queued and is not asked again, though one
+    source that disagreed could not answer and a third had already failed."""
+    report = _two_sources_disagree(third_source_down=True)
+    # Title is Ask me; Automatic is on (for the publisher only).
+    work = reader(
+        tmp_path, report, title_layout="ask", publisher_preference="automatic"
+    )
+    chosen = work.store.decide("accept", {"kind": "text", "value": SECOND})
+
+    def waiting() -> list[object]:
+        return [
+            json.loads(document)["selected_value"]
+            for document in work.store.repository.pending_field_effect_decision_documents(
+                100
+            )
+            if json.loads(document).get("destination") == "title"
+        ]
+
+    assert waiting() == [chosen.selected_value]
+    work.read(_unavailable(report, "open_library"), scheduled=True)
+    assert work.carry_outcomes() == [], work.carry_outcomes()
+    assert waiting() == [chosen.selected_value]
+
+
+# The comparison itself, lane by lane: two ISBNs, so each source asks two
+# lanes. A lane is the same lane when its identity (its query) is the same.
+_TWO_ISBNS = (("9780306406157", "ebook"), ("9781861972712", "ebook"))
+
+
+def _lanes(*down: tuple[str, int]) -> MetadataReport:
+    return isbn_title_report(
+        titles=(FIRST, SECOND), isbns=_TWO_ISBNS, unavailable_lanes=frozenset(down)
+    )
+
+
+@pytest.mark.parametrize(
+    ("prior", "now", "anew"),
+    [
+        pytest.param((), (), False, id="all_answer"),
+        pytest.param((), (("open_library", 1),), True, id="lane_fails"),
+        pytest.param(
+            (("open_library", 1),), (("open_library", 1),), False, id="same_lane"
+        ),
+        pytest.param(
+            (("open_library", 1),), (("open_library", 0),), True, id="other_lane"
+        ),
+        pytest.param(
+            (("open_library", 0), ("open_library", 1)),
+            (("open_library", 0), ("open_library", 1)),
+            False,
+            id="still_down",
+        ),
+        pytest.param(
+            (("open_library", 1),),
+            (("open_library", 1), ("hardcover", 0)),
+            True,
+            id="other_source",
+        ),
+    ],
+)
+def test_sources_are_compared_lane_by_lane(
+    prior: tuple[tuple[str, int], ...],
+    now: tuple[tuple[str, int], ...],
+    anew: bool,
+) -> None:
+    assert _newly_failed(_lanes(*now), _lanes(*prior)) is anew
+
+
+def test_a_source_down_as_a_whole_before_holds_nothing_back() -> None:
+    """Open Library failed as a whole at the earlier read and fails again now,
+    one lane or both; a source missing from the earlier read is the same."""
+    before = _unavailable(_lanes(), "open_library")
+    assert not _newly_failed(_unavailable(_lanes(), "open_library"), before)
+    assert not _newly_failed(_lanes(("open_library", 0)), before)
+    missing = isbn_title_report(titles=(FIRST,), isbns=_TWO_ISBNS)
+    assert not _newly_failed(_unavailable(_lanes(), "open_library"), missing)
+    # A source that answered and now fails as a whole has failed anew.
+    assert _newly_failed(_unavailable(_lanes(), "open_library"), _lanes())

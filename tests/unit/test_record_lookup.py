@@ -28,7 +28,7 @@ from mechanical_librarian.adapters.persistence.owner_links import (
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
     SQLiteReviewPreparationRepository,
-    _report_failed,
+    _newly_failed,
 )
 from mechanical_librarian.adapters.providers.hardcover_metadata import (
     HardcoverMetadataProvider,
@@ -779,7 +779,7 @@ def test_a_search_that_still_lists_the_record_asks_nothing_more(
 
 def test_a_failed_search_asks_nothing_more(tmp_path: Path) -> None:
     path = _store(tmp_path)
-    _prepare(path, _Hardcover([_hc_book()]).binding())
+    prior = _prepare(path, _Hardcover([_hc_book()]).binding())
 
     class _Failing(_Hardcover):
         def handle(self, request: httpx.Request) -> httpx.Response:
@@ -792,7 +792,7 @@ def test_a_failed_search_asks_nothing_more(tmp_path: Path) -> None:
     assert endpoint.lookups == 0
     lane = _record_lane(again, "hardcover")
     assert lane is None
-    assert _report_failed(again)
+    assert _newly_failed(again, prior)
 
 
 def test_a_disabled_source_asks_nothing(tmp_path: Path) -> None:
@@ -880,7 +880,7 @@ def test_a_record_merged_into_another_is_changed_and_leaves_the_search_answer(
     assert lane is not None and lane.status is ProviderStatus.NO_MATCH
     assert lane.candidates == ()
     assert OWNER_LINK_MERGED_DIAGNOSTIC in lane.diagnostics
-    assert not _report_failed(merged)
+    assert not _newly_failed(merged, prior)
     assert not _same(path, prior, merged)
 
 
@@ -892,7 +892,7 @@ def test_a_record_whose_admission_is_refused_is_changed(tmp_path: Path) -> None:
     assert lane.candidates == ()
     assert OWNER_LINK_MERGED_DIAGNOSTIC in lane.diagnostics
     assert OWNER_LINK_MERGED_DIAGNOSTIC.category is FailureCategory.IDENTITY
-    assert not _report_failed(changed)
+    assert not _newly_failed(changed, prior)
     assert not _same(path, prior, changed)
 
 
@@ -906,7 +906,7 @@ def test_a_record_that_is_gone_leaves_the_search_answer(tmp_path: Path) -> None:
     assert all(
         value.category is not FailureCategory.IDENTITY for value in lane.diagnostics
     )
-    assert not _report_failed(gone)
+    assert not _newly_failed(gone, prior)
     assert not _same(path, prior, gone)
 
 
@@ -919,7 +919,7 @@ def test_a_failed_lookup_enrols_in_provider_recovery(tmp_path: Path) -> None:
     assert lane is not None
     assert lane.status in PROVIDER_RECOVERY_ELIGIBLE_STATUSES
     assert not adapter_faulted(lane)
-    assert _report_failed(failed) and not _report_failed(prior)
+    assert _newly_failed(failed, prior)
 
 
 # ------------------------------- acceptance 6: replay, refusal, successor
@@ -1034,5 +1034,5 @@ def test_provider_recovery_rebuilds_a_failed_lookup(tmp_path: Path) -> None:
     rebuilt = _record_lane(successor, "hardcover")
     assert rebuilt is not None and rebuilt.status is ProviderStatus.CANDIDATES
     assert [member.edition_identity for member in rebuilt.candidates] == [HARDCOVER]
-    assert not _report_failed(successor)
+    assert not _newly_failed(successor, prior)
     assert _same(path, prior, successor)

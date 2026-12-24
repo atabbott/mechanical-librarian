@@ -9,7 +9,10 @@
 - Supersedes: none
 - Superseded by: none
 - Amended by: [a search reads the current book
-  link](#amendment-a-search-reads-the-current-book-link-2246) (#2246, accepted)
+  link](#amendment-a-search-reads-the-current-book-link-2246) (#2246, accepted);
+  [a failed search is compared source by
+  source](#amendment-a-failed-search-is-compared-source-by-source-2357) (#2357,
+  proposed)
 
 ## Context
 
@@ -155,8 +158,9 @@ nothing has changed. Letting a match go is #1353's subject.
 - `tests/unit/test_unmatched_recording_research.py`: the slot arithmetic and
   its even spread; a matched work's mark and its slot search asking live; the
   legacy mark at the next scan; a search with the same proposals, with
-  different ones, that failed over a complete or an incomplete report, and
-  that identifies nothing over a case or over no case; an unmatched
+  different ones, that failed where every source had answered, where the
+  failing source had already failed, or where the report did not have that
+  source, and that identifies nothing over a case or over no case; an unmatched
   audiobook's weekly and slot searches, including a weekly mark that fires
   after the slot; a failed search over complete evidence, with or without a
   leftover lineage; a candidate limit counted as an answer; a recovery reset
@@ -169,6 +173,13 @@ nothing has changed. Letting a match go is #1353's subject.
   once; a changed search supersedes the case, closes the waiting write and
   carries the hold exactly as a requested refresh does, and meets a write in
   flight as a refresh does.
+- `tests/integration/test_scheduled_search_outage.py` (#2357): with two
+  sources naming two titles and Automatic on, a search in which one of them
+  cannot answer writes nothing, keeps the case and is asked again a week on,
+  whether or not a third source had already failed; the owner's waiting choice
+  stays queued; a source that had already failed holds nothing back, so two
+  sources that now agree take the ordinary path; `_newly_failed` lane by lane,
+  and over a source that had failed as a whole or was not in the report.
 
 ## Amendment: a search reads the current book link (#2246)
 
@@ -177,3 +188,34 @@ and the current one read the same book link, or both read none. A search that
 read a link the owner changed while it was queued keeps nothing and takes the
 ordinary path, so the case is read under the new link
 ([ADR-0104](0104-owner-identity-links.md#amendment-a-change-decided-under-an-old-link-waits-2246)).
+
+## Amendment: a failed search is compared source by source (#2357)
+
+Decision 5's "Failed search" rule kept everything only when the prior report
+had no failure at all, so one source that had already failed there switched
+the rule off. An outage of another source then read as that source no longer
+saying what it had said: Automatic could write a field two sources disagreed
+on, and questions the owner had answered were asked again. The owner chose to
+compare source by source: a source that answered before and cannot now leaves
+its fields as they were.
+
+The rule now reads as follows. A failure is still a status in
+`PROVIDER_RECOVERY_ELIGIBLE_STATUSES`, and any other status is an answer. A
+source fails anew when either holds:
+
+- the whole source fails in the new report and had not failed as a whole in
+  the prior report;
+- one of its lanes fails in the new report, and in the prior report the source
+  answered and that lane had not failed. A lane is one query, and it is the
+  same lane when its identity is the same.
+
+When any source fails anew, everything stays and the mark is a week on
+(decision 3), as under the old rule. A source that the prior report did not
+have, or that had failed there as a whole or on the same lane, supported no
+value there. Its failure now changes nothing, and the other rules of decision
+5 decide.
+
+One case changes the other way: a failing source that the prior report did not
+have used to keep everything, and no longer holds the other sources back. The
+rule applies only to the searches decision 5 covers; an ordinary re-read is
+unchanged. No schema, version or rebuild changes.

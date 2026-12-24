@@ -731,20 +731,35 @@ def _research_mark(work_id: str, completed_at: int, recording_unmatched: bool) -
     return next_research_slot(work_id, completed_at + RESEARCH_INTERVAL_SECONDS)
 
 
-def _report_failed(report: MetadataReport) -> bool:
-    """Whether a provider or lane of this report could not answer.
+def _newly_failed(report: MetadataReport, prior: MetadataReport) -> bool:
+    """Whether a source that answered in `prior` could not answer in `report`.
 
-    These are the statuses provider recovery retries, because a later ask may
-    answer differently; any other status is an answer.
+    The two reports are compared source by source (ADR-0102 decision 5, as
+    amended by #2357). A failure is a status provider recovery retries,
+    because a later ask may answer differently; any other status is an
+    answer. A source fails anew when the whole source fails now and had not
+    failed in `prior`, or when one of its lanes fails now and that lane, by
+    identity, had not failed there while the source answered. A source absent
+    from `prior`, or one that had failed there as a whole, supported no value
+    in it, so its failure now changes nothing.
     """
-    return any(
-        provider.status in PROVIDER_RECOVERY_ELIGIBLE_STATUSES
-        or any(
-            lane.status in PROVIDER_RECOVERY_ELIGIBLE_STATUSES
+    failing = PROVIDER_RECOVERY_ELIGIBLE_STATUSES
+    before = {provider.provider: provider for provider in prior.providers}
+    for provider in report.providers:
+        earlier = before.get(provider.provider)
+        if earlier is None or earlier.status in failing:
+            continue
+        if provider.status in failing:
+            return True
+        failed_lanes = {
+            lane.identity for lane in earlier.lanes if lane.status in failing
+        }
+        if any(
+            lane.status in failing and lane.identity not in failed_lanes
             for lane in provider.lanes
-        )
-        for provider in report.providers
-    )
+        ):
+            return True
+    return False
 
 
 _FAILURE_CODES = frozenset(
@@ -2674,7 +2689,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         item's current package and case lineage agree on a report of this file
         that the publication just replaced. Everything stays, and the new report
         is history only, when the search proposes what the package's proposal
-        set proposes, when it failed at a provider over a complete report, when
+        set proposes, when a source that answered in the kept report could not
+        answer now (compared source by source, #2357), when
         a weekly search of an audiobook again admits no recording and a case is
         open (ADR-0089), or when a search that now identifies nothing would
         take a case away. A search that read another book link than the kept
@@ -2728,7 +2744,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         )
         if read != kept:
             return False
-        failed = _report_failed(new_report) and not _report_failed(kept_report)
+        failed = _newly_failed(new_report, kept_report)
         slot_search = _slot_passed(action.action_id, marked[0], completed_at)
         # A weekly search of an audiobook that still admits no recording keeps
         # its case (ADR-0089), and a search of any kind that now identifies
