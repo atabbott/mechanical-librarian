@@ -88,10 +88,25 @@ class AuthoredCarry(Protocol):
         """Form the carried row inside the check's savepoint."""
         ...
 
+    def chosen_description_writes(self, answer_id: str) -> bool:
+        """Whether the owner's chosen description may still write its text
+        on the case it was chosen on or carried to."""
+        ...
 
+
+# An owner's chosen description given on the case and episode, which is its
+# work's current case, and not yet written: the check holds it to whether it
+# may still write there (ADR-0108, chosen-description amendment, #2175).
+_OWN_DESCRIPTION_SQL = (
+    "(record.source='authored_description' AND NOT "
+    + answer_written_sql("record.answer_id")
+    + " AND EXISTS (SELECT 1 FROM current_review_case_lineages own_case "
+    "WHERE own_case.review_case_id=:case))"
+)
 # The record's answers of the case's book the check has not settled on the
-# case and episode: every field but the cover, other than one answered there.
-# `{settled}` says which existing outcome rows settle it.
+# case and episode: every field but the cover, other than one answered there
+# but an owner's chosen description (`_OWN_DESCRIPTION_SQL`), and whether it
+# was answered there. `{settled}` says which existing outcome rows settle it.
 _UNCHECKED_SQL = (
     "SELECT record.destination,record.source,record.answer_id,record.outcome,"
     "record.pin_fingerprint IS NOT NULL,record.carry_eligible,record.offer_digest,"
@@ -100,11 +115,14 @@ _UNCHECKED_SQL = (
     "WHERE decision.decision_id=record.answer_id),"
     "(SELECT outcome.outcome FROM carry_outcomes outcome "
     "WHERE outcome.answer_id=record.answer_id AND outcome.review_case_id=:case "
-    "AND outcome.episode=:episode) "
+    "AND outcome.episode=:episode),"
+    "record.review_case_id=:case AND record.episode=:episode "
     "FROM owner_field_answers record WHERE record.connection_name=:connection "
     "AND record.library_name=:library AND record.item_id=:item "
     "AND record.destination<>'cover' "
-    "AND NOT (record.review_case_id=:case AND record.episode=:episode) "
+    "AND NOT (record.review_case_id=:case AND record.episode=:episode AND NOT "
+    + _OWN_DESCRIPTION_SQL
+    + ") "
     "AND NOT EXISTS (SELECT 1 FROM carry_outcomes outcome "
     "WHERE outcome.answer_id=record.answer_id AND outcome.review_case_id=:case "
     "AND outcome.episode=:episode AND {settled}) ORDER BY record.destination"
@@ -253,7 +271,9 @@ def check_case_answers(
     is still owed, or whose report no longer binds the book's link, writes
     nothing: its offer is not yet the one the owner would answer. An owner's
     chosen description is checked against ``authored``'s question and
-    carried by its recorder.
+    carried by its recorder; one not yet written is also checked on its own
+    case and episode, where it stands while it may write and is otherwise
+    asked again (ADR-0108, chosen-description amendment, #2175).
     """
     target = case.target
     item = (str(target["connection"]), str(target["library"]), str(target["item"]))
@@ -347,13 +367,22 @@ def _check_answer(
             unchanged_target=None if unchanged is None else unchanged[0],
         )
         carry, authored = recorders
-        question, actionable = _question(connection, case, offer, answer, authored)
-        step = check_question(
-            answer,
-            question,
-            actionable,
-            ignored=ignored_field(connection, offer, item, destination),
-        )
+        question: DecisionQuestion | None = None
+        if row[10]:
+            # Its own case: it stands while it may write, and is otherwise
+            # no longer the case's question, after steps 0 to 2 (#2175).
+            if authored.chosen_description_writes(answer_id):
+                connection.execute("RELEASE question_check")
+                return
+            step = check_question(answer, None, False)
+        else:
+            question, actionable = _question(connection, case, offer, answer, authored)
+            step = check_question(
+                answer,
+                question,
+                actionable,
+                ignored=ignored_field(connection, offer, item, destination),
+            )
         outcome = step.outcome
         if outcome is None or outcome == existing:
             connection.execute("RELEASE question_check")
@@ -499,7 +528,8 @@ class _Transient(Exception):
 
 # The book's published current case, where the record's answer of a field
 # was given on another case or episode, or is a cover answer, which its own
-# case checks once its comparison is replaced (#2289), and the check has no
+# case checks once its comparison is replaced (#2289), or is an owner's chosen
+# description its own case left provisional (#2175), and the check has no
 # final outcome there; `{answers}` joins the record to the case, `{scope}`
 # narrows it.
 _RETRY_CASES_SQL = (
@@ -517,7 +547,13 @@ _RETRY_CASES_SQL = (
     "AND NOT (record.destination<>'cover' "
     "AND record.review_case_id=lineage.review_case_id AND record.episode="
     "COALESCE((SELECT episode.decision_floor FROM review_case_episodes episode "
-    "WHERE episode.review_case_id=lineage.review_case_id),0)) "
+    "WHERE episode.review_case_id=lineage.review_case_id),0) "
+    "AND NOT (record.source='authored_description' AND NOT "
+    + answer_written_sql("record.answer_id")
+    + " AND EXISTS (SELECT 1 "
+    "FROM carry_outcomes own WHERE own.answer_id=record.answer_id "
+    "AND own.review_case_id=record.review_case_id "
+    "AND own.episode=record.episode AND own.outcome IN ({provisional})))) "
     "AND NOT EXISTS (SELECT 1 FROM carry_outcomes outcome "
     "WHERE outcome.answer_id=record.answer_id "
     "AND outcome.review_case_id=lineage.review_case_id "

@@ -856,9 +856,16 @@ _RECORD_NAMES_HUMAN_SQL = (
     "EXISTS (SELECT 1 FROM owner_field_answers record WHERE "
     "record.source='human' AND record.answer_id=human.decision_id)"
 )
+# An owner's chosen description the question check asked again on the case
+# and episode it was given on plans nothing and is not pending (#2175).
 _RECORD_NAMES_AUTHORED_SQL = (
     "EXISTS (SELECT 1 FROM owner_field_answers record WHERE "
-    "record.source='authored_description' AND record.answer_id=d.decision_id)"
+    "record.source='authored_description' AND record.answer_id=d.decision_id "
+    "AND NOT EXISTS (SELECT 1 FROM carry_outcomes asked "
+    "WHERE asked.answer_id=record.answer_id "
+    "AND asked.review_case_id=record.review_case_id "
+    "AND asked.episode=record.episode AND asked.outcome IN "
+    "('question_changed','target_changed','asked_again','invalid')))"
 )
 _AUTOMATIC_UNANSWERED_SQL = (
     "NOT EXISTS (SELECT 1 FROM human_decisions human WHERE "

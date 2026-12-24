@@ -725,6 +725,12 @@ replaced description back only until a later scan opens a new case for the work.
 - A request made while preparation is paused starts when preparation
   resumes. Work accepted before the pause completes normally.
 
+A result the owner chose and that is not yet written stays chosen through a
+reviewer save that leaves the description adviser as it was, and through a
+change of `automatic_application`. Changing a cleanup option or the adviser
+asks the choice again in Attention, and the work's page still shows it as the
+earlier choice.
+
 ### Book matching
 
 `work_identity` sets which source records count as the same book when you

@@ -2610,6 +2610,8 @@ _ATTENTION_UPDATED_COLUMNS: dict[str, tuple[str, ...]] = {
         "pin_fingerprint",
         # C4' question check (#2040).
         "carry_eligible",
+        # An owner's chosen description asks again on its own case (#2175).
+        "source",
     ),
     # C4' question check (#2040).
     "carry_outcomes": (
@@ -2745,7 +2747,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 11
-DERIVED_VERSION = 64
+DERIVED_VERSION = 65
 
 
 def _whole(column: str, minimum: int) -> str:

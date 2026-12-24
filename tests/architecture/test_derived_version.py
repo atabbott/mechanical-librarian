@@ -206,6 +206,9 @@ PINNED: dict[int, tuple[str, int]] = {
     63: ("2bbdeb4d70fee6df3f34db01d5a74ad0c5990415e66a207732f635b19d724d5b", 2838),
     # Media health compares a recording with every edition (#1343).
     64: ("695297fa8ef13938a1ab136454b9cf5b57482591287a8dde01fb8c8f79d52825", 1343),
+    # An owner's chosen description not yet written is checked on its own
+    # case, and is asked again once it can no longer write (#2175).
+    65: ("8eb4056d8a6be02cee0919c22d7ef4d8cdf042a786c0f79c76c7b2a3acc2f3fd", 2175),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

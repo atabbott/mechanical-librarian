@@ -328,6 +328,12 @@ brackets are GitHub issues.
 
 ## 0.39.0 — Owner trust (in progress)
 
+- **Derived regeneration required.** A description you chose that was not yet
+  written could be left waiting for good after a settings save, neither
+  written nor asked. A reviewer save that leaves the description adviser as it
+  was now leaves your choice to be written. A changed cleanup option or
+  adviser asks it again in Attention, with your earlier choice still shown
+  (#2175).
 - **Clean rebuild required.** The application database keeps the owner's
   decisions, choices, controls and write plans apart from what preparation
   rebuilds. One record of each field's latest answer keeps Automatic off it on
