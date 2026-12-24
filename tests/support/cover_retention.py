@@ -74,6 +74,8 @@ def add_owner_retry_events(connection: sqlite3.Connection, occurred_at: int) -> 
 
     A preparation that asked no reviewer has no Activity row (#2320); the
     owner's retry of the same comparison has one, which reads its report.
+    The product records a retry on a new consideration; Activity does not
+    check that pairing, so tests reuse the one they have.
     """
     rows = connection.execute(
         "SELECT consideration_id,review_case_id FROM cover_considerations"
