@@ -239,6 +239,8 @@ def test_a_candidate_lost_beside_a_failing_lane_is_an_answer() -> None:
     assert before.providers[1].candidates and not lost.providers[1].candidates
     assert admitted_source_records(before) == ()
     assert not _newly_failed(lost, before)
+    # With every lane answering, a lost title is an answer too.
+    assert not _newly_failed(_lanes(empty=(("open_library", 0),)), _lanes())
 
 
 def test_a_source_down_as_a_whole_before_holds_nothing_back() -> None:

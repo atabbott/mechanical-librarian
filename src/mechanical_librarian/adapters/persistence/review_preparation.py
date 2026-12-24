@@ -748,9 +748,8 @@ def _newly_failed(report: MetadataReport, prior: MetadataReport) -> bool:
     anew when a lane fails now and a record it matched in `prior`, or that
     `report` carried, is no longer matched, because a source with a failed
     lane is not asked for a record its search let go (ADR-0111). A source
-    absent
-    from `prior`, or one that answered nothing there, supported no value in
-    it, so its failure now changes nothing.
+    absent from `prior`, or one that answered nothing there, supported no
+    value in it, so its failure now changes nothing.
     """
     failing = PROVIDER_RECOVERY_ELIGIBLE_STATUSES
     before = {provider.provider: provider for provider in prior.providers}
