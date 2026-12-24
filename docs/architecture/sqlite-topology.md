@@ -365,7 +365,7 @@ Activity's facts live in their own private file
 ([ADR-0117](decisions/0117-keep-activity-facts-in-their-own-file.md),
 amending [ADR-0082](decisions/0082-runtime-activity-facts.md)): each rendered
 event with its SHA-256, search text and order key, and the witnesses it was
-rendered from. It grants no authority and feeds no write. Its rules:
+rendered from. It grants no authority and feeds no write.
 
 - It opens like the kept-answer stores, with a header naming its format,
   build and the application database's ledger binding. Anything else is
@@ -373,30 +373,28 @@ rendered from. It grants no authority and feeds no write. Its rules:
   canonical query.
 - A new reader generation checks every stored witness against its source
   row, in reads of at most 2,048 rows, and renders again only events whose
-  witnesses differ. Until that check and what it left pending finish,
-  Activity serves the canonical query.
-- Mutable source tables are re-witnessed in full at each changed revision.
+  witnesses differ. Until then Activity serves the canonical query, and
+  each request first takes about a quarter second of those steps.
+- Mutable tables are re-witnessed whole at each changed revision.
   Insert-only tables (whose triggers refuse update and delete) record
   `max(rowid)` and `count(*)`, and a refresh reads only rows above that mark;
   a lower mark, a reused key or an unexplained count re-witnesses the table.
-- Every refresh, and every read whose revision is unchanged, re-verifies the
-  next 256 insert-only rows in a rolling sweep, kept in memory, so an
-  in-place edit that keeps mark and count is still found. A clean sweep step
-  also renders 16 stored events again.
-- One refresh projects at most 512 affected candidates, and a state with
-  pending candidates is never served; further bounded reads project the rest,
+- Each refresh or unchanged read re-verifies the next 256 insert-only rows
+  in a rolling in-memory sweep, so an in-place edit that keeps mark and count
+  is still found; a clean step also renders 16 stored events again.
+- One refresh projects at most 512 affected candidates; a state with some
+  pending is never served; further bounded reads project the rest,
   and a third attempt serves the canonical query.
-- Publication is a compare-and-swap on the file's version, and a page and its
-  count are read in SQL at that version.
+- Publication compare-and-swaps the file's version; a page and its count are
+  read at that version.
 - Each event is checked against its digest when read; one over 12 MiB is
   refused unread. Damage found while serving discards the file, built again
   in the background once per process; a second damage, a full disk or a
   failed write leaves Activity on the canonical query until restart.
-- A background projector takes the same bounded steps between requests,
-  each one read transaction under the reader's own admission while no
-  request holds the reader, so a request, a stop or a writer waits at most
-  for one step. It takes none before its generation is admitted, after Book
-  matching alignment commits (#2122).
+- A background projector takes the same bounded steps while no request
+  holds the reader, each one read transaction under the reader's admission,
+  so a request, a stop or a writer waits at most for one step; none before
+  its generation is admitted, after Book matching alignment commits (#2122).
 - Schema drift or a disabled store falls back to the canonical query, which
   ranks, counts and orders short keys, then reads full rows for one page, or
   64 keys at a time in a search, sparing the 64 MiB of temporary space.
@@ -416,13 +414,15 @@ bytes are sent. One bounded read takes the total and the ordered list of
 changes, at most 20,000; each chunk of at most 100 rows, about a quarter of a
 second of work, checks that its changes are still prepared. A commit
 waits at most for one such read. A busy begin is retried for up to 30 seconds
-without holding a lock. The file is not one snapshot: a change no longer
+without holding a lock, so a writer that keeps committing delays the next chunk
+and does not fail the file. The file is not one snapshot: a change no longer
 prepared after the list was read is left out and counted, and one prepared
 later is absent. A fault, a lost browser or a closing application ends the
 file at the next chunk; an unread download stops after a minute, and the page
 says so; a second download waits for the first. Besides the process's shared
 document store, keyed by exact text (#1231, #2115), parsed documents are reused
-only inside one such transaction, in bounded caches (#1336).
+only inside one such transaction, in bounded caches cleared when it ends
+(#1336).
 
 ### Library and Attention
 

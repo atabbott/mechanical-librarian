@@ -22,7 +22,10 @@ from pathlib import Path
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import activity_facts
+from mechanical_librarian.adapters.persistence import (
+    activity_facts,
+    field_effect_activity,
+)
 from mechanical_librarian.adapters.persistence.activity_facts import (
     ActivityFact,
     ActivityFactStore,
@@ -276,8 +279,9 @@ def test_a_pending_state_holds_exact_facts_and_is_never_served(
 ) -> None:
     """One step admits exact facts for what it projected, and nothing is served
     from it. Before the generation's first complete publication a request
-    serves canonical and admits nothing; afterwards the first two attempts
-    retry, and the last serves canonical."""
+    first takes bounded steps of the build, and serves canonical while it is
+    unfinished; afterwards the first two attempts retry, and the last serves
+    canonical."""
     unbounded = ledger.snapshot()
     _bound(monkeypatch, 3)
     borrower = _borrower(ledger)
@@ -297,11 +301,22 @@ def test_a_pending_state_holds_exact_facts_and_is_never_served(
         def counted(store: ActivityFactStore, **options: bool) -> object:
             admitted = admit(store, **options)
             admissions.append(admitted)
+            steps.append(options.get("step", False))
             return admitted
 
+        steps: list[bool] = []
         monkeypatch.setattr(activity, "_admit_activity_facts", counted)
+        # Steps of the request's own share of the build; none is a step
+        # past their budget, and the page is exact whichever path serves it.
+        monkeypatch.setattr(
+            field_effect_activity, "_ACTIVITY_REQUEST_STEP_SECONDS", 0.0
+        )
         assert _page(borrower) == _page(ledger.canonical)
-        assert admissions == []
+        assert steps == [True]
+        current = store.contents()
+        assert current is not None and len(current.pending) < len(state.pending)
+        assert not activity._activity_fact_ready
+        admissions.clear()
         monkeypatch.undo()
         _bound(monkeypatch, 3)
         borrower.initialize_activity_facts()

@@ -256,6 +256,10 @@ _ACTIVITY_CATCH_UP_STALLS = 4
 _ACTIVITY_PROJECTOR_GAP_SECONDS = 0.02
 _ACTIVITY_PROJECTOR_POLL_SECONDS = 1.0
 _ACTIVITY_PROJECTOR_COALESCE_SECONDS = 5.0
+# Until a generation's facts serve, each request first takes bounded steps of
+# their build for about this long, at least one, so requests that keep the
+# reader busy cannot hold the projector off (ADR-0117).
+_ACTIVITY_REQUEST_STEP_SECONDS = 0.25
 # Oversized pages are still served, but the two-entry cache together retains no
 # more serialized report text than one maximum-size report document.
 _ACTIVITY_PAGE_CACHE_MAX_BYTES = MAX_REPORT_BYTES
@@ -5891,6 +5895,51 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             transaction.rollback()
 
     @local_operation
+    def _activity_fact_request_steps(self) -> None:
+        """Before a request serves the canonical page, take bounded steps of
+        this generation's unfinished facts for about
+        ``_ACTIVITY_REQUEST_STEP_SECONDS``, at least one.
+
+        A request holds the reader for its whole canonical read, and the
+        projector only steps while the reader is free, so requests in a row
+        would otherwise hold the build off for as long as they keep coming.
+        Steps are taken as the projector takes them: under the cache lock,
+        and only while the readiness window is free.
+        """
+        if self._activity_facts is None or self._activity_fact_ready:
+            return
+        with self._activity_page_cache_lock:
+            if not self._readiness_window.acquire(blocking=False):
+                return
+            try:
+                deadline = time.monotonic() + _ACTIVITY_REQUEST_STEP_SECONDS
+                while True:
+                    store = self._activity_facts
+                    if store is None:
+                        return
+                    try:
+                        self._activity_fact_step()
+                    except FieldEffectError:
+                        return
+                    except Exception as error:
+                        # As in the projector, an unexpected failure is logged
+                        # without its values; this reader then serves the
+                        # canonical path, and the request is served (ADR-0117).
+                        self._activity_facts = None
+                        activity_projector_event(
+                            "unexpected", level="warning", error=type(error).__name__
+                        )
+                        return
+                    head = self._activity_fact_status(store)
+                    if (
+                        head is None
+                        or self._activity_fact_ready
+                        or time.monotonic() >= deadline
+                    ):
+                        return
+            finally:
+                self._readiness_window.release()
+
     def _activity_fact_step(self) -> None:
         """Take the next bounded step in its own read: one share of the
         start-up check, or of the pending candidates."""
@@ -5993,6 +6042,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ) -> dict[str, object]:
         """Return a bounded page, reusing only an exact-current projection."""
         if self._activity_facts is not None:
+            self._activity_fact_request_steps()
             result = self._activity_fact_page(
                 search=search,
                 event_type=event_type,

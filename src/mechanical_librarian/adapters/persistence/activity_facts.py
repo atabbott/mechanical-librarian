@@ -842,9 +842,12 @@ _FACT_COLUMNS = (
     f"CASE WHEN length(d.document)<={_DOCUMENT_LIMIT} THEN d.document END,"
     "d.digest,s.search,o.occurred_at,o.event_id,o.event_type"
 )
+# CROSS JOIN keeps this order: a document is read only for a row that has
+# passed the search, so a rare word does not read every stored document.
 _FACT_JOIN = (
-    " FROM facts_order o JOIN fact_documents d ON d.kind=o.kind AND "
-    "d.identity=o.identity JOIN fact_search s ON s.kind=o.kind AND s.identity=o.identity"
+    " FROM facts_order o CROSS JOIN fact_search s ON s.kind=o.kind AND "
+    "s.identity=o.identity CROSS JOIN fact_documents d ON d.kind=o.kind AND "
+    "d.identity=o.identity"
 )
 _ORDER = " ORDER BY o.occurred_at DESC,o.event_id DESC,o.kind,o.identity"
 
@@ -871,8 +874,9 @@ class _Check:
     generation: int
     phase: str = "rows"
     index: int = 0
-    after: int | None = None
-    stored: dict[bytes, bytes] | None = None
+    # The last row read: its rowid, or a WITHOUT ROWID table's primary key.
+    after: tuple[object, ...] | None = None
+    matched: int = 0
     seen: int = 0
     last: int = 0
     marks: dict[str, tuple[int, int]] = field(default_factory=dict)
@@ -1169,37 +1173,50 @@ class ActivityFactStore:
     def _check_rows(
         self, connection: sqlite3.Connection, check: _Check, version: int
     ) -> None:
-        """Compare the next bounded share of source rows with their digests."""
+        """Compare the next bounded share of source rows with their digests.
+
+        A share reads at most ``_CHECK_ROWS`` source rows, in rowid order or,
+        in a WITHOUT ROWID table, primary key order, and only those rows'
+        stored digests. A table whose file holds a witness no source row
+        matched keeps no mark from the check, so the final step witnesses it
+        whole and removes that witness; the final step witnesses every table
+        that may change whole in any case.
+        """
         changes: Changes = {}
         budget = _CHECK_ROWS
         while budget and check.index < len(_TABLES):
             table = _TABLES[check.index]
             shape = _shape(connection, table)
-            if check.stored is None:
-                check.stored = self._digests(table)
-                check.after, check.seen, check.last = None, 0, 0
-            whole = table not in check.rowid_tables
-            rows = (
-                connection.execute(f"SELECT 0,{shape.selections} FROM {table}")
-                if whole
-                else connection.execute(
-                    f"SELECT rowid,{shape.selections} FROM {table} "
-                    + (
-                        "ORDER BY rowid LIMIT ?"
-                        if check.after is None
-                        else "WHERE rowid>? ORDER BY rowid LIMIT ?"
-                    ),
-                    (budget,) if check.after is None else (check.after, budget),
-                )
-            ).fetchall()
+            rowid = table in check.rowid_tables
+            order = (
+                "rowid" if rowid else ",".join(shape.names[i] for i in shape.primary)
+            )
+            head = "rowid" if rowid else "0"
+            statement = f"SELECT {head},{shape.selections} FROM {table}"
+            if check.after is None:
+                rows = connection.execute(
+                    statement + f" ORDER BY {order} LIMIT ?", (budget,)
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    statement
+                    + f" WHERE ({order})>({','.join('?' * len(check.after))}) "
+                    + f"ORDER BY {order} LIMIT ?",
+                    (*check.after, budget),
+                ).fetchall()
+            keyed = [
+                (_key(table, *(row[1 + i] for i in shape.primary)), row[1:])
+                for row in rows
+            ]
+            stored = self._stored_for(table, [key[1] for key, _ in keyed])
+            check.matched += len(stored)
             case = (
                 shape.names.index("review_case_id")
                 if (table == "shadow_decision_outcomes")
                 else None
             )
-            for _rowid, *row in rows:
-                key = _key(table, *(row[i] for i in shape.primary))
-                old = check.stored.pop(key[1], None)
+            for key, row in keyed:
+                old = stored.get(key[1])
                 rebind = (
                     case is not None and _key("review_cases", row[case]) in check.cases
                 )
@@ -1212,18 +1229,24 @@ class ActivityFactStore:
                 if table == "review_cases":
                     check.cases.add(key)
             check.seen += len(rows)
-            if rows and not whole:
-                check.after = check.last = rows[-1][0]
-            if not whole and len(rows) == budget:
+            if rows:
+                last = rows[-1]
+                check.after = (
+                    (last[0],) if rowid else tuple(last[1 + i] for i in shape.primary)
+                )
+                if rowid:
+                    check.last = last[0]
+            if len(rows) == budget:
                 break
-            budget = max(0, budget - len(rows))
-            for key_bytes in check.stored:
-                changes[(table, key_bytes)] = None
-                if table == "review_cases":
-                    check.cases.add((table, key_bytes))
-            if table in check.append_only:
+            budget -= len(rows)
+            with self._held() as db:
+                (count,) = db.execute(
+                    "SELECT count(*) FROM witnesses WHERE source=?", (table,)
+                ).fetchone()
+            # A removed case is found, and its outcomes bound again, there too.
+            if count == check.matched and table in check.append_only:
                 check.marks[table] = (check.last, check.seen)
-            check.stored = None
+            check.after, check.seen, check.matched, check.last = None, 0, 0, 0
             check.index += 1
         if changes:
 
@@ -1622,27 +1645,39 @@ class ActivityFactStore:
             with self._held() as db:
                 if (self._incarnation, self._version) != version:
                     return None
-                (total,) = db.execute(
-                    "SELECT count(*) FROM facts_order o"
-                    + (
-                        " JOIN fact_search s ON s.kind=o.kind AND s.identity=o.identity"
-                        if search is not None
-                        else ""
-                    )
-                    + where,
-                    parameters,
-                ).fetchone()
+
+                def read(page: int) -> list[tuple[object, ...]]:
+                    return db.execute(
+                        "SELECT "
+                        + _FACT_COLUMNS
+                        + _FACT_JOIN
+                        + where
+                        + _ORDER
+                        + " LIMIT ? OFFSET ?",
+                        (*parameters, page_size, (page - 1) * page_size),
+                    ).fetchall()
+
+                # A first page that is not full is the whole answer, so a
+                # rare search reads the file once rather than twice.
+                rows = read(1) if page == 1 else None
+                if rows is not None and len(rows) < page_size:
+                    total = len(rows)
+                else:
+                    (total,) = db.execute(
+                        "SELECT count(*) FROM facts_order o"
+                        + (
+                            " JOIN fact_search s ON s.kind=o.kind "
+                            "AND s.identity=o.identity"
+                            if search is not None
+                            else ""
+                        )
+                        + where,
+                        parameters,
+                    ).fetchone()
                 page_count = max(1, (total + page_size - 1) // page_size)
                 page = min(page, page_count)
-                rows = db.execute(
-                    "SELECT "
-                    + _FACT_COLUMNS
-                    + _FACT_JOIN
-                    + where
-                    + _ORDER
-                    + " LIMIT ? OFFSET ?",
-                    (*parameters, page_size, (page - 1) * page_size),
-                ).fetchall()
+                if rows is None or page != 1:
+                    rows = read(page)
                 if len(rows) != max(0, min(page_size, total - (page - 1) * page_size)):
                     raise sqlite3.DatabaseError("activity fact is missing")
                 events = [_stored_fact(row).event for row in rows]

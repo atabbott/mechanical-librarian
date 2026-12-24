@@ -15,7 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import activity_facts
+from mechanical_librarian.adapters.persistence import (
+    activity_facts,
+    field_effect_activity,
+)
 from mechanical_librarian.adapters.persistence.activity_facts import (
     ActivityFactStore,
     Candidate,
@@ -36,6 +39,7 @@ from tests.support.field_effects import (  # noqa: F401
     effects,
 )
 from tests.unit.test_activity_fact_witness import (  # noqa: F401
+    QUERIES,
     _drop_trigger,
     _facts_path,
     _full_witness,
@@ -314,6 +318,125 @@ def test_a_crash_between_an_application_commit_and_the_file_publish(
         current = store.contents()
         assert current is not None
         assert current.version[1] > published
+    finally:
+        reader.close()
+        store.close()
+
+
+def test_the_start_up_check_removes_a_witness_whose_row_is_gone(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row removed while no generation ran leaves a witness that no source
+    row matches. The check keeps no mark for its table, so the final step
+    witnesses the table whole and removes it; every share of the check reads
+    at most its budget of rows and their stored digests."""
+    monkeypatch.setattr(activity_facts, "_CHECK_ROWS", 2)
+    table = "human_decision_events"
+    facts = _facts_path(ledger.path)
+    _previous(ledger.root, ledger.path, facts)
+    sql = _drop_trigger(ledger.path, f"{table}_no_delete")
+    raw = _raw(ledger.path)
+    try:
+        raw.execute(f"DELETE FROM {table} WHERE rowid=(SELECT min(rowid) FROM {table})")
+    finally:
+        raw.close()
+    _restore_trigger(ledger.path, f"{table}_no_delete", table, sql)
+    reader, store = _generation(ledger.root, ledger.path, facts)
+    shares: list[int] = []
+    stored_for = store._stored_for
+
+    def recorded(source: str, keys: list[bytes]) -> dict[bytes, bytes]:
+        if store._check is not None and store._check.phase == "rows":
+            shares.append(len(keys))
+        return stored_for(source, keys)
+
+    monkeypatch.setattr(store, "_stored_for", recorded)
+    try:
+        activity = reader._field_effect_activity
+        activity._activity_fact_step()
+        while (check := store._check) is not None and check.phase == "rows":
+            activity._activity_fact_step()
+        assert check is not None
+        assert table not in check.marks
+        assert "field_effect_events" in check.marks
+        assert shares and max(shares) <= 2
+        reader.initialize_activity_facts()
+        _assert_served_exactly(ledger.root, ledger.path, reader, store)
+    finally:
+        reader.close()
+        store.close()
+
+
+def test_requests_in_a_row_finish_a_first_build_without_the_projector(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Requests that keep the reader busy leave the projector no turn, so each
+    one takes its own bounded step of the build before it serves the canonical
+    page, and the facts serve once the build is done (ADR-0117)."""
+    monkeypatch.setattr(activity_facts, "_CHECK_ROWS", 4)
+    monkeypatch.setattr(activity_facts, "_PROJECT_CANDIDATES", 4)
+    monkeypatch.setattr(field_effect_activity, "_ACTIVITY_REQUEST_STEP_SECONDS", 0.0)
+    reader, store = _generation(ledger.root, ledger.path, _facts_path(ledger.path))
+    canonical = _pages(ledger.canonical)
+    activity = reader._field_effect_activity
+    try:
+        requests = 0
+        while not activity._activity_fact_ready:
+            assert requests < 500
+            assert _pages(reader, QUERIES[:1]) == _pages(ledger.canonical, QUERIES[:1])
+            requests += 1
+        assert requests > 1
+        served = activity._activity_fact_page
+        monkeypatch.setattr(
+            activity,
+            "_activity_fact_page",
+            lambda **query: served(**query) or pytest.fail("served canonically"),
+        )
+        assert _pages(reader) == canonical
+        _assert_served_exactly(ledger.root, ledger.path, reader, store)
+    finally:
+        reader.close()
+        store.close()
+
+
+def test_the_start_up_check_pages_a_table_without_rowid_by_its_key(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A WITHOUT ROWID table is read in shares of the budget, in primary key
+    order, like any other: here the owner's decision events are read as one."""
+    table = "human_decision_events"
+    rowid_tables = activity_facts._rowid_tables
+    monkeypatch.setattr(
+        activity_facts,
+        "_rowid_tables",
+        lambda connection: rowid_tables(connection) - {table},
+    )
+    monkeypatch.setattr(activity_facts, "_CHECK_ROWS", 2)
+    raw = _raw(ledger.path)
+    try:
+        (rows,) = raw.execute(f"SELECT count(*) FROM {table}").fetchone()
+    finally:
+        raw.close()
+    assert rows > 2
+    facts = _facts_path(ledger.path)
+    _previous(ledger.root, ledger.path, facts)
+    reader, store = _generation(ledger.root, ledger.path, facts)
+    read: list[int] = []
+    stored_for = store._stored_for
+
+    def recorded(source: str, keys: list[bytes]) -> dict[bytes, bytes]:
+        if source == table and store._check is not None:
+            read.append(len(keys))
+        return stored_for(source, keys)
+
+    monkeypatch.setattr(store, "_stored_for", recorded)
+    try:
+        reader.initialize_activity_facts()
+        assert read and max(read) <= 2 and sum(read) == rows
+        _assert_served_exactly(ledger.root, ledger.path, reader, store)
     finally:
         reader.close()
         store.close()

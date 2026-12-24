@@ -51,8 +51,9 @@ recovery stop on a busy error (#2122).
    and candidate bindings that witness carries; each append-only table's mark;
    and the candidates still pending. The sweep's position is kept in memory
    and restarts with each reader generation, which checks every row anyway.
-   A header names the file's format, the build that wrote it and the
-   application database it was made from.
+   A header names the file's format, the build that wrote it and the ledger
+   state of the application database it was made from: its ledger format,
+   derived epoch and version, and schema digest.
 2. **Never authority.** A fact is served only while every witness it was
    rendered from matches the application database read in the reader's own
    snapshot, under ADR-0082's rules, which are unchanged: marks for the
@@ -72,9 +73,11 @@ recovery stop on a busy error (#2122).
    borrower. The mutable tables are still read whole, in one transaction, at
    each changed revision.
 5. **Discarded, never repaired.** A file that is missing, damaged, of
-   another format or schema, written by another build, or made from another
-   database is deleted and rebuilt in the background from the application
-   database. A rebuild uses the same bounded reads and needs no library
+   another format or schema, written by another build, or made from a
+   database whose ledger state differs is deleted and rebuilt in the
+   background from the application database. A file from another database
+   with the same ledger state is kept, and the start-up check replaces every
+   row that differs before it serves. A rebuild uses the same bounded reads and needs no library
    re-read and no AI request. Until the file serves, Activity answers from
    the canonical query path, exactly as today.
 6. **Failure.** A full disk, a failed write or any SQLite error on the file

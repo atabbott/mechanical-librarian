@@ -55,9 +55,11 @@ _TABLES_SQL = (
     "CREATE TABLE fact_search ("
     "kind BLOB NOT NULL, identity BLOB NOT NULL, search BLOB NOT NULL, "
     "PRIMARY KEY(kind,identity)) STRICT, WITHOUT ROWID",
+    # A rowid table: SQLite stores rows this large about a third as densely
+    # WITHOUT ROWID, as the key is all that is looked up.
     "CREATE TABLE fact_documents ("
     "kind BLOB NOT NULL, identity BLOB NOT NULL, document BLOB NOT NULL, "
-    "digest BLOB NOT NULL, PRIMARY KEY(kind,identity)) STRICT, WITHOUT ROWID",
+    "digest BLOB NOT NULL, UNIQUE(kind,identity)) STRICT",
     "CREATE TABLE witnesses ("
     "source TEXT NOT NULL, key BLOB NOT NULL, digest BLOB NOT NULL, "
     "PRIMARY KEY(source,key)) STRICT, WITHOUT ROWID",
@@ -106,6 +108,9 @@ EXPECTED_OBJECTS: tuple[tuple[str, str, str | None], ...] = tuple(
     sorted(
         [("table", _table_name(sql), sql) for sql in _TABLES_SQL]
         + [("index", _index_name(sql)[0], sql) for sql in _INDEXES_SQL]
+        # The UNIQUE constraint's own index, which SQLite names and keeps no
+        # statement for.
+        + [("index", "sqlite_autoindex_fact_documents_1", None)]
     )
 )
 

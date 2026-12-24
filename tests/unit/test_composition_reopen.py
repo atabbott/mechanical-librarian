@@ -1108,6 +1108,17 @@ def test_real_setup_server_claims_only_with_the_deployment_claim_token(
             state = client.get("/api/setup/state")
             exposed.append(state.text)
             assert state.json()["next_step"] == "connect"
+            # Activity facts are written only once setup commits: a facts file
+            # beside the session store now would make the next boot refuse to
+            # resume this setup (ADR-0117).
+            private = {
+                entry.name for entry in (tmp_path / "data" / "private").iterdir()
+            }
+            assert "activity-facts.sqlite" not in private
+            assert private <= {
+                "review-sessions.sqlite",
+                "review-sessions.sqlite-journal",
+            }
             # A replayed token claims nothing: the claimed branch is ordinary
             # sign in, so a different password is simply not the owner's.
             client.cookies.clear()
