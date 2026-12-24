@@ -1,4 +1,14 @@
-"""Runtime-owned serialized Activity facts, admitted by exact SQLite witnesses."""
+"""Activity facts kept in their own private file, admitted by exact witnesses.
+
+ADR-0082 admits a fact only while every source row it was rendered from
+matches the application database read in the reader's own snapshot; ADR-0117
+keeps that state in a private SQLite file instead of in memory. The store
+holds no fact or witness in memory: each refresh loads what it compares, one
+table's stored digests at a time, and publishes by compare-and-swap on the
+file header's version counter, so a refresh that raced another publishes
+nothing. Any SQLite or OS error on the file discards it and disables the store
+until restart; Activity then answers from the canonical path.
+"""
 
 from __future__ import annotations
 
@@ -7,12 +17,18 @@ import json
 import re
 import sqlite3
 from collections import defaultdict, deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from itertools import chain
+from pathlib import Path
 from threading import Lock
 from typing import Any, cast
 
+from mechanical_librarian.adapters.persistence.activity_fact_file import (
+    discard,
+    ledger_binding,
+    open_fact_file,
+)
 from mechanical_librarian.domain.activity_records import ReadableActivityEvent
 from mechanical_librarian.domain.readable_activity import ISBN_REFUSAL_REASONS
 
@@ -45,9 +61,16 @@ _TABLES = (
 )
 Key = tuple[str, bytes]
 Candidate = tuple[str, str]
+# The in-process incarnation of the open file and its header's version.
+Version = tuple[object, int]
 # A changed revision re-verifies this many previously admitted append-only rows
-# (ADR-0082, #1200); construction still witnesses every row.
+# (ADR-0082, #1200); a new generation's start-up check reads every row.
 _REVERIFY_ROWS = 256
+# Each sweep advance also renders this many stored facts again (ADR-0117).
+_RERENDER_FACTS = 16
+# The start-up check reads at most this many source rows in one read
+# transaction, and regroups as many pending candidates in one step.
+_CHECK_ROWS = 2048
 # (_TABLES index, last re-verified rowid, the table's mark when the cursor
 # entered it); None is the table's start, so rowid zero and negative rowids are
 # swept as well, and rows admitted after entry wait for the next lap.
@@ -65,9 +88,22 @@ _MAX_ROWID = 2**63 - 1
 # One Activity read transaction projects at most this many affected candidates;
 # the rest stay pending and later bounded transactions project them (#1225).
 _PROJECT_CANDIDATES = 512
-_MARK_BYTES = 16  # max(rowid) and count(*) per append-only table.
-_CURSOR_BYTES = 24  # Re-verification table index, rowid and entry mark.
 _CASE_CHUNK = 500
+# Currentness and ISBN policy lookups affect the candidates of the rows that
+# read them, not ordinary retained decision lineage.
+_CURRENTNESS = frozenset(
+    {
+        "current_cover_considerations",
+        "resolution_identity",
+        "isbn_resolution",
+        "isbn_fallback",
+    }
+)
+# The largest rendered event a read brings out of the file.
+_DOCUMENT_LIMIT = 12_582_912
+# What a damaged or foreign file can raise from a read of its values.
+_FILE_ERRORS = (sqlite3.Error, OSError, ValueError, TypeError, AttributeError)
+_NO_GROUP = b"\x00"
 
 
 def _encoded(values: object) -> bytes:
@@ -84,14 +120,21 @@ def _key(table: str, *values: object) -> Key:
     return table, _encoded(values)
 
 
+def _blob(text: str) -> bytes:
+    return text.encode("utf-8", "surrogatepass")
+
+
+def _text(value: object) -> str:
+    return cast(bytes, value).decode("utf-8", "surrogatepass")
+
+
 @dataclass(frozen=True, slots=True)
 class _Witness:
+    # SHA-256 of the row's witness value (`_value`).
     value: bytes
     dependencies: frozenset[Key]
     aliases: frozenset[Key]
     candidates: frozenset[Candidate]
-    # Content bytes other than the key, counted once when the witness is made.
-    size: int = field(default=0, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,36 +146,35 @@ class ActivityFact:
     event_id: str
 
 
-class ActivityFactCapacity(Exception):
-    """The next serialized fact would exceed the process-owned content bound."""
+@dataclass(frozen=True, slots=True)
+class ActivityFactStatus:
+    """What a borrower may do with the file now.
+
+    ``checked``: this borrower's generation has finished its start-up check.
+    ``current``: the file holds what this borrower's own snapshot admitted.
+    A borrower serves only a checked, current status with nothing pending.
+    """
+
+    version: Version | None
+    pending: int
+    checked: bool
+    current: bool
+
+    @property
+    def serving(self) -> bool:
+        return self.checked and self.current and not self.pending
 
 
-def activity_fact_bytes(key: Candidate, fact: ActivityFact) -> int:
-    return (
-        len(key[0])
-        + len(key[1])
-        + len(fact.event.document)
-        + len(fact.search.encode())
-        + len(fact.event_type)
-        + len(fact.event_id)
-        + 16  # Timestamp and sorted-reference slot.
-    )
+@dataclass(frozen=True, slots=True)
+class _Contents:
+    """The whole file, read for comparison by tests and diagnostics only."""
 
-
-@dataclass(frozen=True, slots=True, eq=False)
-class _Snapshot:
     witnesses: dict[str, dict[Key, _Witness]]
     facts: dict[Candidate, ActivityFact]
     ordered: tuple[ActivityFact, ...]
-    accounted_bytes: int
-    fact_bytes: int
-    witness_bytes: dict[str, int]
-    # Append-only table -> (max(rowid), count(*)) in the witnessing snapshot.
     marks: dict[str, tuple[int, int]]
-    # Candidates whose facts are absent until a later bounded refresh projects
-    # them. A state with pending candidates is never served (#1225).
-    pending: frozenset[Candidate] = frozenset()
-    version: object = field(default_factory=object)
+    pending: frozenset[Candidate]
+    version: Version
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,20 +219,24 @@ def _append_only(
         match = _REFUSAL.fullmatch(sql) if type(sql) is str else None
         if match is not None and match[2] == table:
             refusals[table].add(match[1])
-    rowid_tables = {
-        name
-        for name, without_rowid in connection.execute(
-            # pragma_table_list needs SQLite 3.37 or later.
-            "SELECT name,wr FROM pragma_table_list WHERE schema='main' AND type='table'"
-        )
-        if without_rowid == 0
-    }
+    rowid_tables = _rowid_tables(connection)
     return frozenset(
         table
         for table in _TABLES
         if refusals[table] == {"UPDATE", "DELETE"}
         and table in rowid_tables
         and not _ROWID_NAMES & {name.lower() for name in shapes[table].names}
+    )
+
+
+def _rowid_tables(connection: sqlite3.Connection) -> frozenset[str]:
+    return frozenset(
+        name
+        for name, without_rowid in connection.execute(
+            # pragma_table_list needs SQLite 3.37 or later.
+            "SELECT name,wr FROM pragma_table_list WHERE schema='main' AND type='table'"
+        )
+        if without_rowid == 0
     )
 
 
@@ -202,13 +248,14 @@ def _value(row: Sequence[object], documents: tuple[int, ...]) -> bytes:
     return _encoded(values)
 
 
-def _witness_bytes(key: Key, witness: _Witness) -> int:
-    return len(key[0]) + len(key[1]) + witness.size
+def _digest(row: Sequence[object], documents: tuple[int, ...]) -> bytes:
+    return hashlib.sha256(_value(row, documents)).digest()
 
 
 def _reverify(
     connection: sqlite3.Connection,
-    previous: _Snapshot,
+    stored: Callable[[str, list[bytes]], dict[bytes, bytes]],
+    marks: dict[str, tuple[int, int]],
     cursor: Cursor,
     shapes: dict[str, _Shape],
     append_only: frozenset[str],
@@ -219,10 +266,11 @@ def _reverify(
     an in-place change that preserves rowid and count is found within
     ceil(rows / slice) refreshes for a row present when the cursor entered its
     table, and within about two laps for a row appended while the cursor was
-    inside it (#1218). A disagreeing table is re-witnessed in full.
+    inside it (#1218). A disagreeing table is re-witnessed in full. ``stored``
+    returns the file's digests for the given keys of one table.
     """
     index, after, ceiling = cursor
-    eligible = append_only & previous.marks.keys()
+    eligible = append_only & marks.keys()
     suspect: set[str] = set()
     budget = _REVERIFY_ROWS
     # At most one lap plus a return to the starting table.
@@ -232,9 +280,7 @@ def _reverify(
         table = _TABLES[index]
         if table in eligible:
             shape = shapes[table]
-            admitted = previous.witnesses[table]
-            read = 0
-            mark = previous.marks[table][0]
+            mark = marks[table][0]
             if after is not None and ceiling is not None:
                 # Appends cannot hold the cursor in one table: rows admitted
                 # after it entered are re-verified in the next lap.
@@ -251,19 +297,19 @@ def _reverify(
                     "WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?",
                     (after, mark, budget),
                 )
-            )
-            try:
-                for rowid, *row in rows:
-                    read += 1
-                    after = rowid
-                    witness = admitted.get(
-                        _key(table, *(row[i] for i in shape.primary))
-                    )
-                    if witness is None or witness.value != _value(row, shape.documents):
-                        suspect.add(table)
-                        break
-            finally:
-                rows.close()
+            ).fetchall()
+            keyed = [
+                (rowid, _key(table, *(row[i] for i in shape.primary))[1], row)
+                for rowid, *row in rows
+            ]
+            digests = stored(table, [key for _, key, _ in keyed]) if keyed else {}
+            read = 0
+            for rowid, key, row in keyed:
+                read += 1
+                after = rowid
+                if digests.get(key) != _digest(row, shape.documents):
+                    suspect.add(table)
+                    break
             budget -= read
             if budget == 0 and table not in suspect:
                 return frozenset(suspect), (index, after, mark)
@@ -477,69 +523,18 @@ def _witness(
     old: _Witness | None,
     rebind: bool,
 ) -> _Witness:
-    value = _value(row, shape.documents)
+    value = _digest(row, shape.documents)
     if old is not None and old.value == value and not rebind:
         return old
     # Only changed documents needed for a dependency binding are decoded, and
     # never retained after this row.
     decoded = dict(zip(shape.names, row, strict=False))
     dependencies, aliases, candidates = _bindings(table, decoded, connection)
-    return _Witness(
-        value,
-        dependencies,
-        aliases,
-        candidates,
-        len(value)
-        + sum(len(k[0]) + len(k[1]) for k in dependencies | aliases)
-        + sum(len(k[0]) + len(k[1]) for k in candidates),
-    )
-
-
-def _by_review_case(
-    witnesses: dict[str, dict[Key, _Witness]], candidates: set[Candidate]
-) -> list[Candidate]:
-    """Order candidates so that those of one review case are projected together.
-
-    A bounded share then parses each report, case and proposal set once rather
-    than once per candidate (#1225). The order decides only which candidates a
-    refresh projects first, never what any fact contains.
-    """
-    providers = {
-        alias: node
-        for rows in witnesses.values()
-        for node in rows.values()
-        for alias in node.aliases
-    }
-
-    def case(node: _Witness) -> Key:
-        # A source row names its case directly, or through its effect plan and
-        # decision: at most two dependency hops.
-        frontier = [node]
-        for _ in range(3):
-            following = []
-            for current in frontier:
-                found = min(
-                    (key for key in current.dependencies if key[0] == "review_cases"),
-                    default=None,
-                )
-                if found is not None:
-                    return found
-                for key in sorted(current.dependencies):
-                    target = witnesses.get(key[0], {}).get(key) or providers.get(key)
-                    if target is not None:
-                        following.append(target)
-            frontier = following
-        return ("", b"")
-
-    groups: dict[Candidate, Key] = {}
-    for rows in witnesses.values():
-        for node in rows.values():
-            for candidate in node.candidates & candidates:
-                if candidate not in groups:
-                    groups[candidate] = case(node)
-    return sorted(
-        candidates, key=lambda candidate: (groups.get(candidate, ("", b"")), candidate)
-    )
+    if any(type(identity) is not str for _, identity in candidates):
+        # A row whose identity is not text cannot name a fact; the reader
+        # serves the canonical path, which refuses it where it is read.
+        raise TypeError("activity candidate identity is not text")
+    return _Witness(value, dependencies, aliases, candidates)
 
 
 def _rebind_outcomes(
@@ -547,139 +542,788 @@ def _rebind_outcomes(
     shape: _Shape,
     mark: int,
     cases: list[object],
-    rows: dict[Key, _Witness],
-) -> tuple[dict[Key, _Witness], int, set[Key]] | None:
+    stored: Callable[[Key], _Witness | None],
+) -> dict[Key, _Witness] | None:
     """Rebuild retained outcome bindings whose review case was just appended.
 
     A full witness rebinds every outcome whose case witness changed; an
-    appended case is such a change. Returns the rows, their byte delta and the
-    changed keys, or None when a retained row carries an unwitnessed key.
+    appended case is such a change. Returns the changed witnesses, or None
+    when a retained row carries an unwitnessed key.
     """
-    delta = 0
-    changed: set[Key] = set()
-    retained = rows
+    changed: dict[Key, _Witness] = {}
     for start in range(0, len(cases), _CASE_CHUNK):
         chunk = cases[start : start + _CASE_CHUNK]
         found = connection.execute(
             f"SELECT {shape.selections} FROM shadow_decision_outcomes "
             f"WHERE rowid<=? AND review_case_id IN ({','.join('?' * len(chunk))})",
             (mark, *chunk),
+        ).fetchall()
+        for row in found:
+            key = _key("shadow_decision_outcomes", *(row[i] for i in shape.primary))
+            old = stored(key)
+            if old is None:
+                return None
+            new = _witness(
+                connection, "shadow_decision_outcomes", shape, row, old, True
+            )
+            if new != old:
+                changed[key] = new
+    return changed
+
+
+Changes = dict[Key, "_Witness | None"]
+
+
+def _candidate_blobs(candidate: Candidate) -> tuple[bytes, bytes]:
+    return _blob(candidate[0]), _blob(candidate[1])
+
+
+def _stored_candidates(db: sqlite3.Connection, key: Key) -> set[Candidate]:
+    return {
+        (_text(kind), _text(identity))
+        for kind, identity in db.execute(
+            "SELECT kind,identity FROM witness_candidates WHERE source=? AND key=?", key
         )
-        try:
-            for row in found:
-                key = _key("shadow_decision_outcomes", *(row[i] for i in shape.primary))
-                old = retained.get(key)
-                if old is None:
-                    return None
-                new = _witness(
-                    connection, "shadow_decision_outcomes", shape, row, old, True
+    }
+
+
+def _stored_witness(db: sqlite3.Connection, key: Key) -> _Witness | None:
+    row = db.execute(
+        "SELECT digest FROM witnesses WHERE source=? AND key=?", key
+    ).fetchone()
+    if row is None:
+        return None
+    return _Witness(
+        cast(bytes, row[0]),
+        frozenset(
+            (name, value)
+            for name, value in db.execute(
+                "SELECT dependency,dependency_key FROM edges WHERE source=? AND key=?",
+                key,
+            )
+        ),
+        frozenset(
+            (name, value)
+            for name, value in db.execute(
+                "SELECT alias,alias_key FROM aliases WHERE source=? AND key=?", key
+            )
+        ),
+        frozenset(_stored_candidates(db, key)),
+    )
+
+
+def _affected(db: sqlite3.Connection, changes: Changes) -> set[Candidate]:
+    """Every candidate a changed witness can reach, in the old or new graph.
+
+    The file holds the bindings of every unchanged witness and the previous
+    bindings of every changed one; ``changes`` holds the new ones. Their union
+    is the graph a full in-memory witness would traverse (#1218).
+    """
+    reverse: dict[Key, set[Key]] = defaultdict(set)
+    currentness: dict[Key, set[Candidate]] = defaultdict(set)
+    for key, node in changes.items():
+        if node is None:
+            continue
+        for dependency in node.dependencies:
+            if dependency[0] in _CURRENTNESS:
+                currentness[dependency].update(node.candidates)
+            else:
+                reverse[dependency].add(key)
+    affected: set[Candidate] = set()
+    queue = deque(changes)
+    reached = set(changes)
+
+    def reach(key: Key) -> None:
+        if key not in reached:
+            reached.add(key)
+            queue.append(key)
+
+    while queue:
+        key = queue.popleft()
+        affected.update(_stored_candidates(db, key))
+        node = changes.get(key)
+        if node is not None:
+            affected.update(node.candidates)
+            for alias in node.aliases:
+                reach(alias)
+        for name, value in db.execute(
+            "SELECT alias,alias_key FROM aliases WHERE source=? AND key=?", key
+        ).fetchall():
+            reach((name, value))
+        dependents = db.execute(
+            "SELECT source,key FROM edges WHERE dependency=? AND dependency_key=?",
+            key,
+        ).fetchall()
+        if key[0] in _CURRENTNESS:
+            affected.update(currentness.get(key, ()))
+            for source, value in dependents:
+                affected.update(_stored_candidates(db, (source, value)))
+        else:
+            for dependent in reverse.get(key, ()):
+                reach(dependent)
+            for source, value in dependents:
+                reach((source, value))
+    return affected
+
+
+class _Graph:
+    """The file's witness graph with ``changes`` laid over it."""
+
+    def __init__(self, db: sqlite3.Connection, changes: Changes) -> None:
+        self._db = db
+        self._changes = changes
+        self._carriers: dict[Candidate, list[Key]] = defaultdict(list)
+        self._providers: dict[Key, Key] = {}
+        for key, node in changes.items():
+            if node is not None:
+                for candidate in node.candidates:
+                    self._carriers[candidate].append(key)
+                for alias in node.aliases:
+                    self._providers[alias] = key
+
+    def _dependencies(self, key: Key) -> frozenset[Key]:
+        if key in self._changes:
+            node = self._changes[key]
+            return frozenset() if node is None else node.dependencies
+        return frozenset(
+            (name, value)
+            for name, value in self._db.execute(
+                "SELECT dependency,dependency_key FROM edges WHERE source=? AND key=?",
+                key,
+            )
+        )
+
+    def _exists(self, key: Key) -> bool:
+        if key in self._changes:
+            return self._changes[key] is not None
+        return (
+            self._db.execute(
+                "SELECT 1 FROM witnesses WHERE source=? AND key=?", key
+            ).fetchone()
+            is not None
+        )
+
+    def _provider(self, alias: Key) -> Key | None:
+        if alias in self._providers:
+            return self._providers[alias]
+        for source, value in self._db.execute(
+            "SELECT source,key FROM aliases WHERE alias=? AND alias_key=?", alias
+        ):
+            if (source, value) not in self._changes:
+                return source, value
+        return None
+
+    def grouping(self, candidate: Candidate) -> bytes:
+        """The review case whose candidates are projected beside this one.
+
+        A bounded share then parses each report, case and proposal set once
+        rather than once per candidate (#1225). The order decides only which
+        candidates a refresh projects first, never what any fact contains.
+        """
+        carriers = [
+            (source, value)
+            for source, value in self._db.execute(
+                "SELECT source,key FROM witness_candidates WHERE kind=? AND identity=?",
+                _candidate_blobs(candidate),
+            )
+            if (source, value) not in self._changes
+        ] + self._carriers.get(candidate, [])
+        if not carriers:
+            return _NO_GROUP
+        frontier = [
+            min(
+                carriers,
+                key=lambda key: (
+                    _TABLES.index(key[0]) if key[0] in _TABLES else len(_TABLES),
+                    key[1],
+                ),
+            )
+        ]
+        # A source row names its case directly, or through its effect plan and
+        # decision: at most two dependency hops.
+        for _ in range(3):
+            following: list[Key] = []
+            for current in frontier:
+                dependencies = self._dependencies(current)
+                found = min(
+                    (key for key in dependencies if key[0] == "review_cases"),
+                    default=None,
                 )
-                if new != old:
-                    if rows is retained:
-                        rows = dict(retained)
-                    rows[key] = new
-                    changed.add(key)
-                    delta += _witness_bytes(key, new) - _witness_bytes(key, old)
-        finally:
-            found.close()
-    return rows, delta, changed
+                if found is not None:
+                    return _blob(found[0]) + b"\x00" + found[1]
+                for key in sorted(dependencies):
+                    if self._exists(key):
+                        following.append(key)
+                    else:
+                        provider = self._provider(key)
+                        if provider is not None:
+                            following.append(provider)
+            frontier = following
+        return _NO_GROUP
+
+
+def _write_witnesses(db: sqlite3.Connection, changes: Changes) -> None:
+    for key, node in changes.items():
+        for table in ("witnesses", "edges", "aliases", "witness_candidates"):
+            db.execute(f"DELETE FROM {table} WHERE source=? AND key=?", key)
+        if node is None:
+            continue
+        db.execute("INSERT INTO witnesses VALUES(?,?,?)", (*key, node.value))
+        db.executemany(
+            "INSERT INTO edges VALUES(?,?,?,?)",
+            [(*dependency, *key) for dependency in node.dependencies],
+        )
+        db.executemany(
+            "INSERT INTO aliases VALUES(?,?,?,?)",
+            [(*key, *alias) for alias in node.aliases],
+        )
+        db.executemany(
+            "INSERT INTO witness_candidates VALUES(?,?,?,?)",
+            [(*key, *_candidate_blobs(candidate)) for candidate in node.candidates],
+        )
+
+
+def _delete_facts(db: sqlite3.Connection, candidates: set[Candidate]) -> None:
+    for candidate in candidates:
+        blobs = _candidate_blobs(candidate)
+        for table in ("facts_order", "fact_search", "fact_documents"):
+            db.execute(f"DELETE FROM {table} WHERE kind=? AND identity=?", blobs)
+
+
+def _insert_facts(db: sqlite3.Connection, facts: dict[Candidate, ActivityFact]) -> None:
+    for candidate, fact in facts.items():
+        kind, identity = _candidate_blobs(candidate)
+        document = fact.event.document
+        db.execute(
+            "INSERT INTO facts_order VALUES(?,?,?,?,?)",
+            (fact.occurred_at, _blob(fact.event_id), kind, identity, fact.event_type),
+        )
+        db.execute(
+            "INSERT INTO fact_search VALUES(?,?,?)",
+            (kind, identity, _blob(fact.search)),
+        )
+        db.execute(
+            "INSERT INTO fact_documents VALUES(?,?,?,?)",
+            (kind, identity, document, hashlib.sha256(document).digest()),
+        )
+
+
+def _stored_fact(row: Sequence[object]) -> ActivityFact:
+    """A fact read back from the file; its document is checked against its
+    SHA-256 here, and a damaged one raises like any file error."""
+    document, digest, search, occurred_at, event_id, event_type = row
+    if (
+        type(document) is not bytes
+        or hashlib.sha256(document).digest() != digest
+        or type(occurred_at) is not int
+        or type(event_type) is not str
+    ):
+        raise sqlite3.DatabaseError("activity fact is damaged")
+    return ActivityFact(
+        ReadableActivityEvent(document),
+        _text(search),
+        occurred_at,
+        event_type,
+        _text(event_id),
+    )
+
+
+_FACT_COLUMNS = (
+    f"CASE WHEN length(d.document)<={_DOCUMENT_LIMIT} THEN d.document END,"
+    "d.digest,s.search,o.occurred_at,o.event_id,o.event_type"
+)
+_FACT_JOIN = (
+    " FROM facts_order o JOIN fact_documents d ON d.kind=o.kind AND "
+    "d.identity=o.identity JOIN fact_search s ON s.kind=o.kind AND s.identity=o.identity"
+)
+_ORDER = " ORDER BY o.occurred_at DESC,o.event_id DESC,o.kind,o.identity"
+
+
+class _Unavailable(Exception):
+    """The file failed or is disabled: Activity serves the canonical path."""
+
+
+class _Lost(Exception):
+    """Another borrower published first: this read serves the canonical path."""
+
+
+@dataclass(slots=True)
+class _Check:
+    """A generation's start-up check (ADR-0117, decision 4).
+
+    ``rows`` compares every source row with its stored digest in reads of at
+    most ``_CHECK_ROWS`` rows, rewriting only differing witnesses and making
+    what they reach pending; ``group`` orders the pending candidates; ``final``
+    is one ordinary changed refresh in a single snapshot, with the marks this
+    check saw as its prior marks.
+    """
+
+    generation: int
+    phase: str = "rows"
+    index: int = 0
+    after: int | None = None
+    stored: dict[bytes, bytes] | None = None
+    seen: int = 0
+    last: int = 0
+    marks: dict[str, tuple[int, int]] = field(default_factory=dict)
+    cases: set[Key] = field(default_factory=set)
+    append_only: frozenset[str] = frozenset()
+    rowid_tables: frozenset[str] = frozenset()
+    grouped: tuple[bytes, bytes] | None = None
+
+
+Project = Callable[[set[Candidate]], dict[Candidate, ActivityFact]]
 
 
 class ActivityFactStore:
-    """One root-lifetime store; readers borrow immutable published snapshots."""
+    """One root-lifetime store over the private file at ``path``.
 
-    def __init__(self, max_bytes: int = 64 * 1024 * 1024) -> None:
-        self.max_bytes = max_bytes
+    Readers borrow it: each borrower is a reader generation, and a generation
+    serves from the file only once a start-up check it covers has finished.
+    The file opens lazily, at the first refresh. The store lock is held only
+    around SQL on the file, never while another lock is taken.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
         self._lock = Lock()
-        self._snapshot: _Snapshot | None = None
-        # The rolling re-verification cursor lives beside the published
-        # snapshot so an unchanged refresh keeps the published identity while
-        # the sweep still advances.
-        self._cursor = _START
+        # Held by the one borrower stepping the start-up check.
+        self._checking = Lock()
+        self._db: sqlite3.Connection | None = None
         self._disabled = False
+        self._incarnation = object()
+        self._version = 0
+        self._borrowed = 0
+        self._checked = 0
+        self._check: _Check | None = None
+        # The rolling re-verification cursor and the stored-fact re-render
+        # cursor stay in memory: every new generation checks every row again.
+        self._cursor = _START
+        self._facts_after: tuple[bytes, bytes] | None = None
 
-    def snapshot(self) -> _Snapshot | None:
+    def borrow(self) -> int:
+        """Register a new reader generation; it serves once its check is done."""
         with self._lock:
-            return self._snapshot
+            self._borrowed += 1
+            return self._borrowed
+
+    def close(self) -> None:
+        with self._lock:
+            db, self._db = self._db, None
+            self._disabled = True
+        if db is not None:
+            db.close()
+
+    @contextmanager
+    def _held(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            db = self._db
+            if db is None or self._disabled:
+                raise _Unavailable
+            try:
+                yield db
+            except _FILE_ERRORS as error:
+                self._fail()
+                raise _Unavailable from error
+            finally:
+                if self._db is db and db.in_transaction:
+                    try:
+                        db.execute("ROLLBACK")
+                    except _FILE_ERRORS:
+                        self._fail()
+
+    def _fail(self) -> None:
+        """Roll back, close, discard the file; disabled until restart."""
+        db, self._db = self._db, None
+        self._disabled = True
+        self._check = None
+        if db is not None:
+            try:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+            except _FILE_ERRORS:
+                pass
+            try:
+                db.close()
+            except _FILE_ERRORS:
+                pass
+        discard(self._path)
+
+    def _publish[T](self, version: int, write: Callable[[sqlite3.Connection], T]) -> T:
+        """Run ``write`` in one file transaction published by compare-and-swap.
+
+        Raises ``_Lost`` when another borrower published since ``version``;
+        a counter that moved outside this store is a foreign write.
+        """
+        with self._held() as db:
+            if self._version != version:
+                raise _Lost
+            db.execute("BEGIN IMMEDIATE")
+            if (
+                db.execute(
+                    "UPDATE header SET version=version+1 WHERE version=?", (version,)
+                ).rowcount
+                != 1
+            ):
+                raise sqlite3.DatabaseError("activity fact file changed elsewhere")
+            result = write(db)
+            db.execute("COMMIT")
+            self._version = version + 1
+            return result
+
+    def _opened(self, connection: sqlite3.Connection) -> bool:
+        with self._lock:
+            if self._disabled or self._db is not None:
+                return not self._disabled
+        binding = ledger_binding(connection)
+        with self._lock:
+            if self._disabled or self._db is not None:
+                return not self._disabled
+            db = None if binding is None else open_fact_file(self._path, binding)
+            if db is None:
+                self._disabled = True
+                return False
+            try:
+                (version,) = db.execute("SELECT version FROM header").fetchone()
+                if type(version) is not int:
+                    raise sqlite3.DatabaseError("activity fact header is damaged")
+            except _FILE_ERRORS:
+                self._db = db
+                self._fail()
+                return False
+            self._db, self._version, self._incarnation = db, version, object()
+            return True
+
+    def _is_checked(self, borrower: int) -> bool:
+        return self._check is None and self._checked >= borrower
+
+    def _status(
+        self, borrower: int, current: bool, version: int | None = None
+    ) -> ActivityFactStatus:
+        with self._held() as db:
+            if version is not None and version != self._version:
+                raise _Lost
+            (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
+            return ActivityFactStatus(
+                (self._incarnation, self._version),
+                pending,
+                self._is_checked(borrower),
+                current,
+            )
+
+    def status(self, borrower: int) -> ActivityFactStatus | None:
+        """The file's version and pending count; None once disabled."""
+        with self._lock:
+            if self._disabled:
+                return None
+            if self._db is None:
+                return ActivityFactStatus(None, 0, False, False)
+        try:
+            return self._status(borrower, self._is_checked(borrower))
+        except _Unavailable:
+            return None
+
+    def _stored_for(self, table: str, keys: list[bytes]) -> dict[bytes, bytes]:
+        found: dict[bytes, bytes] = {}
+        with self._held() as db:
+            for start in range(0, len(keys), _CASE_CHUNK):
+                chunk = keys[start : start + _CASE_CHUNK]
+                found.update(
+                    db.execute(
+                        "SELECT key,digest FROM witnesses WHERE source=? AND key IN "
+                        f"({','.join('?' * len(chunk))})",
+                        (table, *chunk),
+                    ).fetchall()
+                )
+        return found
+
+    def _digests(self, table: str) -> dict[bytes, bytes]:
+        with self._held() as db:
+            return dict(
+                db.execute(
+                    "SELECT key,digest FROM witnesses WHERE source=?", (table,)
+                ).fetchall()
+            )
+
+    def _witnessed(self, key: Key) -> _Witness | None:
+        with self._held() as db:
+            return _stored_witness(db, key)
 
     def refresh(
         self,
         connection: sqlite3.Connection,
-        project: Callable[[set[Candidate] | None, int], dict[Candidate, ActivityFact]],
+        project: Project,
+        borrower: int,
         *,
-        full: bool = False,
-        unchanged: _Snapshot | None = None,
-    ) -> _Snapshot | None:
-        """Admit this borrower's snapshot; ``full`` witnesses every row.
+        unchanged: Version | None = None,
+        step: bool = False,
+    ) -> ActivityFactStatus | None:
+        """Admit this borrower's open read snapshot; None once disabled.
 
-        A new borrower generation passes ``full`` so that it streams every
-        source witness in its own snapshot and compares it with the previous
-        snapshot, instead of admitting append-only tables from their marks.
-        Only candidates whose witnesses differ are reprojected.
-
-        A read whose revision is unchanged passes the snapshot it is serving as
-        ``unchanged``. It advances the sweep by one slice; a clean slice moves
-        only the cursor and keeps that snapshot published, while a difference
-        re-witnesses and republishes exactly as a changed refresh does.
-
-        At most ``_PROJECT_CANDIDATES`` affected candidates are projected; the
-        rest are published as pending, with their facts removed, and the next
-        refresh projects them alongside whatever its own changes affect. A
-        state with pending candidates is complete in its witnesses and exact in
-        every fact it keeps, but it serves nothing (#1225).
+        A borrower whose generation is not yet checked serves the canonical
+        path; given ``step`` it takes the next bounded step of the start-up
+        check instead. A checked borrower witnesses as ADR-0082 describes: an
+        ``unchanged`` revision, passed as the version it is serving, advances
+        the sweep by one slice; any other read admits append-only tables from
+        their marks and reads mutable tables whole. At most
+        ``_PROJECT_CANDIDATES`` affected candidates are projected; the rest
+        are published pending, with their facts removed, and a state with any
+        pending serves nothing (#1225).
         """
-        with self._lock:
-            if self._disabled:
+        try:
+            if not self._opened(connection):
                 return None
-            previous = self._snapshot
-            if unchanged is not None and previous is not unchanged:
-                # Another borrower published first; its facts may be newer
-                # than this borrower's snapshot, so this read only skips.
-                return unchanged
-            # A full witness re-verifies every row, so the sweep restarts.
-            swept = cursor = (
-                self._cursor if previous is not None and not full else _START
+            with self._lock:
+                checked = self._is_checked(borrower)
+                version = self._version
+            if not checked:
+                if not step or not self._checking.acquire(blocking=False):
+                    return self._status(borrower, False)
+                try:
+                    return self._check_step(connection, project, borrower)
+                finally:
+                    self._checking.release()
+            return self._refresh(connection, project, borrower, version, unchanged)
+        except _Unavailable:
+            return None
+        except _Lost:
+            try:
+                return self._status(borrower, False)
+            except (_Unavailable, _Lost):
+                return None
+
+    def _check_step(
+        self, connection: sqlite3.Connection, project: Project, borrower: int
+    ) -> ActivityFactStatus:
+        with self._lock:
+            check = self._check
+            if check is None:
+                check = self._check = _Check(self._borrowed)
+                self._cursor, self._facts_after = _START, None
+                fresh = True
+            else:
+                fresh = False
+            version = self._version
+        try:
+            if fresh:
+                shapes = {table: _shape(connection, table) for table in _TABLES}
+                check.append_only = _append_only(connection, shapes)
+                check.rowid_tables = _rowid_tables(connection)
+            if check.phase == "rows":
+                self._check_rows(connection, check, version)
+            elif check.phase == "group":
+                self._regroup(check, version)
+            else:
+                return self._refresh(
+                    connection, project, borrower, version, None, check
+                )
+        except BaseException:
+            # A step that did not finish leaves its share unrecorded, so the
+            # next step starts the check again; what was published stands.
+            with self._lock:
+                if self._check is check:
+                    self._check = None
+            raise
+        return self._status(borrower, False)
+
+    def _check_rows(
+        self, connection: sqlite3.Connection, check: _Check, version: int
+    ) -> None:
+        """Compare the next bounded share of source rows with their digests."""
+        changes: Changes = {}
+        budget = _CHECK_ROWS
+        while budget and check.index < len(_TABLES):
+            table = _TABLES[check.index]
+            shape = _shape(connection, table)
+            if check.stored is None:
+                check.stored = self._digests(table)
+                check.after, check.seen, check.last = None, 0, 0
+            whole = table not in check.rowid_tables
+            rows = (
+                connection.execute(f"SELECT 0,{shape.selections} FROM {table}")
+                if whole
+                else connection.execute(
+                    f"SELECT rowid,{shape.selections} FROM {table} "
+                    + (
+                        "ORDER BY rowid LIMIT ?"
+                        if check.after is None
+                        else "WHERE rowid>? ORDER BY rowid LIMIT ?"
+                    ),
+                    (budget,) if check.after is None else (check.after, budget),
+                )
+            ).fetchall()
+            case = (
+                shape.names.index("review_case_id")
+                if (table == "shadow_decision_outcomes")
+                else None
             )
+            for _rowid, *row in rows:
+                key = _key(table, *(row[i] for i in shape.primary))
+                old = check.stored.pop(key[1], None)
+                rebind = (
+                    case is not None and _key("review_cases", row[case]) in check.cases
+                )
+                if old == _digest(row, shape.documents) and not rebind:
+                    continue
+                new = _witness(connection, table, shape, row, None, False)
+                if old == new.value and self._witnessed(key) == new:
+                    continue
+                changes[key] = new
+                if table == "review_cases":
+                    check.cases.add(key)
+            check.seen += len(rows)
+            if rows and not whole:
+                check.after = check.last = rows[-1][0]
+            if not whole and len(rows) == budget:
+                break
+            budget = max(0, budget - len(rows))
+            for key_bytes in check.stored:
+                changes[(table, key_bytes)] = None
+                if table == "review_cases":
+                    check.cases.add((table, key_bytes))
+            if table in check.append_only:
+                check.marks[table] = (check.last, check.seen)
+            check.stored = None
+            check.index += 1
+        if changes:
+
+            def write(db: sqlite3.Connection) -> None:
+                affected = _affected(db, changes)
+                _delete_facts(db, affected)
+                db.executemany(
+                    "INSERT OR IGNORE INTO pending VALUES(?,?,?)",
+                    [(*_candidate_blobs(item), _NO_GROUP) for item in affected],
+                )
+                _write_witnesses(db, changes)
+
+            self._publish(version, write)
+        if check.index == len(_TABLES):
+            with self._held() as db:
+                (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
+            check.phase = "group" if pending > _PROJECT_CANDIDATES else "final"
+
+    def _regroup(self, check: _Check, version: int) -> None:
+        """Order the next bounded share of pending candidates by review case."""
+
+        def write(db: sqlite3.Connection) -> list[tuple[bytes, bytes]]:
+            rows = (
+                db.execute(
+                    "SELECT kind,identity FROM pending ORDER BY kind,identity LIMIT ?",
+                    (_CHECK_ROWS,),
+                )
+                if check.grouped is None
+                else db.execute(
+                    "SELECT kind,identity FROM pending WHERE (kind,identity)>(?,?) "
+                    "ORDER BY kind,identity LIMIT ?",
+                    (*check.grouped, _CHECK_ROWS),
+                )
+            ).fetchall()
+            graph = _Graph(db, {})
+            db.executemany(
+                "UPDATE pending SET grouping=? WHERE kind=? AND identity=?",
+                [
+                    (graph.grouping((_text(kind), _text(identity))), kind, identity)
+                    for kind, identity in rows
+                ],
+            )
+            return rows
+
+        rows = self._publish(version, write)
+        if len(rows) < _CHECK_ROWS:
+            check.phase = "final"
+        else:
+            check.grouped = rows[-1]
+
+    def _refresh(
+        self,
+        connection: sqlite3.Connection,
+        project: Project,
+        borrower: int,
+        version: int,
+        unchanged: Version | None,
+        check: _Check | None = None,
+    ) -> ActivityFactStatus:
         # Every witness below is read from this borrower's own SQLite snapshot.
         # No object parser or shared connection revision can stand in for it.
         shapes = {table: _shape(connection, table) for table in _TABLES}
         append_only = _append_only(connection, shapes)
+        with self._held() as db:
+            if self._version != version:
+                raise _Lost
+            if check is not None:
+                prior_marks = dict(check.marks)
+            else:
+                prior_marks = {
+                    source: (high, count)
+                    for source, high, count in db.execute("SELECT * FROM marks")
+                }
+            (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
+        if unchanged is not None and unchanged != (self._incarnation, version):
+            # Another borrower published first; its facts may be newer than
+            # this borrower's snapshot, so this read only skips.
+            raise _Lost
+        swept: Cursor | None = None
+        cursor = _START
         suspect: frozenset[str] = frozenset()
-        witnessed = False
-        if previous is not None and not full:
+        if check is None:
+            with self._lock:
+                swept = cursor = self._cursor
             suspect, cursor = _reverify(
-                connection, previous, cursor, shapes, append_only
+                connection, self._stored_for, prior_marks, cursor, shapes, append_only
             )
             if unchanged is not None and not suspect:
-                if not previous.pending:
-                    with self._lock:
-                        if self._snapshot is previous and self._cursor == swept:
-                            self._cursor = cursor
-                    return previous
-                # The revision is unchanged, so the pending state's witnesses
-                # are still this snapshot's; only its pending candidates remain.
-                witnessed = True
-        witnesses: dict[str, dict[Key, _Witness]] = {}
-        witness_bytes: dict[str, int] = {}
+                if not pending:
+                    return self._advance(
+                        connection, project, borrower, version, swept, cursor
+                    )
+                # The revision is unchanged, so the stored witnesses are still
+                # this snapshot's; only the pending candidates remain.
+                return self._project(
+                    connection,
+                    project,
+                    borrower,
+                    version,
+                    {},
+                    None,
+                    (swept, cursor),
+                    None,
+                )
+        changes, marks = self._witness_tables(
+            connection, shapes, append_only, prior_marks, suspect
+        )
+        if check is None and not changes and not pending and marks == prior_marks:
+            with self._lock:
+                if self._version == version and self._cursor == swept:
+                    self._cursor = cursor
+            return self._status(borrower, True, version)
+        return self._project(
+            connection,
+            project,
+            borrower,
+            version,
+            changes,
+            marks,
+            (swept, cursor),
+            check,
+        )
+
+    def _witness_tables(
+        self,
+        connection: sqlite3.Connection,
+        shapes: dict[str, _Shape],
+        append_only: frozenset[str],
+        prior_marks: dict[str, tuple[int, int]],
+        suspect: frozenset[str],
+    ) -> tuple[Changes, dict[str, tuple[int, int]]]:
+        """Witness every table: from its mark when it may be, else whole."""
+        changes: Changes = {}
         marks: dict[str, tuple[int, int]] = {}
-        changed: set[Key] = set()
         appended_cases: list[object] = []
         cases_rewitnessed = False
-        accounted = _CURSOR_BYTES
-        if witnessed:
-            assert previous is not None
-            witnesses, witness_bytes, marks = (
-                previous.witnesses,
-                previous.witness_bytes,
-                previous.marks,
-            )
-            accounted += sum(len(table) + _MARK_BYTES for table in marks)
-            accounted += sum(witness_bytes.values())
-        for table in () if witnessed else _TABLES:
+        for table in _TABLES:
             shape = shapes[table]
             statement = f"SELECT {shape.selections} FROM {table}"
-            prior = {} if previous is None else previous.witnesses[table]
-            prior_mark = None if previous is None else previous.marks.get(table)
+            prior_mark = prior_marks.get(table)
             mark = None
             if table in append_only:
                 found = connection.execute(
@@ -687,13 +1331,8 @@ class ActivityFactStore:
                 ).fetchone()
                 mark = (0 if found[0] is None else found[0], found[1])
                 marks[table] = mark
-                accounted += len(table) + _MARK_BYTES
-            rows: dict[Key, _Witness] | None = None
-            size = 0
             if (
-                previous is not None
-                and not full
-                and mark is not None
+                mark is not None
                 and prior_mark is not None
                 and prior_mark[0] <= mark[0] < _MAX_ROWID
                 and table not in suspect
@@ -702,261 +1341,305 @@ class ActivityFactStore:
                 # Admit only rows above the mark, and only when none carries a
                 # previously witnessed key and the count accounts for every
                 # row. Deletion, replacement or renumbering re-witnesses all.
-                appended: dict[Key, _Witness] = {}
-                cases: list[object] = []
-                admitted = True
-                size = previous.witness_bytes[table]
-                above = connection.execute(
+                rows = connection.execute(
                     statement + " WHERE rowid>?", (prior_mark[0],)
-                )
-                try:
-                    for row in above:
-                        key = _key(table, *(row[i] for i in shape.primary))
-                        if key in prior:
-                            admitted = False
-                            break
-                        appended[key] = _witness(
-                            connection, table, shape, row, None, False
-                        )
-                        size += _witness_bytes(key, appended[key])
-                        if accounted + size > self.max_bytes:
-                            self._disable()
-                            return None
-                        if table == "review_cases":
-                            cases.append(row[shape.names.index("review_case_id")])
-                finally:
-                    above.close()
-                if admitted and mark[1] == prior_mark[1] + len(appended):
-                    rows = {**prior, **appended} if appended else prior
+                ).fetchall()
+                keyed = [
+                    (_key(table, *(row[i] for i in shape.primary)), row) for row in rows
+                ]
+                if mark[1] == prior_mark[1] + len(keyed) and not (
+                    keyed and self._stored_for(table, [key[1] for key, _ in keyed])
+                ):
+                    appended = {
+                        key: _witness(connection, table, shape, row, None, False)
+                        for key, row in keyed
+                    }
+                    rebound: dict[Key, _Witness] | None = {}
                     if table == "shadow_decision_outcomes" and appended_cases:
                         rebound = _rebind_outcomes(
-                            connection, shape, prior_mark[0], appended_cases, rows
+                            connection,
+                            shape,
+                            prior_mark[0],
+                            appended_cases,
+                            self._witnessed,
                         )
-                        if rebound is None:
-                            rows = None
-                        else:
-                            rows, delta, rebound_keys = rebound
-                            size += delta
-                            changed.update(rebound_keys)
-                if rows is not None:
-                    changed.update(appended)
-                    appended_cases += cases
-                    if accounted + size > self.max_bytes:
-                        self._disable()
-                        return None
-            if rows is None:
-                rows = {}
-                size = 0
-                for row in connection.execute(statement):
-                    key = _key(table, *(row[i] for i in shape.primary))
-                    # The ISBN policy lookup uses the case target's library. A
-                    # replaced/missing case must rebuild that binding even when
-                    # the outcome document itself is unchanged.
-                    rows[key] = _witness(
-                        connection,
-                        table,
-                        shape,
-                        row,
-                        prior.get(key),
-                        table == "shadow_decision_outcomes"
-                        and previous is not None
-                        and _key(
-                            "review_cases", row[shape.names.index("review_case_id")]
-                        )
-                        in changed,
-                    )
-                    size += _witness_bytes(key, rows[key])
-                    if accounted + size > self.max_bytes:
-                        self._disable()
-                        return None
-                differing = {
-                    key
-                    for key in rows.keys() | prior.keys()
-                    if rows.get(key) != prior.get(key)
-                }
-                changed.update(differing)
-                cases_rewitnessed |= table == "review_cases" and bool(differing)
-            witnesses[table] = rows
-            witness_bytes[table] = size
-            accounted += size
-        if previous is not None and not changed and not previous.pending:
-            if marks == previous.marks:
-                result = previous
-            else:
-                # Unchanged facts keep their version, so borrowers' stamps stay
-                # current; only the marks move.
-                accounted += previous.fact_bytes
-                if accounted > self.max_bytes:
-                    self._disable()
-                    return None
-                result = _Snapshot(
-                    witnesses,
-                    previous.facts,
-                    previous.ordered,
-                    accounted,
-                    previous.fact_bytes,
-                    witness_bytes,
-                    marks,
-                    version=previous.version,
-                )
-            self._publish(
-                previous, result, cursor, None if full or previous is None else swept
+                    if rebound is not None:
+                        changes.update(appended)
+                        changes.update(rebound)
+                        if table == "review_cases":
+                            index = shape.names.index("review_case_id")
+                            appended_cases += [row[index] for _, row in keyed]
+                        continue
+            stored = self._digests(table)
+            case = (
+                shape.names.index("review_case_id")
+                if (table == "shadow_decision_outcomes")
+                else None
             )
-            return result
-        affected: set[Candidate] | None
-        if previous is None:
-            affected = None
-            facts: dict[Candidate, ActivityFact] = {}
-            retained = 0
-            everything = {
-                candidate
-                for rows in witnesses.values()
-                for node in rows.values()
-                for candidate in node.candidates
-            }
-            if len(everything) > _PROJECT_CANDIDATES and not any(
-                "\x00" in identity for _, identity in everything
-            ):
-                # Construction past the bound projects every witnessed
-                # candidate in bounded steps rather than in one read. An
-                # explicit candidate set cannot name a NUL identity, so such a
-                # ledger keeps the one unbounded projection, which falls back
-                # only when a later refresh touches that candidate.
-                affected = everything
-        elif not changed:
-            # Nothing moved since the pending state was published.
-            affected = set(previous.pending)
-            facts = dict(previous.facts)
-            retained = previous.fact_bytes
-        else:
-            # Reverse edges are needed only while computing a changed revision.
-            # Retain each forward binding once; discard this temporary traversal
-            # index before parsing any affected canonical candidates. A witness
-            # both snapshots share contributes the same edges twice, so only
-            # the previous snapshot's differing witnesses are added (#1218).
-            reverse: dict[Key, set[Key]] = defaultdict(set)
-            currentness: dict[Key, set[Candidate]] = defaultdict(set)
-            for table in _TABLES:
-                current, prior = witnesses[table], previous.witnesses[table]
-                for key, node in chain(
-                    current.items(),
-                    (
-                        (key, node)
-                        for key, node in (() if prior is current else prior.items())
-                        if current.get(key) is not node
-                    ),
-                ):
-                    for dependency in node.dependencies:
-                        if dependency[0] in {
-                            "current_cover_considerations",
-                            "resolution_identity",
-                            "isbn_resolution",
-                            "isbn_fallback",
-                        }:
-                            # Currentness and ISBN policy lookups affect these
-                            # candidates, not ordinary retained decision lineage.
-                            currentness[dependency].update(node.candidates)
-                        else:
-                            reverse[dependency].add(key)
-                    if node.aliases:
-                        reverse[key].update(node.aliases)
-            affected = set()
-            pending = deque(changed)
-            reached = set(changed)
-            while pending:
-                key = pending.popleft()
-                affected.update(currentness.get(key, ()))
-                for nodes in (witnesses, previous.witnesses):
-                    reached_witness = nodes.get(key[0], {}).get(key)
-                    if reached_witness is not None:
-                        affected.update(reached_witness.candidates)
-                for dependent in reverse.get(key, ()):
-                    if dependent not in reached:
-                        pending.append(dependent)
-                        reached.add(dependent)
-            del reverse, currentness
-            affected |= previous.pending
-            # The previous facts' bytes are already counted; subtract only the
-            # affected facts instead of re-summing all history (#1218).
-            facts = dict(previous.facts)
-            retained = previous.fact_bytes
-            for candidate in affected:
-                fact = facts.pop(candidate, None)
-                if fact is not None:
-                    retained -= activity_fact_bytes(candidate, fact)
-        deferred: frozenset[Candidate] = frozenset()
-        if affected is not None and len(affected) > _PROJECT_CANDIDATES:
-            # Their facts were removed above; they wait for the next refresh.
-            order = _by_review_case(witnesses, affected)
-            affected = set(order[:_PROJECT_CANDIDATES])
-            deferred = frozenset(order[_PROJECT_CANDIDATES:])
-            accounted += sum(len(kind) + len(identity) for kind, identity in deferred)
-        state_bytes = accounted
-        accounted += retained
-        if accounted > self.max_bytes:
-            self._disable()
-            return None
-        if affected is None or affected:
-            try:
-                refreshed = project(affected, self.max_bytes - accounted)
-            except ActivityFactCapacity:
-                self._disable()
-                return None
-            accounted += sum(
-                activity_fact_bytes(key, fact) for key, fact in refreshed.items()
-            )
-            facts.update(refreshed)
-        # The canonical total order: newest first, then event id descending,
-        # then kind and group identity ascending. The stable second sort keeps
-        # the first sort's candidate order among facts tied on time and id.
-        # A pending state serves nothing, so it is ordered only once complete.
-        ordered = (
-            ()
-            if deferred
-            else tuple(
-                fact
-                for _, fact in sorted(
-                    sorted(facts.items(), key=lambda item: item[0]),
-                    key=lambda item: (item[1].occurred_at, item[1].event_id),
-                    reverse=True,
-                )
-            )
-        )
-        result = _Snapshot(
-            witnesses,
-            facts,
-            ordered,
-            accounted,
-            accounted - state_bytes,
-            witness_bytes,
-            marks,
-            deferred,
-        )
-        self._publish(
-            previous, result, cursor, None if full or previous is None else swept
-        )
-        return result
+            for row in connection.execute(statement):
+                key = _key(table, *(row[i] for i in shape.primary))
+                old = stored.pop(key[1], None)
+                # The ISBN policy lookup uses the case target's library. A
+                # replaced/missing case must rebuild that binding even when
+                # the outcome document itself is unchanged.
+                rebind = case is not None and _key("review_cases", row[case]) in changes
+                if old == _digest(row, shape.documents) and not rebind:
+                    continue
+                new = _witness(connection, table, shape, row, None, False)
+                if old == new.value and self._witnessed(key) == new:
+                    continue
+                changes[key] = new
+                cases_rewitnessed |= table == "review_cases"
+            for key_bytes in stored:
+                changes[(table, key_bytes)] = None
+                cases_rewitnessed |= table == "review_cases"
+            del stored
+        return changes, marks
 
-    def _publish(
+    def _advance(
         self,
-        expected: _Snapshot | None,
-        result: _Snapshot,
+        connection: sqlite3.Connection,
+        project: Project,
+        borrower: int,
+        version: int,
+        swept: Cursor,
         cursor: Cursor,
-        swept: Cursor | None,
-    ) -> None:
-        """Publish ``result``; keep a cursor that unchanged reads advanced meanwhile.
+    ) -> ActivityFactStatus:
+        """Move the clean sweep on, and render its next stored facts again.
 
-        ``swept`` is the cursor this refresh started from, or None when a full
-        witness restarts the sweep.
+        A stored fact whose document, search text or order key differs from
+        what this snapshot renders is replaced, so a fact changed in the file
+        outside the product is found within one lap (ADR-0117, decision 3).
         """
-        with self._lock:
-            if self._snapshot is expected:
-                self._snapshot = result
-                if swept is None or self._cursor == swept:
-                    self._cursor = cursor
+        with self._held() as db:
+            if self._version != version:
+                raise _Lost
+            after = self._facts_after
+            select = (
+                "SELECT o.kind,o.identity,"
+                + _FACT_COLUMNS
+                + _FACT_JOIN
+                + ("" if after is None else " WHERE (o.kind,o.identity)>(?,?)")
+                + " ORDER BY o.kind,o.identity LIMIT ?"
+            )
+            rows = db.execute(
+                select,
+                (_RERENDER_FACTS,) if after is None else (*after, _RERENDER_FACTS),
+            ).fetchall()
+            stored = {
+                (_text(row[0]), _text(row[1])): _stored_fact(row[2:]) for row in rows
+            }
+        rendered = project(set(stored)) if stored else {}
+        differing = {
+            candidate
+            for candidate, fact in stored.items()
+            if rendered.get(candidate) != fact
+        }
+        if differing:
 
-    def _disable(self) -> None:
+            def write(db: sqlite3.Connection) -> None:
+                _delete_facts(db, differing)
+                _insert_facts(
+                    db, {key: rendered[key] for key in differing if key in rendered}
+                )
+
+            self._publish(version, write)
+            version += 1
         with self._lock:
-            self._snapshot = None
-            self._cursor = _START
-            self._disabled = True
+            if self._version == version:
+                if self._cursor == swept:
+                    self._cursor = cursor
+                self._facts_after = (
+                    (rows[-1][0], rows[-1][1])
+                    if rows and len(rows) == _RERENDER_FACTS
+                    else None
+                )
+        return self._status(borrower, True, version)
+
+    def _project(
+        self,
+        connection: sqlite3.Connection,
+        project: Project,
+        borrower: int,
+        version: int,
+        changes: Changes,
+        marks: dict[str, tuple[int, int]] | None,
+        cursors: tuple[Cursor | None, Cursor],
+        check: _Check | None,
+    ) -> ActivityFactStatus:
+        """Publish ``changes``, projecting at most ``_PROJECT_CANDIDATES``."""
+        with self._held() as db:
+            if self._version != version:
+                raise _Lost
+            affected = _affected(db, changes) if changes else set()
+            graph = _Graph(db, changes)
+            (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
+            queued = {
+                (_text(kind), _text(identity)): cast(bytes, grouping)
+                for kind, identity, grouping in db.execute(
+                    "SELECT kind,identity,grouping FROM pending "
+                    "ORDER BY grouping,kind,identity LIMIT ?",
+                    (_PROJECT_CANDIDATES,),
+                )
+            }
+            already = sum(
+                db.execute(
+                    "SELECT 1 FROM pending WHERE kind=? AND identity=?",
+                    _candidate_blobs(candidate),
+                ).fetchone()
+                is not None
+                for candidate in affected
+            )
+            groups: dict[Candidate, bytes] = {}
+            if len(affected) + pending - already > _PROJECT_CANDIDATES:
+                groups = {
+                    candidate: graph.grouping(candidate) for candidate in affected
+                }
+            order = sorted(
+                {**queued, **groups}.items()
+                if groups
+                else {**queued, **dict.fromkeys(affected, _NO_GROUP)}.items(),
+                key=lambda item: (item[1], _candidate_blobs(item[0])),
+            )
+            selected = {candidate for candidate, _ in order[:_PROJECT_CANDIDATES]}
+        rendered = project(set(selected)) if selected else {}
+
+        def write(db: sqlite3.Connection) -> int:
+            _write_witnesses(db, changes)
+            if marks is not None:
+                db.execute("DELETE FROM marks")
+                db.executemany(
+                    "INSERT INTO marks VALUES(?,?,?)",
+                    [(table, *mark) for table, mark in marks.items()],
+                )
+            _delete_facts(db, affected | selected)
+            db.executemany(
+                "INSERT INTO pending VALUES(?,?,?) ON CONFLICT(kind,identity) "
+                "DO UPDATE SET grouping=excluded.grouping",
+                [
+                    (*_candidate_blobs(candidate), groups.get(candidate, _NO_GROUP))
+                    for candidate in affected - selected
+                ],
+            )
+            db.executemany(
+                "DELETE FROM pending WHERE kind=? AND identity=?",
+                [_candidate_blobs(candidate) for candidate in selected],
+            )
+            _insert_facts(db, rendered)
+            (remaining,) = db.execute("SELECT count(*) FROM pending").fetchone()
+            return cast(int, remaining)
+
+        self._publish(version, write)
+        swept, cursor = cursors
+        with self._lock:
+            if check is not None:
+                if self._check is check:
+                    self._check = None
+                    self._checked = max(self._checked, check.generation)
+                self._cursor, self._facts_after = _START, None
+            elif self._version == version + 1 and (
+                swept is None or self._cursor == swept
+            ):
+                self._cursor = cursor
+        return self._status(borrower, True, version + 1)
+
+    def page(
+        self,
+        version: Version,
+        *,
+        search: str | None,
+        event_type: str,
+        occurred_after: int,
+        page: int,
+        page_size: int,
+    ) -> tuple[list[ReadableActivityEvent], int, int, int] | None:
+        """Read one page at ``version``: events, total, page and page count.
+
+        None when another publication has replaced ``version`` or the file
+        failed; each event is checked against its SHA-256 before it is served.
+        """
+        where = " WHERE o.occurred_at>=?"
+        parameters: list[object] = [occurred_after]
+        if event_type != "all":
+            where += " AND o.event_type=?"
+            parameters.append(event_type)
+        if search is not None:
+            # A UTF-8 byte substring is a code point substring, lone
+            # surrogates included, so this is Python's ``in`` on the text.
+            where += " AND instr(s.search,?)>0"
+            parameters.append(_blob(search))
+        try:
+            with self._held() as db:
+                if (self._incarnation, self._version) != version:
+                    return None
+                (total,) = db.execute(
+                    "SELECT count(*) FROM facts_order o"
+                    + (
+                        " JOIN fact_search s ON s.kind=o.kind AND s.identity=o.identity"
+                        if search is not None
+                        else ""
+                    )
+                    + where,
+                    parameters,
+                ).fetchone()
+                page_count = max(1, (total + page_size - 1) // page_size)
+                page = min(page, page_count)
+                rows = db.execute(
+                    "SELECT "
+                    + _FACT_COLUMNS
+                    + _FACT_JOIN
+                    + where
+                    + _ORDER
+                    + " LIMIT ? OFFSET ?",
+                    (*parameters, page_size, (page - 1) * page_size),
+                ).fetchall()
+                if len(rows) != max(0, min(page_size, total - (page - 1) * page_size)):
+                    raise sqlite3.DatabaseError("activity fact is missing")
+                events = [_stored_fact(row).event for row in rows]
+        except _Unavailable:
+            return None
+        return events, total, page, page_count
+
+    def contents(self) -> _Contents | None:
+        """Read the whole file for comparison; None when it is not open."""
+        try:
+            with self._held() as db:
+                witnesses: dict[str, dict[Key, _Witness]] = {
+                    table: {} for table in _TABLES
+                }
+                for source, key in db.execute(
+                    "SELECT source,key FROM witnesses"
+                ).fetchall():
+                    witness = _stored_witness(db, (source, key))
+                    assert witness is not None
+                    witnesses.setdefault(source, {})[(source, key)] = witness
+                ordered = tuple(
+                    (
+                        (_text(row[0]), _text(row[1])),
+                        _stored_fact(row[2:]),
+                    )
+                    for row in db.execute(
+                        "SELECT o.kind,o.identity,"
+                        + _FACT_COLUMNS
+                        + _FACT_JOIN
+                        + _ORDER
+                    ).fetchall()
+                )
+                return _Contents(
+                    witnesses,
+                    dict(ordered),
+                    tuple(fact for _, fact in ordered),
+                    {
+                        source: (high, count)
+                        for source, high, count in db.execute("SELECT * FROM marks")
+                    },
+                    frozenset(
+                        (_text(kind), _text(identity))
+                        for kind, identity in db.execute(
+                            "SELECT kind,identity FROM pending"
+                        )
+                    ),
+                    (self._incarnation, self._version),
+                )
+        except _Unavailable:
+            return None

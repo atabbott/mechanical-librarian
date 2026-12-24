@@ -386,7 +386,7 @@ def test_real_activity_generations_keep_root_and_successor_usable(tmp_path):
         admission=root_admission,
     )
     sessions = SQLiteReviewSessionRepository.open(tmp_path / "sessions.sqlite3")
-    facts = ActivityFactStore()
+    facts = ActivityFactStore(tmp_path / "activity-facts.sqlite")
     try:
         with (
             activity_generation(
@@ -396,13 +396,13 @@ def test_real_activity_generations_keep_root_and_successor_usable(tmp_path):
                 root, tmp_path / "application.sqlite3", sessions, facts=facts
             ) as successor,
         ):
-            # Only the background projector publishes before a read, and it
+            # Only the background projector opens the file before a read, and it
             # starts with the generation, so its first step can come after
             # composition returns (seen under loaded parallel runs).
             deadline = time.monotonic() + 10
-            while facts.snapshot() is None and time.monotonic() < deadline:
+            while facts.contents() is None and time.monotonic() < deadline:
                 time.sleep(0.01)
-            assert facts.snapshot() is not None
+            assert facts.contents() is not None
             projection = old._activity_projection
             assert projection is not None
             local = projection._operation_admission

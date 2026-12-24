@@ -404,7 +404,9 @@ class _StoreRuntimeActivation:
         self._lock = threading.RLock()
         # The candidate's recovery cutover, held until its authority commits.
         self._cutover: Callable[[], None] | None = None
-        self.activity_facts = ActivityFactStore()
+        self.activity_facts = ActivityFactStore(
+            _private_root(database_path) / "activity-facts.sqlite"
+        )
         # What validation, Activity, case reads and the worker parsed, kept by
         # exact text so a document parses once across cutovers (#1231, #2115).
         self.activity_documents = (
@@ -859,7 +861,7 @@ def open_field_effect_activity_readers(
             database_path,
             authority,
             provider_recovery,
-            facts if facts is not None else ActivityFactStore(),
+            facts,
             window,
             held,
             admitted,
@@ -2481,7 +2483,9 @@ def compose_store_runtime_generation(
                     database_path,
                     repository.authority,
                     provider_recovery,
-                    activation.activity_facts if activation is not None else None,
+                    activation.activity_facts
+                    if activation is not None
+                    else ActivityFactStore(private_root / "activity-facts.sqlite"),
                     activation.activity_documents if activation is not None else None,
                     admitted=activity_admitted,
                 )
@@ -3094,6 +3098,7 @@ def run_review_server(
                         database_path,
                         repository.authority,
                         provider_recovery,
+                        ActivityFactStore(private_root / "activity-facts.sqlite"),
                         documents=documents,
                         admitted=activity_admitted,
                     )

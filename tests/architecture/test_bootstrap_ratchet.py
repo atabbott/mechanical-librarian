@@ -148,7 +148,9 @@ CEILING = {
     # generations' provider recovery rows to status: one keyword each. 3390
     # since #2225 moved the description identity to application. 3391 since
     # #2289 passes the cover observer's readiness to the stages: one keyword.
-    "composition.py": 3391,
+    # 3396 since #2108 names the Activity facts file beside the private stores
+    # in the activation and both served generations' history readers.
+    "composition.py": 3396,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -181,8 +183,9 @@ RESIDUAL: dict[str, int | None] = {
     # swaps it in; it calls compose_store_runtime_generation, so it stays here.
     # 121 since #1385 gave it the live owner verifier its generations share.
     # 123 since #1477 gave it the owner search limits its generations share.
-    # 119 since #2056 removed its Codex sign-in manager.
-    _C + "_StoreRuntimeActivation": 119,
+    # 119 since #2056 removed its Codex sign-in manager. 121 since #2108
+    # names its Activity facts file in the private directory, over three lines.
+    _C + "_StoreRuntimeActivation": 121,
     # Builds each configured library's Audiobookshelf target, capability
     # observer and guarded application from adapters: construction only.
     _C + "compose_continuous_guarded_application": 97,
@@ -241,8 +244,9 @@ RESIDUAL: dict[str, int | None] = {
     # since #2151 opens the cover-download store for its owner search, passes
     # it, and closes it with the generation. 280 since #2187 asks it to delete
     # the restore point after 30 days: one keyword. 281 since #2208 hands
-    # status the provider recovery rows: one keyword.
-    _C + "compose_store_runtime_generation": 281,
+    # status the provider recovery rows: one keyword. 283 since #2108 names
+    # the Activity facts file when no activation holds one: one argument.
+    _C + "compose_store_runtime_generation": 283,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file-authority branch still duplicates
@@ -259,8 +263,9 @@ RESIDUAL: dict[str, int | None] = {
     # it with the generation. 368 since #2163 moved its listener loading
     # into _review_listener. 369 since #2187 asks file mode's generation to
     # delete the restore point after 30 days: one keyword. 370 since #2208
-    # hands status the provider recovery rows: one keyword.
-    _C + "run_review_server": 370,
+    # hands status the provider recovery rows: one keyword. 371 since #2108
+    # names file mode's Activity facts file: one argument.
+    _C + "run_review_server": 371,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79

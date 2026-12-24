@@ -404,6 +404,7 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
         )["events"]
         # Current selected-value authority does not rewrite retained selection
         # history or the verified effect through the same automatic decision.
+        from mechanical_librarian.adapters.persistence import activity_facts
         from mechanical_librarian.adapters.persistence.activity_facts import (
             ActivityFactStore,
         )
@@ -411,9 +412,13 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
             ContinuousGuardedApplication,
         )
 
-        facts = ActivityFactStore()
+        # Counted projections are a change's; an unchanged read's sweep
+        # renders stored facts again by design (ADR-0117).
+        monkeypatch.setattr(activity_facts, "_RERENDER_FACTS", 0)
+        facts = ActivityFactStore(database.with_name("activity-facts.sqlite"))
         reader = open_repository(database, create=False, authority=repository.authority)
         reader.configure_activity_page_reader(facts)
+        reader.initialize_activity_facts()
         try:
             actual, canonical = (
                 ContinuousGuardedApplication(
@@ -539,7 +544,9 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
                 database, create=False, authority=repository.authority
             )
             try:
-                fresh.configure_activity_page_reader(ActivityFactStore())
+                fresh.configure_activity_page_reader(
+                    ActivityFactStore(database.with_name("fresh-facts.sqlite"))
+                )
                 with patch.object(ProposalSet, "from_json", counted):
                     try:
                         result: object = fresh.field_effect_activity_page(
