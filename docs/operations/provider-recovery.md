@@ -27,9 +27,10 @@ A failure sets the next attempt, on the first report and on every retry:
 
 One response can shorten a step. When a retry ends on a rate-limit response
 whose `Retry-After` is 1 to 60 whole seconds, the next attempt comes after
-that wait; it still uses one of the item's tries. A first report always waits
-the two hours, and a `Retry-After` from Google Books or Open Library is not
-read.
+that wait; it still uses one of the item's tries. A first report does not use
+`Retry-After`, so other rate limiting starts at the two-hour step, and a
+rate-limit response from Google Books or Open Library never sets the wait
+this way.
 
 Each item has five tries. An item that has used them steps aside so the next
 one is tried. While the source keeps failing, once none has a try left every
@@ -53,11 +54,13 @@ Provider specifics:
   next midnight Pacific time.
 - **Hardcover.** A depleted burst bucket waits 60 seconds; a depleted daily
   bucket waits until the next midnight UTC.
-- **Pacing.** Every source starts at most one request per second, shared by
-  normal preparation, recovery and Find this book. Hardcover's cover downloads
-  keep a separate one-per-second clock. The pacer and an uncommitted Google
-  hold are in memory: a restart loses them, and so does any settings save in
-  the browser, Retry now included. A recorded wait survives both.
+- **Pacing.** In preparation and recovery every source starts at most one
+  metadata request per second. Find this book takes one turn on the same
+  pacer for each search. Hardcover's cover downloads keep a separate
+  one-per-second clock. The pacer and an uncommitted Google hold are in
+  memory: a restart loses them, and so does any settings save in the browser,
+  Retry now included. A recorded wait survives a restart and an ordinary
+  settings save; Retry now ends it.
 
 Header values themselves are never stored.
 
@@ -101,9 +104,9 @@ fails there later is still retried.
 
 Nothing else wakes dormant recovery: no environment variable, file watcher or
 configuration hash. A dormant authentication or authorisation scope wakes only
-through Retry now. It shows as recovered once none of its lookups is waiting
-or failed: usually because a retry succeeded, but also when every waiting
-lookup was out of date and no provider was asked.
+through Retry now. One that had lookups waiting shows as recovered once none
+is waiting or failed: usually because a retry succeeded, but also when every
+waiting lookup was out of date and no provider was asked.
 
 The same popover offers **Scan now**, and **Retry** after a scan that ended
 with failures. Both start a new preparation cycle for a library, which tries
@@ -126,7 +129,8 @@ and library. For each provider connection with scopes due it:
 
 A failure shared by the whole provider creates no new report and does not
 retry the other items; every scope that was due waits under the schedule
-above, or goes dormant on a refused key. A no-match is a successful result.
+above, or goes dormant on a refused key or permission or a configuration
+failure. A no-match is a successful result.
 
 Before contacting a provider, the isolated EPUB or audio inspector rechecks the
 book's files. If they have changed, recovery for that item is refused. Stale

@@ -58,9 +58,10 @@ item, plus each enabled adapter's per-item figure:
 | Inventaire | 27 | 4 |
 | Google Books | 54 | 0 |
 
-The remote cover figures are not the requests a run can send. One Open
-Library cover can take three requests, so its four covers can take twelve, and
-a Hardcover connection fetches at most eight covers, one request each.
+The Open Library and Hardcover cover figures are not the requests an item
+can take. One Open Library cover can take three requests, so an item's four
+covers can take twelve, and a Hardcover connection fetches at most eight
+covers for an item, one request each.
 
 The report gallery admits at most four covers per provider connection, eight
 for a Hardcover connection, and twelve provider covers in all.
