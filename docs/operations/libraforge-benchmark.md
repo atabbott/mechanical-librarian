@@ -1,0 +1,175 @@
+# LibraForge benchmark
+
+LibraForge published a public audiobook matching benchmark: 4,044 audiobooks
+listed by their original folder, file name, tags and length, 3,622 of them
+with a confirmed Audible listing to score against. Two workbench tools run it
+privately on your computer: `scripts/libraforge_benchmark.py` rebuilds the
+library as silent audio and feeds it to a throwaway install, and
+`scripts/libraforge_score.py` scores what that install would write. Neither
+is part of the installed product.
+
+The run is private. The book list, the library, the copies and the results
+stay on your computer: both tools refuse any output folder inside the
+checkout, and the book list and results are owner-only. Whether to publish a
+result is decided at 1.0. The benchmark is never used to tune a rule, choose
+a pass mark or stand in for a qualification record.
+
+## What you need
+
+- A checkout at the commit you are measuring, and Docker.
+- About 7 GB of free disk for the library.
+- FFmpeg, for the four MP3 books and the one Ogg book. Every other book is
+  written without it.
+- About a day for the run, which is paced (step 5).
+
+## 1. Fetch the book list
+
+```
+uv run python scripts/libraforge_benchmark.py fetch --out ~/libraforge
+```
+
+This downloads `benchmark-books.json` from the benchmark's `gh-pages` branch
+into `~/libraforge` (folder 700, file 600) and prints its SHA-256, the number
+of books and their total hours. Record the SHA-256 with the result. The
+list's licence is not stated, so it is never copied anywhere else.
+
+## 2. Build the library
+
+```
+uv run python scripts/libraforge_benchmark.py generate \
+    --books ~/libraforge/benchmark-books.json --library ~/libraforge/staging
+uv run python scripts/libraforge_benchmark.py verify \
+    --books ~/libraforge/benchmark-books.json --library ~/libraforge/staging
+```
+
+`generate` writes each book at its original path with its original tags, and
+as long as the real book. Mechanical Librarian admits a recording only when
+its running time agrees with a listing to within 90 seconds, so the
+benchmark's one-second files would hold every book.
+
+- An `m4b` or `m4a` book is one silent AAC frame repeated for the book's
+  length, at 8 kHz mono, with a single sample size so no per-frame table is
+  stored. That is about 113 KB per hour, 6 GB for the whole list, written in
+  seconds. The tags are `mdta` keys, as in the benchmark's own mock files.
+- The MP3 and Ogg books are encoded by FFmpeg, about 1 MB per hour. They take
+  a few minutes. Mechanical Librarian does not read Ogg, so that book is not
+  prepared.
+
+`--sample N --seed S` writes a seeded sample instead, and `--resume` keeps
+books already written. `verify` reads every file with the product's own
+probe and prints how many read back at the listed length (within one
+second) with every tag unchanged. Expect `ok` for all of them.
+
+## 3. Start a throwaway Audiobookshelf
+
+Use a new, empty library folder (here `~/libraforge/library`), mounted
+read-only:
+
+```
+mkdir ~/libraforge/library ~/libraforge/abs-config ~/libraforge/abs-metadata
+docker run -d --name libraforge-abs -p 127.0.0.1:13378:80 \
+    -v ~/libraforge/library:/audiobooks:ro \
+    -v ~/libraforge/abs-config:/config -v ~/libraforge/abs-metadata:/metadata \
+    ghcr.io/advplyr/audiobookshelf:2.39.0
+```
+
+At `http://localhost:13378`, create the root user, then one Books library
+named `Benchmark` with the folder `/audiobooks`. Leave its other settings at
+their defaults and never run Match. Under Settings, API keys, create a key
+and save it to `~/libraforge/abs-token` (mode 600). Note the library's ID
+from its address bar.
+
+## 4. Start a throwaway Mechanical Librarian
+
+Install it as in [deployment](deployment.md), from the checkout you are
+measuring, in a folder of its own so it gets its own data volume. Give it the
+library folder as a read-only media mount whose service path is
+`/audiobooks` ([media mounts](deployment.md#media-mounts)), and connect it to
+`http://host.docker.internal:13378` with the API key.
+
+In setup, choose the `Benchmark` library as audiobooks only and keep the
+sources it ticks; add your Hardcover key and Open Library contact as you
+would at home. Add no AI reviewer. Leave Policy as shipped and never grant
+write consent, so the install stays report-only. In Settings, set Library
+polling interval to 1 minute, so each batch is prepared as it arrives.
+
+## 5. Feed the books
+
+```
+uv run python scripts/libraforge_benchmark.py feed \
+    --staging ~/libraforge/staging --library ~/libraforge/library \
+    --per-hour 150 --batch 2 \
+    --abs-url http://localhost:13378 \
+    --abs-token-file ~/libraforge/abs-token --abs-library-id LIBRARY_ID
+```
+
+`feed` moves two books at a time from staging into the library, asks
+Audiobookshelf to scan, and waits until the next two are due. Preparation
+contacts the sources only for new books, so this paces the whole run. In a
+50-book proof each book cost 4.3 source requests on average, retries
+included, so 150 books an hour is about 11 requests a minute across all
+sources, and the run takes about 27 hours. It prints its progress and can be
+stopped and started again; books already moved stay in the library.
+
+## 6. Copy and score
+
+When the feed has finished and Library shows nothing still preparing, stop
+the throwaway install and copy its databases as in
+[rebuild checks](rebuild-checks.md#the-copies-folder), into a folder outside
+the checkout. Then:
+
+```
+uv run python scripts/libraforge_score.py \
+    --database ~/libraforge/copies/application.sqlite3 \
+    --catalogue ~/libraforge/copies/catalogue.sqlite3 \
+    --books ~/libraforge/benchmark-books.json \
+    --hand-check ~/libraforge/results/hand-check.json
+```
+
+It prints counts per verdict, the fields behind each, and the seconds from
+the first to the last source answer. The [cold-start report](cold-start-report.md)
+over the same copies gives the requests each source received. Record
+privately, never on an issue: the commit, the date, the book list's SHA-256,
+the scorer's output, the run time, and the handicaps below.
+
+## Verdicts
+
+Each book is matched to its Audiobookshelf item by folder and gets one
+verdict, checked in this order:
+
+| Verdict | Meaning | LibraForge |
+| --- | --- | --- |
+| `written_right` | An automatic decision would write a value from the listed recording, or from the right book where the source has no ASIN | C, P, S |
+| `written_another_recording` | The right book, but a value from another ASIN; counted against Mechanical Librarian | E |
+| `written_wrong` | A value from another book | W, s |
+| `held_right`, `held_another_recording`, `held_wrong` | Nothing applied; the book is in Attention for a field other than its cover, judged by each held field's leading value | H, h |
+| `held_without_option` | In Attention, but no held field offers a source's value | H |
+| `nothing_written` | Prepared, nothing applied or held | N |
+| `not_prepared` | No preparation result for the book's item, such as the Ogg book | N |
+| `not_scored` | The benchmark has no confirmed listing for it | U |
+
+A value comes from the best source that states it, so a value the listed
+recording states is right even when a sibling listing states it too. A book
+takes its worst value. A source's book is the listed one when its title is
+the listed title, or one begins with the other at a word break, and it
+credits one of the listed authors.
+
+The title and author check is a first pass. Every `written_wrong`,
+`written_another_recording`, `held_wrong` and `held_another_recording` book
+is in the hand-check list, with its path, the listing and the sources
+Mechanical Librarian would write or leads with. Check each by hand. A listing
+for the same recording in another Audible marketplace shows here as another
+recording until you do. The list is mode 600 in a 700 folder and holds titles,
+so it stays on your computer.
+
+## What the run does not show
+
+- The files have no chapters and no cover art, so no chapter evidence and no
+  cover review take part.
+- Mechanical Librarian reads the book's own folder and file names, not the
+  author and series folders above them.
+- The benchmark scores the fields a tool leaves on the book. This scores the
+  book a written or held value comes from, not each field's wording.
+- The answer key is LibraForge's: largely listings LibraForge itself applied,
+  checked with Claude under human supervision, with 0.9% found wrong on a
+  second audit.
