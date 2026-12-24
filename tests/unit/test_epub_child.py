@@ -3413,15 +3413,22 @@ def test_a_member_name_the_opening_pass_reads_is_still_admitted(
         "\u00b2" * 10,
         "\u00b2" * 13,
         "978\u0660306406157",
+        "urn:isbn:\uff19\uff17\uff18\uff10\uff13\uff10\uff16\uff14\uff10\uff16\uff11\uff15\uff17",
     ],
-    ids=["fullwidth_isbn_13", "superscript_10", "superscript_13", "arabic_indic_digit"],
+    ids=[
+        "fullwidth_isbn_13",
+        "superscript_10",
+        "superscript_13",
+        "arabic_indic_digit",
+        "labelled_fullwidth",
+    ],
 )
 def test_an_identifier_in_other_digits_is_not_an_isbn(
     tmp_path: Path, identifier: str
 ) -> None:
     """Only ASCII digits make an ISBN, as the report's own check says: a
-    package identifier written in other digits is kept as an identifier,
-    never an ISBN, and the book reads."""
+    package identifier written in other digits is never a valid ISBN, and
+    the book reads."""
     value = _book(f"<dc:identifier>{identifier}</dc:identifier>")
     outcome, claims = _read_by_parent(tmp_path, value)
     assert outcome == "success"
