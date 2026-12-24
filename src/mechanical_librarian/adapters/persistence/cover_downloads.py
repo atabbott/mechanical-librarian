@@ -100,10 +100,6 @@ _DELETE_UNNAMED = (
     "DELETE FROM cover_download_contents WHERE NOT EXISTS (SELECT 1 FROM "
     "cover_downloads d WHERE d.content_digest=cover_download_contents.content_digest)"
 )
-_HELD = (
-    "SELECT CASE WHEN length(CAST(content_digest AS BLOB))=64 THEN content_digest "
-    "END FROM cover_downloads WHERE address_digest=?"
-)
 _HELD_AT = (
     "SELECT CASE WHEN length(CAST(content_digest AS BLOB))=64 THEN content_digest "
     "END,fetched_at_us FROM cover_downloads WHERE address_digest=?"
@@ -240,7 +236,7 @@ class SQLiteCoverDownloadStore:
                     "content_bytes=excluded.content_bytes,content=excluded.content",
                     (digest, len(content), content),
                 )
-                held = self._connection.execute(_HELD, (key,)).fetchone()
+                held = self._connection.execute(_HELD_AT, (key,)).fetchone()
                 replaced = self._connection.execute(
                     "INSERT INTO cover_downloads(address_digest,redirects,fetched_at_us,"
                     "media_type,final_host,content_digest) VALUES(?,?,?,?,?,?) "
@@ -259,12 +255,16 @@ class SQLiteCoverDownloadStore:
                     ),
                 ).rowcount
                 # Whichever of the two pictures the address no longer names.
-                for released in {digest, *(() if held is None else held)}:
+                for released in {digest, *(() if held is None else held[:1])}:
                     self._connection.execute(_DELETE_ORPHAN, (released, released))
                 self._prune()
                 self._connection.execute("COMMIT")
-                # An older download that left the held one in place ends no miss.
-                if replaced:
+                # Only a newer download ends a miss: an older one left the held
+                # one in place, and one fetched at the same time may be the
+                # very download whose removal failed.
+                if replaced and (
+                    held is None or type(held[1]) is not int or held[1] < fetched_at_us
+                ):
                     self._withdrawn.discard(key)
             except (sqlite3.Error, ValueError, TypeError, AttributeError):
                 self._rollback()

@@ -449,7 +449,13 @@ def test_a_store_that_cannot_be_used_degrades_with_one_event(
 
 
 @pytest.mark.parametrize(
-    "later", ["older_download", "refusal_of_other_bytes", "removal_before_it"]
+    "later",
+    [
+        "older_download",
+        "same_download_again",
+        "refusal_of_other_bytes",
+        "removal_before_it",
+    ],
 )
 def test_a_withdrawn_download_is_a_miss_until_it_is_removed_or_replaced(
     tmp_path: Path, later: str
@@ -469,6 +475,9 @@ def test_a_withdrawn_download_is_a_miss_until_it_is_removed_or_replaced(
     if later == "older_download":
         # Fetched before the withdrawn one, so it does not replace it.
         assert store.keep(_URL, _NONE, b"older", "image/jpeg", None, 50)
+    elif later == "same_download_again":
+        # The same fetch kept again, at its own time, is not a newer download.
+        _keep(store, _URL, b"withdrawn", at=100)
     elif later == "refusal_of_other_bytes":
         store.discard(_URL, _NONE, refused=b"other bytes")
     else:

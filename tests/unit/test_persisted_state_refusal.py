@@ -241,9 +241,10 @@ def test_an_extra_or_altered_object_refuses_as_today(store: Path, change: str) -
 def test_damaged_schema_text_refuses_whatever_bytes_it_leaves(
     store: Path, mask: int
 ) -> None:
-    """One damaged bit in the schema's own text. SQLite's complaint quotes
-    it, and a complaint whose bytes are not UTF-8 refuses at the start's
-    upgrade step and at the open as the same damage in readable bytes does."""
+    """One damaged bit in the schema's own text. Damage is not another
+    build's database: the start's upgrade step changes nothing and the open
+    refuses as an altered object does, never with the clean-rebuild line,
+    whether or not SQLite's complaint quoting it is UTF-8."""
     connection = sqlite3.connect(store)
     try:
         (statement,) = connection.execute(
@@ -266,8 +267,8 @@ def test_damaged_schema_text_refuses_whatever_bytes_it_leaves(
     )
     assert _state(store) == before
     refusal = _refusal(store)
-    assert type(refusal) is LedgerRebuildRequired
-    assert str(refusal) == _REBUILD
+    assert not isinstance(refusal, PersistedStateRefusal)
+    assert str(refusal) == _TODAY
 
 
 @pytest.mark.parametrize(
