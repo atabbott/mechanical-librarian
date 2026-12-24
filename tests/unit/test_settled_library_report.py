@@ -1837,12 +1837,15 @@ def test_a_stopped_write_the_library_refused_waits_for_the_owner(
             "waiting_for_owner.writes_held_by_library_refusal": 1
         }
         assert (flags["quiescent"], flags["settled"]) == (True, False)
-        # The library now allows the field; the running scheduler never asks.
+        # The library now allows the field; the running scheduler, whose
+        # passes revive stopped writes and probe waiting connections, and the
+        # service it applies through, never ask.
         observer = _CountingObserver()
         observer.category = "allowed"
+        store.service._capabilities = observer
         scheduler = _write_scheduler(store, observer)
         for _ in range(30):
-            scheduler.run_cycle()
+            scheduler._run_until_idle()
             store.ticks += 10**4
         assert observer.asked == 0
         assert (
@@ -1866,6 +1869,105 @@ def test_a_stopped_write_the_library_refused_waits_for_the_owner(
         flags = cast("dict[str, object]", before["quiescence"])
         assert _write_queue(before) == {"undetermined.writes_held": 1}
         assert flags["quiescent"] is False
+    finally:
+        store.close()
+
+
+def _plan_failures(database: Path) -> list[tuple[str, str | None]]:
+    """Each write plan's state and failure, read from the owner's database."""
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        return [
+            (cast("str", state), cast("str | None", failure))
+            for state, failure in connection.execute(
+                "SELECT state,json_extract(document,'$.failure') "
+                "FROM field_effects ORDER BY plan_id"
+            ).fetchall()
+        ]
+    finally:
+        connection.close()
+
+
+def test_a_refused_write_on_a_lost_connection_is_asked_about_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that stopped after its third re-plan for a lost connection,
+    whose field the library has also refused, with no pending decision on
+    that field: once its wait has passed it is its connection's probe, and
+    the probe asks the library about its field. So it is held, not an owner
+    wait: the running scheduler asks the library, an answer that allows the
+    field clears the refusal with the lost connection, and the write goes.
+
+    Negative control: the class of review 6 reads it as a refusal waiting
+    for the owner, which calls the install quiet."""
+    store, report, _ = automatic_title_store(tmp_path)
+    try:
+        store.publish(report)
+        repository = store.repository
+        _planned(store)
+        database = tmp_path / "owner.sqlite"
+        scheduler = _write_scheduler(store)
+        for _ in range(12):
+            store.target.unavailable_scope_next = "connection"
+            store.target.unavailable_reason_next = "connection_unavailable"
+            scheduler.run_cycle()
+            store.ticks += 700
+            if _plan_failures(database) == [("stale", "connection_exhausted")]:
+                break
+        store.target.unavailable_scope_next = None
+        assert _plan_failures(database) == [("stale", "connection_exhausted")]
+        assert (
+            repository.field_effect_capability_suspension("primary", "")
+            == "connection_unavailable"
+        )
+        repository.suspend_field_effect_capability(
+            scope="destination",
+            connection="primary",
+            destination="title",
+            reason="insufficient_permission",
+            changed_at=store.clock(),
+        )
+        store.ticks += field_hold_seconds(1) + 10
+        assert repository.pending_field_effect_decision_counts() == ()
+        recovery = _recovery(tmp_path / "recovery.sqlite")
+
+        assembled = _assemble(database, recovery)
+
+        flags = cast("dict[str, object]", assembled["quiescence"])
+        assert _write_queue(assembled) == {"undetermined.writes_held": 1}
+        assert flags["quiescent"] is False
+
+        # Negative control: without the lost connection's term the refusal
+        # reads as an owner wait.
+        lost = " AND NOT " + settled._CONNECTION_LOST_SQL
+        assert lost in settled._WRITE_PLANS_SQL
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                settled,
+                "_WRITE_PLANS_SQL",
+                settled._WRITE_PLANS_SQL.replace(lost, ""),
+            )
+            before = _assemble(database, recovery)
+        flags = cast("dict[str, object]", before["quiescence"])
+        assert _write_queue(before) == {
+            "waiting_for_owner.writes_held_by_library_refusal": 1
+        }
+        assert flags["quiescent"] is True
+
+        # The library now allows the field and the connection answers: the
+        # running scheduler asks, and the write goes.
+        observer = _CountingObserver()
+        observer.category = "allowed"
+        store.service._capabilities = observer
+        scheduler = _write_scheduler(store, observer)
+        for _ in range(10):
+            scheduler._run_until_idle()
+            store.ticks += 10**4
+        assert observer.asked == 3
+        assert repository.field_effect_capability_suspension("primary", "title") is None
+        assert repository.field_effect_capability_suspension("primary", "") is None
+        assert _plan_failures(database) == [("verified", None)]
+        assert len(store.patches) == 1
     finally:
         store.close()
 

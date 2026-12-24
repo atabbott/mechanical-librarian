@@ -485,12 +485,20 @@ _AUTOMATIC_SAFETY_HELD_SQL = (
 # The library's refusals the scheduler records as suspensions of a field.
 _REFUSALS = frozenset({"insufficient_permission", "field_unavailable"})
 # A stopped write held by the library's refusal of its field, or of the
-# subtitle it carries, as `_STOPPED_WRITE_BLOCKED_SQL` pairs them. Only a
-# decision on that field asks the library again (`_schedule_capability_ready`),
-# or the owner's permission view while the library has one pending
-# (`_collect_capability_readiness`); a lost connection's probe asks only about
-# the connection. With no such decision nothing asks again (#2454), so it
-# waits for the owner.
+# subtitle it carries, as `_STOPPED_WRITE_BLOCKED_SQL` pairs them, while its
+# connection answers. Only a decision on that field asks the library again
+# (`_schedule_capability_ready`), or the owner's permission view while the
+# library has one pending (`_collect_capability_readiness`). With no such
+# decision nothing asks again (#2454), so it waits for the owner. While its
+# connection is lost (the suspension `_observe_waiting_connections` alone
+# probes, `_exhausted_writes_due`), a probe of a waiting item asks about that
+# item's field, and `allowed` clears both suspensions: the write may go
+# again, so it stays `held`.
+_CONNECTION_LOST_SQL = (
+    "EXISTS (SELECT 1 FROM field_effect_suspensions lost "
+    "WHERE lost.scope='connection' AND lost.connection_name=effect.connection_name "
+    "AND lost.destination='' AND lost.reason='connection_unavailable')"
+)
 _LIBRARY_REFUSED_SQL = (
     "EXISTS (SELECT 1 FROM field_effect_suspensions suspension "
     "WHERE suspension.connection_name=effect.connection_name "
@@ -498,7 +506,8 @@ _LIBRARY_REFUSED_SQL = (
     + ",".join(f"'{reason}'" for reason in sorted(_REFUSALS))
     + ") AND (suspension.destination=effect.destination "
     "OR (suspension.destination='subtitle' "
-    "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL)))"
+    "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL))) AND NOT "
+    + _CONNECTION_LOST_SQL
 )
 # Each write plan the field-effect scheduler still holds, by what it does
 # next, through the scheduler's own predicates. A read-back waiting for its
@@ -872,7 +881,9 @@ def _write_queue(
     its field is asked about again only through a pending decision on that
     field, counted as `writes_refused_by_library`, or through the owner's
     permission view while one is pending; with neither it waits for the
-    owner (#2454). A
+    owner (#2454). While its connection is lost it is held instead: a probe
+    of a waiting item on that connection asks about the item's field again,
+    and an answer that allows it clears both suspensions. A
     deferred write waits for its work's next reading, its check, its field's
     hold or another write of its field; a held one for its lost connection
     to answer again or for its work's next reading; a read-back for its lost

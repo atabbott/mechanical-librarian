@@ -73,7 +73,12 @@ refused its field, for permission or because it has no such field
 again by itself: only a decision on that field does, or the owner's
 permission view while the library has such a decision pending, so once
 the owner grants the field on the library it waits for one of those
-(issue #2454 tracks the case where nothing asks again). While writes are
+(issue #2454 tracks the case where nothing asks again). While its
+connection is lost, such a write is not counted here but under
+`writes_held`: the scheduler probes a waiting item on that connection, and
+the probe asks the library about that item's field again, so an answer that
+allows it clears the refusal with the lost connection and the write goes
+again. While writes are
 paused, the automatic-off, safety and refusal holds count under
 `writes_paused`. A report-only
 install, one with no consent given, plans no write: its decisions wait for
@@ -83,8 +88,8 @@ Some writes wait on what the copies do not hold, and `undetermined` counts
 them, with `undetermined_reason: write_readiness_needs_live_state`: a ready
 write deferred until its work is read again, its check or another write of
 its field ends, or its field's hold lifts (`writes_deferred`); a stopped
-write held by a lost connection or by an unread book link
-(`writes_held`); a read-back waiting for its lost connection,
+write held by a lost connection, also one whose field the library
+refused, or by an unread book link (`writes_held`); a read-back waiting for its lost connection,
 which the scheduler asks about on every pass (`writes_waiting_for_target`);
 and a pending decision the scheduler cannot bind to its case or read
 (`writes_unresolved`). While any is counted, neither flag is true. A storage
