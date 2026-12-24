@@ -7713,6 +7713,10 @@ def test_guarded_audiobook_cover_replacement_boundaries(
             assert len(posts) == int(negative == "none")
             if negative == "none":
                 assert target_case.cover_bytes == state.originals[1]
+            elif negative == "stale_report":
+                # A newer report is current, so the switch waits unsent for
+                # the report's case to be admitted (#2325).
+                assert (result.state, result.failure) == ("planned", None)
             else:
                 assert result.state in ("stale", "superseded", "verified")
             if negative == "changed_dimensions":

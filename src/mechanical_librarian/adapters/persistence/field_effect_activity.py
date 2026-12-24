@@ -119,9 +119,11 @@ from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_NOT_DEFERRED_SQL,
     _FIELD_EFFECT_WAITING_STATES_SQL,
     _LINK_UNREAD_EFFECT_SQL,
+    _READING_REPLACED_EFFECT_SQL,
     _STOPPED_WRITE_WAITING_SQL,
     _UNRECONCILED_OWNER_EFFECT_SQL,
     _link_unread_case_sql,
+    _reading_replaced_case_sql,
     _validate_report_row,
     _validated_report_row,
 )
@@ -3049,10 +3051,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             is None
             # Nor does one whose case has not read the work's current book
             # link; an owner's choice waits only until it is claimed (#2246).
+            # Nor one whose case no longer stands on the work's current
+            # report: its evidence is a reading a newer one replaced (#2325).
             and (
                 authority.origin != "automatic_policy"
                 or self._connection.execute(
-                    "SELECT 1 WHERE " + _link_unread_case_sql("?"),
+                    "SELECT 1 WHERE "
+                    + _link_unread_case_sql("?1")
+                    + " OR "
+                    + _reading_replaced_case_sql("?1"),
                     (authority.review_case_id,),
                 ).fetchone()
                 is None
@@ -6516,13 +6523,16 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # An owner write on a case still waiting for its Book matching
             # check waits, unclaimed, even when the check began after the
             # pre-claim guards ran (#1355, S10). So does any write once its
-            # work's book link changed (#2246).
+            # work's book link changed (#2246), and a change Automatic
+            # decided once its work was read again (#2325).
             if self._connection.execute(
                 "SELECT 1 FROM field_effects effect WHERE plan_id=? "
                 "AND json_valid(effect.document) AND ("
                 + _UNRECONCILED_OWNER_EFFECT_SQL
                 + " OR "
                 + _LINK_UNREAD_EFFECT_SQL
+                + " OR "
+                + _READING_REPLACED_EFFECT_SQL
                 + ")",
                 (plan_id,),
             ).fetchone():

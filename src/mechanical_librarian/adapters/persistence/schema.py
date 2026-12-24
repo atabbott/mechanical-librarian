@@ -1615,6 +1615,36 @@ _LINK_UNREAD_EFFECT_SQL = (
     )
     + ")"
 )
+
+
+def _reading_replaced_case_sql(case: str) -> str:
+    """Whether case `case` is its work's current case and no longer stands on
+    the work's current report (#2325): the work was read again, and
+    preparation has not yet admitted, kept or retired the case over the new
+    report. Admission ends it either way: the case returns on the new report,
+    or the work leaves it and the ordinary guards end its effects."""
+    return (
+        "EXISTS (SELECT 1 FROM current_review_case_lineages replaced "
+        "CROSS JOIN current_metadata_report_lineages reading "
+        "ON reading.connection_name=replaced.connection_name "
+        "AND reading.library_name=replaced.library_name "
+        "AND reading.item_id=replaced.item_id "
+        f"WHERE replaced.review_case_id={case} "
+        "AND reading.report_id<>replaced.report_id)"
+    )
+
+
+# A change Automatic decided waits while its case no longer stands on the
+# work's current report (#2325): it was decided from evidence a newer reading
+# has replaced. An owner's choice is not gated on it.
+_READING_REPLACED_EFFECT_SQL = (
+    "(json_extract(effect.document,'$.plan.authority.origin')='automatic_policy' "
+    "AND "
+    + _reading_replaced_case_sql(
+        "json_extract(effect.document,'$.plan.authority.review_case_id')"
+    )
+    + ")"
+)
 # A stopped write also waits, without a round, while its work has not been
 # read with the current book link: its claim would wait the same way, and the
 # next reading replaces its case (#2245, #2246). Revival, a restored
@@ -1654,6 +1684,8 @@ _FIELD_EFFECT_DEFERRED_SQL = (
     + _UNRECONCILED_OWNER_EFFECT_SQL
     + " OR "
     + _LINK_UNREAD_EFFECT_SQL
+    + " OR "
+    + _READING_REPLACED_EFFECT_SQL
     + " OR "
     + _FIELD_EFFECT_HELD_SQL
     + "),0) ELSE 0 END OR "

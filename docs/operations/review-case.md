@@ -314,6 +314,10 @@ Preview showed, and so is a work first prepared in Preview.
 A queued write whose authority is withdrawn only for now waits rather than
 going stale: an automatic write waits outside Automatic, and an owner's write
 waits while its case is retired by that reactivation and not yet returned.
+An automatic write also waits while its work has a newer current report than
+its case was admitted from: preparation has read the work again and not yet
+admitted that report. Admission then closes the write with its case, and
+Automatic decides the field from the new reading.
 A write waiting for Audiobookshelf to come back closes when it could never be
 written: on a change of policy, whose case does not return, and for an
 automatic field write when leaving Automatic, whose earlier-generation decision
