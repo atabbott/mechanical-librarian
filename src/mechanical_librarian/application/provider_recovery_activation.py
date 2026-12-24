@@ -45,6 +45,7 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPipelineDraining,
     ReviewPipelineError,
     ReviewPreparationPipeline,
+    ReviewSuccessorHeld,
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import ProposalSet
@@ -159,12 +160,17 @@ class ProviderRecoveryActivation:
             self._complete_successor(pipeline, job, report_id, heartbeat)
         except CurrentnessError:
             raise
-        except ReviewPipelineDraining:
-            # Claims stopped before the staged successor ran. The answer is
+        except ReviewSuccessorHeld as held:
+            # Claims stopped, or the scan the work joined is still being
+            # discovered, before the staged successor ran. The answer is
             # published and the work stays queued, so the member is held as
-            # it was; after restart it finishes the staged work without asking
+            # it was; a later attempt finishes the staged work without asking
             # the provider again (#2301).
-            raise TargetConnectionHeld("preparation is stopping") from None
+            raise TargetConnectionHeld(
+                "preparation is stopping"
+                if isinstance(held, ReviewPipelineDraining)
+                else "preparation is discovering"
+            ) from None
         except Exception as error:
             raise ProviderRecoveryAttemptFailure(
                 evidence[0] if evidence else RecoveryAttemptEvidence("terminal_failure")

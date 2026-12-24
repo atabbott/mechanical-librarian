@@ -2562,12 +2562,17 @@ def test_actual_successor_runner_retains_one_accounted_settlement(
     store.close()
 
 
-def test_draining_pipeline_holds_the_member_for_the_next_process(
+@pytest.mark.parametrize("held", ("draining", "discovering"))
+def test_held_successor_holds_the_member_for_a_later_attempt(
     retry: _Retry,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    held: str,
 ) -> None:
-    """A successor staged as claims stop is held, never failed (#2301)."""
+    """A successor that cannot run yet is held, never failed (#2301).
+
+    Claims stop before it runs, or the scan it joined is still discovered.
+    """
     from mechanical_librarian.adapters.persistence.provider_recovery import (
         SQLiteProviderRecoveryStore,
     )
@@ -2579,6 +2584,7 @@ def test_draining_pipeline_holds_the_member_for_the_next_process(
     )
     from mechanical_librarian.application.review_pipeline import (
         ReviewPipelineDraining,
+        ReviewSuccessorAwaitingDiscovery,
     )
 
     observation = replace(
@@ -2629,16 +2635,18 @@ def test_draining_pipeline_holds_the_member_for_the_next_process(
     )
     store.enqueue_jobs((job,), enqueued_at=0)
 
-    class DrainingPipeline:
+    class HeldPipeline:
         def run_recovery_successor(self, *_args: object) -> bool:
-            raise ReviewPipelineDraining()
+            if held == "draining":
+                raise ReviewPipelineDraining()
+            raise ReviewSuccessorAwaitingDiscovery()
 
     activation = ProviderRecoveryActivation(
         configuration=cast(Any, None),
         repository_factory=lambda: cast(Any, retry.repository),
         observers=cast(Any, None),
         provider_resolver=cast(Any, None),
-        pipeline=lambda: cast(Any, DrainingPipeline()),
+        pipeline=lambda: cast(Any, HeldPipeline()),
         enqueue=cast(Any, None),
         clock=lambda: 1,
     )

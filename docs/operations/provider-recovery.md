@@ -137,8 +137,10 @@ provider and scope) it:
    until the new one replaces it. If ordinary preparation takes a step of that
    work first, recovery waits up to five minutes for it to finish; past that
    the retry is counted as failed, though preparation still finishes the item.
-   If the service stops before the steps run, the item is kept as it was and,
-   after restart, finishes them without asking the provider again.
+   If a rescan is still finding the library's items, or the service stops,
+   before the steps run, the item is kept as it was and a later try (after
+   restart, if the service stopped) finishes them without asking the provider
+   again.
 
 A failure shared by the whole scope creates no new report and does not retry
 the other items; the scope waits under the schedule above. A no-match is a

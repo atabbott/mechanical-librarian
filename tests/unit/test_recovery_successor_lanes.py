@@ -29,6 +29,7 @@ from mechanical_librarian.application.review_pipeline import (
     PipelineAction,
     ReviewPipelineDraining,
     ReviewPreparationPipeline,
+    ReviewSuccessorAwaitingDiscovery,
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import evaluate_report
@@ -83,7 +84,7 @@ def staged(tmp_path: Path) -> Iterator[_Staged]:
 class _Staged:
     """One prepared predecessor and its staged, unfinished retry successor."""
 
-    def __init__(self, reports_path: Path) -> None:
+    def __init__(self, reports_path: Path, *, rescan_first: bool = False) -> None:
         self.reports_path = reports_path
         self.predecessor = _report(
             title="Visible predecessor", content_digest="a", file_identity="b"
@@ -102,6 +103,13 @@ class _Staged:
         initial.request("primary", "ebooks")
         for _ in range(5):
             assert initial.run_next(1)
+        if rescan_first:
+            # The first scan finishes, and a rescan is requested and not yet
+            # discovered when the retry's answer is published, so the staged
+            # work joins that scan.
+            while initial.run_next(1):
+                pass
+            self.pipeline_for(self.predecessor, 25).request("primary", "ebooks")
         repository = self.open()
         package = repository.current_review_package("primary", "ebooks", "item-1")
         assert package is not None
@@ -405,3 +413,29 @@ def test_successor_claims_again_when_the_other_lane_lets_it_go_mid_look(
     assert not recovery_lane.is_alive()
     assert results == [True]
     assert staged.package_is_successor()
+
+
+def test_successor_is_held_while_the_scan_it_joined_is_discovered(
+    tmp_path: Path,
+) -> None:
+    staged = _Staged(tmp_path / "reports.sqlite3", rescan_first=True)
+    try:
+        recovery = staged.pipeline_for(staged.successor, 30)
+
+        # The rescan's discovery has not run, so the staged work cannot be
+        # claimed yet; that is a hold, not a failed retry.
+        with pytest.raises(ReviewSuccessorAwaitingDiscovery):
+            recovery.run_recovery_successor(staged.successor.report_id)
+        assert not recovery.owned_claims
+        assert not staged.package_is_successor()
+
+        # Lane 1 discovers the rescan; the next attempt finishes the work.
+        lane_one = staged.pipeline_for(staged.successor, 30)
+        while lane_one.run_next(1):
+            pass
+        later = staged.pipeline_for(staged.successor, 30)
+        assert later.run_recovery_successor(staged.successor.report_id)
+        assert staged.proposals.count(staged.successor.report_id) == 1
+        assert staged.package_is_successor()
+    finally:
+        staged.owner.close()

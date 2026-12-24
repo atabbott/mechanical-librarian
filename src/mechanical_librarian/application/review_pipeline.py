@@ -33,6 +33,8 @@ __all__ = [
     "PipelineProgress",
     "ReviewPipelineClaimContention",
     "ReviewPipelineDraining",
+    "ReviewSuccessorAwaitingDiscovery",
+    "ReviewSuccessorHeld",
     "ReviewPipelineError",
     "ReviewPipelineGuardContention",
     "ReviewPipelineRepository",
@@ -130,17 +132,34 @@ class ReviewPipelineGuardContention(ReviewPipelineError):
         super().__init__("contention")
 
 
-class ReviewPipelineDraining(ReviewPipelineError):
+class ReviewSuccessorHeld(ReviewPipelineError):
+    """A staged successor cannot run yet, though nothing about it failed.
+
+    This lane holds no claim, and the staged work stays where it is, so the
+    recovery member is held rather than settled (#2301).
+    """
+
+
+class ReviewPipelineDraining(ReviewSuccessorHeld):
     """The pipeline stopped admitting claims before a staged successor finished.
 
-    This lane holds no claim. The staged work stays where it is, queued at the
-    stage it reached or still with the other lane, until claims are admitted
-    again or the next process starts, so its recovery member is held rather
-    than settled.
+    The staged work stays queued at the stage it reached, or still with the
+    other lane, until claims are admitted again or the next process starts.
     """
 
     def __init__(self) -> None:
         super().__init__("draining")
+
+
+class ReviewSuccessorAwaitingDiscovery(ReviewSuccessorHeld):
+    """A staged successor joined a scan whose discovery has not finished.
+
+    Work is claimed only under a processing scan, so the successor waits for
+    the other lane's discovery to end.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("discovering")
 
 
 def _log_claim_contention() -> None:
@@ -731,6 +750,7 @@ class ReviewPipelineRepository(Protocol):
     ) -> PipelineAction | None: ...
     def provider_retry_work_id(self, report_id: str) -> str: ...
     def provider_retry_complete(self, report_id: str) -> bool: ...
+    def provider_retry_awaits_discovery(self, work_id: str) -> bool: ...
     def completed_provider_retry_successor(
         self, source_report_id: str
     ) -> str | None: ...
@@ -1451,8 +1471,9 @@ class ReviewPreparationPipeline:
         unclaimed, or claim the staged work itself, since the ordinary claim
         takes it in discovery order. Neither is a failure: the work is claimed
         again here, or the other lane is waited for while it settles the work
-        (#2301). Raises ``ReviewPipelineDraining`` when claims stop first, so
-        the staged work is left for the next process.
+        (#2301). Raises ``ReviewSuccessorHeld`` when claims stop first, or
+        while the scan it joined is still being discovered, so the staged
+        work is left for a later attempt.
         """
         if not callable(heartbeat):
             raise ReviewPipelineError("state")
@@ -1492,6 +1513,10 @@ class ReviewPreparationPipeline:
                 if action is None:
                     if repository.provider_retry_complete(report_id):
                         return True
+                    if repository.provider_retry_awaits_discovery(work_id):
+                        # A rescan's discovery runs on the other lane and may
+                        # take longer than any wait here.
+                        raise ReviewSuccessorAwaitingDiscovery()
                     # Failed, delayed or no longer claimable, or the other
                     # lane let it go after this claim found it running: look
                     # again, a few times.
