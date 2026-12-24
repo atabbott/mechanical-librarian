@@ -524,7 +524,12 @@ brackets are GitHub issues.
 
 ## 0.35.0 — Library health findings (in progress)
 
-- **Derived regeneration required.** Library lists authors and narrators held under several spellings (#1522).
+- **Derived regeneration required.** Library has a fourth view, Names. For
+  each library it lists the authors, and separately the narrators, stored
+  under more than one form of a name: forms that differ only in capital
+  letters, spacing, quotation marks, dashes or a "Family, Given" order. Each
+  form lists its works. Nothing is merged or changed, and initials, accents
+  and other spellings are not grouped (#1522).
 
 ## 0.33.0 — First library (in progress)
 

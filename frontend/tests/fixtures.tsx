@@ -464,6 +464,34 @@ export const createHttp = (): ReviewHttp => ({
     resolved: [],
     left_out: 0,
   })),
+  getNameVariants: vi.fn(async () => ({
+    schema_version: 'review-name-variants-v1' as const,
+    libraries: [],
+  })),
+  getNameGroups: vi.fn(
+    async (at: { connection: string; library: string; role: 'authors' | 'narrators' }) => ({
+      schema_version: 'review-name-variants-v1' as const,
+      ...at,
+      groups: [],
+      total_groups: 0,
+      total_works: 0,
+      next_cursor: null,
+      previous_cursor: null,
+    }),
+  ),
+  getNameWorks: vi.fn(
+    async (at: { connection: string; library: string; role: 'authors' | 'narrators' }) => ({
+      schema_version: 'review-name-variants-v1' as const,
+      connection: at.connection,
+      library: at.library,
+      role: at.role,
+      form: null,
+      works: [],
+      total: 0,
+      next_cursor: null,
+      previous_cursor: null,
+    }),
+  ),
   getCoverCalibration: vi.fn(async () => ({
     items: [],
     schema_version: 'review-cover-calibration-v3' as const,
@@ -641,6 +669,7 @@ export const loadRouteModules = async () => {
     import('../src/routes/LibraryPage'),
     import('../src/routes/CoversView'),
     import('../src/routes/DuplicatesView'),
+    import('../src/routes/NamesView'),
     import('../src/routes/DetailPage'),
     import('../src/routes/PolicyPage'),
     import('../src/routes/ActivityPage'),

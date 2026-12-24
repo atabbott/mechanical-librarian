@@ -155,6 +155,7 @@ verification every three seconds.
   A lost acknowledgement reloads authoritative state and never resubmits.
 - `x-ml-work-class: background` on a `GET` changes only local scheduling,
   never authentication, CSRF or what a read returns.
+- Names routes refuse unlisted parameters.
 
 The React workspace uses no browser storage, inline script, external origin,
 worker or source map. The loader verifies every asset's path, size, digest

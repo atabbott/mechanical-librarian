@@ -1698,7 +1698,9 @@ html[data-reduced-motion='always-reduced'] .preparation-run-state { animation:no
 /* Library's page title, with Works and Covers beside it as the page's two views. */
 .library-title { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 1.25rem; min-width:0; }
 .library-title h1 { margin:0; }
-.library-view-switch .cm-segmented { display:inline-flex; flex-wrap:wrap; max-width:100%; border-radius:999px; }
+/* A pill on one row; wrapped, with four views on a narrow screen with enlarged
+   text, a rounded box its buttons stay inside. */
+.library-view-switch .cm-segmented { display:inline-flex; flex-wrap:wrap; max-width:100%; border-radius:1.6rem; }
 /* The side padding gives way on a narrow screen with enlarged text, so the switch never widens the page. */
 .library-view-switch .cm-segmented button { flex:1 1 auto; padding:.4rem min(1rem, 3vw); border-radius:999px; font-size:.85rem; }
 .covers-tabs { display:flex; flex-wrap:wrap; gap:.4rem; margin-bottom:.75rem; }
@@ -2597,4 +2599,45 @@ dialog.find-book-dialog::backdrop { background:rgb(23 32 30 / .42); }
   .dup-grid thead td { display:none; }
   .dup-grid tbody th { grid-column:1 / -1; justify-self:start; box-sizing:border-box; width:100cqi; max-width:100cqi; padding-bottom:0; border-bottom:0; }
   .dup-grid thead th, .dup-grid tbody td { width:auto; min-width:0; max-width:none; }
+}
+
+/* Library → Names (#1522): the Duplicates frame, a list of groups beside one
+   group's forms and a form's works. Every form is its own element. */
+.names-rule { max-width:60ch; margin:.6rem 0 .4rem; color:var(--soft); font-size:.8rem; line-height:1.5; }
+.names-library { display:grid; gap:.3rem; max-width:24rem; margin:.65rem 0 .2rem; color:var(--soft); font-size:.75rem; }
+.names-library .cm-dropdown-trigger > span { overflow:visible; text-overflow:clip; white-space:normal; }
+.names-role { margin:.65rem 0; }
+.names-role .cm-segmented { display:inline-flex; flex-wrap:wrap; max-width:100%; }
+.names-role .cm-segmented button { flex:1 1 auto; }
+.names-list, .names-forms, .names-work-list { margin:0; padding:0; list-style:none; border:1px solid var(--line); border-radius:.75rem; overflow:hidden; background:var(--surface-strong); }
+.names-list li + li, .names-forms li + li, .names-work-list li + li { border-top:1px solid var(--line); }
+.names-list li.is-current { background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }
+.names-list button, .names-forms button { display:grid; gap:.15rem; width:100%; min-height:2.9rem; padding:.5rem .7rem; font-size:.85rem; text-align:left; border:0; border-radius:0; background:transparent; overflow-wrap:anywhere; }
+.names-row-forms { display:grid; gap:.1rem; }
+.names-row-form { font-weight:650; }
+.names-row-more, .names-row-works, .names-form-works { color:var(--soft); font-size:.78rem; }
+.names-detail { display:grid; align-content:start; gap:.85rem; min-width:0; }
+.names-detail:focus { outline:none; }
+.names-back { display:none; justify-self:start; }
+.names-differ, .names-more-forms, .names-choose { margin:0; color:var(--soft); font-size:.85rem; }
+.names-forms button[aria-current='true'] { background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }
+.names-form-text { font-size:1rem; font-weight:650; }
+.names-form-same { justify-self:start; padding:.05rem .45rem; border-radius:999px; color:var(--notice); background:var(--notice-soft); font-size:.75rem; font-weight:650; }
+.names-works { display:grid; gap:.6rem; min-width:0; margin-top:.5rem; }
+.names-works h2 { margin:0; overflow-wrap:anywhere; font-family:Georgia,"Times New Roman",serif; font-size:1.15rem; line-height:1.25; }
+.names-work-list li { display:grid; gap:.15rem; padding:.55rem .7rem; font-size:.88rem; overflow-wrap:anywhere; }
+.names-work-list a { justify-self:start; min-height:1.5rem; color:var(--accent-strong); font-weight:600; }
+.names-work-authors { display:flex; flex-wrap:wrap; margin:0; padding:0; list-style:none; color:var(--soft); font-size:.78rem; }
+.names-work-authors li { padding:0; }
+.names-work-authors li + li::before { content:'\00a0·\00a0'; }
+.names-side .covers-empty { margin:.75rem 0 0; }
+.variant-m-workspace .library-workspace.names-compare-empty { grid-template-columns:minmax(0,1fr); }
+.variant-m-workspace .library-workspace.names-compare-empty .library-works { min-height:auto; border-right:0; }
+@media (min-width:761px) and (max-width:1024px) {
+  .variant-m-workspace .library-workspace.names-compare:not(.names-compare-empty) { grid-template-columns:minmax(250px,.78fr) minmax(0,1.55fr); }
+  .variant-m-workspace .library-workspace.names-compare.has-selection .library-works { display:block; }
+}
+@media (max-width:760px) {
+  .names-list li.is-current { background:transparent; box-shadow:none; }
+  .names-back { display:inline-flex; }
 }

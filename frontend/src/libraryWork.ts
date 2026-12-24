@@ -17,3 +17,20 @@ export const workCount = (count: number) =>
 /** What to do when a read keeps failing, said once on a screen (#1765). */
 export const RESTART_SENTENCE =
   'If trying again does not help, restart the Mechanical Librarian service.'
+/**
+ * A name or title, bounded to what the search route and the backend accept,
+ * for a Library search that opens one work.
+ *
+ * The two bounds count differently: the route's ``bounded`` (router.tsx) tests
+ * ``value.length``, which is UTF-16 units, while the backend's `max_length=128`
+ * counts characters. At most 128 units therefore satisfies both, and bounding
+ * by characters does not -- 127 ASCII plus one astral character is 128
+ * characters but 129 units, which the route drops entirely. So the slice is by
+ * units, and a trailing high surrogate left behind by it is dropped rather than
+ * sent as half a character.
+ */
+export const boundedSearchName = (name: string) => {
+  const bounded = name.slice(0, 128)
+  const last = bounded.charCodeAt(bounded.length - 1)
+  return last >= 0xd800 && last <= 0xdbff ? bounded.slice(0, -1) : bounded
+}
