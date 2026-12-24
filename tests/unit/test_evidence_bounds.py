@@ -668,6 +668,7 @@ def test_the_credential_pattern_matches_what_it_matched(text: str) -> None:
         "\u017ftp://user:secret@host",
         "x_http://user:secret@host/y http://user:secret@host",
     ),
+    ids=("plain", "after_a_dot", "punctuated_scheme", "folded_letter", "second_url"),
 )
 def test_a_url_that_carries_credentials_is_refused(text: str) -> None:
     assert _ORACLE_CREDENTIAL_PATTERN.search(text) is not None
@@ -684,6 +685,13 @@ def test_a_url_that_carries_credentials_is_refused(text: str) -> None:
         "x_http://user:secret@host",
         "\u00e9http://user:secret@host",
         "http//user:secret@host",
+    ),
+    ids=(
+        "no_credentials",
+        "after_a_digit",
+        "after_underscore",
+        "after_a_letter",
+        "no_colon",
     ),
 )
 def test_text_without_a_scheme_on_a_word_boundary_is_not_a_credential_url(
