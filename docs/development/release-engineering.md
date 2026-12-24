@@ -34,7 +34,8 @@ and the rules for persisted state are in
   licence, source, ledger format, derived version and every document version
   on the [compatibility page](../reference/compatibility.md)), generates an SPDX
   SBOM and the build's provenance, scans the image with the public gate's OSV
-  scanner and register, builds the release bundle, and writes `SHA256SUMS`. It
+  scanner and register (and checks that OSV answered, since the scanner
+  reports nothing when it cannot reach it), builds the release bundle, and writes `SHA256SUMS`. It
   then rehearses the push and the signatures against a registry on the runner
   with a throwaway key, and keeps every file as a run artifact. Only when the
   repository variable `RELEASE_PUBLISH` is `true` and nothing was refused does
@@ -45,10 +46,12 @@ and the rules for persisted state are in
   to the draft for the maintainer to judge before publishing.
 - **Publishing the draft.** The image the Release's `image.txt` names is
   checked against this workflow's signature for that tag, then tagged
-  `X.Y.Z` (or `X.Y.Z-rc.N`); a final also moves `latest`.
+  `X.Y.Z` (or `X.Y.Z-rc.N`). A final moves `latest` only when it is the
+  newest published final, so a patch to the previous line leaves it alone.
 - **By hand.** `dry-run` does what a tag does without publishing, for the
   checkout's own version; `move-latest` points `latest` at an earlier
-  published final after checking its signature.
+  published final after checking its signature. Every job that writes runs
+  in the `release` environment.
 
 Before the first tag the maintainer turns on immutable releases, adds a tag
 ruleset that limits `v*` to the maintainer and forbids updates and deletion,

@@ -185,6 +185,15 @@ jobs:
             exit "$status"
           fi
 
+      # osv-scanner exits 0 with no findings when it cannot reach OSV, which
+      # would read as a clean image. A query for a package version with known
+      # advisories proves the lookup the scan relied on was answering.
+      - name: Check the scan's advisory lookup answered
+        run: >-
+          curl --fail --silent --show-error --retry 3 https://api.osv.dev/v1/query
+          --data '{"package": {"ecosystem": "PyPI", "name": "jinja2"}, "version": "2.4.1"}'
+          | python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("vulns") else "OSV returned no advisories for a known-vulnerable package")'
+
       - name: Summarise the scan
         run: python3 scripts/release_checks.py scan-summary --scan "$RUNNER_TEMP/release/image-scan.json"
 
@@ -368,6 +377,7 @@ jobs:
       - name: Open the draft Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           PRERELEASE: ${{ needs.build.outputs.prerelease }}
         run: |
           python3 scripts/release_checks.py changelog --tag "$TAG" > "$RUNNER_TEMP/notes.md"
@@ -381,13 +391,16 @@ jobs:
           gh release create "$TAG" "${flags[@]}" "${files[@]}"
 
   # The maintainer published the draft: tag the image it names, after checking
-  # that this workflow signed it for this tag. `latest` moves only for a final.
+  # that this workflow signed it for this tag. `latest` moves only for a final
+  # that is the newest published final, so a patch to the previous line
+  # (ADR-0116 decision 10) never moves owners back.
   tag:
     if: >-
       github.event_name == 'release'
       && github.repository == 'atabbott/mechanical-librarian'
       && vars.RELEASE_PUBLISH == 'true'
     runs-on: ubuntu-26.04
+    environment: release
     timeout-minutes: 10
     permissions:
       contents: read
@@ -403,14 +416,23 @@ jobs:
         run: |
           [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]
           version="${TAG#v}"
-          final=true
-          if [[ "$version" == *-rc.* ]]; then final=false; fi
+          latest=false
+          if [[ "$version" != *-rc.* ]]; then
+            newest="$(
+              {
+                echo "$TAG"
+                gh api --paginate "repos/$REPOSITORY/releases?per_page=100" \
+                  --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
+              } | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1
+            )"
+            if [ "$newest" = "$TAG" ]; then latest=true; fi
+          fi
           gh release download "$TAG" --repo "$REPOSITORY" --pattern image.txt --dir "$RUNNER_TEMP"
           reference="$(cat "$RUNNER_TEMP/image.txt")"
           [[ "$reference" =~ ^ghcr\.io/atabbott/mechanical-librarian@sha256:[0-9a-f]{64}$ ]]
           {
             echo "version=$version"
-            echo "final=$final"
+            echo "latest=$latest"
             echo "digest=${reference#*@}"
           } >> "$GITHUB_OUTPUT"
 
@@ -444,12 +466,16 @@ jobs:
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
           VERSION: ${{ steps.image.outputs.version }}
-          FINAL: ${{ steps.image.outputs.final }}
+          LATEST: ${{ steps.image.outputs.latest }}
         run: |
-          tags=(--tag "$IMAGE:$VERSION")
-          if [ "$FINAL" = "true" ]; then tags+=(--tag "$IMAGE:latest"); fi
+          names=("$VERSION")
+          if [ "$LATEST" = "true" ]; then names+=(latest); fi
+          tags=()
+          for name in "${names[@]}"; do tags+=(--tag "$IMAGE:$name"); done
           docker buildx imagetools create --prefer-index=false "${tags[@]}" "$IMAGE@$DIGEST"
-          test "$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}')" = "\"$DIGEST\""
+          for name in "${names[@]}"; do
+            test "$(docker buildx imagetools inspect "$IMAGE:$name" --format '{{json .Manifest.Digest}}')" = "\"$DIGEST\""
+          done
 
   # Rollback (ADR-0116 decision 11): point `latest` back at an earlier
   # published final, after checking that its own tag's release run signed it.
@@ -460,6 +486,7 @@ jobs:
       && github.repository == 'atabbott/mechanical-librarian'
       && vars.RELEASE_PUBLISH == 'true'
     runs-on: ubuntu-26.04
+    environment: release
     timeout-minutes: 10
     permissions:
       contents: read

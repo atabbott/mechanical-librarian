@@ -281,7 +281,9 @@ def _registry_tags(fetch: Fetch, owner: str, package: str) -> frozenset[str] | N
 
     A package that does not exist yet answers 404 and holds no tag. The
     registry itself cannot say that: GHCR answers 403 for a repository that
-    does not exist, the same as for one this token may not read.
+    does not exist, the same as for one this token may not read. GitHub also
+    answers 404 for a private package the token cannot see; the published
+    Release refusal still covers that version.
     """
 
     tags: set[str] = set()

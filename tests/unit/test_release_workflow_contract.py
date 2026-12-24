@@ -134,6 +134,31 @@ def test_every_job_that_writes_needs_this_repository_and_the_variable(job: str) 
     assert VARIABLE in condition[1]
     # No clause may be joined with `||`, which would let one alone pass.
     assert "||" not in condition[1]
+    # The `release` environment is where the maintainer can require approval.
+    assert "    environment: release\n" in JOBS[job]
+
+
+@pytest.mark.parametrize(
+    ("job", "clauses"),
+    (
+        ("tag", ("github.event_name == 'release'",)),
+        (
+            "move-latest",
+            (
+                "github.event_name == 'workflow_dispatch'",
+                "inputs.action == 'move-latest'",
+            ),
+        ),
+    ),
+    ids=("tag", "move_latest"),
+)
+def test_each_registry_job_runs_only_for_its_own_event(
+    job: str, clauses: tuple[str, ...]
+) -> None:
+    condition = re.search(r"^    if: >-\n((?:      .*\n)+)", JOBS[job] + "\n", re.M)
+    assert condition is not None
+    for clause in clauses:
+        assert clause in condition[1]
 
 
 def test_publishing_needs_a_pushed_tag_and_a_build_without_refusals() -> None:
@@ -145,7 +170,6 @@ def test_publishing_needs_a_pushed_tag_and_a_build_without_refusals() -> None:
     assert "github.event_name == 'push'" in condition[1]
     assert "startsWith(github.ref, 'refs/tags/v')" in condition[1]
     assert "    needs: build\n" in JOBS["publish"]
-    assert "    environment: release\n" in JOBS["publish"]
 
 
 def test_the_build_runs_for_a_tag_or_a_dry_run_by_hand_only() -> None:
@@ -193,8 +217,12 @@ def test_the_build_signs_in_nowhere_and_signs_only_offline() -> None:
         else:
             assert "--insecure-ignore-tlog" in command
     # The rehearsal's every image reference is the runner's own registry.
+    assert "target=localhost:5000/mechanical-librarian" in commands
+    assert [c for c in commands if c.startswith("target=")] == [
+        "target=localhost:5000/mechanical-librarian"
+    ]
     for command in commands:
-        if "imagetools" in command:
+        if "imagetools" in command or re.match(r"cosign (sign|verify) ", command):
             assert '"$target' in command
             assert "$IMAGE" not in command
 
@@ -205,10 +233,31 @@ def test_publishing_pushes_by_digest_and_tags_only_once_released() -> None:
     assert ":$VERSION" not in publish
     assert ":latest" not in publish
     tag = JOBS["tag"]
-    assert 'tags=(--tag "$IMAGE:$VERSION")' in tag
-    assert 'if [ "$FINAL" = "true" ]; then tags+=(--tag "$IMAGE:latest"); fi' in tag
-    assert 'if [[ "$version" == *-rc.* ]]; then final=false; fi' in tag
+    assert 'names=("$VERSION")' in tag
+    assert 'if [ "$LATEST" = "true" ]; then names+=(latest); fi' in tag
     assert '--tag "$IMAGE:latest" "$IMAGE@$DIGEST"' in JOBS["move-latest"]
+
+
+def test_latest_moves_only_to_the_newest_published_final() -> None:
+    # A patch to the previous line (ADR-0116 decision 10) must not move owners
+    # back; only `move-latest` points `latest` at an older final.
+    tag = JOBS["tag"]
+    assert "latest=false\n" in tag
+    assert 'if [[ "$version" != *-rc.* ]]; then' in tag
+    assert "select(.draft == false and .prerelease == false) | .tag_name" in tag
+    assert "| sort -V | tail -n 1" in tag
+    assert 'if [ "$newest" = "$TAG" ]; then latest=true; fi' in tag
+    # Every name the job writes is read back and must name the signed digest.
+    assert 'for name in "${names[@]}"; do' in tag
+    assert 'inspect "$IMAGE:$name"' in tag
+
+
+@pytest.mark.parametrize("job", ("tag", "move-latest"), ids=("tag", "move_latest"))
+def test_registry_jobs_verify_the_signature_before_writing_a_tag(job: str) -> None:
+    names = [name for name, _ in workflow_steps(f"jobs:\n  {job}:\n" + JOBS[job])]
+    verify = next(i for i, name in enumerate(names) if name.startswith("Verify"))
+    write = next(i for i, name in enumerate(names) if name.startswith(("Tag", "Point")))
+    assert verify < write
 
 
 def test_publishing_signs_keylessly_and_tagging_checks_that_signature() -> None:
@@ -247,6 +296,21 @@ def test_the_release_opens_only_a_draft() -> None:
         command.startswith("flags=(--draft --verify-tag") for command in commands
     )
     assert 'gh release create "$TAG" "${flags[@]}" "${files[@]}"' in commands
+    # It runs outside the checkout, where gh cannot find the repository itself.
+    assert "GH_REPO: ${{ github.repository }}" in body
+
+
+def test_every_gh_command_names_its_repository() -> None:
+    # gh reads the repository from git, and these steps run outside a checkout
+    # or before one; GITHUB_REPOSITORY alone does not tell it.
+    for name, body in workflow_steps(SOURCE):
+        for command in shell_commands(body):
+            if re.search(r"(^|[\s($])gh (release|api) ", command):
+                assert (
+                    '--repo "$REPOSITORY"' in command
+                    or "repos/$REPOSITORY/" in command
+                    or "GH_REPO: ${{ github.repository }}" in body
+                ), (name, command)
     assert "--latest" not in SOURCE
     assert "gh release edit" not in SOURCE
 
