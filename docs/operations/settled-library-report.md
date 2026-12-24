@@ -52,8 +52,9 @@ Writes to the library count too, read through the write scheduler's own
 queries. Under `will_run`: a pending decision whose library and field have
 the owner's consent (`writes_pending`), a ready write (`writes_ready`), one
 the stop interrupted or that owes a read-back (`writes_interrupted`), a
-stopped write that is tried again after its wait (`writes_retrying`), and a
-cleanup a write owes (`write_cleanups`). A pending decision with consent
+stopped write that is tried again after its wait (`writes_retrying`), a
+cleanup a write owes (`write_cleanups`), and a retained cover's removal
+tried again daily (`write_cleanups_daily`, below). A pending decision with consent
 whose field the library refused, for permission or because it has no such
 field, is `writes_refused_by_library`: the scheduler asks the library again
 by itself, about every ten minutes, and writes once it allows the field,
@@ -103,10 +104,16 @@ work has changed. The headline can then move with no provider request:
 `next_kept_retirement_at` gives the first retirement. One at or before
 `generated_at` is due at the next discovery.
 
-A failed work, and a recovery job whose source failed its last checks, is
-tried again once a day for as long as it keeps failing.
+A failed work, a recovery job whose source failed its last checks, and the
+removal of a retained cover that failed its three attempts are tried again
+once a day for as long as they keep failing.
 `quiescent_apart_from_daily_retries` is true when only those are left; the
-counts are `failed_retrying_daily` and `recovery_jobs_daily`.
+counts are `failed_retrying_daily`, `recovery_jobs_daily` and
+`write_cleanups_daily`. The first two are also counted in `failed_retrying`
+and `recovery_jobs`; a removal is counted under `write_cleanups` while it has
+attempts left and under `write_cleanups_daily` once it has none, whether or
+not its next day has come. A cleanup of a write's recovery bytes is not
+tried after its third attempt and is not counted then.
 
 `settled` is true when the install is quiet, every recovery job is finished
 or given up, and nothing waits for the owner: no failed work waiting for Scan
@@ -197,9 +204,11 @@ recovery store records no work for them.
   recorded as no change at the scheduler's next pass instead of being written;
   the report counts it like any other pending decision. A refused field is
   read from the refusal the scheduler last recorded; the library may allow it
-  by now. A cleanup of a
-  retained cover a kept restore point still lists is counted, though it waits
-  for that restore point.
+  by now. A retained cover's removal that a kept restore point withholds,
+  because its list names the original or a held copy has no readable list,
+  is counted by its attempts like any other, though it waits for that
+  restore point: the server deletes the restore point by itself 30 days
+  after its newest copy, and the copies need not hold its lists.
 - `next_library_poll_at` is `null` when a library's latest scan did not
   complete or the settings have no review section: a scan that ended with
   failures waits on a backoff the install keeps in memory.

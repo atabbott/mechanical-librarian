@@ -36,6 +36,9 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     SQLiteProviderRecoveryStore,
 )
+from mechanical_librarian.adapters.persistence.retained_covers import (
+    STUCK_REMOVAL_RETRY_SECONDS,
+)
 from mechanical_librarian.adapters.persistence.review_preparation import (
     _FAILED_ANSWER_DUE_SQL,
 )
@@ -54,6 +57,7 @@ from mechanical_librarian.application.configuration import (
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
+from mechanical_librarian.application.cover_retention import CoverRetention
 from mechanical_librarian.application.field_effects import CapabilityObservation
 from mechanical_librarian.application.provider_recovery_runner import (
     ScopedProviderRecoveryRunner,
@@ -1733,6 +1737,129 @@ def test_each_write_is_classed_by_what_the_scheduler_does_with_it(
         )
         assert flags["quiescent_apart_from_daily_retries"] is quiescent
         check()
+    finally:
+        store.close()
+
+
+class _RemovedFiles:
+    """The retained-cover folder as removals reach it: each removed digest."""
+
+    def __init__(self) -> None:
+        self.removed: list[str] = []
+
+    def keep(self, digest: str, content: bytes) -> None:
+        raise AssertionError("nothing is kept here")
+
+    def remove(self, digest: str) -> None:
+        self.removed.append(digest)
+
+
+def _owe_removal(store: OwnerStore, attempt: int, failed_at: int) -> str:
+    """A verified write whose retained original's removal is pending at
+    `attempt`, its last failure at `failed_at`; returns the digest."""
+    repository = store.repository
+    plan_id = _planned(store)
+    assert store.service.apply(plan_id).state == "verified"
+    digest = hashlib.sha256(b"original").hexdigest()
+    repository._connection.execute(
+        "INSERT INTO retained_cover_bindings SELECT plan_id,decision_id,"
+        "connection_name,library_name,work_id,?,8,? FROM field_effects "
+        "WHERE plan_id=?",
+        (digest, failed_at, plan_id),
+    )
+    repository._connection.execute(
+        "INSERT INTO retained_cover_removals VALUES(?,'released','pending',?,?)",
+        (plan_id, attempt, failed_at),
+    )
+    repository._connection.commit()
+    return digest
+
+
+def _flags(report: dict[str, object]) -> tuple[object, object, object]:
+    flags = cast("dict[str, object]", report["quiescence"])
+    return (
+        flags["quiescent"],
+        flags["quiescent_apart_from_daily_retries"],
+        flags["settled"],
+    )
+
+
+@pytest.mark.parametrize("day_passed", (False, True), ids=("before", "after"))
+def test_a_retained_cover_removal_out_of_attempts_is_a_daily_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, day_passed: bool
+) -> None:
+    """A removal that failed its three attempts is tried again a day after its
+    last failure, by the scheduler's own cleanup pass, so it is counted as a
+    daily retry whether or not that day has come: the install is quiet only
+    apart from daily retries, and not settled. The old `attempt<3` filter
+    reported the same store quiet and settled (#1418)."""
+    store, report, _ = automatic_title_store(tmp_path)
+    try:
+        store.publish(report)
+        failed_at = 10**6
+        digest = _owe_removal(store, 3, failed_at)
+        now = failed_at + STUCK_REMOVAL_RETRY_SECONDS - (0 if day_passed else 1)
+        database = tmp_path / "owner.sqlite"
+        recovery = _recovery(tmp_path / "recovery.sqlite")
+
+        assembled = _assemble(database, recovery)
+
+        assert _write_queue(assembled) == {"will_run.write_cleanups_daily": 1}
+        assert _flags(assembled) == (False, True, False)
+        with monkeypatch.context() as old:
+            # The filter this report had before: it drops the removal.
+            old.setattr(
+                settled,
+                "_WRITE_CLEANUPS_SQL",
+                settled._WRITE_CLEANUPS_SQL.replace(
+                    "WHERE state='pending') cleanup",
+                    "WHERE state='pending' AND attempt<3) cleanup",
+                ),
+            )
+            quiet = _assemble(database, recovery)
+            assert _write_queue(quiet) == {}
+            assert _flags(quiet) == (True, True, True)
+
+        # The scheduler's cleanup pass takes it once its day has passed.
+        files = _RemovedFiles()
+        retention = CoverRetention(
+            files, store.repository, lambda plan_id: None, lambda: now
+        )
+        assert retention.run_removals() == (1 if day_passed else 0)
+        assert files.removed == ([digest] if day_passed else [])
+        after = _assemble(database, recovery)
+        assert _write_queue(after) == (
+            {} if day_passed else {"will_run.write_cleanups_daily": 1}
+        )
+        assert _flags(after) == (
+            (True, True, True) if day_passed else (False, True, False)
+        )
+    finally:
+        store.close()
+
+
+def test_a_retained_cover_removal_with_attempts_left_is_no_daily_retry(
+    tmp_path: Path,
+) -> None:
+    """Below its third attempt a removal is taken at the next pass: it is a
+    write cleanup, and the install is not quiet even apart from daily
+    retries."""
+    store, report, _ = automatic_title_store(tmp_path)
+    try:
+        store.publish(report)
+        digest = _owe_removal(store, 2, 10**6)
+        assembled = _assemble(
+            tmp_path / "owner.sqlite", _recovery(tmp_path / "recovery.sqlite")
+        )
+
+        assert _write_queue(assembled) == {"will_run.write_cleanups": 1}
+        assert _flags(assembled) == (False, False, False)
+        files = _RemovedFiles()
+        retention = CoverRetention(
+            files, store.repository, lambda plan_id: None, lambda: 10**6
+        )
+        assert retention.run_removals() == 1
+        assert files.removed == [digest]
     finally:
         store.close()
 

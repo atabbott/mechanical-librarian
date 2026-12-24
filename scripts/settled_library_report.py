@@ -14,7 +14,8 @@ to the library or provider recovery job is due, apart from a finished work's
 scheduled search, a kept case's retirement and the library poll. A write
 that waits on what the copies do not hold, such as the library's next
 answer, keeps both flags false. A failed work or a recovery job whose source
-failed its last checks is tried again every day for ever, so
+failed its last checks is tried again every day for ever, and so is a
+retained cover's removal that failed its three attempts, so
 ``quiescent_apart_from_daily_retries`` leaves those out. Settled also needs
 every recovery job finished or given up and nothing waiting for the owner.
 Without ``--recovery-database`` neither can be known and both are null.
@@ -557,14 +558,22 @@ _WRITES_STOPPED_SQL = (
     )
     + " GROUP BY 1,2"
 )
-# Cleanups a write owes, each tried at most three times
-# (`pending_field_effect_cleanups`, `pending_retained_cover_removals`).
+# Cleanups a write owes, by whether they are daily retries
+# (`pending_field_effect_cleanups`, `pending_retained_cover_removals`). A
+# recovery-bytes cleanup is tried at most three times. A retained-cover
+# removal out of its three attempts is due again
+# `STUCK_REMOVAL_RETRY_SECONDS` after its last failure, for as long as it
+# keeps failing, so it is daily whether or not its day has passed (#1418).
+# One a kept restore point withholds is counted as well: the server deletes
+# the restore point by itself 30 days after its newest copy, and the copies
+# need not hold its lists.
 _WRITE_CLEANUPS_SQL = (
-    "SELECT effect.connection_name,effect.library_name,count(*) FROM ("
-    "SELECT plan_id FROM field_effect_cleanups WHERE state='pending' AND attempt<3 "
-    "UNION ALL SELECT plan_id FROM retained_cover_removals "
-    "WHERE state='pending' AND attempt<3) cleanup "
-    "JOIN field_effects effect ON effect.plan_id=cleanup.plan_id GROUP BY 1,2"
+    "SELECT effect.connection_name,effect.library_name,cleanup.daily,count(*) FROM ("
+    "SELECT plan_id,0 AS daily FROM field_effect_cleanups "
+    "WHERE state='pending' AND attempt<3 "
+    "UNION ALL SELECT plan_id,attempt>=3 FROM retained_cover_removals "
+    "WHERE state='pending') cleanup "
+    "JOIN field_effects effect ON effect.plan_id=cleanup.plan_id GROUP BY 1,2,3"
 )
 _WRITES_PAUSED_SQL = "SELECT paused FROM field_effect_control WHERE singleton=1"
 _PAGE = 100
@@ -925,7 +934,12 @@ def _write_queue(
             "writes_interrupted": plans["interrupted"],
             "writes_retrying": plans["retrying"],
             "write_cleanups": sum(
-                cast("int", row[2]) for row in configured("write_cleanups")
+                cast("int", row[3])
+                for row in configured("write_cleanups")
+                if not row[2]
+            ),
+            "write_cleanups_daily": sum(
+                cast("int", row[3]) for row in configured("write_cleanups") if row[2]
             ),
         },
         {
@@ -1074,6 +1088,8 @@ def _quiescence(
         }
         unknown = any(undetermined.values())
         quiescent = not any(counted.values()) and not unknown
+        # The daily failed works and recovery jobs are part of their totals;
+        # the daily retained-cover removals are a count of their own.
         relaxed = (
             not unknown
             and counted["failed_retrying"] == will_run["failed_retrying_daily"]
@@ -1081,7 +1097,8 @@ def _quiescence(
             and not any(
                 value
                 for key, value in counted.items()
-                if key not in {"failed_retrying", "recovery_jobs"}
+                if key
+                not in {"failed_retrying", "recovery_jobs", "write_cleanups_daily"}
             )
         )
         settled_flag = (
