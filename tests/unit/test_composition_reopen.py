@@ -911,6 +911,89 @@ def test_file_server_construction_failure_releases_what_the_generation_opened(
     repository.close.assert_called_once_with()
 
 
+def test_file_server_serving_failure_closes_the_generation_and_keeps_its_error(
+    tmp_path: Path,
+) -> None:
+    """A serving failure closes the generation; a failing stop is a note on
+    the serving error, and the stores still close (#1700)."""
+    repository = Mock()
+    session_store = Mock()
+    preparation = Mock()
+    downloads = Mock()
+    application = Mock()
+    application.stop.side_effect = RuntimeError("stop failed")
+    review = Mock(
+        tls_certificate_file=None,
+        tls_private_key_file=None,
+        diagnostic_timings_enabled=False,
+        owner_password_hash_file="/synthetic/owner.hash",
+    )
+    configuration = SimpleNamespace(
+        review=review, connections=(), providers=(), libraries=(), mounts=()
+    )
+    (tmp_path / "private").mkdir(mode=0o700)
+    stand_ins = {
+        name: Mock()
+        for name in (
+            "CoverArtifactStore",
+            "open_catalogue",
+            "batch_catalogue_fingerprint",
+            "_load_batch_credentials",
+            "file_settings_projection",
+            "FileOwnerSettingsRepository",
+            "OwnerSettingsOperations",
+            "SQLiteProviderRecoveryStore",
+            "_compose_reviewer_access",
+            "_provider_pacers",
+            "_compose_cover_considerations",
+            "_compose_cover_taste",
+            "_provider_throttling_reader",
+            "_compose_owner_search",
+        )
+    }
+    stand_ins["load_owner_password_binding"] = Mock(
+        return_value=(Mock(), Mock(), Mock())
+    )
+    with (
+        patch.object(
+            composition, "load_configuration_file", return_value=configuration
+        ),
+        patch.multiple(composition, **stand_ins),
+        patch.object(composition, "open_repository", return_value=repository),
+        patch.object(
+            composition, "_open_review_session_store", return_value=session_store
+        ),
+        patch.object(composition, "open_cover_download_store", return_value=downloads),
+        patch.object(composition, "create_review_pipeline", return_value=preparation),
+        patch.object(
+            composition, "compose_review_application", return_value=application
+        ),
+        patch.object(composition, "create_review_app", return_value=Mock()),
+        patch.object(
+            composition.uvicorn,
+            "run",
+            side_effect=_ConstructionFailure("listener"),
+        ),
+        pytest.raises(_ConstructionFailure) as raised,
+    ):
+        composition.run_review_server(
+            tmp_path / "config.json",
+            tmp_path / "application.sqlite3",
+            tmp_path / "catalogue.sqlite3",
+            tmp_path / "artifacts",
+            "127.0.0.1",
+            18444,
+        )
+
+    assert str(raised.value) == "listener"
+    assert raised.value.__notes__ == [
+        "further shutdown failure: RuntimeError('stop failed')"
+    ]
+    application.stop.assert_called_once_with()
+    downloads.close.assert_called_once_with()
+    session_store.close.assert_called_once_with()
+
+
 def test_exact_schema_only_kill_boundary_restarts_setup_without_generic_recovery(
     tmp_path: Path,
 ) -> None:
