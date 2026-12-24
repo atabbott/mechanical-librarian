@@ -273,3 +273,7 @@ carries that track's provenance. Folder-level sidecars are still read once, by
 track 1's child, and carry none; they belong to the item only when no other
 item's audio or ebook file shares the folder
 ([ADR-0061](0061-audiobook-provider-posture.md#sidecar-association-1481)).
+
+## Declared part numbers (#1343)
+
+<!-- 1343-WORDING: ADR-0066 amendment: the key rule (tag disc number when every file states one with no step over 1, else file-name disc number under the same test, else none; file-name track number when it has more distinct values than the tag track number, else tag; chosen over the included files; malformed values absent), the per-disc comparison (gap: unnumbered tracks plus the first track after each hole per disc, a disc's first number not judged; disorder: a number not above the previous in its disc, or a disc below the previous; a repeat is disorder only), the fingerprint entry shape {"disc", "metadata", "track"} replacing "index" (single-file shape unchanged), and the gate AWAITING_OWNER_QUALIFICATION holding both kinds out of a work's Media health until the owner-run qualification. Clauses 1 and 9 above describe `index` and stay as decided text. -->

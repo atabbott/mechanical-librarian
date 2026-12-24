@@ -207,6 +207,7 @@ edition, and not at all if another provider compared the same edition and
 found none. No observation refuses an item. Where the evidence needed is
 absent nothing is stated and Library shows no Media health section, which is
 not an all-clear.
+<!-- 1343-WORDING: numbering-kinds sentence -->
 
 ## Provider discovery
 
