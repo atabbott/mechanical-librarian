@@ -184,8 +184,8 @@ A title may be elected by any of these, each with its own reason:
   (`sources_agree_title`), or removes one decoration
   (`decoration_tidy_<family>`). Unless two records came from the book's own
   ISBN, the agreed title must be the current one less at most one
-  decoration. A bracket is a decoration only as series text, and is removed
-  only when the series is kept. It refuses, and the title still asks with the
+  decoration. Either way, a bracket is a decoration only as series text, and
+  is removed only when the series is kept. It refuses, and the title still asks with the
   reason added, over an edition name (`title_edition_named`), a clean title
   that is the book's own series name (`title_is_series_name`), a bracketed
   series not kept (`decoration_tidy_series_unpreserved`) or another

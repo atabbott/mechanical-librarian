@@ -53,8 +53,8 @@ def _differs(current: str, record_title: str) -> bool:
 @pytest.mark.parametrize(
     ("current", "record_title"),
     (
-        ("Example Title (A Saga Novel)", "Example Title"),
-        ("Example Title", "Example Title (A Saga Novel)"),
+        ("Example Title (Saga Book 5)", "Example Title"),
+        ("Example Title", "Example Title (Saga Book 5)"),
         ("Saga 05 - Example Title", "Example Title"),
         ("Example & Title", "EXAMPLE AND TITLE"),
         ("Example Caf\u00e9", "Example Cafe"),
@@ -68,9 +68,11 @@ def test_a_record_title_written_alike_names_the_same_work(current, record_title)
     ("current", "record_title"),
     (
         ("Example Title", "Other Title"),
-        ("Example Title (A Saga Novel)", "Other Title"),
+        ("Example Title (Saga Book 5)", "Other Title"),
         ("Example Title", "Example Title (Illustrated Edition)"),
         ("Example Title", "Example Title: A History of Examples"),
+        ("Example Title (Unabridged)", "Example Title"),
+        ("Example Title", "Example Title (Penguin Classics)"),
     ),
 )
 def test_a_genuinely_different_record_title_still_names_another_work(

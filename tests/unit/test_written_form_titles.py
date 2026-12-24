@@ -524,3 +524,72 @@ def test_a_title_only_the_book_states_is_never_outvoted(current, titles) -> None
         ("isbn_title_material_conflict",),
     )
     assert "Other Work" in [a.value.value for a in result.alternatives]
+
+
+@pytest.mark.parametrize(
+    "bracket", ("(Unabridged)", "(Movie Tie-In)", "(Penguin Classics)"), ids=str
+)
+@pytest.mark.parametrize(
+    "titles",
+    (("Example Title", "Example Title"), ("EXAMPLE TITLE", "EXAMPLE TITLE")),
+    ids=("as_written", "capitals"),
+)
+def test_rule_3_never_drops_a_bracket_that_is_not_series_text(bracket, titles):
+    current = f"Example Title {bracket}"
+    result = _title(current=current, titles=titles, content_title=current)
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert "isbn_title_material_conflict" in result.reasons
+    assert "sources_agree_title" not in result.reasons
+    assert result.selected_alternative_id is None
+    assert current in {a.value.value for a in result.alternatives}
+
+
+def test_rule_3_asks_when_a_bracketed_series_it_would_drop_is_not_kept() -> None:
+    current = "Example Title (Saga, #2)"
+    result = _title(
+        current=current,
+        titles=("Example Title", "Example Title"),
+        content_title=current,
+    )
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert "decoration_tidy_series_unpreserved" in result.reasons
+    assert result.selected_alternative_id is None
+
+
+def test_rule_3_drops_a_bracketed_series_the_book_keeps() -> None:
+    current = "Example Title (Saga, #2)"
+    result = _title(
+        current=current,
+        titles=("Example Title", "Example Title"),
+        content_title=current,
+        target_series="Saga",
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.PROPOSE_CHANGE,
+        ("sources_agree_title",),
+    )
+    assert _selected(result) == "Example Title"
+
+
+@pytest.mark.parametrize(
+    "titles",
+    (
+        (
+            "Plain Work",
+            "Plain Work (Penguin Classics)",
+            "Plain Work (Penguin Classics)",
+        ),
+        ("Plain Work", "Plain Work (Movie Tie-In)", "Plain Work (Movie Tie-In)"),
+        ("Plain Work", "Plain Work (Unabridged)"),
+    ),
+    ids=("penguin_classics", "movie_tie_in", "unabridged"),
+)
+def test_rule_2_does_not_keep_over_a_bracket_that_is_not_series_text(titles):
+    result = _title(current="Plain Work", titles=titles)
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert "current_title_most_stated" not in result.reasons
+    assert len({a.value.value for a in result.alternatives}) == 2

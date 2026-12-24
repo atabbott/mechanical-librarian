@@ -280,11 +280,16 @@ def _no_series(_: str) -> bool:
 
 def titles_written_alike(left: str, right: str) -> bool:
     """Whether two titles name one work as written: equal keys, or equal once
-    one side loses one decoration that names no edition."""
+    one side loses one decoration that names no edition; a bracket counts
+    only when it reads as a series label."""
     left_key, right_key = title_key(left), title_key(right)
     return left_key == right_key or any(
         title_key(decoration.clean_title) == other
         and not edition_named(decoration.removed)
+        and (
+            decoration.family is not DecorationFamily.PARENTHESIZED_SERIES_NAME
+            or reads_as_series(decoration.removed, _no_series)
+        )
         for value, other in ((left, right_key), (right, left_key))
         for decoration in title_decorations(value, _no_series)
     )

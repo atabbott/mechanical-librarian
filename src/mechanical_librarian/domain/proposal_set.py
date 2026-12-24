@@ -3454,7 +3454,7 @@ def _current_title_kept(
                 title_key(decoration.clean_title) == current_key
                 and not edition_named(decoration.removed)
                 for spelling in titles.spellings[key]
-                for decoration in title_decorations(spelling, names_series)
+                for decoration in _closed_decorations(spelling, names_series)
             )
             for key in others
         )
@@ -3479,6 +3479,18 @@ def _closed_decorations(
     )
 
 
+def _drops_open_bracket(
+    current: str, key: str, names_series: Callable[[str], bool]
+) -> bool:
+    """Whether the agreed title is the current one less a bracket that is not
+    series text, such as "(Unabridged)", which is part of the title."""
+    return any(
+        decoration.family is DecorationFamily.PARENTHESIZED_SERIES_NAME
+        and title_key(decoration.clean_title) == key
+        for decoration in title_decorations(current, names_series)
+    )
+
+
 def _written_title_choice(
     current: str,
     titles: _WrittenTitles,
@@ -3489,8 +3501,10 @@ def _written_title_choice(
     and an empty key; None when neither applies.
 
     Rule 3 takes whatever title two records from the book's own ISBN agree
-    on, as ADR-0075's election does. Records found any other way agree only
-    on the current title written differently, less one closed decoration.
+    on, as ADR-0075's election does, except one that only drops a bracket
+    that is not series text, or a bracketed series the book does not keep.
+    Records found any other way agree only on the current title written
+    differently, less one closed decoration.
     """
     current_key = title_key(current)
     decorations = _closed_decorations(current, names_series)
@@ -3511,14 +3525,14 @@ def _written_title_choice(
             and len(titles.supported.get(key, ())) >= 2
             and (isbn_backed or removed is not None)
         ):
+            if removed is None and _drops_open_bracket(current, key, names_series):
+                return None
             if edition_named(current) and not any(map(edition_named, spellings)):
                 return "", TITLE_EDITION_NAMED_REASON
             if any(map(names_series, spellings)):
                 return "", TITLE_IS_SERIES_NAME_REASON
-            if (
-                not isbn_backed
-                and removed is not None
-                and not _decoration_series_kept(removed, series_kept)
+            if removed is not None and not _decoration_series_kept(
+                removed, series_kept
             ):
                 return "", DECORATION_TIDY_SERIES_UNPRESERVED_REASON
             return key, SOURCES_AGREE_TITLE_REASON

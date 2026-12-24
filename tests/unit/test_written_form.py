@@ -224,10 +224,10 @@ def test_the_closed_edition_vocabulary(text, named) -> None:
 
 
 def test_a_title_differing_by_one_decoration_is_written_alike() -> None:
-    assert titles_written_alike("Example Title", "Example Title (A Saga Novel)")
-    assert titles_written_alike("Example Title (A Saga Novel)", "EXAMPLE TITLE")
+    assert titles_written_alike("Example Title", "Example Title (Saga Book 5)")
+    assert titles_written_alike("Example Title (Saga Book 5)", "EXAMPLE TITLE")
     assert titles_written_alike("Example & Title", "Example and Title")
-    assert not titles_written_alike("Example Title", "Other Title (A Saga Novel)")
+    assert not titles_written_alike("Example Title", "Other Title (Saga Book 5)")
     assert not titles_written_alike(
         "Example Title", "Example Title (Illustrated Edition)"
     )
@@ -252,3 +252,14 @@ def test_a_bracket_reads_as_series_by_label_alone(segment, series) -> None:
 
 def test_a_bracket_reads_as_series_when_the_book_names_it() -> None:
     assert reads_as_series("The Sequence", lambda text: text == "The Sequence")
+
+
+@pytest.mark.parametrize(
+    "bracket", ("(Unabridged)", "(Movie Tie-In)", "(Penguin Classics)"), ids=str
+)
+def test_a_bracket_that_is_not_series_text_names_another_title(bracket) -> None:
+    assert not titles_written_alike(f"Example Title {bracket}", "Example Title")
+
+
+def test_a_bracketed_series_label_is_written_alike() -> None:
+    assert titles_written_alike("Example Title (Saga Book 5)", "Example Title")

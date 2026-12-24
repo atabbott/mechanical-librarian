@@ -62,7 +62,7 @@ from tests.support.evidence_led_titles import isbn_title_report
 
 SERIES_PREFIX = "Saga 05 - Example Title"
 BLURB = "Example Title: The brand new epic Saga novel from the international bestseller"
-SAGA_NOVEL = "Example Title (A Saga Novel)"
+SAGA_NOVEL = "Example Title (Saga Book 5)"
 
 # Each report as the written-form tests build it, by name.
 _OPTIONS: dict[str, dict[str, object]] = {

@@ -485,8 +485,10 @@ rule outvotes it.
    sources state a title and no source states another, it replaces the
    current one. Where at least two of those records came from the book's own
    ISBN, the title may leave out other text of the current one, as ADR-0075's
-   election already does. Records found any other way must state the current
-   title written differently, less at most one decoration.
+   election already does, except bracketed text that is not series text, or
+   a bracketed series the book does not keep (rule 4). Records found any
+   other way must state the current title written differently, less at most
+   one decoration.
 4. *Take the clean title.* The current title is replaced when removing one
    decoration leaves a title that at least two independent sources state,
    and at least as many as state the current title. One source is enough
