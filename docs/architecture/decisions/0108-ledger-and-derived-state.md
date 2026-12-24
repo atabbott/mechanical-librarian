@@ -1351,7 +1351,8 @@ cleanup.
    The waiting page and setup delete nothing. Settings shows the day, and
    so does the upgrade notice.
 2. **Cleanup beside the copy.** Each copy has `epoch-<n>.files`, the names
-   in the artifact store and the retained-cover store when it was taken,
+   in the artifact store and, of the retained-cover store, only the originals
+   the copy can still put back (ADR-0093's #1418 amendment), when it was taken,
    written after the copy's rename and deleted before the copy. While a
    restore point is held, the sweep keeps what any held copy's list names
    and retained-cover removals skip those originals; anything else follows
