@@ -84,6 +84,7 @@ How the pipeline prepares each work, stage by stage:
   - [Cover observation smoke](operations/cover-observation-smoke.md)
   - [Ebook evidence batches](operations/ebook-evidence-batches.md)
   - [Hardcover series sample](operations/hardcover-series-sample.md)
+  - [LibraForge benchmark](operations/libraforge-benchmark.md)
   - [Match-dropout measurement](operations/match-dropout-measurement.md)
   - [Model qualifier](operations/model-qualifier.md)
   - [Owner labels](operations/owner-labels.md)

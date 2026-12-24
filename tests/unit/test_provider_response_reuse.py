@@ -77,7 +77,7 @@ class _Pacer:
     def __init__(self) -> None:
         self.waits = 0
 
-    def wait(self, deadline: float | None) -> bool:
+    def wait(self, deadline: float | None, *, cost: int = 1) -> bool:
         self.waits += 1
         return True
 
