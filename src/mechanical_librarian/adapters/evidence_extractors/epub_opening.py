@@ -9,6 +9,7 @@ import re
 import time
 import unicodedata
 import zipfile
+import zlib
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -1608,7 +1609,7 @@ def _read_member(
             return b"".join(chunks)
     except (_AggregateRejected, _ResourceRejected):
         raise
-    except (KeyError, OSError, RuntimeError, zipfile.BadZipFile):
+    except (KeyError, OSError, RuntimeError, zipfile.BadZipFile, zlib.error):
         raise ValueError("member read failed") from None
 
 
