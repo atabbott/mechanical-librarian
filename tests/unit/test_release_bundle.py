@@ -124,7 +124,7 @@ def test_install_notes_are_rendered_for_the_release(tmp_path: Path) -> None:
 
 def test_the_check_runs_exactly_the_commands_of_the_install_notes() -> None:
     notes = (ROOT / bundle.INSTALL_SOURCE).read_text(encoding="utf-8")
-    assert set(re.findall(r"```(\w*)\n", notes)) <= {"text", "yaml", "json", ""}
+    assert set(re.findall(r"```([^\n]*)\n", notes)) <= {"text", "yaml", "json", ""}
     blocks = re.findall(r"```text\n(.*?)```", notes, flags=re.DOTALL)
     commands = tuple(
         line.strip() for block in blocks for line in block.splitlines() if line.strip()
