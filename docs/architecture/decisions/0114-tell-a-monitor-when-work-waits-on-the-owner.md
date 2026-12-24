@@ -7,7 +7,7 @@
 - Amends: none
 - Supersedes: none
 - Superseded by: none
-- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer); #2211 (cleanups tried again daily; proposed)
+- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer); #2211 (cleanups tried again daily; accepted 2026-12-24, the owner's own answer)
 
 ## Context
 
@@ -166,7 +166,7 @@ would be `needs_owner` almost always and a monitor would be ignored.
 
 ## Amendment: cleanups tried again daily (#2211)
 
-- Status: proposed
+- Status: accepted (2026-12-24, the owner's own answer)
 
 It adds one cause to what decision 5 says the signed-in status carries.
 Decisions 1 to 4 stand as written.

@@ -124,6 +124,6 @@ status line that says who accepted it and when.
 | [0111](0111-look-a-matched-record-up-before-letting-it-go.md) | accepted | Look a matched record up before a search lets it go |
 | [0112](0112-keep-the-reviewers-answers.md) | accepted; amended by 0108 and 0113 | Keep the reviewer's answers and reuse them, checked like live ones |
 | [0113](0113-keep-downloaded-covers.md) | accepted; amended by 0108 | Keep downloaded covers and reuse them, checked like live ones |
-| [0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md) | accepted; #2211 amendment proposed | Tell an outside monitor when work waits on the owner |
+| [0114](0114-tell-a-monitor-when-work-waits-on-the-owner.md) | accepted; #2211 amendment accepted | Tell an outside monitor when work waits on the owner |
 | [0115](0115-let-automatic-write-the-chosen-advisers-descriptions.md) | accepted | Let Automatic write the chosen adviser's descriptions without per-model approval |
 | [0116](0116-cut-releases-from-main-on-a-temporary-release-branch.md) | accepted | Cut releases from main and tag them on a temporary release branch |
