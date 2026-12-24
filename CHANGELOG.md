@@ -1020,6 +1020,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Ledger migration.** Write permission now belongs to the Audiobookshelf
+  library it was given for. When Settings names another library ID for a
+  library, on the same server or another, nothing is written there until you
+  give permission again, and Activity says why it lapsed. A new address for
+  the same library keeps it (#2418).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,

@@ -3907,7 +3907,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     consent.connection,
                     consent.library,
                 ):
-                    # Given for the library Settings named before (#ISSUE).
+                    # Given for the library Settings named before (#2418).
                     lapsed.add(
                         (consent.connection, consent.library, "library_changed")
                     )
@@ -6576,7 +6576,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 ):
                     raise FieldEffectError("consent")
                 # A permission an earlier build kept is bound to the library
-                # Settings names at its first write (#ISSUE).
+                # Settings names at its first write (#2418).
                 bind_consent_library(
                     self._connection,
                     self._consent_library_ids(),

@@ -4388,7 +4388,7 @@ def test_a_permission_kept_from_an_earlier_build_is_bound_at_its_first_write(
     effects: _EffectEnvironment,
 ) -> None:
     """No row says which library an earlier build's permission was given
-    for, so its first write binds it to the one Settings names (#ISSUE)."""
+    for, so its first write binds it to the one Settings names (#2418)."""
     operation = _plan(effects, suffix="e")
     _consent_library(effects, "library-1")
     assert [] == _consent_library_rows(effects)
@@ -4404,7 +4404,7 @@ def test_a_library_pointed_elsewhere_loses_the_claim_race(
     effects: _EffectEnvironment,
 ) -> None:
     """A write planned before Settings named another library is never sent
-    to it: the claim reads the permission against the library (#ISSUE)."""
+    to it: the claim reads the permission against the library (#2418)."""
     operation = _plan(effects, suffix="e")
     _consent_library(effects, "library-1")
     effects.repository._connection.execute(

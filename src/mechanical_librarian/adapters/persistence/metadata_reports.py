@@ -1045,7 +1045,7 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def bind_consent_library_ids(
         self, libraries: Iterable[LibraryConfiguration]
     ) -> None:
-        """Check write permission against the library Settings names (#ISSUE)."""
+        """Check write permission against the library Settings names (#2418)."""
         self._consent_library_ids = {
             (library.connection, library.name): library.library_id
             for library in libraries
