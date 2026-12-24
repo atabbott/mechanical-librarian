@@ -148,8 +148,6 @@ brackets are GitHub issues.
   answers kept and asked again until you dismiss it. A failed Resume automatic
   handling is said even where Resume is not offered, and Retry failed works
   shows only while failed works remain (#2039).
-  Automatic offers while Automatic is on. Withdraw works beside Automatic's
-  decision (#2038).
 - **Clean rebuild required.** After this rebuild, an upgrade that changes only
   what preparation rebuilds keeps your settings, consents and write history,
   and each answer and cover choice as its report lists. Startup says when one
@@ -1032,6 +1030,9 @@ brackets are GitHub issues.
   reviewer save, at Scan now, or by itself 1, 2, 4, 8 and 16 hours on. Kept
   or left covers stay decided; an unwritten choice stays if its picture is
   offered again, but a larger copy or Put back is asked again (#2289).
+- Covers lists a work whose comparison recommends no cover under Choose,
+  as the opened work shows it, not under Switch suggested. An audiobook whose
+  recording is not admitted and whose cover is missing was listed there (#2281).
 - Pressing Scan now or Retry a third time on a library with a cover whose
   reviewer answer failed no longer stops preparation for every library, a
   stop that a restart did not clear. Each press scans that library afresh,
