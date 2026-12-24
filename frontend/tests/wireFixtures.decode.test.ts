@@ -74,7 +74,7 @@ describe('captured wire fixtures', () => {
   // while a recording is not admitted (#2239) and the three Names reads
   // (#1522).
   it('has a capture for every operation 2a-i records', () => {
-    expect(Object.keys(captures)).toHaveLength(43)
+    expect(Object.keys(captures)).toHaveLength(44)
   })
 
   it.each(Object.entries(captures))('%s decodes by operation and status', (_file, wire) => {
