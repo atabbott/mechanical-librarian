@@ -231,6 +231,35 @@ def test_any_other_store_is_left_for_its_opener_unchanged(
             _open(store, path)
 
 
+@pytest.mark.parametrize("store", list(PATHS))
+def test_a_store_whose_schema_text_is_not_utf8_is_left_and_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str
+) -> None:
+    """One damaged bit in the schema's own text: SQLite can no longer read
+    the schema, and its complaint quotes bytes that are not UTF-8."""
+    data = _volume(tmp_path)
+    path = _build(data, store, "exact")
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA journal_mode=DELETE")
+    (statement,) = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid DESC"
+    ).fetchone()
+    connection.close()
+    content = bytearray(path.read_bytes())
+    content[content.index(statement.encode()) + len("CREATE ") + 1] ^= 0x80
+    path.write_bytes(bytes(content))
+    before = _snapshot(data)
+
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+    assert _events(capsys) == []
+    if store in CACHES:
+        # A cache's opener refuses it, so the server degrades to live requests.
+        with pytest.raises(MetadataReportError):
+            _open(store, path)
+        assert _snapshot(data) == before
+
+
 # A table of each store's file with a CHECK constraint: one row fails it, one
 # CHECK is beside a comment and so cannot be read, and one row passes.
 _CHECKED = {

@@ -399,6 +399,25 @@ def test_the_schema_refuses_values_keep_never_writes(tmp_path: Path) -> None:
     connection.close()
 
 
+def test_a_store_with_damaged_schema_text_degrades_with_one_event(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One damaged bit in an index's statement: SQLite's complaint quotes
+    bytes that are not UTF-8, and the store is still only unavailable."""
+    path = _path(tmp_path)
+    _store(tmp_path).close()
+    content = bytearray(path.read_bytes())
+    content[content.index(b"CREATE INDEX cover_downloads_by_age") + 8] ^= 0x80
+    path.write_bytes(bytes(content))
+    capsys.readouterr()
+
+    assert open_cover_download_store(path) is None
+    assert path.read_bytes() == bytes(content)
+    assert [event["store_fault"] for event in _events(capsys.readouterr().err)] == [
+        "unavailable"
+    ]
+
+
 def test_a_store_that_cannot_be_used_degrades_with_one_event(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
