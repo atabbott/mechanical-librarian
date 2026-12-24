@@ -1075,14 +1075,17 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             # library: it keeps that discovery, which leaves it processing,
             # rather than skipping or interrupting it. One whose discovery
             # failed is queued for another. Only a reopen moves the time past
-            # the close: every work of the cohort runs this, and an open scan
-            # keeps the activation's time.
+            # the close and, as `_REOPEN_LATEST_SCAN_SQL`, starts no
+            # rediscovery on the closed run's count: every work of the cohort
+            # runs this, and an open scan keeps the activation's time and count.
             self._connection.execute(
                 _REDISCOVER_FAILED_LATEST_SCAN_SQL,
                 (activated_at, activated_at, work[0]),
             )
             self._connection.execute(
                 "UPDATE review_preparation_scans SET state='processing',"
+                "refresh_count=CASE WHEN state IN ('completed','completed_with_failures') "
+                "THEN 0 ELSE refresh_count END,"
                 "updated_at=CASE WHEN state IN ('completed','completed_with_failures') "
                 "THEN "
                 + _REOPENED_AT_SQL

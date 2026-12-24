@@ -1221,8 +1221,12 @@ _REDISCOVER_FAILED_LATEST_SCAN_SQL = (
     + _LIBRARY_LATEST_SCAN_SQL
     + " AND discovery_failure IS NOT NULL"
 )
+# A closed scan opened again for requeued work starts with none of the three
+# rediscoveries a run may make (#2062): those were the closed run's, so a
+# Scan now made while the scan is open again still rediscovers its library.
 _REOPEN_LATEST_SCAN_SQL = (
-    "UPDATE review_preparation_scans SET state='processing',updated_at="
+    "UPDATE review_preparation_scans SET state='processing',refresh_count=0,"
+    "updated_at="
     + _REOPENED_AT_SQL
     + " WHERE scan_id="
     + _LIBRARY_LATEST_SCAN_SQL

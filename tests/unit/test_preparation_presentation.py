@@ -352,6 +352,9 @@ def test_a_scan_settled_past_its_rediscoveries_ends_an_enrollment_with_no_cycle(
 
     connection.execute("BEGIN IMMEDIATE")
     review_preparation._reopen_latest_scan(connection, work_id, 32)
+    # A reopen once kept the closed run's rediscoveries; a store written
+    # then holds them still.
+    connection.execute("UPDATE review_preparation_scans SET refresh_count=3")
     connection.execute("COMMIT")
     repository.request_review_scan(
         "primary",

@@ -260,7 +260,8 @@ def recover_stranded_preparation_work(
             (scan_id, connection_name, library_name, scan_id),
         ).rowcount
         connection.execute(
-            "UPDATE review_preparation_scans SET state='processing',updated_at="
+            "UPDATE review_preparation_scans SET state='processing',refresh_count=0,"
+            "updated_at="
             + _REOPENED_AT_SQL
             + " WHERE scan_id=? AND state IN ('completed','completed_with_failures') "
             "AND EXISTS(SELECT 1 FROM review_preparation_work w "
