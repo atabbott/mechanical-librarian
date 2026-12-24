@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
+import resource
 import struct
 import subprocess
 import sys
@@ -226,6 +228,7 @@ def test_entrypoint_import_does_not_load_network_database_or_secret_implementati
     source = Path(__file__).parents[2] / "src"
     program = """
 import json
+import os
 import sys
 import mechanical_librarian.bootstrap.epub_child
 forbidden = (
@@ -3292,3 +3295,64 @@ def test_an_encrypted_declared_cover_is_never_opened() -> None:
         ("declared", False, True),
         ("unsupported_format", True, False),
     ]
+
+
+def test_the_epub_childs_cpu_limit_leaves_room_to_answer_it() -> None:
+    """The kernel signals at the soft limit and kills at the hard one."""
+    applied: list[tuple[int, tuple[int, int]]] = []
+    with (
+        patch.object(
+            child.resource,
+            "getrlimit",
+            return_value=(resource.RLIM_INFINITY, resource.RLIM_INFINITY),
+        ),
+        patch.object(
+            child.resource,
+            "setrlimit",
+            side_effect=lambda limit, value: applied.append((limit, value)),
+        ),
+    ):
+        child._apply_limits()
+
+    [(soft, hard)] = [value for limit, value in applied if limit == resource.RLIMIT_CPU]
+    assert soft == child._CPU_SECONDS
+    assert hard > soft
+
+
+def test_an_epub_child_past_its_cpu_limit_exits_with_the_resource_code() -> None:
+    """The real entry point, its limit lowered to one second, never answering."""
+    program = (
+        "import sys\n"
+        "from mechanical_librarian.bootstrap import epub_child\n"
+        "epub_child._CPU_SECONDS = 1\n"
+        "def busy(*_arguments):\n"
+        "    while True:\n"
+        "        pass\n"
+        "epub_child._read_context = busy\n"
+        "raise SystemExit(epub_child.main(sys.argv[1:]))\n"
+    )
+    control_read, control_write = os.pipe()
+    try:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                program,
+                "0",
+                str(control_read),
+                str(os.getpid()),
+            ],
+            stdin=subprocess.DEVNULL,
+            pass_fds=(control_read,),
+            capture_output=True,
+            env={"PYTHONPATH": str(Path(child.__file__).parents[2])},
+            cwd="/",
+            timeout=30,
+        )
+    finally:
+        os.close(control_read)
+        os.close(control_write)
+
+    assert sys.platform != "linux" or completed.returncode == 71
+    assert completed.stdout == b""
