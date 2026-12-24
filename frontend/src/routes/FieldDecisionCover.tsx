@@ -889,10 +889,20 @@ function CoverReviewStatus({
   consideration: CoverConsideration
   field: ReviewField
 }) {
+  // With no reviewer asked (no AI model connected, or an audiobook's covers,
+  // which are never reviewed visually) nothing is wrong, so the comparison is
+  // a manual one. A reviewer that was asked and could not answer, or whose
+  // profile is refused, still says so (#2320).
+  const noReviewerAsked =
+    consideration.reviewerStatus === 'unavailable' &&
+    consideration.reviewerEngine === null &&
+    consideration.reviewerUnavailableReason === null
   const reviewerLabel =
     consideration.reviewerStatus === 'completed'
       ? 'Visual review complete'
-      : consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable'
+      : (consideration.reviewerStatus === 'failed' ||
+            consideration.reviewerStatus === 'unavailable') &&
+          !noReviewerAsked
         ? 'Visual review is unavailable.'
         : 'Manual cover comparison'
   // A review that failed at chat time says what to change (#1330-#1332).

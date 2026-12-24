@@ -5847,6 +5847,61 @@ describe('Library route', () => {
     }
     return { consideration, coverField }
   }
+  // With no reviewer asked (no AI model, or an audiobook) the comparison is a
+  // manual one, in plain words; a reviewer that was asked and could not
+  // answer still says so (#2320).
+  it.each([
+    ['no reviewer was asked', 'unavailable', null, null, 'Manual cover comparison'],
+    [
+      'a connected reviewer could not answer',
+      'unavailable',
+      'openrouter',
+      null,
+      'Visual review is unavailable.',
+    ],
+    ['a reviewer failed', 'failed', null, null, 'Visual review is unavailable.'],
+    [
+      'a refused reviewer profile',
+      'unavailable',
+      null,
+      'profile contract requires process_limit=32',
+      'Visual review is unavailable.',
+    ],
+    ['a completed review', 'completed', 'anthropic', null, 'Visual review complete'],
+  ] as const)(
+    'labels the cover comparison when %s',
+    async (_case, reviewerStatus, reviewerEngine, reviewerUnavailableReason, label) => {
+      const { consideration, coverField } = coverChecks()
+      renderRoute('/library?lens=all&preview=case-1&field=cover', {
+        ...createHttp(),
+        getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+          ...detail,
+          fields: [
+            {
+              ...coverField,
+              coverConsideration: {
+                ...consideration,
+                providerFetching: false,
+                ready: true,
+                reviewerStatus,
+                reviewerEngine,
+                reviewerUnavailableReason,
+              },
+            },
+          ],
+        })),
+      })
+      const comparison = await screen.findByLabelText('Choose a cover')
+      expect(within(comparison).getByText(label, { exact: true })).toBeVisible()
+      for (const other of [
+        'Manual cover comparison',
+        'Visual review is unavailable.',
+        'Visual review complete',
+      ].filter((text) => text !== label))
+        expect(within(comparison).queryByText(other, { exact: true })).toBeNull()
+    },
+  )
+
   // A cover the owner took over from Automatic shows the existing Resume
   // panel once Automatic would switch it again, after the covers, so the
   // cards do not move (#1372 PR 5, K9).

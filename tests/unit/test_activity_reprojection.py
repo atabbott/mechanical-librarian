@@ -551,6 +551,78 @@ def test_description_and_cover_candidates_project_exactly(tmp_path: Path) -> Non
         repository.close()
 
 
+
+@pytest.mark.parametrize(
+    ("document", "rows"),
+    (
+        # No reviewer was asked: no AI model, or an audiobook's covers (#2320).
+        ({"reviewer_status": "unavailable", "reviewer_engine": None}, 1),
+        ({"reviewer_status": "unavailable"}, 1),
+        # A reviewer that was asked and could not answer keeps its row.
+        ({"reviewer_status": "unavailable", "reviewer_engine": "openrouter"}, 2),
+        ({"reviewer_status": "failed", "reviewer_engine": None}, 2),
+        ({"reviewer_status": "completed", "reviewer_engine": "anthropic"}, 2),
+    ),
+    ids=("no_engine", "engine_absent", "engine_unavailable", "failed", "completed"),
+)
+def test_an_automatic_preparation_that_asked_no_reviewer_has_no_row(
+    tmp_path: Path, document: dict[str, object], rows: int
+) -> None:
+    """No advice was asked for, so no "Cover advice unavailable" row (#2320).
+
+    The owner's own retry keeps its row whatever the reviewer did, and every
+    candidate set still projects the full projection's partitions.
+    """
+    repository, _, binding, _, _ = _prepared(tmp_path)
+    connection = repository._connection
+    report_id, digest = connection.execute(
+        "SELECT report.report_id,report.document_digest FROM review_cases review "
+        "JOIN metadata_reports report ON report.report_id=review.report_id "
+        "WHERE review.review_case_id=?",
+        (binding.review_case_id,),
+    ).fetchone()
+    consideration_id = "cover_consideration_" + "a" * 64
+    connection.execute(
+        "INSERT INTO cover_considerations(consideration_id,review_case_id,report_id,"
+        "replay_digest,document_digest,supersedes_id,occurred_at,document,"
+        "currentness_document) VALUES(?,?,?,?,?,NULL,12,?,'null')",
+        (
+            consideration_id,
+            binding.review_case_id,
+            report_id,
+            "b" * 64,
+            "c" * 64,
+            json.dumps({"report_document_digest": digest, **document}),
+        ),
+    )
+    for index, kind in enumerate(("automatic_prepared", "owner_retry_prepared")):
+        connection.execute(
+            "INSERT INTO cover_consideration_events(event_id,consideration_id,"
+            "review_case_id,kind,decision_id,occurred_at,document) "
+            "VALUES(?,?,?,?,NULL,?,'{}')",
+            (
+                "cover_consideration_event_" + str(index) * 64,
+                consideration_id,
+                binding.review_case_id,
+                kind,
+                14 + index,
+            ),
+        )
+    connection.commit()
+    reader = open_repository(
+        tmp_path / "reports.sqlite", create=False, authority=repository.authority
+    )
+    try:
+        existing = _assert_restriction(reader, facts=False)
+        safeguards = {
+            identity for kind, identity in existing if kind == "cover_safeguard"
+        }
+        assert len(safeguards) == rows
+        assert "cover_consideration_event_" + "1" * 64 in safeguards
+    finally:
+        reader.close()
+        repository.close()
+
 def _duplicate_candidate(
     repository: SQLiteMetadataReportRepository, identifier: str, *, first: bool
 ) -> str:
