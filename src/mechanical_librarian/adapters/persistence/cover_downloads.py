@@ -241,7 +241,7 @@ class SQLiteCoverDownloadStore:
                     (digest, len(content), content),
                 )
                 held = self._connection.execute(_HELD, (key,)).fetchone()
-                self._connection.execute(
+                replaced = self._connection.execute(
                     "INSERT INTO cover_downloads(address_digest,redirects,fetched_at_us,"
                     "media_type,final_host,content_digest) VALUES(?,?,?,?,?,?) "
                     "ON CONFLICT(address_digest) DO UPDATE SET "
@@ -257,13 +257,15 @@ class SQLiteCoverDownloadStore:
                         None if final_host is None else final_host.value,
                         digest,
                     ),
-                )
+                ).rowcount
                 # Whichever of the two pictures the address no longer names.
                 for released in {digest, *(() if held is None else held)}:
                     self._connection.execute(_DELETE_ORPHAN, (released, released))
                 self._prune()
                 self._connection.execute("COMMIT")
-                self._withdrawn.discard(key)
+                # An older download that left the held one in place ends no miss.
+                if replaced:
+                    self._withdrawn.discard(key)
             except (sqlite3.Error, ValueError, TypeError, AttributeError):
                 self._rollback()
                 emit_cover_download_fault("write_failed")
@@ -290,17 +292,20 @@ class SQLiteCoverDownloadStore:
                 key = cover_download_key(address, redirects)
                 self._connection.execute("BEGIN IMMEDIATE")
                 held = self._connection.execute(_HELD_AT, (key,)).fetchone()
-                if held is not None and (
+                removed = held is not None and (
                     (refused is None or held[0] == hashlib.sha256(refused).hexdigest())
                     and (
                         before_us is None
                         or type(held[1]) is not int
                         or held[1] < before_us
                     )
-                ):
+                )
+                if held is not None and removed:
                     self._release(key, held[0])
                 self._connection.execute("COMMIT")
-                self._withdrawn.discard(key)
+                # A removal that left the download in place ends no miss.
+                if held is None or removed:
+                    self._withdrawn.discard(key)
             except (sqlite3.Error, ValueError, TypeError):
                 self._rollback()
                 if key is not None and refused is None:
