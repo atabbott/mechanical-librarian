@@ -26,7 +26,7 @@ permission to write a field you allowed; Automatic was suspended because a
 decision could not be recorded; preparation stopped; or a field write stopped
 for good: tried 12 times without success or until its history had room for
 no more tries, a description whose formatting
-can't be written, or a cover whose write failed. A book, connection, field or write that is tried
+can't be written, or a cover whose write failed. A book, connection, field, write or cleanup that is tried
 again by itself, a book or source in a library you
 removed, your own pause or suspension, and fields to review do not count. A
 server whose word could not be checked for five minutes answers
@@ -51,7 +51,10 @@ is `write_permission`; an unavailable field, a lost connection and a held
 field are `write_field_unavailable`, `write_connection` and `write_hold`, which
 clear by themselves. A write that stopped and is tried again on the hold's
 backoff is `write_retry`; once it has stopped trying, or when it can't be
-retried, it is `write_stopped`, which needs you (#2245). A source waiting for Retry now is `provider_recovery`.
+retried, it is `write_stopped`, which needs you (#2245).
+A cleanup that has failed three times and is tried again once a day is
+automatic recovery with cause `cleanup_retry`: one runtime incident whose
+count is how many are waiting, up to 64 (#2211). A source waiting for Retry now is `provider_recovery`.
 Your Writes pause is `owner_pause`, your Automatic pause `automatic_pause` and
 your suspension `owner_suspension`; a suspension set because an automatic decision
 could not be recorded is `automatic_suspension`.

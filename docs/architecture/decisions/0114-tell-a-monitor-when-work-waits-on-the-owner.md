@@ -7,7 +7,7 @@
 - Amends: none
 - Supersedes: none
 - Superseded by: none
-- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer)
+- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer); #2211 (cleanups tried again daily; proposed)
 
 ## Context
 
@@ -163,3 +163,32 @@ would be `needs_owner` almost always and a monitor would be ignored.
 - An integration test on real stores: a book failed on a refused setting
   answers `needs_owner`, Scan now answers `ok`, and a book failed for a
   temporary reason answers `ok`.
+
+## Amendment: cleanups tried again daily (#2211)
+
+- Status: proposed
+
+It adds one cause to what decision 5 says the signed-in status carries.
+Decisions 1 to 4 stand as written.
+
+1. **Tried again until it succeeds.** A cleanup removes a cover recovery
+   file or a kept original. One that has failed three times is tried again
+   once a day after each failed try, with no last try. A restart does not
+   try it sooner. Before this, it was never tried again and nothing showed
+   it.
+2. **Listed in the signed-in status.** While it waits it is
+   `automatic_recovery`/`cleanup_retry`: one runtime incident whose count is
+   how many are waiting, up to 64. A kept original that a held restore point
+   names is not removed until that restore point is deleted or lapses. If
+   its removal has failed three times, it stays listed until then.
+3. **Not counted.** It retries by itself, so decision 1 already excludes
+   it. `/health/owner` and `summary.needs_owner` do not count it. Activity
+   does not show it.
+4. **No version moves.** The status stays `operational-status-v4`: `cause`
+   was already an open code, and no existing value changes meaning.
+
+**Validation.** `tests/unit/test_operations.py`: `cleanup_retry` answers
+`ok`. `tests/unit/test_field_effects.py` and
+`tests/unit/test_cover_retention.py`: a cleanup out of attempts is not tried
+before a day has passed, is tried once a day after it, and is counted in
+the one incident while it waits.

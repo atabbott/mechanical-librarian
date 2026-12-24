@@ -1020,6 +1020,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A cover cleanup that failed three times was never tried again, and
+  nothing showed it. It is now tried again once a day until it succeeds.
+  While it waits, signed-in status lists it as automatic recovery with
+  cause `cleanup_retry`. `/health/owner` does not count it and Activity
+  does not show it (#2211).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
