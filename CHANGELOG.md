@@ -1020,6 +1020,17 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A work's cover comparison now reads "Manual cover comparison" when no
+  reviewer was asked: no AI model is connected, or the covers are an
+  audiobook's. It read "Visual review is unavailable." A reviewer that was
+  asked and could not answer still shows that warning. Activity no longer
+  lists "Cover advice unavailable" for a comparison that asked no reviewer
+  (#2320).
+- A question whose sources disagree no longer also says "No value was chosen
+  for you, and no more specific reason is known." The field's note "The
+  sources disagree. Choose the value yourself" says it once. A current value
+  that no source confirms now gives its reason: "No source confirms the
+  current value, so changing it is left to you." (#2321).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
