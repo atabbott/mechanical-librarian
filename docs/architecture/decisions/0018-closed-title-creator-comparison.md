@@ -219,3 +219,33 @@ three drama genres; a product's title is not read for it. The title-variant
 veto and every other floor are unchanged, and admitting a dramatised recording
 to a dramatised listing remains a separate decision. The report schema
 advances to `metadata-report-v84`.
+
+## #1878 amendment (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24, with two
+  clarifications accepted the same day).
+
+Audible and Audnexus list a translator inside a product's authors, with the
+role after the name: "Name — Translator" or "Name - translator". The #1880
+parser reads it with a second closed table, the translator words
+`translator`, `traducteur`, `übersetzer` and `tradução`. A matching credit is a
+work contributor claim with role `translator`, the bare name and the credit as
+the source listed it; it is no longer an author. A listing whose only author
+is a translator states no author and is refused. On an audiobook, a local
+author credit that ends in the same suffix is left out of the local author
+set; the record and every write keep the stored value.
+
+The translation veto still applies to every ebook and to every translator a
+source gives as a structured role. On an audiobook, a translator read from the
+candidate's author list does not veto when all of these hold: at least one
+author remains; the remaining authors match the complete local author set;
+the recording is inside the tight runtime band; the narrators agree; and where
+both sides state a language, the languages agree. Every other veto still
+refuses. A listed translator does not veto a recording that the ASIN in its
+own files identifies, which compares no authors, so a recording matched that
+way today stays matched. A local credit that names the translator without a
+suffix still refuses. Initial qualification, retry successors, persisted
+readback and ProposalSet replay read the one predicate. A stored author whom
+an audiobook listing credits as translator is never proposed for removal. The
+comparison policy stays `-v6`; the report schema advances to
+`metadata-report-v89`.

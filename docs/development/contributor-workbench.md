@@ -140,6 +140,25 @@ No scenario sends a reviewer request; the installed application owns cover
 observation. Packet content, provider metadata, images and visible text are
 hostile evidence.
 
+## Metadata report scenarios
+
+The `report-observe`, `report-inspect` and `cover-inspect` scenarios run the
+`GenerateMetadataReport` operation
+([metadata report](../operations/metadata-report.md)). Its `ReportRequest`
+actions are `observe` (build a report for a named connection, library and
+item), `inspect` (reopen one report by ID), `inspect-current` (reopen the
+current report for a known scope) and `cover` (a report-bound cover preview).
+
+The last three need no configuration, credentials, target access, provider or
+network. Success returns the exact persisted canonical JSON; failure returns
+one fixed, bounded diagnostic with no paths, credentials, target values,
+provider bodies or EPUB text. A report's cover evidence is a source outcome
+and a private artifact reference. The cover preview is a private
+digest-addressed artifact that contacts nothing and cannot fetch originals.
+Each decoded artifact records `measures`: perceptual, difference, colour and
+layout measures computed inside the constrained decoder from the oriented
+320×480 preview, never from stated sizes or embedded metadata (#1363).
+
 ## Tests
 
 Focused tests cover catalogue reach, fail-closed inputs, private-corpus

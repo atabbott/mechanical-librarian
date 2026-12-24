@@ -603,6 +603,15 @@ brackets are GitHub issues.
 
 ## 0.31.0 — Coverage: admission rules and reviewer-informed covers (in progress)
 
+- **Derived regeneration required.** Audible and Audnexus list a translator
+  among a book's authors, as "Name - translator". Matching now reads that
+  name as a translator. A translated audiobook matches when its other authors
+  are the work's own, its running time is within 90 seconds of the work's,
+  both name a narrator in common and any language both state is the same. An
+  author in Audiobookshelf ending in " - translator" is left out of the
+  comparison and stays as stored. A translated ebook still never matches
+  (#1878).
+
 - **Clean rebuild required.** With Book matching set to "Same title and any
   author", a source record that lists only some of the book's authors, or all
   of them and others, now counts as the same book. One that leaves out one of

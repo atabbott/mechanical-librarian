@@ -10,24 +10,9 @@ operation. The report decides nothing; the
 
 ## Running and reopening a report
 
-Contributors run the operation only through the `report-observe`,
-`report-inspect` and
-`cover-inspect` scenarios of the
-[contributor workbench](../development/contributor-workbench.md), against
-disposable state. Its `ReportRequest` actions are `observe` (build a report
-for a named connection, library and item), `inspect` (reopen one report by
-ID), `inspect-current` (reopen the current report for a known scope) and
-`cover` (a report-bound cover preview).
-
-The last three need no configuration, credentials, target access, provider or
-network. Success returns the exact persisted canonical JSON; failure returns
-one fixed, bounded diagnostic with no paths, credentials, target values,
-provider bodies or EPUB text. A report's cover evidence is a source outcome
-and a private artifact reference. The cover preview is a private
-digest-addressed artifact that contacts nothing and cannot fetch originals.
-Each decoded artifact records `measures`: perceptual, difference, colour
-and layout measures computed inside the constrained decoder from the oriented
-320×480 preview, never from stated sizes or embedded metadata (#1363).
+Contributors run the operation only through the
+[contributor workbench](../development/contributor-workbench.md#metadata-report-scenarios),
+against disposable state.
 
 ## Preconditions
 
@@ -391,6 +376,14 @@ where the exact band found nothing.
   dramatised, full cast and similar) never admits.
 - A dramatised recording conflicts with an `unabridged` or `abridged`
   product, and the reverse.
+- **Listed translator:** an Audible or Audnexus credit suffixed `translator`,
+  `traducteur`, `übersetzer` or `tradução` after a spaced dash is a
+  `translator` contributor, not an author. It does not refuse an audiobook
+  whose other authors equal the local set, in the tight band, when narrators
+  agree and no stated language differs. Ebooks, Hardcover's translator role
+  and every other refusal are unchanged. A local audiobook author so suffixed
+  leaves the compared set but stays stored. No stored author a source credits
+  as translator is proposed for removal.
 - **Band-first:** if several products admit, one is in the tight band and the
   rest are outside the loose band, the tight one is kept unless it conflicts.
 - **Corroborated:** if nothing admits on any lane, one product may admit when
