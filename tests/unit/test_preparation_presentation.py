@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from mechanical_librarian.adapters.persistence import review_preparation
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -311,3 +312,72 @@ def test_refresh_leaves_a_completed_enrollments_works_alone(tmp_path: Path) -> N
     assert after["fiction"] == before["fiction"]
     assert all(row[2] != "running" for row in before["history"])
     assert [row[2:5] for row in after["history"]] == [("running", None, 40)] * 2
+
+
+def test_a_scan_settled_past_its_rediscoveries_ends_an_enrollment_with_no_cycle(
+    tmp_path: Path,
+) -> None:
+    """A Scan now made while a closed scan is open again only to project
+    requeued work (`_reopen_latest_scan`, as Resume or a failed cover answer
+    opens it) under a run that has since completed is accepted with only a
+    pending cycle. When that scan settles past its three rediscoveries, the
+    pending cycle ends with it. It once left the enrollment with no cycle,
+    which the table refuses: every claim failed from then on, and so did
+    every claim after a restart. This is that stored state, so the test is
+    also the proof that an install holding it starts preparing again.
+
+    Negative control: with `COALESCE(cycle_id,pending_cycle_id)` dropped from
+    `_adopt_enrollment_states`, the claim fails the table's CHECK constraint.
+    """
+    repository = _discovered_run(
+        tmp_path / "application.sqlite3", (("fiction", "lib-1", 1),)
+    )
+    connection = repository._connection
+    (work_id,) = connection.execute(
+        "SELECT work_id FROM review_preparation_work"
+    ).fetchone()
+    connection.execute(
+        "UPDATE review_preparation_work SET state='failed',failure_code='transient',"
+        "updated_at=30"
+    )
+    connection.execute("UPDATE review_preparation_scans SET refresh_count=3")
+    connection.commit()
+    assert repository.claim_review_pipeline_action(31) is None
+    assert connection.execute(
+        "SELECT state FROM review_preparation_scans"
+    ).fetchone() == ("completed",)
+    assert connection.execute(
+        "SELECT state FROM review_preparation_presentation WHERE row_id='run'"
+    ).fetchone() == ("completed_clean",)
+
+    connection.execute("BEGIN IMMEDIATE")
+    review_preparation._reopen_latest_scan(connection, work_id, 32)
+    connection.execute("COMMIT")
+    repository.request_review_scan(
+        "primary",
+        "fiction",
+        "lib-1",
+        PRODUCER,
+        33,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+    assert connection.execute(
+        "SELECT state,rescan_requested,refresh_count FROM review_preparation_scans"
+    ).fetchone() == ("processing", 1, 3)
+    assert connection.execute(
+        "SELECT cycle_id IS NULL,pending_cycle_id IS NULL,cycle_state "
+        "FROM review_preparation_presentation WHERE row_kind='enrollment'"
+    ).fetchone() == (1, 0, "queued")
+
+    assert repository.claim_review_pipeline_action(34) is None
+    assert connection.execute(
+        "SELECT state,rescan_requested FROM review_preparation_scans"
+    ).fetchone() == ("completed", 0)
+    assert connection.execute(
+        "SELECT cycle_id IS NULL,pending_cycle_id IS NULL,cycle_state "
+        "FROM review_preparation_presentation WHERE row_kind='enrollment'"
+    ).fetchone() == (0, 1, "completed")
+    assert connection.execute(
+        "SELECT state FROM review_preparation_presentation WHERE row_id='run'"
+    ).fetchone() == ("completed_clean",)
+    repository.close()

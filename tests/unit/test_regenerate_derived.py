@@ -2815,9 +2815,20 @@ def test_a_run_admits_a_folder_of_copies_and_their_lists(
 
 
 def test_the_list_names_the_cover_files_present_when_the_copy_was_taken(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Every cover file present, and of the retained originals present only
+    those the copy can still put back: one it has released would only be
+    removed again on a restore, and naming it would hold it through every
+    later copy (#1418)."""
     path = _fresh(tmp_path / "data")
+    in_use: list[object] = []
+
+    def retained_in_use(connection: sqlite3.Connection) -> frozenset[str]:
+        in_use.append(connection)
+        return frozenset({"d" * 64, "0" * 64})
+
+    monkeypatch.setattr(regeneration, "retained_covers_in_use", retained_in_use)
     _another_build(path)
     artifacts = path.parent / "artifacts"
     artifacts.mkdir(mode=0o700, exist_ok=True)
@@ -2830,6 +2841,8 @@ def test_the_list_names_the_cover_files_present_when_the_copy_was_taken(
         (artifacts, "a" * 63),
         (artifacts, "c" * 64 + ".partial"),
         (retained, "d" * 64 + ".retained"),
+        # Present but released: the database no longer needs it.
+        (retained, "c" * 64 + ".retained"),
         (retained, "e" * 64),
         (retained, "f" * 63 + ".retained"),
     ):
@@ -2838,11 +2851,14 @@ def test_the_list_names_the_cover_files_present_when_the_copy_was_taken(
     (artifacts / ("9" * 64)).mkdir()
     (artifacts / ("8" * 64)).symlink_to(artifacts / ("a" * 64))
     assert _run(path)[0] == 0
+    # Asked of the database the copy was taken from, once.
+    assert len(in_use) == 1
     listed = path.parent / "regeneration-backup" / "epoch-0.files"
     assert listed.stat().st_mode & 0o777 == 0o600
     assert json.loads(listed.read_bytes()) == {
         "artifacts": ["a" * 64, "b" * 64],
         "format": "restore-point-files-v1",
+        # In use but absent from the folder is not listed either.
         "retained": ["d" * 64],
         # The store's clock when the copy was taken.
         "taken_at": 1_700_000_000,
@@ -2854,6 +2870,23 @@ def test_the_list_names_the_cover_files_present_when_the_copy_was_taken(
             json.loads(listed.read_bytes()), sort_keys=True, separators=(",", ":")
         ).encode()
     )
+
+
+def test_a_database_that_cannot_say_what_it_uses_leaves_a_copy_that_keeps_every_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Any doubt about which originals are in use writes no list, so the
+    copy keeps every file (#1418)."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+
+    def unreadable(connection: sqlite3.Connection) -> frozenset[str]:
+        raise OSError("retained covers unreadable")
+
+    monkeypatch.setattr(regeneration, "retained_covers_in_use", unreadable)
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind) == (0, "regenerated"), lines
+    assert os.listdir(path.parent / "regeneration-backup") == ["epoch-0.sqlite3"]
 
 
 def test_absent_cover_folders_are_empty_lists(tmp_path: Path) -> None:
