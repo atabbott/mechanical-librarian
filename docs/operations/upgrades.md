@@ -188,8 +188,9 @@ or decided again by Automatic where Automatic chose it.
 Before it changes anything, the start or the command copies the application
 database, checks the copy against it, and keeps it as
 `/data/regeneration-backup/epoch-<n>.sqlite3`, replacing any earlier copy.
-Beside it, `epoch-<n>.files` lists the cover files in `/data/artifacts` and
-the originals kept for Put back at that moment. The folder is private
+Beside it, `epoch-<n>.files` lists the cover files then in `/data/artifacts`
+and, of the replaced covers kept for Put back, only those the copied database
+can still put back. The folder is private
 (`0700`) and the files owner-only (`0600`). A `regeneration-backup` that is
 not such a folder, or that holds anything but these files, refuses the run.
 The copy is the whole application database, with the owner settings and
@@ -205,8 +206,9 @@ the new copy. Any other earlier copy takes space;
 deleting `/data/regeneration-backup` frees it.
 
 While a copy is kept, every file its list names stays, so the copy and the
-artifact store stay a pair. Cover files and released originals added since
-are removed as usual once nothing uses them. A copy without a readable list,
+artifact store stay a pair. A cover file or kept original the list does not
+name, whether added since or released before the copy was taken, is removed as
+usual once nothing uses it. A copy without a readable list,
 such as one an earlier build took, keeps every file, and so does an artifact
 store configured anywhere but beside the database. An empty folder holds
 nothing back.

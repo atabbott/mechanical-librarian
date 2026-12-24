@@ -14,8 +14,10 @@ the threat model is in [security](../architecture/security.md).
 
 ## Requirements
 
-- Docker Engine 25 or newer and Docker Compose v2.20 or newer. The health
-  checks use `start_interval`, which needs those versions.
+- Docker Engine 25 or newer and Docker Compose v2.24.4 or newer. The health
+  checks use `start_interval`, which needs Docker Engine 25. Changing the
+  published port uses `ports: !override` in `compose.override.yaml`, which
+  needs Compose v2.24.4.
 - An Audiobookshelf server and an API key for it.
 - Your ebook and audiobook folders, readable on the Docker host.
 
@@ -153,11 +155,21 @@ and `config.json` have a field for each, named in
 HTTP sends passwords, session cookies and metadata unencrypted. Use it only on
 a network you control, or over a VPN. Never expose it to the internet.
 
-To reach it from your LAN, override the port binding and set the matching
-origin. For a host at `192.0.2.10` (replace with your address):
+To reach it from your LAN, replace the port binding in `compose.override.yaml`
+and set the matching `ML_ORIGIN`. For a host at `192.0.2.10` (replace with
+your address), the override is:
 
-- port: `192.0.2.10:8080:8443`
-- `ML_ORIGIN`: `http://192.0.2.10:8080`
+```yaml
+services:
+  mechanical-librarian:
+    ports: !override
+      - "192.0.2.10:8080:8443"
+    environment:
+      ML_ORIGIN: http://192.0.2.10:8080
+```
+
+`!override` needs Docker Compose 2.24.4 or later. Without it, Compose adds the
+entry as a second binding and keeps the supplied one.
 
 The browser's "not secure" indicator is accurate for HTTP; there is nothing to
 bypass.

@@ -1024,6 +1024,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- An automatic cover replacement keeps the original only while there is room
+  for it. A restore point's list names only the originals its copy can still
+  put back, and a released original it holds takes no room. Put back reaches
+  the newest 1,000 automatic switches whose originals fit in 1.5 GiB. A
+  removal that failed three times is tried again once a day (#1418).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,

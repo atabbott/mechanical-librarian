@@ -645,8 +645,9 @@ the cover policy, so changing it prepares nothing again; going back to
 that qualification, so today every taste switch is a suggestion (#1372).
 
 An automatic replacement keeps the replaced original so it can be put back.
-The store holds at most 2,000 originals and 2 GiB; while it is full, a
-replacement is suggested instead. See
+A replacement needs room in the store: fewer than 2,000 originals and under
+2 GiB, counting originals that can still be put back, writes in progress and
+removals that ran out of attempts. Without room it is suggested instead. See
 [data privacy](../architecture/data-privacy.md) for how long an original is
 kept.
 
