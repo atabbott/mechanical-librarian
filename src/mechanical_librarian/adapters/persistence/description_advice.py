@@ -323,9 +323,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         )
         from mechanical_librarian.domain.proposal_set import ProposalSet
 
-        transaction = self._transaction("admit_description_decision")
-        try:
-            transaction.begin()
+        with self._transaction("admit_description_decision"):
             replay = self._connection.execute(
                 _authored_description_sql(
                     "SELECT document FROM {table} WHERE idempotency_digest=?"
@@ -340,7 +338,6 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                     or decision.origin != origin
                 ):
                     raise ValueError("description idempotency conflict")
-                transaction.commit()
                 return decision
             row = self._connection.execute(
                 "SELECT c.document,p.binding_document FROM current_description_advice p JOIN description_advice_candidates c ON c.candidate_id=p.candidate_id WHERE p.review_case_id=? AND p.candidate_id=?",
@@ -467,11 +464,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                     ),
                 )
                 self._choose(decision)
-            transaction.commit()
             return decision
-        except BaseException:
-            transaction.rollback()
-            raise
 
     def _choose(self, decision: AuthoredDescriptionDecision) -> None:
         """Make ``decision`` its case's chosen advice."""
@@ -903,13 +896,10 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         left in place (#1355). The library's next scan is then asked for, so
         its ordinary projection serves that request (#2062).
         """
-        transaction = self._transaction("description_attempt")
-        try:
-            transaction.begin()
+        with self._transaction("description_attempt"):
             if not case_current() or not self._attempt_is_current(
                 request_identity, binding, engine, model
             ):
-                transaction.commit()
                 return None
             asked_again: DescriptionRetry | None = "owner" if retry else None
             if reuse_only:
@@ -945,7 +935,6 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                         "VALUES(?,0,?)",
                         (binding.review_case_id, now),
                     )
-                transaction.commit()
                 return None
             candidate_row = self._connection.execute(
                 "SELECT c.attempt_id,c.document FROM description_advice_candidates c "
@@ -956,10 +945,8 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             if candidate_row is not None and asked_again is None:
                 candidate = DescriptionAdviceCandidate.from_json(candidate_row[1])
                 self._bind(binding, candidate_row[0], candidate.candidate_id)
-                transaction.commit()
                 return candidate_row[0], candidate, None
             if reuse_only:
-                transaction.commit()
                 return None
             attempt_id = "description_attempt_" + uuid.uuid4().hex
             self._connection.execute(
@@ -975,11 +962,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                 ),
             )
             self._bind(binding, attempt_id, None)
-            transaction.commit()
             return attempt_id, None, asked_again
-        except BaseException:
-            transaction.rollback()
-            raise
 
     def _bind(
         self,
@@ -1002,15 +985,12 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
     def start(
         self, attempt_id: str, now: int, case_current: Callable[[], bool]
     ) -> bool:
-        transaction = self._transaction("description_start")
-        try:
-            transaction.begin()
+        with self._transaction("description_start"):
             row = self._connection.execute(
                 "SELECT request_identity,binding_document,engine,model FROM description_advice_attempts WHERE attempt_id=?",
                 (attempt_id,),
             ).fetchone()
             if row is None:
-                transaction.commit()
                 return False
             binding = DescriptionAdviceBinding.model_validate_json(row[1])
             if not case_current() or not self._attempt_is_current(
@@ -1020,17 +1000,12 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                     "UPDATE description_advice_attempts SET state='interrupted',failure='interrupted',updated_at=? WHERE attempt_id=? AND state='requested'",
                     (now, attempt_id),
                 )
-                transaction.commit()
                 return False
             changed = self._connection.execute(
                 "UPDATE description_advice_attempts SET state='running',updated_at=? WHERE attempt_id=? AND state='requested'",
                 (now, attempt_id),
             ).rowcount
-            transaction.commit()
             return changed == 1
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def finish(
@@ -1048,9 +1023,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             "invalid_output",
         }:
             raise ValueError("description result failure mismatch")
-        transaction = self._transaction("description_finish")
-        try:
-            transaction.begin()
+        with self._transaction("description_finish"):
             row = self._connection.execute(
                 "SELECT request_identity,binding_document,engine,model FROM description_advice_attempts WHERE attempt_id=? AND state='running'",
                 (attempt_id,),
@@ -1114,17 +1087,11 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
                         review_case_id=case_id,
                         preserve_pending=True,
                     )
-            transaction.commit()
             return admitted
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def request_retry(self, review_case_id: str, now: int) -> tuple[str, str]:
-        transaction = self._transaction("retry_description_advice")
-        try:
-            transaction.begin()
+        with self._transaction("retry_description_advice"):
             lineage = self._connection.execute(
                 "SELECT connection_name,library_name FROM current_review_case_lineages WHERE review_case_id=?",
                 (review_case_id,),
@@ -1147,11 +1114,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             request_description_preparation(
                 self._connection, now, review_case_id=review_case_id, retry=True
             )
-            transaction.commit()
             return str(lineage[0]), str(lineage[1])
-        except BaseException:
-            transaction.rollback()
-            raise
 
     def _task_configured(self) -> bool:
         """Any engine's selection configures the task (ADR-0109)."""
@@ -1168,27 +1131,15 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
 
     @local_operation
     def consume_pending_if_unconfigured(self, review_case_id: str) -> None:
-        transaction = self._transaction("cancel_description_preparation")
-        try:
-            transaction.begin()
+        with self._transaction("cancel_description_preparation"):
             if not self._task_configured():
                 self.consume_pending(review_case_id)
-            transaction.commit()
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def discard_pending(self, review_case_id: str) -> None:
         """Remove the request of a case that has nothing to advise (#2062)."""
-        transaction = self._transaction("cancel_description_preparation")
-        try:
-            transaction.begin()
+        with self._transaction("cancel_description_preparation"):
             self.consume_pending(review_case_id)
-            transaction.commit()
-        except BaseException:
-            transaction.rollback()
-            raise
 
     @local_operation
     def pending_retry(self, review_case_id: str) -> DescriptionRetry | None:
