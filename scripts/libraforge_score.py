@@ -247,8 +247,14 @@ def claim_owners(report: Mapping[str, object]) -> dict[str, Candidate]:
     owners: dict[str, Candidate] = {}
     providers = report.get("providers")
     for provider in providers if type(providers) is list else []:
-        candidates = provider.get("candidates") if type(provider) is dict else None
-        for entry in candidates if type(candidates) is list else []:
+        # A recording lookup's candidates can be a value's only evidence.
+        entries = [
+            entry
+            for key in ("candidates", "recording_lookup_candidates")
+            if type(provider) is dict and type(found := provider.get(key)) is list
+            for entry in found
+        ]
+        for entry in entries:
             if type(entry) is not dict or type(entry.get("identity")) is not str:
                 continue
             claims = entry.get("claims")
@@ -289,21 +295,32 @@ def _alternatives(
 
 
 def leading_alternative(proposal: Mapping[str, object], destination: str) -> str | None:
-    """The alternative a held field leads with: the selected one, else the first."""
+    """The replacement a held field leads with: the selected one, else the
+    first offered.
+
+    An alternative that keeps the current value (``preserves_target``) is not
+    a proposed value, as in the review page, so it never leads; a field that
+    leads with keeping its value, or offers only that, leads with none.
+    """
     results = proposal.get("results")
     for result in results if type(results) is list else []:
         if type(result) is not dict or result.get("destination") != destination:
             continue
-        if type(result.get("selected_alternative_id")) is str:
-            return result["selected_alternative_id"]
         alternatives = result.get("alternatives")
-        if (
-            type(alternatives) is list
-            and alternatives
-            and type(alternatives[0]) is dict
-        ):
-            identity = alternatives[0].get("alternative_id")
-            return identity if type(identity) is str else None
+        offered = [
+            alternative
+            for alternative in (alternatives if type(alternatives) is list else [])
+            if type(alternative) is dict
+            and type(alternative.get("alternative_id")) is str
+        ]
+        selected = result.get("selected_alternative_id")
+        if type(selected) is str:
+            chosen = [a for a in offered if a["alternative_id"] == selected]
+        else:
+            chosen = [a for a in offered if a.get("assessment") != "preserves_target"]
+        if chosen and chosen[0].get("assessment") != "preserves_target":
+            return str(chosen[0]["alternative_id"])
+        return None
     return None
 
 

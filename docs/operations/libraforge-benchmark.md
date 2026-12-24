@@ -84,8 +84,15 @@ from the address bar.
 
 ## 4. Start a throwaway Mechanical Librarian
 
-Install it as in [deployment](deployment.md), from the checkout you are
-measuring, in a folder of its own so it gets its own data volume. Give it
+Install it as in [deployment](deployment.md), from a clone at the commit you
+are measuring, under the Compose project name `libraforge-ml`. Compose names
+the data volume after the project, and the default project name is the
+folder's name, so a clone in a folder named like your real install's would
+open that install's data. First check the name is unused:
+`docker compose ls -a` and `docker volume ls` show nothing with
+`libraforge-ml`. Then, in that clone, run `export COMPOSE_PROJECT_NAME=libraforge-ml`
+in the shell you use for every `docker compose` command below, including the
+copy and the clean-up. Give it
 the library folder as a read-only media mount whose service path is
 `/audiobooks` ([media mounts](deployment.md#media-mounts)). Connect it to
 `http://host.docker.internal:13378` with the API key.
@@ -113,6 +120,7 @@ prepared as it arrives.
 
 ```
 uv run python scripts/libraforge_benchmark.py feed \
+    --books ~/libraforge/benchmark-books.json \
     --staging ~/libraforge/staging --library ~/libraforge/library \
     --per-hour 150 --batch 2 \
     --abs-url http://localhost:13378 \
@@ -122,18 +130,28 @@ uv run python scripts/libraforge_benchmark.py feed \
 Replace `LIBRARY_ID` with the ID from step 3. Both tools connect directly,
 as the product's own clients do: they ignore proxy settings and follow no
 redirect, so the key goes only to that address, and `feed` stops if a scan
-request gets anything but success. `feed` moves two books at a time from staging into the library, asks
-Audiobookshelf to scan, then waits until the next two are due. Preparation
+request gets anything but success.
+
+`feed` moves two listed books at a time from staging into the library, asks
+Audiobookshelf to scan, then waits until the next two are due. It moves only
+the files the book list names, checks every one before moving any, and
+refuses staging and library folders that overlap. Give it the same
+`--sample` and `--seed` as `generate`. Preparation
 contacts the sources only for new books, so this paces the whole run. In a
 50-book proof each book cost 4.3 source requests on average, retries
 included. So 150 books an hour is about 11 requests a minute across all
-sources, and the full list takes about 27 hours. It prints its progress and can be
-stopped and started again; books already moved stay in the library.
+sources, and the full list takes about 27 hours. It prints its progress and
+can be stopped and started again; it skips the books already in the
+library.
 
 ## 6. Copy and score
 
-When the feed has finished and Library shows nothing still preparing, stop
-the throwaway install and copy its databases as in
+`feed` returns right after asking for the last scan, so the last books may
+not have reached Mechanical Librarian yet. Wait until Audiobookshelf's
+`Benchmark` library shows every book (4,044 for the whole list, or your
+sample size), then at least two polling intervals more, until Library shows
+the same number of books and nothing still preparing. Then stop the
+throwaway install and copy its databases as in
 [rebuild checks](rebuild-checks.md#the-copies-folder), into
 `~/libraforge/copies`. Then:
 
@@ -147,7 +165,10 @@ uv run python scripts/libraforge_score.py \
 
 It prints counts per verdict, the fields behind each, and the seconds from
 the first to the last source answer, and writes the hand-check list,
-creating `~/libraforge/results` (700) if it is missing. The
+creating `~/libraforge/results` (700) if it is missing. `not_prepared`
+should be at most 1, the Ogg book. More means the last books were not
+prepared yet: start the install again, wait, copy again and score into a new
+hand-check path. The
 [cold-start report](cold-start-report.md) over the same copies gives the
 requests each source received.
 
@@ -208,7 +229,11 @@ anything a failed run prints.
 
 ## Clean up
 
-Remove the Audiobookshelf container with `docker rm -f libraforge-abs`, stop
-the throwaway install with `docker compose down -v` in its own folder (its
-data volume goes too), and delete `~/libraforge/library`. Keep the book list,
+Remove the Audiobookshelf container with `docker rm -f libraforge-abs`. In
+the throwaway clone, with `COMPOSE_PROJECT_NAME=libraforge-ml` still set,
+check that
+`docker volume ls --filter label=com.docker.compose.project=libraforge-ml`
+lists only `libraforge-ml_mechanical-librarian-data`, then run
+`docker compose down -v`, which deletes that volume. Delete
+`~/libraforge/library`. Keep the book list,
 the copies and the results with your record.

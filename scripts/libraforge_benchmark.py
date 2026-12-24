@@ -27,8 +27,8 @@ Subcommands:
     that the duration it reports is the book's length and that every listed
     tag reads back unchanged.
 ``feed``
-    Move generated books from a staging folder into the library folder a few
-    at a time, so preparation sends providers requests at a steady, low rate,
+    Move the listed books, and nothing else, from a staging folder into the
+    library folder a few at a time, so preparation sends providers requests at a steady, low rate,
     and optionally ask Audiobookshelf to scan after each batch.
 
 The book list holds titles, authors and paths. Every output path is refused
@@ -44,6 +44,7 @@ Usage:
     uv run python scripts/libraforge_benchmark.py verify \\
         --books ~/libraforge/benchmark-books.json --library ~/libraforge/staging
     uv run python scripts/libraforge_benchmark.py feed \\
+        --books ~/libraforge/benchmark-books.json \\
         --staging ~/libraforge/staging --library ~/libraforge/library \\
         --per-hour 150 [--abs-url http://localhost:13378 \\
         --abs-token-file ~/libraforge/abs-token --abs-library-id ID]
@@ -65,7 +66,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TextIO
@@ -633,13 +634,6 @@ def fetch(
 # --- Feed -------------------------------------------------------------------
 
 
-def _book_folders(staging: Path) -> Iterator[Path]:
-    """Each folder under staging that directly holds a book file, in path order."""
-    for directory, _, files in sorted(os.walk(staging)):
-        if any(not name.startswith(".") for name in files):
-            yield Path(directory)
-
-
 def _request_scan(client: httpx.Client, token: str, library_id: str) -> None:
     """Ask Audiobookshelf to scan; only a 2xx from the configured origin counts.
 
@@ -659,7 +653,32 @@ def _request_scan(client: httpx.Client, token: str, library_id: str) -> None:
         )
 
 
+def _pending(books: Sequence[Book], staging: Path, library: Path) -> list[Book]:
+    """The books still to move, checked before anything moves.
+
+    Each book must be in exactly one of the two folders, at its listed path;
+    only those files move, so nothing else under staging is touched.
+    """
+    pending: list[Book] = []
+    for book in books:
+        source = staging.joinpath(*book.relative_path.parts)
+        moved = library.joinpath(*book.relative_path.parts).exists()
+        if source.is_file() and not source.is_symlink():
+            if moved:
+                raise BenchmarkError(
+                    f"Book {book.index + 1} of the list is in both folders."
+                )
+            pending.append(book)
+        elif not moved:
+            raise BenchmarkError(
+                f"Book {book.index + 1} of the list is in neither folder; "
+                "give the same --sample and --seed as generate."
+            )
+    return pending
+
+
 def feed(
+    books: Sequence[Book],
     staging: Path,
     library: Path,
     per_hour: int,
@@ -669,42 +688,42 @@ def feed(
     scan: Callable[[], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
-    """Move books into the library at ``per_hour``; return how many moved.
+    """Move listed books into the library at ``per_hour``; return how many moved.
 
-    Each batch of ``batch`` book folders moves at once, then the library is
-    asked to scan, then the feed sleeps until the next batch is due.
+    Each batch of ``batch`` books moves at once, then the library is asked to
+    scan, then the feed sleeps until the next batch is due. Books already in
+    the library are skipped, so a stopped feed can be started again.
     """
-    folders = [folder for folder in _book_folders(staging) if folder != staging]
+    staging, library = staging.resolve(), library.resolve()
+    if staging == library or staging in library.parents or library in staging.parents:
+        raise BenchmarkError("The staging and library folders must not overlap.")
+    pending = _pending(books, staging, library)
     moved = 0
-    for start in range(0, len(folders), batch):
-        for folder in folders[start : start + batch]:
-            destination = library / folder.relative_to(staging)
-            destination.mkdir(parents=True, exist_ok=True, mode=0o755)
-            # Files only: a book folder can hold another book's folder.
-            for entry in sorted(folder.iterdir()):
-                if entry.name.startswith(".") or not entry.is_file():
-                    continue
-                if (destination / entry.name).exists():
-                    raise BenchmarkError("A book is already in the library folder.")
-                try:
-                    os.replace(entry, destination / entry.name)
-                except OSError as error:
-                    raise BenchmarkError(
-                        f"A book cannot be moved ({error.strerror}). Keep the "
-                        "staging and library folders on one disk."
-                    ) from error
+    for start in range(0, len(pending), batch):
+        for book in pending[start : start + batch]:
+            source = staging.joinpath(*book.relative_path.parts)
+            destination = library.joinpath(*book.relative_path.parts)
+            try:
+                destination.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+                os.replace(source, destination)
+            except OSError as error:
+                raise BenchmarkError(
+                    f"Book {book.index + 1} of the list cannot be moved "
+                    f"({error.strerror}). Keep the staging and library folders "
+                    "on one disk."
+                ) from error
             moved += 1
             # Drop the folders the move left empty.
-            parent = folder
+            parent = source.parent
             while parent != staging and not any(parent.iterdir()):
                 parent.rmdir()
                 parent = parent.parent
         if scan is not None:
             scan()
         print(
-            f"{moved} of {len(folders)} books in the library", file=output, flush=True
+            f"{moved} of {len(pending)} books in the library", file=output, flush=True
         )
-        if moved < len(folders):
+        if moved < len(pending):
             sleep(3600 * batch / per_hour)
     return moved
 
@@ -733,6 +752,9 @@ def _parser() -> argparse.ArgumentParser:
         if name == "generate":
             command.add_argument("--resume", action="store_true")
     feed_command = commands.add_parser("feed", help="move books into the library")
+    feed_command.add_argument("--books", required=True, type=Path)
+    feed_command.add_argument("--sample", type=_positive)
+    feed_command.add_argument("--seed", type=int, default=1882)
     feed_command.add_argument("--staging", required=True, type=Path)
     feed_command.add_argument("--library", required=True, type=Path)
     feed_command.add_argument("--per-hour", required=True, type=_positive)
@@ -776,13 +798,17 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
         if arguments.command == "fetch":
             result: object = fetch(refuse_inside_checkout(arguments.out))
         elif arguments.command == "feed":
+            scan = _scanner(arguments)
             moved = feed(
+                select_books(
+                    read_book_list(arguments.books), arguments.sample, arguments.seed
+                ),
                 refuse_inside_checkout(arguments.staging),
                 refuse_inside_checkout(arguments.library),
                 arguments.per_hour,
                 output,
                 batch=arguments.batch,
-                scan=_scanner(arguments),
+                scan=scan,
             )
             result = {"moved": moved}
         else:

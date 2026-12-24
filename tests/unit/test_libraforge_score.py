@@ -331,6 +331,55 @@ def test_score_gives_each_book_one_verdict(monkeypatch: pytest.MonkeyPatch) -> N
     ]
 
 
+def test_a_held_field_leads_with_its_first_replacement() -> None:
+    def proposal(selected: str | None, *assessments: str) -> dict[str, object]:
+        return {
+            "results": [
+                {
+                    "destination": "title",
+                    "selected_alternative_id": selected,
+                    "alternatives": [
+                        {"alternative_id": f"alt-{n}", "assessment": assessment}
+                        for n, assessment in enumerate(assessments)
+                    ],
+                }
+            ]
+        }
+
+    keep, replace = "preserves_target", "replaces_target"
+    # Sorted by ID, the kept current value can come first; it is not offered.
+    assert score.leading_alternative(proposal(None, keep, replace), "title") == "alt-1"
+    assert score.leading_alternative(proposal(None, keep), "title") is None
+    assert score.leading_alternative(proposal("alt-0", keep, replace), "title") is None
+    assert (
+        score.leading_alternative(proposal("alt-1", replace, replace), "title")
+        == "alt-1"
+    )
+    assert score.leading_alternative(proposal(None, replace), "series") is None
+
+
+def test_a_recording_lookup_can_be_a_held_value_only_evidence() -> None:
+    application = _application()
+    lookup = _report(
+        ("audnexus-book-B000000002", "rl", "The Copper Road", "Ann Author")
+    )
+    providers = lookup["providers"]
+    assert type(providers) is list
+    providers[0] = {
+        "candidates": [],
+        "recording_lookup_candidates": providers[0]["candidates"],
+    }
+    _case(
+        application,
+        "item-0",
+        lookup,
+        _proposal(("narrators", "alt-a", ["rl-narrator"], False)),
+    )
+    package = application.execute(score._PACKAGES_SQL).fetchone()
+    result = score.score_case(application, package, frozenset({"narrators"}), _ANSWER)
+    assert result.verdict == "held_another_recording"
+
+
 def test_a_written_value_without_its_alternative_is_refused() -> None:
     application = _application()
     _case(

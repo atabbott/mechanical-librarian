@@ -349,12 +349,14 @@ def test_feed_moves_books_in_paced_batches_and_scans_after_each(tmp_path: Path) 
     entries = [_entry(folder=f"Author {n}/Book", file="b.m4b") for n in range(5)]
     # A book folder that holds another book's folder.
     entries.append(_entry(folder="Author 0/Book/Bonus", file="bonus.m4b"))
-    benchmark.generate(
-        benchmark.parse_book_list(_list(*entries)), staging, io.StringIO(), resume=False
-    )
+    books = benchmark.parse_book_list(_list(*entries))
+    benchmark.generate(books, staging, io.StringIO(), resume=False)
+    (staging / "notes.txt").write_text("not a book", encoding="utf-8")
+    (staging / "Author 1" / "Book" / "cover.jpg").write_bytes(b"x")
     scans: list[int] = []
     sleeps: list[float] = []
     moved = benchmark.feed(
+        books,
         staging,
         library,
         120,
@@ -367,7 +369,13 @@ def test_feed_moves_books_in_paced_batches_and_scans_after_each(tmp_path: Path) 
     assert scans == [2, 4, 6]
     assert sleeps == [60.0, 60.0]
     assert len(list(library.rglob("*.m4b"))) == 6
-    assert list(staging.iterdir()) == []
+    # Only the listed files move; anything else stays where it was.
+    assert sorted(
+        str(path.relative_to(staging)) for path in staging.rglob("*") if path.is_file()
+    ) == ["Author 1/Book/cover.jpg", "notes.txt"]
+    assert not list(library.rglob("*.txt")) and not list(library.rglob("*.jpg"))
+    # Started again, it skips the books already moved.
+    assert benchmark.feed(books, staging, library, 120, io.StringIO(), batch=2) == 0
 
 
 def test_feed_refuses_to_replace_a_book_already_in_the_library(tmp_path: Path) -> None:
@@ -375,9 +383,37 @@ def test_feed_refuses_to_replace_a_book_already_in_the_library(tmp_path: Path) -
     books = benchmark.parse_book_list(_list(_entry()))
     benchmark.generate(books, staging, io.StringIO(), resume=False)
     benchmark.generate(books, library, io.StringIO(), resume=False)
-    with pytest.raises(benchmark.BenchmarkError, match="already in the library"):
+    with pytest.raises(benchmark.BenchmarkError, match="in both folders"):
         benchmark.feed(
-            staging, library, 60, io.StringIO(), batch=1, sleep=lambda _s: None
+            books, staging, library, 60, io.StringIO(), batch=1, sleep=lambda _s: None
+        )
+
+
+def test_feed_checks_every_book_before_moving_any(tmp_path: Path) -> None:
+    staging, library = tmp_path / "staging", tmp_path / "library"
+    books = benchmark.parse_book_list(
+        _list(_entry(), _entry(folder="Bo Other/Gone", file="gone.m4b"))
+    )
+    benchmark.generate(books[:1], staging, io.StringIO(), resume=False)
+    with pytest.raises(benchmark.BenchmarkError, match="Book 2 .* neither folder"):
+        benchmark.feed(books, staging, library, 60, io.StringIO(), batch=1)
+    assert (staging / "Ann Author" / "A Book" / "A Book.m4b").is_file()
+    assert not library.exists()
+
+
+@pytest.mark.parametrize(
+    ("staging", "library"),
+    [("bench", "bench/library"), ("bench/staging", "bench"), ("bench", "bench")],
+    ids=["library_inside", "staging_inside", "same"],
+)
+def test_feed_refuses_overlapping_folders(
+    tmp_path: Path, staging: str, library: str
+) -> None:
+    books = benchmark.parse_book_list(_list(_entry()))
+    benchmark.generate(books, tmp_path / staging, io.StringIO(), resume=False)
+    with pytest.raises(benchmark.BenchmarkError, match="overlap"):
+        benchmark.feed(
+            books, tmp_path / staging, tmp_path / library, 60, io.StringIO(), batch=1
         )
 
 
@@ -399,6 +435,8 @@ def test_feed_scan_needs_all_three_options(
     code = benchmark.main(
         [
             "feed",
+            "--books",
+            str(tmp_path / "books.json"),
             "--staging",
             str(tmp_path / "s"),
             "--library",
