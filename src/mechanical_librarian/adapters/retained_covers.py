@@ -23,7 +23,8 @@ MAXIMUM_RETAINED_ENTRIES = 2000
 MAXIMUM_RETAINED_BYTES = 2 * 1024 * 1024 * 1024
 # The folder's own guard is twice that, so released originals a kept restore
 # point's list still holds, at most the in-use set when its copy was taken,
-# never refuse an original the bound admitted (#1418).
+# fit beside the in-use set. Admission also checks every original not yet
+# removed against it, so the guard refuses only in a race (#1418).
 MAXIMUM_STORED_ENTRIES = 2 * MAXIMUM_RETAINED_ENTRIES
 MAXIMUM_STORED_BYTES = 2 * MAXIMUM_RETAINED_BYTES
 # The largest original the decoder and the recovery copy admit.

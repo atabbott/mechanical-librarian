@@ -1070,3 +1070,35 @@ def test_a_removal_out_of_attempts_is_tried_again_a_day_later(
         assert retained_covers.retained_covers_in_use(connection) == frozenset()
     finally:
         connection.close()
+
+
+def test_a_restore_point_without_a_list_still_turns_switches_into_suggestions(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy with no readable list keeps every released original, so once
+    those reach the folder's own guard, a switch is suggested rather than
+    admitted and then refused at the write (#1418)."""
+    monkeypatch.setattr(retained_covers, "MAXIMUM_LISTED_SWITCHES", 2)
+    monkeypatch.setattr(retained_covers, "MAXIMUM_STORED_ENTRIES", 4)
+    effects.recovery = PrivateCoverRecoveryStore(
+        Path(effects.temporary.name) / "unlisted-recovery",
+        lambda plan: f"original-{plan.work_id}".encode(),
+    )
+    store = RetainedCoverStore(_root(effects), maximum_entries=4)
+    service = _service(effects, store)
+    _switch_many(effects, service, range(2))
+    backup = effects.database_path.parent / "regeneration-backup"
+    backup.mkdir(mode=0o700)
+    (backup / "epoch-0.sqlite3").write_bytes(b"restore point")
+    (backup / "epoch-0.sqlite3").chmod(0o600)
+    connection = sqlite3.connect(effects.database_path)
+    try:
+        _switch_many(effects, service, range(2, 3))
+        # Three files kept, two in use: room for one more.
+        assert retained_covers.retained_cover_store_has_room(connection)
+        _switch_many(effects, service, range(3, 4))
+        assert len(list(_root(effects).glob("*.retained"))) == 4
+        assert len(retained_covers.retained_covers_in_use(connection)) == 2
+        assert not retained_covers.retained_cover_store_has_room(connection)
+    finally:
+        connection.close()

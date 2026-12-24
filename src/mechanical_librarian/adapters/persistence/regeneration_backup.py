@@ -3,7 +3,8 @@ cover files, its day and its delete (ADR-0108, #2164, #2187).
 
 The command keeps its verified copy in `regeneration-backup` beside the
 database, and beside it `epoch-<n>.files`, the cover files in the artifact
-store and the retained-cover store when the copy was taken. While a copy is
+store and, of the retained-cover store, only the originals the copy can still
+put back, when the copy was taken (#1418). While a copy is
 kept, the copy and those stores are a pair: the artifact sweep keeps every
 file a held copy's list names and retained-cover removals skip those
 originals, for every caller; a copy without a readable list keeps every

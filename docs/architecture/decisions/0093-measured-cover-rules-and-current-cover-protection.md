@@ -324,6 +324,9 @@ retained-cover store, only the originals the copy can still put back.
    1,000 verified automatic switches within 1.5 GiB, newest first.
 4. **The store's own guard.** The write-time guard rises to 4,000 originals
    and 4 GiB, so held originals never refuse a switch decision 2 admitted.
+   Admission also needs every original not yet removed, held ones included,
+   to fit this guard, so a restore point with no readable list, or more than
+   one copy, turns switches into suggestions rather than refused writes.
 5. **Removals tried again.** A removal that failed three times is tried
    again once a day.
 

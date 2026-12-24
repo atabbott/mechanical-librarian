@@ -25,6 +25,8 @@ from mechanical_librarian.adapters.retained_covers import (
     MAXIMUM_ORIGINAL_BYTES,
     MAXIMUM_RETAINED_BYTES,
     MAXIMUM_RETAINED_ENTRIES,
+    MAXIMUM_STORED_BYTES,
+    MAXIMUM_STORED_ENTRIES,
 )
 from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
@@ -181,15 +183,26 @@ def live_retained_cover(
     return None if row is None else (str(row[0]), str(row[1]), str(row[2]))
 
 
-# A digest whose binding has no removal can still be put back, or belongs to
-# a write still in progress. A removal that ran out of attempts holds its
-# file until it is retried, so it counts too.
+# A binding with no removal can still be put back, or belongs to a write
+# still in progress. A removal that ran out of attempts holds its file until
+# it is retried, so it counts too.
+_BINDING_IN_USE_SQL = (
+    "NOT EXISTS (SELECT 1 FROM retained_cover_removals removal "
+    "WHERE removal.plan_id=binding.plan_id "
+    "AND NOT (removal.state='pending' AND removal.attempt>=3))"
+)
 _IN_USE_SQL = (
-    "SELECT binding.original_digest,max(binding.byte_count) AS byte_count "
+    "SELECT binding.original_digest FROM retained_cover_bindings binding "
+    "WHERE " + _BINDING_IN_USE_SQL + " GROUP BY binding.original_digest"
+)
+# Each digest not yet removed, once, with its size and whether it is in use:
+# what the folder holds as far as the database knows.
+_STORED_SQL = (
+    "SELECT max(binding.byte_count) AS byte_count,"
+    "max(CASE WHEN " + _BINDING_IN_USE_SQL + " THEN 1 ELSE 0 END) AS in_use "
     "FROM retained_cover_bindings binding WHERE NOT EXISTS (SELECT 1 FROM "
     "retained_cover_removals removal WHERE removal.plan_id=binding.plan_id "
-    "AND NOT (removal.state='pending' AND removal.attempt>=3)) "
-    "GROUP BY binding.original_digest"
+    "AND removal.state='completed') GROUP BY binding.original_digest"
 )
 
 
@@ -216,17 +229,22 @@ def retained_cover_store_has_room(connection: sqlite3.Connection) -> bool:
     that can be put back, one a write in progress needs, and one whose
     removal ran out of attempts. A released original waiting only for its
     removal, including one a kept restore point's list names, does not
-    count: it leaves within seconds, or when the restore point does, and the
-    store's own guard has room for it (#1418). A switch is admitted only
-    while it fits, so the write-time retention check stays a race guard
-    rather than a routine stop (#1363 Q7).
+    count: it leaves within seconds, or when the restore point does (#1418).
+    Every digest not yet removed must also fit the folder's own guard, so a
+    restore point holding more than one list, or one with no readable list,
+    turns switches into suggestions rather than writes the guard refuses. A
+    switch is admitted only while it fits, so the write-time retention check
+    stays a race guard rather than a routine stop (#1363 Q7).
     """
-    entries, total = connection.execute(
-        "SELECT count(*),coalesce(sum(byte_count),0) FROM (" + _IN_USE_SQL + ")"
+    entries, total, in_use, in_use_total = connection.execute(
+        "SELECT count(*),coalesce(sum(byte_count),0),coalesce(sum(in_use),0),"
+        "coalesce(sum(in_use*byte_count),0) FROM (" + _STORED_SQL + ")"
     ).fetchone()
     return (
-        int(entries) < MAXIMUM_RETAINED_ENTRIES
-        and int(total) <= MAXIMUM_RETAINED_BYTES - MAXIMUM_ORIGINAL_BYTES
+        int(in_use) < MAXIMUM_RETAINED_ENTRIES
+        and int(in_use_total) <= MAXIMUM_RETAINED_BYTES - MAXIMUM_ORIGINAL_BYTES
+        and int(entries) < MAXIMUM_STORED_ENTRIES
+        and int(total) <= MAXIMUM_STORED_BYTES - MAXIMUM_ORIGINAL_BYTES
     )
 
 
