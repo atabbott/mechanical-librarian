@@ -112,15 +112,23 @@ def parse_origin(value: str) -> str:
     return f"http://{shown}:{port}"
 
 
+def _short_name(value: str) -> bool:
+    # A slash or backslash would put a path in the plan and the result.
+    return (
+        1 <= len(value) <= 256
+        and value.isprintable()
+        and value == "".join(value.split())
+        and "/" not in value
+        and "\\" not in value
+    )
+
+
 def parse_alias(value: str) -> str:
-    if (
-        not 1 <= len(value) <= 256
-        or not value.isprintable()
-        or value != "".join(value.split())
-    ):
+    if not _short_name(value):
         raise LocalRefused(
             f"{value} cannot be used as a model name. Start the server with "
-            "--alias NAME, where NAME has no spaces, and pass llamacpp:NAME."
+            "--alias NAME, where NAME has no spaces or slashes, and pass "
+            "llamacpp:NAME."
         )
     return value
 
@@ -306,6 +314,14 @@ def probe_server(
             f"The server at {origin} is not a llama.cpp server this tool can "
             "read. Use llama-server from llama.cpp."
         ) from None
+    if not _short_name(view["alias"]):
+        # llama-server names a model by its file path when started without
+        # --alias; the path is not repeated here or recorded.
+        raise LocalRefused(
+            f"The server at {origin} has no short model name. Start it again "
+            "with --alias NAME, where NAME has no spaces or slashes, and pass "
+            "llamacpp:NAME."
+        )
     if view["alias"] != alias:
         raise LocalRefused(
             f"The server at {origin} serves {view['alias']}, not {alias}. Pass "

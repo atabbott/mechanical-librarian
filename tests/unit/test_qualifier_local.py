@@ -524,8 +524,8 @@ def test_any_other_origin_is_refused_before_a_request(
 
 @pytest.mark.parametrize(
     "value",
-    ["", "two words", "tab\tname", "x" * 257],
-    ids=["empty", "space", "tab", "long"],
+    ["", "two words", "tab\tname", "x" * 257, "/private/models/x.gguf", "C:\\m\\x"],
+    ids=["empty", "space", "tab", "long", "path", "windows_path"],
 )
 def test_a_model_name_must_be_one_printable_word(value: str) -> None:
     with pytest.raises(mq.pack.PackRefused):
@@ -584,6 +584,10 @@ def test_the_preflight_refuses_a_server_it_cannot_use(
     options = _options(sealed, files[1], key_file=key_file)
     server.props = {**server.props, "model_alias": "something-else"}
     assert "serves something-else" in _refused(["preflight", *options], both)
+    server.props = {**server.props, "model_alias": "/private/models/x.gguf"}
+    refusal = _refused(["preflight", *options], both)
+    assert "has no short model name" in refusal
+    assert "/private" not in refusal
     server.props = {
         **server.props,
         "model_alias": ALIAS,
