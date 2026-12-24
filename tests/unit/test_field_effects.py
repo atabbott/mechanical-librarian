@@ -8602,7 +8602,9 @@ def test_actual_audiobook_author_activity_names_the_policy_without_operation_ide
             else "Set Authors from Example Author to Example Author, Second Author"
         )
         facts = {item["label"]: item["value"] for item in event["evidence"]}
-        assert facts["Policy option"] == "Authors and narrators: Use canonical names"
+        assert (
+            facts["Policy option"] == "Authors and narrators: Use the sources’ spelling"
+        )
         assert "Policy setting" not in facts
         assert facts["New value"] == "Example Author, Second Author"
         assert repository.get_review_case_decisions(case_id) == documents

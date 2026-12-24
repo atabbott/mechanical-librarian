@@ -1823,7 +1823,7 @@ describe('Activity route', () => {
                   field: 'Description fill',
                   setting: 'Option',
                   previous: 'Safe plain text',
-                  next: 'Visible Google text',
+                  next: 'Google Books text',
                 },
               ],
               evidence: [
@@ -1876,7 +1876,7 @@ describe('Activity route', () => {
     expect(table).toHaveTextContent('Setting')
     expect(table).toHaveTextContent('Ask me')
     expect(table).toHaveTextContent('Automatic')
-    expect(table).toHaveTextContent('Visible Google text')
+    expect(table).toHaveTextContent('Google Books text')
   })
 
   it('names a language row’s languages in its change and Details (#1490)', async () => {

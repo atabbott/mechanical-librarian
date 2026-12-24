@@ -375,7 +375,7 @@ def test_an_adapter_fault_reads_as_its_own_reason_never_as_unavailable(
                 "list[dict[str, object]]", items["fault"]["preparation_outcomes"]
             )
         }
-        assert ("Provider (name unavailable)", "adapter_fault") in statuses
+        assert ("Unnamed source", "adapter_fault") in statuses
         assert all(status != "unavailable" for _, status in statuses)
     finally:
         repository.close()

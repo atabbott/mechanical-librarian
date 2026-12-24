@@ -2748,7 +2748,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             "heading", name="Activation completed with failures"
         ).wait_for()
         page.get_by_role("button", name="Retry failed works").wait_for()
-        page.get_by_role("button", name="Recover Title suspension").wait_for()
+        page.get_by_role("button", name="Release the hold on Title").wait_for()
         page.get_by_role("region", name="Title and subtitle").get_by_role(
             "button", name="Ignore"
         ).click()
@@ -2773,7 +2773,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             for field in primary.locator(".write-plan-field").all()
         ] == [
             ("Subtitle", ["Filled"], 1),
-            ("Series memberships", ["Changed"], 1),
+            ("Series", ["Changed"], 1),
             ("Genres", ["Changed"], 1),
             ("Description", ["Filled"], 1),
             ("ISBN", ["Filled"], 1),
@@ -5088,7 +5088,7 @@ _PREPARATION_STATES: dict[str, dict[str, object]] = {
     "absent": {"libraries": []},
     "Preparation idle": {"active": False, "actionable": False},
     "Preparing libraries": {"actionable": False},
-    "Preparation needs attention": {},
+    "Preparation needs you": {},
     "Preparation paused": {"paused": True},
     "Preparation stopped": {"recovery_required": True},
 }

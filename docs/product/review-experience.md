@@ -540,7 +540,7 @@ Left to you or No change. Each sets the current value beside both policies'
 results. Results that read the same under both policies are listed apart,
 uncounted. "Not previewed" holds what the preview could not reach, each with its
 reason. An edited draft is named "Custom policy". Activation names the libraries
-that keep write permission, or says none has it and activating grants none.
+that keep write permission, or says none has it and activating gives none.
 Retry failed works shows only while some remain.
 
 ## Activity

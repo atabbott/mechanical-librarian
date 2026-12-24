@@ -178,15 +178,15 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
     action: P,
     body?: PolicyCommandBody<P>,
   ) => {
-    setStatus({ tone: 'neutral', message: 'Updating policy state…' })
+    setStatus({ tone: 'neutral', message: 'Updating…' })
     try {
       await command.mutateAsync({ action, body })
       setStatus({
         tone: 'success',
         message:
           action === 'automatic-safety/recover'
-            ? 'Suspension recovered. Automatic decisions resume once they are not paused or suspended.'
-            : 'Policy state updated.',
+            ? 'Hold released. Automatic decides again once nothing else pauses or holds it.'
+            : 'Updated.',
       })
       if (action === 'automatic-safety/recover') safetySummaryRef.current?.focus()
       // The dismissed update took its focused button with it, and a retry that
@@ -260,7 +260,7 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
         setStatus({
           tone: 'error',
           message:
-            "The preview didn't load. Nothing was changed. Choose Validate and preview to try again.",
+            'The preview did not load. Nothing was changed. Choose Validate and preview to try again.',
         })
       else if (phase === 'drafts')
         setStatus({
@@ -270,7 +270,7 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
       else
         setStatus({
           tone: 'error',
-          message: "The draft couldn't be validated. Nothing was saved. Try again.",
+          message: 'The draft could not be validated. Nothing was saved. Try again.',
         })
     }
   }
@@ -760,7 +760,7 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
                         {field.key === 'series' ? (
                           <p>
                             One source can be enough for a series. Its number comes from that source
-                            and is not checked for each book.
+                            and is not checked for each work.
                           </p>
                         ) : null}
                         <ul>
@@ -1016,7 +1016,7 @@ export default function PolicyPage({ data }: { data: PolicyCritical }) {
                       : 'Checking which libraries keep write permission…'
                     : keptPermission.length
                       ? `Write permission stays on for ${listPhrase(keptPermission)}.`
-                      : 'No library has write permission, and activating grants none.'}
+                      : 'No library has write permission, and activating gives none.'}
                 </span>
                 <ul>
                   {changedFields.map((field) => (

@@ -289,7 +289,7 @@ it('retries unavailable Works while the Library shell remains usable', async () 
   renderRoute('/library?lens=all', { ...createHttp(), getLibrary })
   expect(
     await screen.findByText(
-      'Works could not be loaded. If trying again does not help, restart the Mechanical Librarian service.',
+      'Works could not be loaded. If trying again does not help, restart Mechanical Librarian.',
     ),
   ).toBeVisible()
   const failedReads = getLibrary.mock.calls.length
@@ -299,7 +299,7 @@ it('retries unavailable Works while the Library shell remains usable', async () 
   await waitFor(() =>
     expect(
       screen.queryByText(
-        'Works could not be loaded. If trying again does not help, restart the Mechanical Librarian service.',
+        'Works could not be loaded. If trying again does not help, restart Mechanical Librarian.',
       ),
     ).toBeNull(),
   )
@@ -360,7 +360,7 @@ it.each(['/library?lens=all', '/library?lens=all&q=needle'])(
     expect(within(list).getByRole('button', { name: 'Reload' })).toBeVisible()
     expect(
       screen.queryByText(
-        'Works could not be loaded. If trying again does not help, restart the Mechanical Librarian service.',
+        'Works could not be loaded. If trying again does not help, restart Mechanical Librarian.',
       ),
     ).toBeNull()
     expect(within(list).queryByRole('button', { name: 'Try again' })).toBeNull()
@@ -385,7 +385,7 @@ it('offers a reload for the selected work when only the Works read met a newer b
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
 })
 
-const restartSentence = 'If trying again does not help, restart the Mechanical Librarian service.'
+const restartSentence = 'If trying again does not help, restart Mechanical Librarian.'
 const restartCount = () => document.body.textContent.split(restartSentence).length - 1
 
 it('says to restart the service once when Works, the selected work and Attention all fail (#1765)', async () => {
@@ -1490,7 +1490,11 @@ describe('Library route', () => {
         },
       })
     })
-    expect(await screen.findByText('Started by Scan now · Title recovery requested')).toBeVisible()
+    expect(
+      await screen.findByText(
+        'Started by Scan now · Started when the hold on Title and subtitle was released',
+      ),
+    ).toBeVisible()
     expect(screen.getByText('Active title')).toBeVisible()
     expect(screen.getByText('Unrelated unfinished title')).toBeVisible()
     expect(
@@ -1648,7 +1652,7 @@ describe('Library route', () => {
         }),
       )
       expect(await screen.findByText(line)).toBeVisible()
-      expect(screen.queryByText(/Title recovery/u)).toBeNull()
+      expect(screen.queryByText(/hold on Title and subtitle|Title and subtitle hold/u)).toBeNull()
     },
   )
 
@@ -3359,7 +3363,7 @@ describe('Library route', () => {
       }),
     })
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Works could not be loaded. If trying again does not help, restart the Mechanical Librarian service.',
+      'Works could not be loaded. If trying again does not help, restart Mechanical Librarian.',
     )
     expect(screen.getByRole('link', { name: 'Not matched' })).toBeVisible()
   })
@@ -11274,7 +11278,7 @@ describe('Library route', () => {
     await user.click(await within(rail).findByRole('button', { name: 'Load more attention' }))
     const alert = await within(rail).findByRole('alert')
     expect(alert).toHaveTextContent(
-      /^More attention could not be loaded\. If trying again does not help, restart the Mechanical Librarian service\. Try again$/u,
+      /^More attention could not be loaded\. If trying again does not help, restart Mechanical Librarian\. Try again$/u,
     )
     expect(within(alert).getByRole('button', { name: 'Try again' })).toBeVisible()
     expect(within(rail).queryByRole('button', { name: 'Reload' })).toBeNull()
@@ -17141,7 +17145,7 @@ describe('library provider throttling notice (#1282)', () => {
   it.each([
     [
       'managed_by_file',
-      'To retry, raise provider_recovery_generation by one in /data/config.json and restart the service.',
+      'To retry, raise provider_recovery_generation by one in /data/config.json and restart Mechanical Librarian.',
     ],
     ['unavailable', null],
   ] as const)('offers no Retry now when retry is %s', async (retry, instruction) => {
@@ -17458,7 +17462,7 @@ describe('library provider throttling notice (#1282)', () => {
     [new ApiError(409, 'provider_recovery_stale'), 'Retry now was already pressed elsewhere.'],
     [
       new ApiError(409, 'settings_managed_by_file'),
-      'To retry, raise provider_recovery_generation by one in /data/config.json and restart the service.',
+      'To retry, raise provider_recovery_generation by one in /data/config.json and restart Mechanical Librarian.',
     ],
     [
       new ApiError(409, 'settings_stale'),
@@ -18314,7 +18318,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     expect(within(footer).getByRole('button', { name: 'Reload' })).toBeVisible()
     expect(
       within(footer).queryByText(
-        'The next work could not be loaded. If trying again does not help, restart the Mechanical Librarian service.',
+        'The next work could not be loaded. If trying again does not help, restart Mechanical Librarian.',
       ),
     ).toBeNull()
     expect(within(footer).queryByRole('button', { name: 'Try again' })).toBeNull()
@@ -18332,7 +18336,7 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     if (!footer) throw new Error('completion footer is required')
     expect(
       await within(footer).findByText(
-        'The next work could not be loaded. If trying again does not help, restart the Mechanical Librarian service.',
+        'The next work could not be loaded. If trying again does not help, restart Mechanical Librarian.',
       ),
     ).toBeVisible()
     expect(within(footer).getByRole('button', { name: 'Try again' })).toBeVisible()

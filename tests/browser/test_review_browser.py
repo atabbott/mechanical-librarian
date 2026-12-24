@@ -3252,7 +3252,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 # The served consent state holds no permission, so the Activate
                 # step says activating grants none rather than nothing (#1370).
                 page.get_by_text(
-                    "No library has write permission, and activating grants none."
+                    "No library has write permission, and activating gives none."
                 ).wait_for()
                 set_root_text(page, "200%")
                 assert_text_zoom_policy_layout(430)
@@ -3330,11 +3330,11 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 page.locator(".cm-policy-sidebar").evaluate(
                     "node => { node.scrollTop = node.scrollHeight }"
                 )
-                page.get_by_role("button", name="Pause automatic decisions").click()
-                page.get_by_role("button", name="Resume automatic decisions").wait_for()
+                page.get_by_role("button", name="Pause Automatic").click()
+                page.get_by_role("button", name="Resume Automatic").wait_for()
                 assert page.evaluate(covered) == []
-                page.get_by_role("button", name="Resume automatic decisions").click()
-                page.get_by_role("button", name="Pause automatic decisions").wait_for()
+                page.get_by_role("button", name="Resume Automatic").click()
+                page.get_by_role("button", name="Pause Automatic").wait_for()
                 review_activation.click()
                 page.get_by_role("button", name="Back to preview").click()
                 review_activation.wait_for()
@@ -11812,7 +11812,7 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                     lambda route: route.fulfill(status=200, json=current),
                 )
                 page.reload()
-                expect(page.get_by_text("Managed by /data/config.json")).to_be_visible()
+                expect(page.get_by_text("Set in /data/config.json")).to_be_visible()
                 assert page.locator(".settings-sheet input").count() == 0
                 assert page.get_by_role("button", name="Save settings").count() == 0
                 choose_section("Metadata sources")

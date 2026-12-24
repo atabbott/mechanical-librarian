@@ -476,7 +476,7 @@ def test_an_automatic_decision_names_the_policy_that_chose_it() -> None:
         "Previous value": ABSENT,
         "New value": "Earthsea Cycle (1)",
         "Chosen by": "Automatic policy",
-        "Policy option": "Series memberships: Primary narrative",
+        "Policy option": "Series: Main series",
         "Policy generation": "4",
     }
 
@@ -534,7 +534,7 @@ def test_an_automatic_keep_shows_the_unchanged_value_on_both_sides() -> None:
     assert event["change"] == "Kept The Farthest Shore"
     assert facts["Previous value"] == "The Farthest Shore"
     assert facts["New value"] == "The Farthest Shore"
-    assert facts["Policy option"] == "Title and subtitle: Preserve current layout"
+    assert facts["Policy option"] == "Title and subtitle: Keep the current layout"
     assert "Policy setting" not in facts
 
 

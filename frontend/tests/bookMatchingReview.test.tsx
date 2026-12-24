@@ -96,9 +96,7 @@ describe('a work whose Book matching check gave up', () => {
     renderRoute('/library?lens=all&preview=case-1&field=title', http)
     const status = await line()
     await waitFor(() =>
-      expect(status).toHaveTextContent(
-        `${givenUp} Restart the Mechanical Librarian service to retry.`,
-      ),
+      expect(status).toHaveTextContent(`${givenUp} Restart Mechanical Librarian to retry.`),
     )
     expect(within(status).getByRole('link', { name: 'Book matching' })).toBeVisible()
   })
@@ -132,7 +130,7 @@ describe('the works row of a work whose Book matching check gave up', () => {
   }
   it.each([
     ['store', 'Save Book matching again to retry.'],
-    ['file', 'Restart the Mechanical Librarian service to retry.'],
+    ['file', 'Restart Mechanical Librarian to retry.'],
   ] as const)('says what the case line says in %s mode', async (authority, retry) => {
     const http: ReviewHttp = {
       ...createHttp(),
@@ -244,7 +242,7 @@ describe('the given-up case line waits for the settings read', () => {
     })
     const link = await screen.findByRole('link', { name: 'Book matching' })
     expect(link.closest('p')).toHaveTextContent(
-      'This work could not be checked against the new Book matching setting. Restart the Mechanical Librarian service to retry.',
+      'This work could not be checked against the new Book matching setting. Restart Mechanical Librarian to retry.',
     )
     expect(screen.queryByText(/Save Book matching again/u)).toBeNull()
   })
