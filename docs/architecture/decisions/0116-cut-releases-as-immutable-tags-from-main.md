@@ -137,9 +137,11 @@ kept for 30 days, that the previous build can be started on
    bootstrap example `docs/examples/review-bootstrap.json`, short install
    notes from `docs/operations/deployment.md`, and the licence and notices.
    It is qualified like the image: a fresh install from the bundle on a clean
-   Docker host is part of release qualification. The image carries the
-   licence and third-party notices too (`Dockerfile:66-67`), and the tagged
-   source is the corresponding source.
+   Docker host is part of release qualification. The build copies the
+   project licence and the bundled font's licence into the package
+   (`Dockerfile:66-67`); qualification also checks that the image and the
+   bundle carry the notices of every third-party package compiled into the
+   browser bundle. The tagged source is the corresponding source.
 
 8. **Qualification.** A minor or major passes everything
    `docs/development/release-engineering.md:36-40` lists, the fresh install
