@@ -106,12 +106,16 @@ of written.
 It writes ten PNG files to `OUTPUT_DIR` and overwrites files with the same
 names: Library, Covers, Policy and Activity at 1280 × 860, and a sheet of
 three phone screens at 390 × 844, each at twice that resolution, in light and
-dark. A run with the frontend build took about three to four minutes.
+dark. A run with the frontend build took about two minutes.
 `tests/integration/test_readme_demo.py` (fast tier) pins what the demo library
-prepares into, and `tests/browser/test_readme_screenshots_browser.py` (browser
-tier) takes the light screens, so a product change that would change the
-pictures fails there first. Retake the screenshots when a screen they show
-changes, and commit only the files the README uses.
+prepares into: which fields need the owner's choice, the cover switch, the
+automatic publisher choices, and no write before permission.
+`tests/browser/test_readme_screenshots_browser.py` (browser tier) runs the
+capture from start to finish in light and checks each file's size. A product
+change that breaks the capture or changes what the demo prepares into fails
+there. The tests do not compare pictures, so a layout or wording change passes
+them. Retake the screenshots when a screen they show changes, and commit only
+the files the README uses.
 
 ## What CI checks
 

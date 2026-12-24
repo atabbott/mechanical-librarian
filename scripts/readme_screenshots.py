@@ -13,10 +13,11 @@ again.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +39,7 @@ from playwright.sync_api import (
     sync_playwright,
 )
 from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from scripts.build_frontend import FrontendBuildError, build_frontend
 from tests.support.readme_demo import (
     AUDIOBOOKSHELF_KEY,
@@ -61,6 +63,13 @@ THEMES = ("light", "dark")
 SHEET_BACKGROUND = {"light": (236, 233, 226), "dark": (24, 26, 27)}
 ACTIVITY = "/activity?eventType=review&rangeDays=30&page=1&pageSize=25"
 COVERS = "/library?lens=all&view=covers&tab=decide"
+# Each wait ends well inside the 180 s a browser-tier test may take, so a
+# stall stops the capture with a named reason instead of the tier's watchdog.
+PREPARATION_SECONDS = 120
+WRITES_SECONDS = 60
+ATTENTION_SECONDS = 30
+ACTION_MILLISECONDS = 30_000
+LOG_LINES = 20
 # Sources the demo does not answer for, turned off on the sources step.
 UNUSED_SOURCES = (
     "inventaire",
@@ -73,7 +82,15 @@ UNUSED_SOURCES = (
 
 
 class CaptureError(RuntimeError):
-    """A capture that cannot finish, said without paths or values."""
+    """A capture that cannot finish, said without paths or values.
+
+    `log` is the end of the demo service's log, without paths or the claim
+    token, once the service was ready.
+    """
+
+    def __init__(self, reason: str, log: str = "") -> None:
+        super().__init__(reason)
+        self.log = log
 
 
 class Shots:
@@ -97,6 +114,7 @@ class Shots:
             color_scheme="dark" if theme == "dark" else "light",
             reduced_motion="reduce",
         )
+        context.set_default_timeout(ACTION_MILLISECONDS)
         context.on("weberror", lambda error: self.errors.append(error.error))
         return context
 
@@ -124,7 +142,8 @@ def _scroll_to(locator: Locator, offset: int) -> None:
 
 
 def _case_id(page: Page, origin: str, item: str) -> str:
-    for _ in range(60):
+    deadline = time.monotonic() + ATTENTION_SECONDS
+    while time.monotonic() < deadline:
         items = page.request.get(origin + "/api/v1/attention").json()["items"]
         found = [value["review_case_id"] for value in items if value["item"] == item]
         if found:
@@ -133,10 +152,25 @@ def _case_id(page: Page, origin: str, item: str) -> str:
     raise CaptureError(f"Attention did not list {item}")
 
 
+def _wait_for_preparation(page: Page, origin: str) -> None:
+    """Wait until the first preparation has finished."""
+
+    deadline = time.monotonic() + PREPARATION_SECONDS
+    while time.monotonic() < deadline:
+        response = page.request.get(origin + "/api/v1/review-preparation")
+        if response.ok:
+            presentation = response.json()["presentation"] or {}
+            if str(presentation.get("state", "")).startswith("completed"):
+                return
+        time.sleep(1)
+    raise CaptureError("Preparation did not finish")
+
+
 def _wait_for_writes(page: Page, origin: str) -> None:
     """Wait until no prepared change is waiting, scheduled or being applied."""
 
-    for _ in range(180):
+    deadline = time.monotonic() + WRITES_SECONDS
+    while time.monotonic() < deadline:
         state = page.request.get(origin + "/api/v1/activity/consent-state").json()
         waiting = state["waiting"]
         busy = ("awaiting_permission", "scheduled", "applying", "retrying")
@@ -171,7 +205,12 @@ def prepare(shots: Shots, demo: RunningDemo) -> Page:
     page.get_by_role("button", name="Continue").click()
     page.get_by_role("button", name="Skip for now").click()
     page.get_by_role("button", name="Start", exact=True).click()
-    page.get_by_text("Preparation complete").first.wait_for(timeout=180_000)
+    page.wait_for_url(re.compile(r"/library\?"))
+    # The open preparation page can take a minute or more to notice that the
+    # run finished, so the run is read from the API and the page reloaded.
+    _wait_for_preparation(page, shots.origin)
+    page.reload()
+    page.get_by_text("Preparation complete").first.wait_for()
     page.get_by_role("button", name="Close").click()
     shots.open(page, "/activity#activity-consent")
     page.get_by_role("checkbox", name="Books").check()
@@ -230,7 +269,8 @@ def owner_choices(shots: Shots, page: Page, demo: RunningDemo, pride: str) -> No
     page.get_by_text("Pride and Prejudice", exact=True).first.click()
     shots.settle(page)
     _wait_for_writes(page, origin)
-    for _ in range(60):
+    deadline = time.monotonic() + ATTENTION_SECONDS
+    while time.monotonic() < deadline:
         items = page.request.get(origin + "/api/v1/attention").json()["items"]
         if any(value["item"] == "li_pride" and value["asked_again"] for value in items):
             return
@@ -278,14 +318,61 @@ def capture(output: Path, assets: Path, themes: Sequence[str] = THEMES) -> list[
             browser = driver.chromium.launch(headless=True)
             try:
                 shots = Shots(browser, demo.origin, output, scratch)
-                page = prepare(shots, demo)
+                page = _step("Setup did not finish", prepare, shots, demo)
                 pride = _case_id(page, demo.origin, "li_pride")
-                shoot_before(shots, themes, pride)
-                owner_choices(shots, page, demo, pride)
-                shoot_after(shots, themes)
+                _step(
+                    "The capture stopped at the first screens",
+                    shoot_before,
+                    shots,
+                    themes,
+                    pride,
+                )
+                _step(
+                    "The owner's choices were not made",
+                    owner_choices,
+                    shots,
+                    page,
+                    demo,
+                    pride,
+                )
+                _step(
+                    "The capture stopped at the last screens",
+                    shoot_after,
+                    shots,
+                    themes,
+                )
+            except CaptureError as error:
+                raise CaptureError(str(error), _service_log(demo.log)) from None
             finally:
                 browser.close()
     return sorted(output.glob("*.png"))
+
+
+def _step[**P, R](
+    reason: str, function: Callable[P, R], *args: P.args, **kwargs: P.kwargs
+) -> R:
+    """Run one part of the capture; a page that stops answering is named."""
+
+    try:
+        return function(*args, **kwargs)
+    except PlaywrightTimeoutError as error:
+        first = error.message.splitlines()[0].rstrip(".") if error.message else ""
+        raise CaptureError(f"{reason} ({first})") from None
+
+
+# An absolute path's folders, wherever a path can start in a log line.
+_FOLDERS = re.compile(r"""(?<![^\s"'(=])/(?:[^\s/"']+/)+""")
+
+
+def _service_log(log: Path) -> str:
+    """The end of the service's log without folders or the claim token."""
+
+    try:
+        lines = log.read_text(errors="replace").splitlines()
+    except OSError:
+        return ""
+    kept = [_FOLDERS.sub("", line) for line in lines if "claim token" not in line]
+    return "\n".join(kept[-LOG_LINES:])
 
 
 def _validated_assets(assets: Path) -> None:
@@ -336,7 +423,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
         try:
             written = capture(values.output, assets)
         except CaptureError as error:
-            raise SystemExit(f"The screenshots were not taken. {error}.") from None
+            message = f"The screenshots were not taken. {error}."
+            if error.log:
+                message += f"\nThe demo service's log ends with:\n{error.log}"
+            raise SystemExit(message) from None
     for path in written:
         print(path)
     return 0

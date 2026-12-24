@@ -18,6 +18,7 @@ import argparse
 import functools
 import io
 import json
+import os
 import re
 import signal
 import subprocess
@@ -364,10 +365,6 @@ class FakeAudiobookshelf:
     def edit_on_next_read(self, item_id: str, title: str) -> None:
         with self._lock:
             self._edits[item_id] = title
-
-    def metadata(self, item_id: str) -> dict[str, object]:
-        with self._lock:
-            return dict(_metadata(self.items[item_id]))
 
     def read_item(self, item_id: str) -> bytes | None:
         with self._lock:
@@ -896,7 +893,8 @@ def running_demo(root: Path, assets: Path | None = None) -> Iterator[RunningDemo
     """Start the fake library here and the service in a child process.
 
     `root` is an empty directory the demo owns. The child is stopped with
-    SIGTERM, and killed if it has not stopped 30 seconds later.
+    SIGTERM, and killed if it has not stopped 30 seconds later. It also stops
+    itself when its stdin closes, so it does not outlive this process.
     """
 
     media = root / "media" / "books"
@@ -916,8 +914,11 @@ def running_demo(root: Path, assets: Path | None = None) -> Iterator[RunningDemo
         stack.callback(fake.close)
         output = stack.enter_context(log.open("wb"))
         port.release()
+        # The child stops itself when this pipe closes, which it does when
+        # this process ends in any way, so a parent killed outright leaves no
+        # service behind.
         child = subprocess.Popen(
-            command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=output, stderr=output
+            command, cwd=ROOT, stdin=subprocess.PIPE, stdout=output, stderr=output
         )
         stack.callback(_stop, child)
         deadline = time.monotonic() + 120
@@ -929,6 +930,8 @@ def running_demo(root: Path, assets: Path | None = None) -> Iterator[RunningDemo
 
 
 def _stop(child: subprocess.Popen[bytes]) -> None:
+    if child.stdin is not None:
+        child.stdin.close()
     if child.poll() is None:
         child.send_signal(signal.SIGTERM)
         try:
@@ -944,7 +947,15 @@ def main(arguments: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--assets", type=Path)
     values = parser.parse_args(arguments)
+    threading.Thread(target=_stop_when_parent_ends, daemon=True).start()
     serve(values.root, values.port, values.assets)
+
+
+def _stop_when_parent_ends() -> None:
+    """Stop this child once its stdin closes: the parent ended or let go."""
+
+    sys.stdin.buffer.read()
+    os.kill(os.getpid(), signal.SIGTERM)
 
 
 if __name__ == "__main__":
