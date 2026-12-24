@@ -26,6 +26,9 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     request_matching_check,
     requeue_case_projection,
 )
+from mechanical_librarian.adapters.persistence.review_scans import (
+    SQLiteReviewScanRepository,
+)
 from mechanical_librarian.application.catalogue import CatalogueEntry
 from mechanical_librarian.application.metadata_policy import PolicyNotebook
 from mechanical_librarian.application.review_pipeline import (
@@ -1406,4 +1409,65 @@ def test_a_description_request_asks_only_the_librarys_latest_scan(
         (SCAN_B,),
     ).fetchone() == ("processing", PRODUCER, 1)
     library.reopen()
+    library.repository.close()
+
+
+def test_a_cover_settings_scan_in_the_second_a_scan_closed_leaves_a_store_that_opens(
+    tmp_path: Path,
+) -> None:
+    """A Current covers change asks each library with a prepared cover for a
+    scan with no trigger. Asked in the second the library's last scan closed,
+    the closed scan is queued again one second on, past its finished
+    enrollment, so the finished cycle is history and the store still opens.
+
+    Negative control: with the closed scan's requeue in
+    `_request_review_scan_unpaused` writing `MAX(?,updated_at)` (the close's
+    second), the next open refuses the store as incompatible."""
+    library = _closed_first_boot_library(tmp_path / "state.sqlite3")
+    library.repository.request_review_scan("primary", "ebooks", "lib-1", PRODUCER, 30)
+    _discover_b(library, 31)
+    assert library.repository.claim_review_pipeline_action(35) is None
+    # A Scan now of the library at rest enrols B's next run, which completes.
+    library.repository.request_review_scan(
+        "primary",
+        "ebooks",
+        "lib-1",
+        PRODUCER,
+        40,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+    for claim_at in range(41, 60):
+        claimed = library.repository.claim_review_pipeline_action(claim_at)
+        if claimed is None:
+            break
+        if claimed.stage == "discovery":
+            library.repository.complete_review_discovery(
+                claimed, 3, "c" * 64, _entries(library.report), claim_at
+            )
+        else:
+            assert (claimed.item_id, claimed.stage) == ("item-2", "extraction")
+            library.repository.fail_review_pipeline_action(
+                claimed, "failed", False, claim_at
+            )
+    connection = library.repository._connection
+    (at,) = connection.execute(
+        "SELECT updated_at FROM review_preparation_scans WHERE scan_id=?", (SCAN_B,)
+    ).fetchone()
+    assert connection.execute(
+        "SELECT cycle_state,updated_at FROM review_preparation_presentation "
+        "WHERE row_kind='enrollment' AND scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == ("completed", at)
+
+    # `request_cover_preparation`'s request, in the settings' transaction.
+    connection.execute("BEGIN IMMEDIATE")
+    SQLiteReviewScanRepository(connection).request_review_scan(
+        "primary", "ebooks", "lib-1", PRODUCER, at, waiting_work=True
+    )
+    connection.execute("COMMIT")
+    library.reopen()
+    assert library.repository._connection.execute(
+        "SELECT state,updated_at FROM review_preparation_scans WHERE scan_id=?",
+        (SCAN_B,),
+    ).fetchone() == ("queued", at + 1)
     library.repository.close()
