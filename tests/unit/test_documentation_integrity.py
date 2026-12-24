@@ -440,6 +440,23 @@ def test_a_document_over_the_word_budget_is_reported(corpus: Path) -> None:
     assert "over the 6000-word budget" in findings[0]
 
 
+def test_a_document_the_owner_allowed_more_has_its_own_budget(corpus: Path) -> None:
+    allowed = Path("docs") / "product" / "automation-policy.md"
+    budget = checker.WORD_BUDGETS[allowed]
+    assert budget > checker.WORD_BUDGET
+    (corpus / allowed).parent.mkdir(parents=True, exist_ok=True)
+    (corpus / allowed).write_text(
+        "# Policy\n\n" + "word " * (budget - 2) + "\n", encoding="utf-8"
+    )
+    assert checker.oversized_documents(corpus) == ()
+
+    (corpus / allowed).write_text(
+        "# Policy\n\n" + "word " * budget + "\n", encoding="utf-8"
+    )
+    (finding,) = checker.oversized_documents(corpus)
+    assert f"over the {budget}-word budget" in finding
+
+
 def test_the_changelog_has_no_word_budget(corpus: Path) -> None:
     words = "word " * (checker.WORD_BUDGET + 1)
     (corpus / "CHANGELOG.md").write_text(f"# Changelog\n\n{words}\n", encoding="utf-8")
