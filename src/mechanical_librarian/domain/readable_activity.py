@@ -258,7 +258,7 @@ _POLICY_OPTION_LABELS = {
     ("title_layout", "title_and_subtitle"): "Separate title and subtitle",
     ("contributor_names", "preserve"): "Keep names as written",
     ("contributor_names", "canonical"): "Use the sources’ spelling",
-    ("language_rendering", "display_name"): "Write the language’s name",
+    ("language_rendering", "display_name"): "Write the language name",
     ("subtitle", "fill_empty"): "Fill only when empty",
     ("subtitle", "replace_descriptive"): "Replace a promotional subtitle",
     ("subtitle", "corroborated_split"): "Use a confirmed split",

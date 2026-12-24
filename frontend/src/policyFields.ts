@@ -84,7 +84,7 @@ export const fields: readonly FieldDefinition[] = [
     meaning: 'Write each language by name, such as English.',
     options: ['display_name'],
     optionLabels: {
-      display_name: 'Write the language’s name',
+      display_name: 'Write the language name',
     },
     chapter: 'identity',
   },

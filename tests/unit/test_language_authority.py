@@ -997,7 +997,7 @@ def test_language_display_name_label_in_persisted_automatic_activity(tmp_path, a
             if i["event_id"] == decision["decision_id"]
         )
         facts = {i["label"]: i["value"] for i in event["evidence"]}
-        assert facts["Policy option"] == "Language: Write the language’s name"
+        assert facts["Policy option"] == "Language: Write the language name"
         assert "Policy setting" not in facts
         assert facts["New value"] == "English"
 
