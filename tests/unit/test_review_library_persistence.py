@@ -959,7 +959,7 @@ def test_cover_observer_runs_outside_the_global_application_gate() -> None:
     expected = {"consideration_id": "cover_consideration_" + "f" * 64}
     service.ensure.return_value = expected
 
-    def observe(*_args):
+    def observe(*_args, **_kwargs):
         acquired: list[bool] = []
 
         def probe() -> None:
