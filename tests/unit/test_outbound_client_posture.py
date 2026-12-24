@@ -22,6 +22,10 @@ _POSTURE = {
     "timeout": httpx.Timeout(7.0),
 }
 
+# What one constructor may add to the posture; anything else (a proxy, mounts,
+# client certificates) would widen it.
+_OWN_OPTIONS = {"base_url", "auth", "headers"}
+
 _CONSTRUCTORS: dict[str, Callable[[], object]] = {
     "target": lambda: credentials.target_client_token(
         "https://library.example", "synthetic-token", 7
@@ -48,6 +52,7 @@ def test_each_outbound_client_shares_the_confined_posture(name: str) -> None:
     limits = options["limits"]
     assert (limits.max_connections, limits.max_keepalive_connections) == (1, 0)
     assert options.get("transport") is None
+    assert set(options) <= {*_POSTURE, "limits", "transport", *_OWN_OPTIONS}
 
 
 def test_a_given_transport_reaches_the_client() -> None:
