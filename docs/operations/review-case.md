@@ -349,8 +349,8 @@ returns the original transition.
 
 In Policy, expand Safety and choose Release the hold on Title and subtitle.
 Eligible completed books re-evaluate their retained evidence; Library shows
-"Title and subtitle hold released", and Activity records a supported unchanged
-title as no change.
+"Started when the hold on Title and subtitle was released", and Activity
+records a supported unchanged title as no change.
 Recovery applies no metadata, and work waits until the last blocking control
 (such as Pause) is cleared. Books whose current case has an owner decision on
 the title, and books with stale evidence, Ask or Ignore policy, or work in

@@ -56,7 +56,7 @@ export const FieldRow = ({
 }) => (
   <div className={`settings-field-row${changed ? ' is-changed' : ''}${wide ? ' is-wide' : ''}`}>
     <div>
-      {managed ? <span className="settings-effect">Set in /data/config.json</span> : null}
+      {managed ? <span className="settings-effect">Managed by your deployment</span> : null}
       <span className="settings-field-title">
         {fieldId && !locked && !group ? (
           <label htmlFor={controlId(fieldId)}>

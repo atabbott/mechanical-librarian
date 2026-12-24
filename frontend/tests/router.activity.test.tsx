@@ -5948,7 +5948,7 @@ describe('owner language in Activity (#1286)', () => {
   it.each([
     [1, '1 held'],
     [2, '2 held'],
-  ])('agrees the recovery verb with %i held item', async (count, summary) => {
+  ])('counts %i held in the write controls summary', async (count, summary) => {
     const http: ReviewHttp = {
       ...createHttp(),
       getActivity: vi.fn(async () =>

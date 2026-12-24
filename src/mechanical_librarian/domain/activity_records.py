@@ -265,7 +265,7 @@ def activity_result_label(state: str, failure: object = None) -> ActivityResult:
 
     A change stopped only by a lost connection is still waiting to be prepared
     again, so it reads as waiting rather than as a stopped stale (#1402). One
-    that closed because the item changed says so, without claiming nothing was
+    that closed because the work changed says so, without claiming nothing was
     written: an earlier attempt may have landed (#1542).
     """
     if (state, failure) == ("stale", "connection"):

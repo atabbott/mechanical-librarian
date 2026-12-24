@@ -464,7 +464,7 @@ export const chapters: readonly { key: PolicySection; label: string }[] = [
 ]
 
 // A suspension category is a policy field or, for a provider-consensus
-// title, the destination itself: `Recover Title suspension` (#1286).
+// title, the destination itself: `Release the hold on Title` (#1286).
 export const readableCategory = (key: string) => {
   const destination = TARGET_DESTINATIONS.find((candidate) => candidate === key)
   return (

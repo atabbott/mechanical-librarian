@@ -2748,7 +2748,9 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             "heading", name="Activation completed with failures"
         ).wait_for()
         page.get_by_role("button", name="Retry failed works").wait_for()
-        page.get_by_role("button", name="Release the hold on Title").wait_for()
+        page.get_by_role(
+            "button", name="Release the hold on Title", exact=True
+        ).wait_for()
         page.get_by_role("region", name="Title and subtitle").get_by_role(
             "button", name="Ignore"
         ).click()

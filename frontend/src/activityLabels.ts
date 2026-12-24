@@ -26,7 +26,7 @@ const ledgerStateLabels: Readonly<Record<string, string>> = {
 }
 // A change stopped only by a lost connection is still waiting to be prepared
 // again, so it reads as waiting rather than as a stopped stale (#1402). One
-// that closed because the item changed says so, without claiming nothing was
+// that closed because the work changed says so, without claiming nothing was
 // written: an earlier attempt may have landed (#1542). A cover chosen under
 // another Book matching level closes saying that (#1355).
 const staleLabels: Readonly<Record<string, string>> = {

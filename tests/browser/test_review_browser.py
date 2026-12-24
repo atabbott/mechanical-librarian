@@ -3250,7 +3250,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 page.get_by_text("Activate this reviewed draft?").wait_for()
                 assert page.get_by_role("dialog").count() == 0
                 # The served consent state holds no permission, so the Activate
-                # step says activating grants none rather than nothing (#1370).
+                # step says activating gives none rather than nothing (#1370).
                 page.get_by_text(
                     "No library has write permission, and activating gives none."
                 ).wait_for()
@@ -3374,7 +3374,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 # This harness serves prepared work with no consent yet, and
                 # that is what the panel says. It used to claim "No
                 # intervention needed" directly above its own
-                # `3 Awaiting permission`, which is the claim #639 forbids.
+                # `3 Waiting for permission`, which is the claim #639 forbids.
                 page.get_by_role(
                     "heading", name="Writes are off.", exact=True
                 ).wait_for()
