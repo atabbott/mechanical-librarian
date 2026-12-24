@@ -1204,7 +1204,9 @@ _LIBRARY_LATEST_SCAN_SQL = (
 # When a closed scan opened again was last written: after the close its
 # finished enrollment recorded, even within the same second, and never past
 # SQLite's largest integer, where adding one would store a real. Binds the
-# time.
+# time. Every later write of the scan's time takes `MAX(?,updated_at)`, so a
+# write within that second never puts it back to the close's: the finished
+# cycle is history only while the scan's time is past it.
 _REOPENED_AT_SQL = "MAX(?,updated_at+(updated_at<9223372036854775807))"
 # Work queued again needs its library's latest scan open (#2023). A latest
 # scan whose discovery failed never listed the library, so it is not opened:

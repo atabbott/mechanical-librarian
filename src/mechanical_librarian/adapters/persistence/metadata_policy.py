@@ -1077,7 +1077,8 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
             # failed is queued for another. Only a reopen moves the time past
             # the close and, as `_REOPEN_LATEST_SCAN_SQL`, starts no
             # rediscovery on the closed run's count: every work of the cohort
-            # runs this, and an open scan keeps the activation's time and count.
+            # runs this, and an open scan keeps its count and never goes back
+            # in time.
             self._connection.execute(
                 _REDISCOVER_FAILED_LATEST_SCAN_SQL,
                 (activated_at, activated_at, work[0]),
@@ -1089,7 +1090,7 @@ class SQLiteMetadataPolicyRepository(ConnectionScoped):
                 "updated_at=CASE WHEN state IN ('completed','completed_with_failures') "
                 "THEN "
                 + _REOPENED_AT_SQL
-                + " ELSE ? END WHERE scan_id="
+                + " ELSE MAX(?,updated_at) END WHERE scan_id="
                 + _LIBRARY_LATEST_SCAN_SQL
                 + " AND state NOT IN ('queued','discovering')",
                 (activated_at, activated_at, work[0]),
