@@ -19,6 +19,11 @@ class FirstBootError(ValueError):
     """The data volume is neither a supported normal store nor first boot."""
 
 
+class VolumeUnrecognised(FirstBootError):
+    """The volume could be read, and what it holds is none of the states
+    first boot knows; a failure while reading it stays a `FirstBootError`."""
+
+
 class FirstBootMode(str, Enum):
     FILE = "file"
     NORMAL = "normal"
@@ -36,7 +41,7 @@ def _reviewer_setup_entries(data_path: Path) -> bool:
             information.st_uid != os.geteuid()
             or stat.S_IMODE(information.st_mode) != 0o700
         ):
-            raise FirstBootError("first boot state is unavailable")
+            raise VolumeUnrecognised("first boot state is unavailable")
         names: list[str] = []
         with os.scandir(descriptor) as entries:
             for entry in entries:
@@ -44,7 +49,7 @@ def _reviewer_setup_entries(data_path: Path) -> bool:
                     entry.name not in {"auth", "jobs"}
                     and re.fullmatch(r"reviewer-auth-[a-z0-9_]{8}", entry.name) is None
                 ):
-                    raise FirstBootError("first boot state is unavailable")
+                    raise VolumeUnrecognised("first boot state is unavailable")
                 names.append(entry.name)
         empty = True
         for name in names:
@@ -57,7 +62,7 @@ def _reviewer_setup_entries(data_path: Path) -> bool:
                     information.st_uid != os.geteuid()
                     or stat.S_IMODE(information.st_mode) != 0o700
                 ):
-                    raise FirstBootError("first boot state is unavailable")
+                    raise VolumeUnrecognised("first boot state is unavailable")
                 with os.scandir(child) as entries:
                     if next(entries, None) is not None:
                         empty = False
@@ -205,7 +210,7 @@ def select_first_boot_mode(
     ):
         return FirstBootMode.INITIALIZE_SETUP
     if database_name not in entries:
-        raise FirstBootError("first boot state is unavailable")
+        raise VolumeUnrecognised("first boot state is unavailable")
     try:
         if complete_store():
             return FirstBootMode.NORMAL
@@ -270,7 +275,12 @@ def select_first_boot_mode(
         raise
     except Exception as error:
         raise FirstBootError("first boot state is unavailable") from error
-    raise FirstBootError("first boot state is unavailable")
+    raise VolumeUnrecognised("first boot state is unavailable")
 
 
-__all__ = ["FirstBootError", "FirstBootMode", "select_first_boot_mode"]
+__all__ = [
+    "FirstBootError",
+    "FirstBootMode",
+    "VolumeUnrecognised",
+    "select_first_boot_mode",
+]

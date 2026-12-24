@@ -656,6 +656,34 @@ def test_container_start_on_an_unrecognised_volume_prints_one_line(
 
 
 @pytest.mark.parametrize(
+    "error",
+    [PermissionError(13, "denied"), TypeError("a defect")],
+    ids=["unreadable_database", "defect"],
+)
+def test_container_keeps_the_cause_when_checking_the_volume_fails(
+    tmp_path: Path, error: Exception
+) -> None:
+    """A failure while opening the stores is not "what is in /data": the
+    start does not tell the owner to empty /data, and the cause stays."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    (root / "application.sqlite3").write_bytes(b"")
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "upgrade_on_start", return_value=None),
+        patch.object(container, "set_aside_stores", return_value=None),
+        patch.object(container, "open_repository", side_effect=error),
+        patch.object(container, "run_review_server") as serve,
+        pytest.raises(Exception) as raised,
+    ):
+        container.main([])
+    assert not isinstance(raised.value, SystemExit)
+    assert raised.value.__cause__ is error
+    serve.assert_not_called()
+
+
+@pytest.mark.parametrize(
     ("vector", "kind"),
     [([], "file"), ([], "missing"), (["regenerate-derived"], "file")],
     ids=["start_on_a_file", "start_without_a_volume", "command_on_a_file"],

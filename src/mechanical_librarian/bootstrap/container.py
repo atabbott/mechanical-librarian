@@ -30,7 +30,7 @@ from mechanical_librarian.bootstrap.composition import (
 )
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
 from mechanical_librarian.infrastructure.first_boot import (
-    FirstBootError,
+    VolumeUnrecognised,
     select_first_boot_mode,
 )
 from mechanical_librarian.interfaces.cli.regenerate import (
@@ -87,7 +87,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(CONFIGURATION_UNREADABLE) from None
     except ReviewBootstrapUnavailable:
         raise SystemExit(SETUP_SETTINGS_UNREADABLE) from None
-    except FirstBootError:
+    except VolumeUnrecognised:
         raise SystemExit(VOLUME_UNRECOGNISED) from None
     except _VolumeUnusable:
         raise SystemExit(VOLUME_UNUSABLE.format(uid=os.geteuid())) from None
