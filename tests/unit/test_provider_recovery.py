@@ -745,13 +745,14 @@ def test_enqueue_rejects_noncanonical_or_overflowing_admission_timestamps(
     (
         (None, 7_210),
         ({}, 7_210),
-        ({"open_library": 3_600}, 7_210),
-        ({"google_books": 3_600}, 3_610),
-        ({"google_books": 86_400}, 86_410),
+        ({("open_library", "rate_limited"): 3_600}, 7_210),
+        ({("google_books", "transient"): 3_600}, 7_210),
+        ({("google_books", "rate_limited"): 3_600}, 3_610),
+        ({("google_books", "rate_limited"): 86_400}, 86_410),
     ),
 )
 def test_enqueue_enrols_a_new_scope_at_the_wait_its_source_asked(
-    retry_after: dict[str, int] | None, due: int
+    retry_after: dict[tuple[str, str], int] | None, due: int
 ) -> None:
     """Only the enrolled scope's own adapter replaces the fallback (#2432)."""
     with tempfile.TemporaryDirectory() as directory:
@@ -779,12 +780,15 @@ def test_enqueue_enrols_a_new_scope_at_the_wait_its_source_asked(
 @pytest.mark.parametrize(
     "retry_after",
     (
-        {"google_books": 0},
-        {"google_books": 86_401},
-        {"google_books": True},
-        {"google_books": 3_600.0},
-        {1: 3_600},
-        [("google_books", 3_600)],
+        {("google_books", "rate_limited"): 0},
+        {("google_books", "transient"): 86_401},
+        {("google_books", "rate_limited"): True},
+        {("google_books", "rate_limited"): 3_600.0},
+        {("google_books", "burst_throttled"): 3_600},
+        {("google_books", "rate_limited", "x"): 3_600},
+        {(1, "rate_limited"): 3_600},
+        {"google_books": 3_600},
+        [(("google_books", "rate_limited"), 3_600)],
     ),
 )
 def test_enqueue_refuses_a_wait_outside_one_second_to_a_day(
@@ -807,25 +811,50 @@ def test_enqueue_refuses_a_wait_outside_one_second_to_a_day(
         store.close()
 
 
-def test_enqueue_holds_only_a_rate_limited_job_at_its_source_wait() -> None:
-    """A hold left by a 429 never shortens a transient or unnamed job (#2432)."""
+def test_enqueue_holds_each_job_only_at_its_own_outcomes_source_wait() -> None:
+    """A 429's hold never schedules a transient job, nor a 503's a rate
+    limit, and an unnamed job keeps the fallback (#2432)."""
     limited = _job("limited")
     transient = replace(_job("transient"), scope="covers")
     unnamed = replace(_job("unnamed"), scope="series")
+    unavailable = replace(_job("unavailable"), scope="authors")
+    only_limited = replace(_job("only-limited"), adapter="inventaire")
+    only_transient = replace(_job("only-transient"), adapter="hardcover")
+    jobs = tuple(
+        sorted(
+            (limited, transient, unnamed, unavailable, only_limited, only_transient),
+            key=lambda job: (job.connection, job.adapter, job.scope),
+        )
+    )
     with tempfile.TemporaryDirectory() as directory:
         store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
-        assert 3 == store.enqueue_jobs(
-            (limited, transient, unnamed),
+        assert 6 == store.enqueue_jobs(
+            jobs,
             enqueued_at=10,
-            outcomes={limited: "rate_limited", transient: "transient"},
-            retry_after={"google_books": 3_600},
+            outcomes={
+                limited: "rate_limited",
+                transient: "transient",
+                unavailable: "transient",
+                only_limited: "transient",
+                only_transient: "rate_limited",
+            },
+            retry_after={
+                ("google_books", "rate_limited"): 3_600,
+                ("google_books", "transient"): 86_400,
+                ("inventaire", "rate_limited"): 3_600,
+                ("hardcover", "transient"): 86_400,
+            },
         )
         assert [
-            ("books", 3_610),
-            ("covers", 7_210),
-            ("series", 7_210),
+            ("google_books", "authors", 86_410),
+            ("google_books", "books", 3_610),
+            ("google_books", "covers", 86_410),
+            ("google_books", "series", 7_210),
+            ("hardcover", "books", 7_210),
+            ("inventaire", "books", 7_210),
         ] == store._connection.execute(
-            "SELECT scope,next_eligible_at FROM provider_recovery_health ORDER BY scope"
+            "SELECT adapter,scope,next_eligible_at FROM provider_recovery_health "
+            "ORDER BY adapter,scope"
         ).fetchall()
         store.close()
 
@@ -846,7 +875,9 @@ def test_enqueue_wait_never_moves_a_current_observation() -> None:
             occurred_at=7,
         )
         assert 1 == store.enqueue_jobs(
-            (_job("current"),), enqueued_at=10, retry_after={"google_books": 3_600}
+            (_job("current"),),
+            enqueued_at=10,
+            retry_after={("google_books", "rate_limited"): 3_600},
         )
         assert [("waiting", 1, 26)] == store._connection.execute(
             "SELECT state,attempt,next_eligible_at FROM provider_recovery_health"
@@ -4928,6 +4959,30 @@ def test_expired_pacer_deferral_never_pulls_forward_an_earned_backoff() -> None:
             **identity, failure="quota_exhausted", now=8_000, retry_after=90_000
         )
         assert [("waiting", 2, 98_000)] == _health(store)
+        store.close()
+
+
+def test_a_503_retry_after_lengthens_a_waiting_scope_but_never_shortens_it() -> None:
+    """An unavailable source's longer wait is honoured as a 429's is (#2432)."""
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        identity = {
+            "connection": "inventaire",
+            "adapter": "inventaire",
+            "scope": "books",
+            "generation": 1,
+        }
+        store.observe_failure(**identity, failure="transient", now=0, retry_after=60)
+        assert [("waiting", 1, 60)] == _health(store)
+        store.observe_failure(
+            **identity, failure="transient", now=10, retry_after=86_400
+        )
+        assert [("waiting", 1, 86_410)] == _health(store)
+        store.observe_failure(
+            **identity, failure="transient", now=20, retry_after=3_600
+        )
+        store.observe_failure(**identity, failure="transient", now=30)
+        assert [("waiting", 1, 86_410)] == _health(store)
         store.close()
 
 

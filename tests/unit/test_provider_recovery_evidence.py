@@ -689,9 +689,9 @@ def test_initial_report_carries_retry_after_into_health() -> None:
     observer = _Observer()
     asked: list[str] = []
 
-    def remaining(adapter: str) -> int | None:
+    def remaining(adapter: str, kind: str) -> int | None:
         asked.append(adapter)
-        return 3_600 if adapter == "inventaire" else None
+        return 3_600 if (adapter, kind) == ("inventaire", "rate_limited") else None
 
     observation = ProviderObservation(
         "catalogue-a",

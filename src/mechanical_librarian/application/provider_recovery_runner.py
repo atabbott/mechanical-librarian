@@ -36,7 +36,7 @@ class ProviderRecoveryStore(Protocol):
         *,
         enqueued_at: int,
         outcomes: dict[ProviderRecoveryJob, str] | None = None,
-        retry_after: Mapping[str, int] | None = None,
+        retry_after: Mapping[tuple[str, str], int] | None = None,
     ) -> int: ...
     def claim_one(
         self, *, generation: int, now: int, token: str, blocked_targets: frozenset[str]
@@ -225,7 +225,7 @@ class ScopedProviderRecoveryRunner:
         *,
         enqueued_at: int,
         outcomes: dict[ProviderRecoveryJob, str] | None = None,
-        retry_after: Mapping[str, int] | None = None,
+        retry_after: Mapping[tuple[str, str], int] | None = None,
     ) -> int:
         """Persist the complete eligible set before it becomes claimable."""
         return self._store.enqueue_jobs(

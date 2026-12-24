@@ -127,12 +127,12 @@ class ProviderRecoveryActivation:
                 tuple[ProviderRecoveryJob, ...],
                 int,
                 dict[ProviderRecoveryJob, str],
-                dict[str, int],
+                dict[tuple[str, str], int],
             ],
             int,
         ],
         clock: Callable[[], int],
-        retry_after_remaining: Callable[[str], int | None] | None = None,
+        retry_after_remaining: Callable[[str, str], int | None] | None = None,
     ) -> None:
         self._configuration = configuration
         self._repository_factory = repository_factory
@@ -426,22 +426,25 @@ class ProviderRecoveryActivation:
                 for job in jobs
                 if job.connection in failures
             }
-            # A rate-limited scope these jobs enrol first waits as long as its
-            # source last asked, read from the same pacer that recorded it
-            # (#2432). Any other outcome keeps the two-hour fallback.
+            # A rate-limited or unavailable scope these jobs enrol first waits
+            # as long as its source last asked with that answer, read from the
+            # same pacer that recorded it (#2432): a 429's hold for a rate
+            # limit, a 503's for a transient failure. Any other outcome keeps
+            # the two-hour fallback.
             holds = (
                 {}
                 if self._retry_after_remaining is None
                 else {
-                    adapter: seconds
-                    for adapter in sorted(
+                    (adapter, outcome): seconds
+                    for adapter, outcome in sorted(
                         {
-                            job.adapter
+                            (job.adapter, outcomes[job])
                             for job in jobs
-                            if outcomes.get(job) == "rate_limited"
+                            if outcomes.get(job) in {"rate_limited", "transient"}
                         }
                     )
-                    if type(seconds := self._retry_after_remaining(adapter)) is int
+                    if type(seconds := self._retry_after_remaining(adapter, outcome))
+                    is int
                     and 1 <= seconds <= 86_400
                 }
             )

@@ -43,6 +43,8 @@ IN_REQUEST_RETRY_AFTER_SECONDS = 60
 """The longest `Retry-After` a request waits out before asking again."""
 
 _MAX_RETRY_AFTER_SECONDS = 86_400
+# The failures a source's `Retry-After` can be held for: a 429's and a 503's.
+_RETRY_AFTER_KINDS = frozenset({"rate_limited", "transient"})
 
 
 def _pacing_cost(cost: int) -> int:
@@ -77,33 +79,39 @@ class ProviderRequestPacer:
         self._sleep = sleep
         self._next_start: float | None = None
         self._burst_until: float | None = None
-        self._retry_after_until: float | None = None
+        self._retry_after_until: dict[str, float] = {}
         self._lock = threading.Lock()
 
-    def note_retry_after(self, seconds: float) -> None:
+    def note_retry_after(self, seconds: float, *, kind: str) -> None:
         """Remember how long the source last asked to be left alone.
 
-        Only recovery reads this; it never holds a request start. Of two
-        deadlines the later one is kept, so a shorter answer never brings an
-        earlier one forward.
+        `kind` names the failure the source answered with: "rate_limited" for
+        a 429, "transient" for a 503, so recovery gives each hold only to a
+        failure of its own kind. Only recovery reads this; it never holds a
+        request start. Of two deadlines of one kind the later one is kept, so
+        a shorter answer never brings an earlier one forward.
         """
         if (
-            type(seconds) not in {int, float}
+            kind not in _RETRY_AFTER_KINDS
+            or type(seconds) not in {int, float}
             or isinstance(seconds, bool)
             or not 0 < seconds <= _MAX_RETRY_AFTER_SECONDS
         ):
             raise ValueError("provider retry-after hold is invalid")
         with self._lock:
-            self._retry_after_until = max(
-                self._retry_after_until or 0.0, self._clock() + seconds
+            self._retry_after_until[kind] = max(
+                self._retry_after_until.get(kind, 0.0), self._clock() + seconds
             )
 
-    def retry_after_remaining(self) -> int | None:
-        """Return whole seconds left on the noted hold, or None when none is."""
+    def retry_after_remaining(self, kind: str) -> int | None:
+        """Return whole seconds left on the noted hold of `kind`, or None."""
+        if kind not in _RETRY_AFTER_KINDS:
+            raise ValueError("provider retry-after hold is invalid")
         with self._lock:
-            if self._retry_after_until is None:
+            until = self._retry_after_until.get(kind)
+            if until is None:
                 return None
-            remaining = math.ceil(self._retry_after_until - self._clock())
+            remaining = math.ceil(until - self._clock())
             return remaining if remaining >= 1 else None
 
     def hold_burst(self, seconds: float) -> None:
@@ -146,18 +154,18 @@ class ProviderRequestPacer:
             return True
 
 
-def pacer_retry_after(pacers: object) -> Callable[[str], int | None]:
-    """Read, by adapter name, the `Retry-After` hold on one set of pacers.
+def pacer_retry_after(pacers: object) -> Callable[[str, str], int | None]:
+    """Read, by adapter name and kind, the `Retry-After` hold on one set of pacers.
 
     `pacers` is a dataclass with one optional pacer field per adapter. An
     adapter with no such field, or no pacer, has no hold.
     """
     names = frozenset(field.name for field in fields(pacers))  # type: ignore[arg-type]
 
-    def remaining(adapter: str) -> int | None:
+    def remaining(adapter: str, kind: str) -> int | None:
         pacer = getattr(pacers, adapter) if adapter in names else None
         return (
-            pacer.retry_after_remaining()
+            pacer.retry_after_remaining(kind)
             if isinstance(pacer, ProviderRequestPacer)
             else None
         )

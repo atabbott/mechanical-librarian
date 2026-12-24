@@ -26,14 +26,17 @@ def provider_recovery_decision(
     *,
     now: int,
     google_burst_remaining: Callable[[], int | None] | None = None,
-    retry_after_remaining: Callable[[], int | None] | None = None,
+    retry_after_remaining: Callable[[str], int | None] | None = None,
 ) -> tuple[str, int | None] | None:
     """Return one closed failure and delay from durable provider evidence.
 
     A lane the adapter's own fault failed is no evidence about the provider and
     is never retried, since it fails the same way each time (#1498).
     A generic rate limit takes the wait the source itself asked for, read from
-    the same process-local pacer that recorded its `Retry-After`.
+    the same process-local pacer that recorded its `Retry-After`; an
+    unavailable source takes the wait its 503 asked for. `retry_after_remaining`
+    reads the hold by kind, so a 429's hold never schedules a 503 and a 503's
+    never schedules a rate limit.
     """
     if type(now) is not int or not 0 <= now <= MAX_TIMESTAMP:
         raise ValueError("provider recovery observation is invalid")
@@ -101,18 +104,24 @@ def provider_recovery_decision(
                 else _generic_rate_limit(retry_after_remaining)
             )
         return _generic_rate_limit(retry_after_remaining)
-    if ProviderStatus.UNAVAILABLE in statuses or ProviderStatus.INCOMPLETE in statuses:
+    if ProviderStatus.UNAVAILABLE in statuses:
+        return "transient", _held(retry_after_remaining, "transient")
+    if ProviderStatus.INCOMPLETE in statuses:
         return "transient", None
     return None
 
 
 def _generic_rate_limit(
-    retry_after_remaining: Callable[[], int | None] | None,
+    retry_after_remaining: Callable[[str], int | None] | None,
 ) -> tuple[str, int | None]:
-    remaining = None if retry_after_remaining is None else retry_after_remaining()
-    if type(remaining) is int and 1 <= remaining <= 86_400:
-        return "rate_limited", remaining
-    return "rate_limited", None
+    return "rate_limited", _held(retry_after_remaining, "rate_limited")
+
+
+def _held(
+    retry_after_remaining: Callable[[str], int | None] | None, kind: str
+) -> int | None:
+    remaining = None if retry_after_remaining is None else retry_after_remaining(kind)
+    return remaining if type(remaining) is int and 1 <= remaining <= 86_400 else None
 
 
 def adapter_faulted(value: object) -> bool:

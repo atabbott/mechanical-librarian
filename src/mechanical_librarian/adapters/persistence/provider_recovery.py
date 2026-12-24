@@ -988,7 +988,8 @@ class SQLiteProviderRecoveryStore:
                     now,
                     failure=failure,
                     deferred=failure in DEFERRED_RECOVERY_FAILURES,
-                    lengthens=failure == "rate_limited" and retry_after is not None,
+                    lengthens=failure in {"rate_limited", "transient"}
+                    and retry_after is not None,
                 )
                 return
         except ProviderRecoveryStoreError:
@@ -1782,7 +1783,7 @@ class SQLiteProviderRecoveryStore:
         *,
         enqueued_at: int,
         outcomes: dict[ProviderRecoveryJob, str] | None = None,
-        retry_after: Mapping[str, int] | None = None,
+        retry_after: Mapping[tuple[str, str], int] | None = None,
     ) -> int:
         """Durably register exact-current failed lanes before any canary runs.
 
@@ -1792,10 +1793,11 @@ class SQLiteProviderRecoveryStore:
         one event copying its scope's current-generation health unchanged with
         that outcome, so the episode names its reason (#1367).  A dormant
         credential scope keeps its own outcome and remedy.  ``retry_after``
-        names, by adapter, the seconds a source asked to be left alone, up to
-        a day; a scope this call enrols first with a ``rate_limited`` outcome
-        waits that long instead of the two-hour fallback (#2432).  Any other
-        outcome, or none, keeps the fallback.
+        names, by adapter and outcome, the seconds a source asked to be left
+        alone, up to a day; a scope this call enrols first with a
+        ``rate_limited`` or ``transient`` outcome waits the hold of that
+        outcome instead of the two-hour fallback (#2432).  Any other outcome,
+        or none, keeps the fallback.
         """
         outcomes = {} if outcomes is None else outcomes
         retry_after = {} if retry_after is None else retry_after
@@ -1803,10 +1805,13 @@ class SQLiteProviderRecoveryStore:
             not jobs
             or not isinstance(retry_after, Mapping)
             or any(
-                type(adapter) is not str
+                type(key) is not tuple
+                or len(key) != 2
+                or type(key[0]) is not str
+                or key[1] not in {"rate_limited", "transient"}
                 or type(seconds) is not int
                 or not 1 <= seconds <= 86_400
-                for adapter, seconds in retry_after.items()
+                for key, seconds in retry_after.items()
             )
             or type(outcomes) is not dict
             or not outcomes.keys() <= set(jobs)
@@ -1845,12 +1850,10 @@ class SQLiteProviderRecoveryStore:
                     # at F24's two-hour transient cooldown, or at the wait the
                     # source itself asked for (#2432). A current observation
                     # always wins unchanged.
-                    # Only the job its source throttled takes that source's
-                    # hold: a transient failure beside it keeps the fallback.
-                    due = enqueued_at + (
-                        retry_after.get(job.adapter, 7_200)
-                        if outcomes.get(job) == "rate_limited"
-                        else 7_200
+                    # A job takes only the hold of its own outcome: a 503's
+                    # never schedules a rate limit, nor a 429's a transient.
+                    due = enqueued_at + retry_after.get(
+                        (job.adapter, outcomes.get(job, "")), 7_200
                     )
                     self._connection.execute(
                         "INSERT INTO provider_recovery_members(connection,adapter,scope) VALUES(?,?,?) ON CONFLICT DO NOTHING",

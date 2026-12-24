@@ -136,7 +136,7 @@ def test_a_generic_rate_limit_takes_the_sources_retry_after() -> None:
     # The source's own `Retry-After`, held on its pacer, replaces the default
     # backoff for a generic rate limit only (#2432).
     def hold(value: int | None):
-        return lambda: value
+        return lambda kind="rate_limited": value if kind == "rate_limited" else None
 
     generic = _limited("inventaire", FailureCategory.QUOTA_RATE_LIMIT)
     assert ("rate_limited", 3_600) == provider_recovery_decision(
@@ -167,4 +167,42 @@ def test_a_generic_rate_limit_takes_the_sources_retry_after() -> None:
         now=0,
         google_burst_remaining=hold(42),
         retry_after_remaining=hold(3_600),
+    )
+
+
+def test_each_failure_takes_only_the_retry_after_of_its_own_kind() -> None:
+    # A 503's `Retry-After` schedules an unavailable source and a 429's a
+    # rate limit; neither hold leaks into the other's decision (#2432).
+    def holds(**seconds: int):
+        return lambda kind: seconds.get(kind)
+
+    unavailable = ProviderObservation(
+        "catalogue", ProviderStatus.UNAVAILABLE, authority="inventaire"
+    )
+    generic = _limited("inventaire", FailureCategory.QUOTA_RATE_LIMIT)
+    assert ("transient", 86_400) == provider_recovery_decision(
+        unavailable, now=0, retry_after_remaining=holds(transient=86_400)
+    )
+    assert ("transient", None) == provider_recovery_decision(
+        unavailable, now=0, retry_after_remaining=holds(rate_limited=86_400)
+    )
+    assert ("transient", None) == provider_recovery_decision(
+        unavailable, now=0, retry_after_remaining=holds(transient=0)
+    )
+    assert ("transient", None) == provider_recovery_decision(unavailable, now=0)
+    assert ("rate_limited", None) == provider_recovery_decision(
+        generic, now=0, retry_after_remaining=holds(transient=86_400)
+    )
+    assert ("rate_limited", 3_600) == provider_recovery_decision(
+        generic,
+        now=0,
+        retry_after_remaining=holds(rate_limited=3_600, transient=86_400),
+    )
+    # An incomplete observation was never answered by the source: no hold.
+    assert ("transient", None) == provider_recovery_decision(
+        ProviderObservation(
+            "catalogue", ProviderStatus.INCOMPLETE, authority="inventaire"
+        ),
+        now=0,
+        retry_after_remaining=holds(transient=86_400),
     )

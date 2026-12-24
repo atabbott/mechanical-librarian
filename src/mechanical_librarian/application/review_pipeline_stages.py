@@ -180,7 +180,7 @@ class ReviewPipelineStages:
         discovery_lock: threading.Lock,
         clock: Callable[[], int],
         google_burst_remaining: Callable[[], int | None] | None = None,
-        retry_after_remaining: Callable[[str], int | None] | None = None,
+        retry_after_remaining: Callable[[str, str], int | None] | None = None,
         admit_description: Callable[[ReviewPipelineRepository, PipelineAction], None]
         | None = None,
         prepare_description: DescriptionPreparation | None = None,

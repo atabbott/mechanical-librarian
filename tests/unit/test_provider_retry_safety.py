@@ -375,21 +375,34 @@ def test_retry_after_hold_keeps_the_later_deadline_and_never_blocks_a_start() ->
     pacer = ProviderRequestPacer(
         1.0, clock=lambda: now[0], sleep=lambda delay: sleeps.append(delay)
     )
-    assert pacer.retry_after_remaining() is None
-    pacer.note_retry_after(3_600)
-    pacer.note_retry_after(120)
-    assert pacer.retry_after_remaining() == 3_600
+    assert pacer.retry_after_remaining("rate_limited") is None
+    assert pacer.retry_after_remaining("transient") is None
+    pacer.note_retry_after(3_600, kind="rate_limited")
+    pacer.note_retry_after(120, kind="rate_limited")
+    assert pacer.retry_after_remaining("rate_limited") == 3_600
+    # Each kind keeps its own hold: a 429's never answers for a 503.
+    assert pacer.retry_after_remaining("transient") is None
+    pacer.note_retry_after(7_200, kind="transient")
+    pacer.note_retry_after(60, kind="transient")
+    assert pacer.retry_after_remaining("transient") == 7_200
+    assert pacer.retry_after_remaining("rate_limited") == 3_600
     # A noted hold is read by recovery only: a request may still start.
     assert pacer.wait(None) is True
     assert sleeps == []
     assert pacer.remaining_burst() is None
     now[0] += 3_599.5
-    assert pacer.retry_after_remaining() == 1
+    assert pacer.retry_after_remaining("rate_limited") == 1
     now[0] += 0.5
-    assert pacer.retry_after_remaining() is None
+    assert pacer.retry_after_remaining("rate_limited") is None
+    assert pacer.retry_after_remaining("transient") == 3_600
     for invalid in (0, -1, 86_401, True, "60"):
         with pytest.raises(ValueError):
-            pacer.note_retry_after(invalid)  # type: ignore[arg-type]
+            pacer.note_retry_after(invalid, kind="transient")  # type: ignore[arg-type]
+    for kind in ("burst_throttled", ""):
+        with pytest.raises(ValueError):
+            pacer.note_retry_after(60, kind=kind)
+        with pytest.raises(ValueError):
+            pacer.retry_after_remaining(kind)
 
 
 def test_pacer_retry_after_reads_only_the_named_adapters_hold() -> None:
@@ -399,12 +412,14 @@ def test_pacer_retry_after_reads_only_the_named_adapters_hold() -> None:
         hardcover: ProviderRequestPacer | None
 
     held = ProviderRequestPacer(clock=lambda: 0.0)
-    held.note_retry_after(3_600)
+    held.note_retry_after(3_600, kind="rate_limited")
+    held.note_retry_after(86_400, kind="transient")
     remaining = pacer_retry_after(Pacers(held, None))
-    assert 3_600 == remaining("inventaire")
-    assert remaining("hardcover") is None
-    assert remaining("google_books") is None
-    assert remaining("__class__") is None
+    assert 3_600 == remaining("inventaire", "rate_limited")
+    assert 86_400 == remaining("inventaire", "transient")
+    assert remaining("hardcover", "rate_limited") is None
+    assert remaining("google_books", "transient") is None
+    assert remaining("__class__", "rate_limited") is None
 
 
 def test_burst_hold_uses_max_deadline_and_never_renews_on_refusal() -> None:

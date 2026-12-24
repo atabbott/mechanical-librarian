@@ -2453,12 +2453,21 @@ def test_a_real_first_throttle_names_its_reason_and_remedy(
     assert [expected["reason"]] == activity[0]["failure_reasons"]
 
 
-def test_a_first_ebook_rate_limit_waits_as_long_as_its_source_asked() -> None:
-    """A fresh ebook meets an Inventaire 429 asking for an hour (#2432).
+@pytest.mark.parametrize(
+    ("status", "seconds", "outcome", "due"),
+    ((429, "3600", "rate_limited", 13_600), (503, "86400", "transient", 96_400)),
+    ids=("http_429", "http_503"),
+)
+def test_a_first_ebook_failure_waits_as_long_as_its_source_asked(
+    status: int, seconds: str, outcome: str, due: int
+) -> None:
+    """A fresh ebook meets an Inventaire 429 asking for an hour, or a 503
+    asking for a day (#2432).
 
     The outbox drain is the only place recovery hears of an ebook's lane
-    failure, so its enrolment reads the source's hold from the shared pacer
-    and schedules the scope an hour out instead of the two-hour fallback.
+    failure, so its enrolment reads the source's hold of that failure's kind
+    from the shared pacer and schedules the scope as far out as the source
+    asked instead of the two-hour fallback.
     """
     isbn = LocalClaim.create(
         kind=ClaimKind.ISBN,
@@ -2514,8 +2523,8 @@ def test_a_first_ebook_rate_limit_waits_as_long_as_its_source_asked() -> None:
     statuses: list[int] = []
 
     def answer(_request: httpx.Request) -> httpx.Response:
-        statuses.append(429)
-        return httpx.Response(429, headers={"Retry-After": "3600"})
+        statuses.append(status)
+        return httpx.Response(status, headers={"Retry-After": seconds})
 
     def inventaire(name, _client, maximum_bytes, timeout_seconds, **kwargs):
         return InventaireMetadataProvider(
@@ -2590,12 +2599,12 @@ def test_a_first_ebook_rate_limit_waits_as_long_as_its_source_asked() -> None:
         held.close()
     assert [("complete", "complete", None)] == work
     # One send: a wait longer than a minute is never asked again at once.
-    assert [429] == statuses
+    assert [status] == statuses
     assert [
-        ("waiting", 1, 13_600, 10_000, None),
-        ("waiting", 1, 13_600, 10_000, "rate_limited"),
+        ("waiting", 1, due, 10_000, None),
+        ("waiting", 1, due, 10_000, outcome),
     ] == events
-    assert [("inventaire", "waiting", 1, 13_600)] == health
+    assert [("inventaire", "waiting", 1, due)] == health
 
 
 def test_the_first_throttle_names_its_reason_and_remedy_through_its_retry() -> None:

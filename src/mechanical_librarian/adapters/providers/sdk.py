@@ -401,14 +401,20 @@ class BoundedProviderSession:
                     )
                     # A source that asks to be left alone for a while is not
                     # asked again within this request; recovery reads the hold
-                    # to schedule its next try.
+                    # to schedule its next try. A 429's hold is for a rate
+                    # limit and a 503's for an unavailable source, so neither
+                    # sets the schedule of the other's failure. Only the
+                    # source's own Retry-After is held, never the backoff.
+                    kind = {"http_429": "rate_limited", "http_503": "transient"}.get(
+                        error.category
+                    )
                     if (
                         self._pacer is not None
-                        and error.category == "http_429"
+                        and kind is not None
                         and error.retry_after is not None
                         and error.retry_after >= 1
                     ):
-                        self._pacer.note_retry_after(error.retry_after)
+                        self._pacer.note_retry_after(error.retry_after, kind=kind)
                     raise
                 try:
                     self._clocks.sleep(delay)

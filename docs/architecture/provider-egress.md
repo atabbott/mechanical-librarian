@@ -72,9 +72,9 @@ Per provider, where *5xx* means 500, 502, 503 and 504:
   credential-bearing controller reads, sent in a header, never the URL.
   Retries 503 only.
 - **Inventaire**: fixed-origin `GET`, no credential. Retries 5xx, and 429
-  only with a `Retry-After` of at most one minute; a longer one, up to 24
-  hours, ends the request and sets when recovery next tries the source. At
-  most three attempts per request.
+  only with a `Retry-After` of at most one minute; a longer one on a 429 or
+  503, up to 24 hours, ends the request and sets when recovery next tries the
+  source. At most three attempts per request.
 - **Audible catalog**: `GET` to ten hosts from a closed marketplace map, so no
   provider value becomes a host. An oversized page is refused, not truncated.
 - **Audnexus** (`api.audnex.us`) and **AudioSilo** (under

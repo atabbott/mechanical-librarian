@@ -147,11 +147,14 @@ def test_attempts_per_request_bounds_one_retryable_status() -> None:
         dispatches += 1
         return _json({"error": True}, 503)
 
-    session = _session(handler, clocks=_quiet_clocks())
+    pacer = ProviderRequestPacer(clock=lambda: 0.0, sleep=lambda _: None)
+    session = _session(handler, clocks=_quiet_clocks(), pacer=pacer)
     with pytest.raises(ProviderFailure) as failure:
         _request(session)
 
     assert ProviderStatus.UNAVAILABLE == failure.value.status
+    # The session's own backoff is no wait the source asked for: no hold.
+    assert pacer.retry_after_remaining("transient") is None
     assert 3 == dispatches
     assert ["retry", "retry", "exhausted"] == [
         record.outcome for record in session.attempt_records
@@ -250,10 +253,10 @@ def _retryable_429(facts: ProviderResponseFacts) -> ProviderFailure | None:
 @pytest.mark.parametrize(
     ("status_code", "seconds", "delay", "held"),
     (
-        (429, "3600", 3_600.0, 3_600),
-        (503, "120", 120.0, None),
-        (429, "100000", 86_400.0, 86_400),
-        (503, "100000", 86_400.0, None),
+        (429, "3600", 3_600.0, ("rate_limited", 3_600)),
+        (503, "120", 120.0, ("transient", 120)),
+        (429, "100000", 86_400.0, ("rate_limited", 86_400)),
+        (503, "100000", 86_400.0, ("transient", 86_400)),
     ),
     ids=("http_429", "http_503", "http_429_past_a_day", "http_503_past_a_day"),
 )
@@ -262,11 +265,12 @@ def test_a_long_retry_after_stops_without_short_retries_and_is_recorded(
     status_code: int,
     seconds: str,
     delay: float,
-    held: int | None,
+    held: tuple[str, int],
 ) -> None:
     # A source that asks to be left alone for longer than a minute is not
-    # asked again within seconds; the wait it named, up to a day, is recorded,
-    # and a 429's is held on the pacer for recovery to read (#2432).
+    # asked again within seconds; the wait it named, up to a day, is recorded
+    # and held on the pacer for recovery to read under its own kind: a 429's
+    # for a rate limit, a 503's for a transient failure (#2432).
     dispatches = 0
 
     def handler(_: httpx.Request) -> httpx.Response:
@@ -295,7 +299,10 @@ def test_a_long_retry_after_stops_without_short_retries_and_is_recorded(
         record.delay_seconds,
         record.outcome,
     )
-    assert held == pacer.retry_after_remaining()
+    kind, seconds_held = held
+    other = "transient" if kind == "rate_limited" else "rate_limited"
+    assert seconds_held == pacer.retry_after_remaining(kind)
+    assert pacer.retry_after_remaining(other) is None
 
 
 def test_classifier_owns_every_other_status_and_unknowns_are_terminal() -> None:
