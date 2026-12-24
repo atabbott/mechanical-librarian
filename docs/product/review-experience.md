@@ -271,8 +271,8 @@ Each tab names the field's status:
 - Pinned means Audiobookshelf shows the value you pinned.
 - Automatic means Automatic decided the field, and it is not in Attention.
 - Optional means you can choose, but the field is not counted and the canvas
-  skips it when it moves on. Its one reason says why no review is needed; it
-  shows no condition asking you to choose.
+  skips it when it moves on. Its one reason says why it does not ask; no
+  condition asks you to choose.
 - No change means the field is there for reference. Keeping the current value
   is a choice only beside another eligible value or description advice. Each
   such field shows its value, never a selectable `Not set`. In Preview, a
@@ -371,8 +371,9 @@ need the same checks
 Until its recording qualifies
 ([ADR-0073](../architecture/decisions/0073-audiobook-decision-qualification.md)),
 an undecided field outside Attention offers its choices and reads
-Optional. Tag and ASIN fills never enter Attention on their own. A narrator fill
-enters it only when Authors and narrators is set to Ask me.
+Optional. Tag and ASIN fills, a confirmed ASIN and an existing date never
+enter Attention alone. A narrator fill enters it only under "Authors and
+narrators: Ask me".
 
 When the evidence supports only the book, Recording match says the exact
 recording is not known and that this evidence cannot set recording

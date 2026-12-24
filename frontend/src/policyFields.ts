@@ -199,7 +199,7 @@ export const fields: readonly FieldDefinition[] = [
     label: 'ASIN',
     meaning:
       'Use the ASIN of the audiobook recording, or of a confirmed ebook edition. ' +
-      "When a source confirms the recording's current ASIN, an ASIN for another marketplace or edition is offered without asking, also under Ask me.",
+      "An audiobook ASIN that a source confirms is kept without asking, even when this field is set to Ask me.",
     options: ['preserve_exact', 'ebook_manifestation'],
     optionLabels: {
       preserve_exact: 'Preserve exact ASIN',

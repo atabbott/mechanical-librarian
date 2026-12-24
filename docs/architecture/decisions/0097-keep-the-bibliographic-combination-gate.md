@@ -228,6 +228,26 @@ identifier-accepted record.
   including main's withheld-title rule and the rules this analysis could
   not replay.
 
+## Amendment: a subtitle that repeats the title leaves review alone (#2252)
+
+Status: proposed, awaiting the owner's acceptance (#2252)
+
+The Context says that when no combination survives, the three fields go to
+manual review. One subtitle row gives the owner nothing to answer: the
+subtitle is empty, its only offer comes from one source that nothing else
+confirms, and that offer repeats words the current title already holds.
+
+That subtitle row alone leaves Attention. It keeps its offer, and the owner
+can still choose and write it on the work's page. The title and series rows
+keep their manual review. "Repeats" is read by the gate's own duplicate
+check, so the rule and the veto cannot disagree. The row asks again when the
+owner set Subtitle or the title layout to Ask me, when a second source or the
+file confirms the subtitle, and when Automatic abstains for another reason.
+
+This is not a relaxation under Decision 4: nothing is admitted and no value
+is written. The gate, the overwrite, the reason code and every veto are
+unchanged. A derived-version move carries the change.
+
 ## Alternatives considered
 
 ### Admit the lowest-identifier alternative

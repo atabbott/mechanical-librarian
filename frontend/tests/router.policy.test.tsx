@@ -623,7 +623,7 @@ describe('Policy route', () => {
     // A confirmed recording ASIN is offered without asking, Ask me included (#2252).
     expect(
       within(asin).getByText(
-        "Use the ASIN of the audiobook recording, or of a confirmed ebook edition. When a source confirms the recording's current ASIN, an ASIN for another marketplace or edition is offered without asking, also under Ask me.",
+        "Use the ASIN of the audiobook recording, or of a confirmed ebook edition. An audiobook ASIN that a source confirms is kept without asking, even when this field is set to Ask me.",
       ),
     ).toBeVisible()
     expect(within(asin).getByRole('button', { name: 'Automatic' })).toBeEnabled()

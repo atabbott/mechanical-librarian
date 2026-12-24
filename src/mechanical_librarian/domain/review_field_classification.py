@@ -73,26 +73,25 @@ _SINGLE_SOURCE_REASON = (
 OfferReason = OfferRule | Literal["subtitle_restates_series"]
 OFFER_RULE_REASONS: Final[dict[OfferReason, str]] = {
     "isbn_editions": (
-        "Several editions' ISBNs fit this book and nothing in the file picks "
-        "one, so the field is left empty and no review is needed. You can "
-        "still choose one."
+        "More than one edition's ISBN fits this book and the file does not "
+        "pick one, so there is nothing to decide. You can still choose one."
     ),
     "asin_confirmed": (
         "A source confirms the current ASIN for this recording, so it is kept "
-        "and no review is needed. You can still choose the other marketplace's "
-        "or edition's ASIN."
+        "and there is nothing to decide. You can still choose another proposed "
+        "ASIN."
     ),
     "date_year_kept": (
-        "The library already has a year for this book, so it is kept and no "
-        "review is needed. You can still choose another date."
+        "This work already has a publication date, so it is kept and there is "
+        "nothing to decide. You can still choose a proposed date."
     ),
     "subtitle_repeats_title": (
-        "This subtitle only repeats the title, so it isn't used and no review "
-        "is needed. You can still choose it."
+        "This subtitle only repeats words already in the title, so it is not "
+        "used and there is nothing to decide. You can still choose it."
     ),
     "subtitle_restates_series": (
-        "This subtitle only repeats the series, so it isn't used and no review "
-        "is needed. You can still choose it."
+        "This subtitle only repeats the series, so it is not used and there is "
+        "nothing to decide. You can still choose it."
     ),
     "subtitle_single_source": _SINGLE_SOURCE_REASON,
     "single_source": _SINGLE_SOURCE_REASON,
