@@ -103,6 +103,13 @@ def validate_text(value: object, label: str, maximum: int) -> str:
     return value
 
 
+def has_forbidden_codepoints(value: str) -> bool:
+    """Whether `value` holds a control, bidirectional or other codepoint that
+    `validate_text` refuses."""
+    pattern = _FORBIDDEN_ASCII_CODEPOINTS if value.isascii() else _FORBIDDEN_CODEPOINTS
+    return pattern.search(value) is not None
+
+
 def validate_code(value: object, label: str) -> str:
     text = validate_text(value, label, MAX_CODE_LENGTH)
     if any(
