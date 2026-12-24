@@ -3396,13 +3396,22 @@ def test_a_member_name_with_a_control_or_direction_character_is_malformed(
 
 @pytest.mark.parametrize(
     "name",
-    ["EPUB/a\u200db.png", "EPUB/a\u00adb.png", "EPUB/caf\u00e9.png"],
-    ids=["joiner", "soft_hyphen", "accent"],
+    [
+        "EPUB/a\u200db.png",
+        "EPUB/a\u00adb.png",
+        "EPUB/caf\u00e9.png",
+        "EPUB/a\tb/",
+        "EPUB/dir\u202e/",
+    ],
+    ids=["joiner", "soft_hyphen", "accent", "folder_tab", "folder_direction"],
 )
 def test_a_member_name_the_opening_pass_reads_is_still_admitted(
     tmp_path: Path, name: str
 ) -> None:
-    value = _book(extra=((name, b"\x89PNG\r\n\x1a\n", zipfile.ZIP_STORED),))
+    """Names the rule admits, and folders, which get no resource identity,
+    whatever their name holds."""
+    data = b"" if name.endswith("/") else b"\x89PNG\r\n\x1a\n"
+    value = _book(extra=((name, data, zipfile.ZIP_STORED),))
     assert _read_by_parent(tmp_path, value)[0] == "success"
 
 
@@ -3486,3 +3495,25 @@ def test_a_title_that_reads_as_the_withheld_text_marker_is_withheld(
         claim.observed != marker or claim.state is not FieldState.VALID
         for claim in claims
     )
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<h1 epub:type="fulltitle">{}</h1>',
+        "<p>Publisher: {}</p>",
+        "<p>Edited by {}</p>",
+    ],
+    ids=["title", "publisher", "credit"],
+)
+def test_back_matter_holding_the_withheld_text_marker_is_skipped(
+    tmp_path: Path, markup: str
+) -> None:
+    """The back pages are read like the opening: text holding the marker
+    is skipped like other unsafe text, and the book reads."""
+    marker = "unsafe-source-text-sha256:" + "a" * 64
+    request, _ = _bundle(_xhtml("<p>All rights reserved</p>" + markup.format(marker)))
+    value = request.source.read_at(0, request.source.length)
+    outcome, claims = _read_by_parent(tmp_path, value)
+    assert outcome == "success"
+    assert all(marker not in claim.observed for claim in claims)

@@ -6371,3 +6371,54 @@ def test_library_reads_answer_503_once_admission_closes(
         "error": {"code": "unavailable"},
         "schema_version": "review-error-v1",
     }
+
+
+def test_a_report_shows_a_contributor_with_every_fixed_role(
+    web: ReviewWebContext[_CloseRecordingRepository],
+) -> None:
+    """A contributor keeps all their roles, joined with `+`: every fixed
+    role at once is 94 characters, past the free-text role bound, and the
+    report detail still shows it."""
+    role = "+".join(
+        (
+            "author",
+            "editor",
+            "translator",
+            "illustrator",
+            "foreword",
+            "designer",
+            "photographer",
+            "cartographer",
+            "adapter",
+            "other",
+        )
+    )
+    report = MetadataReport.create(
+        target=TargetFacts(
+            "primary", "ebooks", "item-8", default_target_fields("Many hats")
+        ),
+        file=FileFacts(0, "c" * 64, "d" * 64),
+        local_claims=(
+            LocalClaim.create(
+                kind=ClaimKind.CONTRIBUTOR,
+                observed="Many Hats",
+                canonical="Many Hats",
+                excerpt="Many Hats",
+                applicability="not_applicable",
+                basis="package_metadata",
+                checksum="not_applicable",
+                applicability_basis="not_applicable",
+                role=role,
+                occurrence=1,
+            ),
+        ),
+        local_reasons=("package_contributor",),
+        providers=(),
+    )
+    web.repository.browse_without_cases.append(report)
+    web.login()
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-8"
+    )
+    assert response.status_code == 200, response.text
+    assert [entry["role"] for entry in response.json()["evidence"]] == [role]
