@@ -7774,7 +7774,7 @@ def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
                 expect(alert).to_have_text(
                     "Your session was refreshed. Press again."
                     if outcome == "csrf"
-                    else "Anthropic rejected this key. Replace it and check it again."
+                    else "Anthropic rejected this key. Paste another key, then check it again."
                 )
                 # A refusal keeps what was typed (#2011).
                 expect(key_field).to_have_value("sk-ant-synthetic")

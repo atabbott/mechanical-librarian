@@ -1020,9 +1020,10 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
-- Setup's AI advice step now shows a saved key as the step's result, with
-  Replace key, instead of an empty key box. The key box opens on Replace key,
-  with Keep current key to close it, and Continue stays next (#2142).
+- Setup's AI advice step no longer shows an empty key box after a key is
+  saved. It leads with the result, for example
+  `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
+  which opens the key box. Keep current key closes it again (#2142).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a

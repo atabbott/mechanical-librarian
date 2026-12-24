@@ -2674,6 +2674,10 @@ const expectKeySaved = () => {
   const saved = document.querySelector('[data-reviewer-configured]')
   expect(saved).toBeVisible()
   expect(saved).toHaveClass('confirmation')
+  // Set up already, so the intro no longer says it can be done later.
+  expect(document.querySelector('.intro')?.textContent).toBe(
+    'An AI model can look at covers and descriptions and advise you. You still choose.',
+  )
   // First in the form, after any alert that opens it.
   expect(saved?.parentElement?.querySelector(':scope > :not(.error)')).toBe(saved)
   const replace = screen.getByRole('button', { name: 'Replace key' })
@@ -2841,7 +2845,7 @@ it.each([
         cover_observation: { engine: 'openai', family: 'gpt_sol' },
       }),
     reviewerAccess,
-    'AI advice is set up. Change it in Settings after you start.',
+    'AI advice is set up. Change its models in Settings after you start.',
   ],
 ] as const)('reopens the step with %s saved', async (_name, labs, access, line) => {
   vi.stubGlobal(
@@ -2940,7 +2944,9 @@ it('keeps a refused replacement key in its box until Keep current key (#2142)', 
   fireEvent.input(keyBox(), { target: { value: 'sk-ant-other' } })
   fireEvent.click(check)
   const alert = await screen.findByRole('alert')
-  expect(alert).toHaveTextContent('Anthropic rejected this key. Replace it and check it again.')
+  expect(alert).toHaveTextContent(
+    'Anthropic rejected this key. Paste another key, then check it again.',
+  )
   expect(keyBox()).toBeVisible()
   expect(keyBox()).toHaveValue('sk-ant-other')
   expect(keyBox()).toHaveAttribute('aria-invalid', 'true')
@@ -3138,6 +3144,9 @@ it.each([
     expect(pressed).toHaveFocus()
     // A key that went away elsewhere is no longer shown as saved (#2142).
     expect(document.querySelector('[data-reviewer-configured]')).toBeNull()
+    expect(document.querySelector('.intro')).toHaveTextContent(
+      'You can set this up later in Settings.',
+    )
     expect(screen.queryByRole('button', { name: 'Replace key' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Keep current key' })).toBeNull()
     expect(keyBox()).toBeVisible()
@@ -3231,7 +3240,9 @@ it('keeps Check key focused while it runs (#1678)', async () => {
   release?.(response({ detail: { error: 'invalid_key' } }, 400))
   const alert = await screen.findByRole('alert')
   await waitFor(() =>
-    expect(alert).toHaveTextContent('Anthropic rejected this key. Replace it and check it again.'),
+    expect(alert).toHaveTextContent(
+      'Anthropic rejected this key. Paste another key, then check it again.',
+    ),
   )
   // A field refusal focuses its field (#1618) and sits just above the button.
   const key = keyBox()
@@ -3428,7 +3439,7 @@ it.each([
     'sk-ant-synthetic',
     422,
     'key',
-    'Anthropic rejected this key. Replace it and check it again.',
+    'Anthropic rejected this key. Paste another key, then check it again.',
   ],
   [
     'key_unrecognised',

@@ -26,7 +26,7 @@ const reviewerPreset=(access,labs)=>{
   if(routed.every((mapping,index)=>mapping?.model===(index===2?'anthropic/claude-sonnet-5.5':'openai/gpt-6-luna')))return 'openrouter';
   return routed.some(Boolean)||tasks.some(task=>labs.mappings[task])?'other':null
 };
-const presetLines={anthropic:'Anthropic key saved. All four tasks use Claude Sonnet.',openai:'OpenAI key saved. All four tasks use GPT Luna.',openrouter:'OpenRouter key saved. Every task uses GPT-6 Luna, except Taste profile, which uses Claude Sonnet 5.5.',other:'AI advice is set up. Change it in Settings after you start.'};
+const presetLines={anthropic:'Anthropic key saved. All four tasks use Claude Sonnet.',openai:'OpenAI key saved. All four tasks use GPT Luna.',openrouter:'OpenRouter key saved. Every task uses GPT-6 Luna, except Taste profile, which uses Claude Sonnet 5.5.',other:'AI advice is set up. Change its models in Settings after you start.'};
 // With a key saved the step shows it, and the key box opens only after
 // Replace key. Set only for the redraw after a rotated form token, so an open
 // key box survives that redraw and no other.
@@ -34,7 +34,10 @@ let reviewerReplacing=false;
 const renderReviewer=async()=>{
   const reopenKey=reviewerReplacing;
   reviewerReplacing=false;
-  const section=card('AI advice (optional)','An AI model can look at covers and descriptions and advise you. You still choose. You can set this up later in Settings.');
+  const about='An AI model can look at covers and descriptions and advise you. You still choose.';
+  const later=`${about} You can set this up later in Settings.`;
+  const section=card('AI advice (optional)',later);
+  const intro=section.querySelector('.intro');
   const form=document.createElement('form');
   section.append(form);
   // `control` is the field the refusal is about and `submitted` the button pressed.
@@ -48,7 +51,8 @@ const renderReviewer=async()=>{
     if(e.status===403&&e.message==='csrf'){
       const typed=form.querySelector('input[name="reviewer-key"]')?.value||'';
       const label=submitted?.textContent;
-      reviewerReplacing=Boolean(preset)&&!entry.hidden;
+      // Only a key check reaches here, so `preset` and `entry` exist.
+      reviewerReplacing=Boolean(submitted&&preset&&!entry.hidden);
       // Read by this step's draw before its first await; any other draw leaves it unread.
       try{await load()}finally{reviewerReplacing=false}
       const fresh=main.querySelector('form');
@@ -203,12 +207,15 @@ const renderReviewer=async()=>{
     forget=()=>{
       preset=null;
       for(const node of [saved,replace,keep])node.remove();
+      if(intro)intro.textContent=later;
       entry.hidden=false;
       next.classList.remove('primary');
       show=()=>check.classList.add('primary');
       show()
     };
-    form.prepend(saved,replace)
+    form.prepend(saved,replace);
+    // Set up already, so "later" no longer applies.
+    if(intro)intro.textContent=about
   }
   checkRow.append(links);
   entry.append(keyField,hint,caveat,checkRow);
