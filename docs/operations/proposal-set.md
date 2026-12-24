@@ -75,7 +75,7 @@ subtitle and series have no safe combination, which still asks you.
 
 A separate bibliographic-relationships projection lists the allowed title,
 subtitle and series combinations. It never changes an alternative or source
-string, and changes a result only when no safe combination survives, as below.
+string, and changes a result only in the case the last point below describes.
 
 - Every combination covers all three destinations. A candidate selection
   points to an admitted alternative; a preserve selection binds the exact

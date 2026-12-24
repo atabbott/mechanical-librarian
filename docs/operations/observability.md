@@ -133,8 +133,8 @@ on and have no switch. Stderr also carries the web server's own plain-text
 lines for start, stop and errors, the one line of a refused start and any
 traceback; requests are not logged. Each event write is best
 effort: a failed write never changes preparation, dispatch, settlement or
-recovery. Lines carry no title, author, query, URL, response body, exception
-text, credential or path.
+recovery. Event lines carry no title, author, query, URL, response body,
+exception text, credential or path; a traceback can.
 
 | `event` | Written when |
 | --- | --- |
@@ -159,7 +159,7 @@ text, credential or path.
 | `reviewer_answer_store` | The reviewer-answer store could not be used, so a request was sent or an answer was not kept (WARNING). `store_fault` is `unavailable` (not opened), `read_failed`, `write_failed`, `row_corrupt` (a kept answer failed its check and was deleted) or `answer_refused` (a kept answer failed admission, was deleted and the request was sent). It carries only `reviewer_task`, when known. |
 | `cover_download_store` | The cover-download store could not be used, so a cover was downloaded or a download was not kept (WARNING). `store_fault` is `unavailable` (not opened), `read_failed`, `write_failed`, `row_corrupt` (a kept cover failed its check and was deleted) or `copy_refused` (the decoder refused a kept cover, which was deleted and downloaded). |
 | `owner_search` | A Find this book search finished or was refused. `adapter` is the source, `lane` is `title_authors`, `isbn` or `asin`, `outcome` is `cards` or the refusal code, `cards` and `dropped` count the results shown and left out, and `more` is 1 when the source had more. Never the query, a title or a record identity. |
-| `owner_link` | A choice, replacement or withdrawal of a book link finished or was refused. `scope` is `work`, `edition` or `recording`, `action` is `link`, `replace` or `withdraw`, and `outcome` is the result code; a withdrawal names no `adapter`. Never an item, a record identity or a URL. |
+| `owner_link` | A choice, replacement or withdrawal of a book link finished or was refused. `scope` is `work`, `edition` or `recording`, `action` is `link`, `replace` or `withdraw`, and a replacement that did not finish says `link`; `outcome` is `recorded`, `replayed`, a refusal code or `failed`. `adapter` and `scope` are null for a withdrawal, and for a choice that ended before its result was read. Never an item, a record identity or a URL. |
 | `provider_request_failed`, `provider_throttled`, `provider_deadline_stop`, `provider_adapter_fault`, `provider_recovery_job`, `provider_response_store` | See [provider logs](#provider-logs). |
 
 `preparation_unknown_failure` holds only validated code identities,

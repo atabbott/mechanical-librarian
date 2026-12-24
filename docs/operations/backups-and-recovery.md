@@ -48,16 +48,18 @@ Where each store's schema and recovery rules are defined is in
 
    ```sql
    SELECT substr(artifact_id, 7) FROM metadata_report_cover_references
-    WHERE artifact_id IS NOT NULL
+    WHERE artifact_id IS NOT NULL AND source_id NOT LIKE 'retained_%'
    UNION
    SELECT preview_digest FROM metadata_report_cover_references
     WHERE preview_digest IS NOT NULL;
    ```
 
-   A missing or mismatched file means the backup is incomplete. The database
-   also references the covers that your own cover choices still in use and
-   waiting cover writes need. This query does not list those, so a copy that
-   passes can still lack one of them. Checking only
+   A missing or mismatched file means the backup is incomplete. The query
+   leaves out the originals kept for Put back, which are in
+   `private/retained-covers`, not `artifacts/`. The database also references
+   the covers that your own cover choices still in use and waiting cover
+   writes need. This query does not look for those, so a copy that passes can
+   still lack one of them. Checking only
    the files that happen to be present proves nothing, because an empty
    directory passes. Do not discard the original volume on the strength of an
    incomplete backup.

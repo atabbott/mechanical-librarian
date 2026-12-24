@@ -201,7 +201,7 @@ is decoded
 ([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md)).
 ISO common encryption is invisible to the probe and goes unstated. A chapter
 mismatch is stated only where identity was settled by chapters. A shortfall is
-stated once per edition, and not at all if another provider compared the same
+stated once per edition, and not if another provider compared the same
 edition and found none. No observation refuses an item. Where the evidence
 needed is absent nothing is stated and Library shows no Media health section,
 which is not an all-clear.
@@ -223,7 +223,8 @@ eight ISBN families is `query_limit_exceeded` and sends nothing.
 
 A work candidate is admitted only with one exact normalized title, or one a
 named production matches ([below](#work-search-ladder)), the complete authors
-in any order, one provider work identity and no translation, adaptation or uncertain abridgement marker. An ISBN lane skips the
+(in any order for an exact title), one provider work identity and no
+translation, adaptation or uncertain abridgement marker. An ISBN lane skips the
 work fallback only when every candidate proves the same target work. Failed
 lanes are unavailable, not dissent. A creator list differing only by an omitted
 middle initial closes a contradiction but never admits.
@@ -268,7 +269,7 @@ An ASIN from the item's own tags, associated sidecar or path is this
 recording's identifier, so an answer keeps edition scope as returned unless its
 running time or variant names another recording. Every fed ASIN (carried,
 promoted, asserted, Hardcover lead or hint) obtains evidence but never settles
-identity by itself: it admits only through the runtime gate below, and an
+identity alone: it admits only through the runtime gate below, and an
 answer naming another work keeps only its ASIN and leaves no proposal.
 
 A carried edition is dropped only once a lookup answered, none verified it and
@@ -333,7 +334,7 @@ never from its families alone:
 | `local_audiobook_unabridged` | local title ends in ` (Unabridged)`, alone | audiobook only; the rest matches exactly |
 | `provider_associated_series_suffix` | either title ends in `: <series>, Book <number>`, alone | the product's own single series states it; the rest matches exactly |
 | `latin_combining_marks` | combining marks on Latin letters, alone | title and ordered authors equal without those marks |
-| `author_prefix_then_underscores` | first-author filename prefix, then underscores | admission-enabled |
+| `author_prefix_then_underscores` | first-author filename prefix, then underscores | the ordered authors match exactly |
 | `band_parenthesized_series_name` | parenthesized series name, alone | tight band only; on an ebook, the exact series-stripped title by the same authors |
 | `band_order_inverted_series_prefix` | order-inverted series prefix, alone | tight band only |
 | `band_initials_fold` | dotted initials folded | tight band only |
@@ -400,17 +401,17 @@ where the exact band found nothing.
   other, or sharing at least half their words. Among several, each must state a
   narrator and none may disagree; the closest runtime wins.
 - **Chapter fallback:** a complete local chapter table starting at zero can
-  corroborate an ASIN lane. It must end within a second of the file's stated
+  corroborate an ASIN lane. It must end within a second of the item's stated
   runtime, unless a one-file item's only track has a `duration_unstated`
   observation. Both tables need at least five non-uniform chapters, each within
-  two seconds and the total within 90 seconds. Failing that, each side may
+  two seconds and the total within 90 seconds. Otherwise each side may
   leave out one opening and one closing chapter, together at most 600 seconds,
   and one side may merge two neighbouring chapters at an end where neither left
   one out. At least seven positions must then align, every unmerged pair within
   two seconds and the aligned totals within 90. Conflicting runtime statements
   veto it.
 
-Further audiobook records grant nothing by themselves:
+Further audiobook records grant nothing alone:
 
 - **`recording_lookup_hints`**: on Audible's asserted lane only, up to two
   title-refused products in the tight band with an ASIN no candidate holds;
@@ -575,11 +576,11 @@ When it declares a cover another way, `local.cover_recovery` records the
 attempt: `authority` is `shadow`, `fallbacks` names the fallbacks that
 resolved, in the order `epub2_meta_cover_item`, `guide_cover_reference`,
 `cover_image_wrapper`, and `refusal` is null when they agree on one local image
-or else one closed code (for example `cover_recovery_unresolved`,
+or else one closed code (such as `cover_recovery_unresolved`,
 `cover_wrapper_multiple_images` or `contradictory_cover_declaration`). It
 holds no reference, member name or image, and no cover comparison, packet or
-decision reads it. It is null on every other EPUB report and on audiobooks; the boundary is in
-[security](../architecture/security.md#parsers-and-hostile-input).
+decision reads it. It is null on every other EPUB report and on audiobooks; the
+boundary is in [security](../architecture/security.md#parsers-and-hostile-input).
 
 ## Book matching levels for other fields
 
@@ -618,7 +619,7 @@ An ebook, or an audiobook whose report admitted a recording, goes on to a
 [ProposalSet](proposal-set.md) and a [review case](review-case.md).
 
 An audiobook with no admitted recording completes as `evidence_only`. It stays
-browsable, and its library row links to a read-only evidence view. It fails no
+browsable, its library row links to a read-only evidence view, and it fails no
 scan. Its work is searched again seven days after publication, or sooner when
 its 90-day time below comes first
 ([ADR-0089](../architecture/decisions/0089-unmatched-audiobook-research.md)).
@@ -641,7 +642,7 @@ afresh. Hardcover, Open Library and Inventaire read a matched record their
 search dropped on a `record` lane, kept only if it still matches exactly
 ([ADR-0111](../architecture/decisions/0111-look-a-matched-record-up-before-letting-it-go.md)).
 A changed file or book link, a requested refresh, a library-settings reset or
-any other fresh start prepares the book again and sets its next time anew. Each
+any other fresh start prepares the book again and resets its next time. Each
 search's report is kept as history.
 
 For an evidence-only item, a work match or an unavailable provider does not
@@ -655,7 +656,8 @@ If settlement cannot commit, preparation stops; see
 ## Replay and identity
 
 The report ID is derived from the complete canonical document, including each
-provider's [`accessed_at`](#held-provider-answers) (`null` without a request).
+provider's [`accessed_at`](#held-provider-answers) (`null` when no request
+or held answer served it).
 A new observation creates a new immutable report even when the facts are
 unchanged, unless every provider's first answer and the rest it used were held,
 which yields the same report again; only the current pointer moves. Replay
