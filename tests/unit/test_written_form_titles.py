@@ -96,11 +96,12 @@ def test_rule_3_takes_the_title_the_sources_agree_on(current, titles, expected) 
 
 
 def test_rule_3_writes_the_current_letters_where_every_source_writes_capitals() -> None:
-    # The heading is local, not a source, but makes the ISBN election conflict.
+    # A heading stating the current title is not a source, but makes the ISBN
+    # election conflict; a heading naming any other title would be material.
     result = _title(
         current=SERIES_PREFIX,
         titles=("EXAMPLE TITLE", "EXAMPLE TITLE"),
-        content_title="Example Heading",
+        content_title=SERIES_PREFIX,
     )
 
     assert result.reasons == ("sources_agree_title",)
@@ -126,7 +127,7 @@ def test_rule_3_needs_two_independent_sources() -> None:
     result = _title(
         current="Saga 05 - Example Title",
         titles=("EXAMPLE TITLE",),
-        content_title="Example Heading",
+        content_title="Saga 05 - Example Title",
     )
 
     assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
@@ -228,7 +229,7 @@ def test_the_current_title_stated_most_is_kept_over_a_clean_one() -> None:
         (
             "Saga: The Second Story",
             ("Saga", "Saga"),
-            {"target_series": "Saga", "content_title": "Example Heading"},
+            {"target_series": "Saga", "content_title": "Saga: The Second Story"},
             "title_is_series_name",
         ),
         (
@@ -351,7 +352,7 @@ def test_a_kept_title_does_not_ask_under_automatic(tmp_path, titles) -> None:
             {
                 "current": SERIES_PREFIX,
                 "titles": ("EXAMPLE TITLE", "EXAMPLE TITLE"),
-                "content_title": "Example Heading",
+                "content_title": SERIES_PREFIX,
             },
             "replace_target:provider_consensus_noise",
             "Example Title",
@@ -388,3 +389,23 @@ def test_a_written_form_title_is_automatic_only_under_automatic(
     title, decisions, _ = _outcome(tmp_path / "ask", report, "ask")
     assert (title.policy_destination, title.disposition) == ("ask", "manual")
     assert decisions == []
+
+
+@pytest.mark.parametrize(
+    ("current", "titles"),
+    (
+        ("Example Title", ("Example Title", "Example Title")),
+        ("Saga 05 - Example Title", ("Example Title", "Example Title")),
+        ("EXAMPLE TITLE", ("Example Title", "Example Title")),
+        ("Example Title", ("Example Title: A Novel", "Example Title: A Novel")),
+    ),
+    ids=("rule_2", "rule_3", "rule_3_capitals", "rule_4"),
+)
+def test_a_title_only_the_book_states_is_never_outvoted(current, titles) -> None:
+    result = _title(current=current, titles=titles, content_title="Other Work")
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.UNRESOLVED_CHOICE,
+        ("isbn_title_material_conflict",),
+    )
+    assert "Other Work" in [a.value.value for a in result.alternatives]

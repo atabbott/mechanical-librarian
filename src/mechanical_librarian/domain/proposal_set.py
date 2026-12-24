@@ -3552,6 +3552,14 @@ def _written_form_title_election(
     titles = _written_titles(report, targets)
     names_series = _book_series_names(report, targets)
     current_key = title_key(current)
+    # A title only the book itself states, such as one its contents name, is
+    # never outvoted or dropped by how the sources write theirs.
+    if any(
+        type(alternative.value.value) is str
+        and title_key(alternative.value.value) not in {current_key, *titles.stated}
+        for alternative in result.alternatives
+    ):
+        return result, {}
     if _current_title_kept(current_key, titles, names_series):
         preserving = tuple(
             alternative
@@ -3715,7 +3723,15 @@ def _written_form_contributor_election(
             set(),
         ).add(_provider_correlation(provider))
     alike = next((key for key in stating if lists_written_alike(key, current)), None)
-    if alike is None:
+    if alike is None or any(
+        type(alternative.value.value) is tuple
+        and not any(
+            lists_written_alike(cast("tuple[str, ...]", alternative.value.value), key)
+            for key in (current, *stating)
+        )
+        for alternative in result.alternatives
+    ):
+        # A list only the book itself states is never outvoted or dropped.
         return result
     width = len(stating[alike])
     if len(stating) > 1 and (

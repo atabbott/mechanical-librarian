@@ -138,3 +138,22 @@ def test_a_turned_round_name_writes_only_under_canonical(
         )
     finally:
         repository.close()
+
+
+def test_an_author_only_the_book_states_still_asks() -> None:
+    report = isbn_title_report(
+        current="Example Title",
+        titles=("Example Title", "Example Title"),
+        local_authors=("Other Author",),
+        target_authors=("Robin Example",),
+        each_provider_authors=(("Robin Example",), ("Robin Example",)),
+    )
+    result = next(
+        r for r in evaluate_report(report).results if r.destination.value == "authors"
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.UNRESOLVED_CHOICE,
+        ("competing_evidence",),
+    )
+    assert ("Other Author",) in [a.value.value for a in result.alternatives]
