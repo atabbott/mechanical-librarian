@@ -138,7 +138,7 @@ the offered choice and stale advice.
 
 ## Amendment: Ask me and Ignore hold (#2354)
 
-- Status: proposed (2026-12-24)
+- Status: accepted (2026-12-24, the owner's own answer), as drafted.
 
 It amends Decisions 2 and 5 and adds to the validation.
 
