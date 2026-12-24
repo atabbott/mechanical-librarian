@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json
+import os
 import socket
 import ssl
 import threading
@@ -14,7 +16,13 @@ from mechanical_librarian.application.configuration import CONFIG_SCHEMA
 from mechanical_librarian.bootstrap import container, container_health
 from mechanical_librarian.bootstrap.container_health import HEALTHY, check, main
 from mechanical_librarian.infrastructure.settings_authority import (
+    ORIGIN_VARIABLE,
+    REVIEW_BOOTSTRAP_PATH,
     REVIEW_BOOTSTRAP_SCHEMA,
+    TLS_CERTIFICATE_VARIABLE,
+    TLS_PRIVATE_KEY_VARIABLE,
+    TRUSTED_PROXIES_VARIABLE,
+    VARIABLE_PREFIX,
 )
 from tests.support.ports import ReservedPort
 from tests.support.tls import synthetic_tls_identity
@@ -197,10 +205,20 @@ def test_a_closed_port_is_reported_as_unreachable(tmp_path: Path) -> None:
 
 
 def test_an_absent_or_invalid_configuration_is_reported(tmp_path: Path) -> None:
-    assert check(tmp_path / "absent.json") == "configuration_unavailable"
+    absent, no_file = tmp_path / "absent.json", tmp_path / "absent-bootstrap.json"
+    assert (
+        check(absent, bootstrap_path=no_file, environment={})
+        == "configuration_unavailable"
+    )
+    # Without a file the variables are the bootstrap, refused as the file is.
+    invalid_origin = {ORIGIN_VARIABLE: "not an origin"}
+    assert (
+        check(absent, bootstrap_path=no_file, environment=invalid_origin)
+        == "configuration_unavailable"
+    )
     invalid = tmp_path / "invalid.json"
     invalid.write_text("{not a configuration document", encoding="utf-8")
-    assert check(invalid) == "configuration_unavailable"
+    assert check(invalid, environment={}) == "configuration_unavailable"
 
 
 def test_a_configuration_without_a_review_surface_is_reported(tmp_path: Path) -> None:
@@ -244,7 +262,17 @@ def test_the_probe_targets_the_surface_the_entrypoint_actually_serves() -> None:
     assert container_health.HOST == "127.0.0.1"
 
 
-@pytest.mark.parametrize("authority", ["file", "bootstrap"])
+def test_the_probe_reads_the_bootstrap_where_the_server_does() -> None:
+    """Docker runs the probe inside the container, so the store-mode bootstrap
+    it reads by default is the server's: the same file, else the same live
+    variables (the server's half is the waiting-surface allow-list)."""
+
+    defaults = inspect.signature(check).parameters
+    assert defaults["bootstrap_path"].default == REVIEW_BOOTSTRAP_PATH
+    assert defaults["environment"].default is os.environ
+
+
+@pytest.mark.parametrize("authority", ["file", "bootstrap", "environment"])
 @pytest.mark.parametrize("mode", ["http", "direct", "proxy"])
 @pytest.mark.parametrize(
     ("response", "expected"),
@@ -267,6 +295,7 @@ def test_readiness_selects_actual_listener_transport(
             review["tls_private_key_file"] = None
         review["trusted_proxy_ips"] = ["127.0.0.1"] if mode == "proxy" else []
         bootstrap = tmp_path / "bootstrap.json"
+        environment: dict[str, str] = {}
         if authority == "bootstrap":
             config.unlink()
             review.pop("owner_password_hash_file")
@@ -274,8 +303,24 @@ def test_readiness_selects_actual_listener_transport(
                 json.dumps({"schema_version": REVIEW_BOOTSTRAP_SCHEMA, **review})
             )
             bootstrap.chmod(0o600)
+        elif authority == "environment":
+            config.unlink()
+            environment[ORIGIN_VARIABLE] = origin
+            environment[TRUSTED_PROXIES_VARIABLE] = ",".join(
+                review["trusted_proxy_ips"]
+            )
+            if direct:
+                environment[TLS_CERTIFICATE_VARIABLE] = str(certificate)
+                environment[TLS_PRIVATE_KEY_VARIABLE] = str(key)
         else:
             config.write_text(json.dumps(source))
-        assert check(config, bootstrap_path=bootstrap, port=port) == expected
+            # A configuration file is the whole authority: variables beside
+            # it, even ones the bootstrap would refuse, are never read.
+            environment[ORIGIN_VARIABLE] = "not an origin"
+            environment[VARIABLE_PREFIX + "UNKNOWN"] = ""
+        assert (
+            check(config, bootstrap_path=bootstrap, environment=environment, port=port)
+            == expected
+        )
     assert len(received) == 1
     assert b"Authorization" not in received[0] and b"Cookie" not in received[0]

@@ -70,7 +70,10 @@ ENTRY_POINTS = {
     # 114 since #2202 sets stores of another schema aside after the upgrade:
     # one import and one call (straight-line wiring).
     "container.py": 114,
-    "container_health.py": 110,
+    # 115 since the probe reads the store-mode bootstrap from the container's
+    # variables when no file is mounted: two imports, the resolver's import
+    # wrapped over four lines, and one parameter (straight-line wiring).
+    "container_health.py": 115,
 }
 CEILING = {
     "__init__.py": 8,

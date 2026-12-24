@@ -6,12 +6,15 @@ catalogue databases and of the install's settings. It writes nothing and
 prints one cold-start report JSON document to stdout.
 
 An install with ``config.json`` gives a copy of it with ``--config``. An
-install whose settings are saved in the app gives ``--bootstrap`` a copy of its
-``review-bootstrap.json`` instead: the owner settings are then read from the
-``--database`` copy through ``OwnerSettingsStore.read`` on the read-only
-connection, and the mounts from the bootstrap, and both are projected through
-``store_runtime_configuration``, the runtime's own projection. The saved keys
-are never read into the configuration.
+install whose settings are saved in the app gives its startup settings
+instead: ``--environment`` a file of the container's variables, one
+``KEY=VALUE`` line each as ``docker inspect --format
+'{{range .Config.Env}}{{println .}}{{end}}'`` prints them, or ``--bootstrap`` a
+copy of its ``review-bootstrap.json``. The owner settings are then read from
+the ``--database`` copy through ``OwnerSettingsStore.read`` on the read-only
+connection, and the mounts from those startup settings, and both are projected
+through ``store_runtime_configuration``, the runtime's own projection. The
+saved keys are never read into the configuration.
 
 The report is aggregate-only by construction. It contains connection,
 library, provider, and mount names from the operator's own configuration,
@@ -50,16 +53,19 @@ Usage:
         [--recovery-database /copy/provider-recovery.sqlite]
 
     uv run python scripts/cold_start_report.py \
-        --bootstrap /copy/review-bootstrap.json \
+        --environment /copy/environment.txt \
         --database /copy/application.sqlite3 \
         --catalogue /copy/catalogue.sqlite3 \
         [--mount-root books=/host/path/to/mount ...] \
         [--stage-timings /copy/stage-timings.json] \
         [--recovery-database /copy/provider-recovery.sqlite]
 
+``--bootstrap /copy/review-bootstrap.json`` takes the place of
+``--environment`` for an install that mounts that file.
+
 ``--mount-root`` remaps a configured mount name to a host path for the
-extension census, because the configuration or bootstrap records container
-paths.
+extension census, because the configuration or startup settings record
+container paths.
 """
 
 from __future__ import annotations
@@ -145,8 +151,10 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.reviewer_decision_summary import correlation_identity
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
 from mechanical_librarian.infrastructure.settings_authority import (
+    VARIABLE_PREFIX,
     ReviewBootstrap,
     load_review_bootstrap,
+    review_bootstrap_from_environment,
     store_runtime_configuration,
 )
 
@@ -1958,12 +1966,13 @@ def _mount_roots(values: list[str]) -> dict[str, Path]:
 
 
 _BOTH_SETTINGS = (
-    "Give --config or --bootstrap, not both. An install with config.json reads "
-    "its settings from that file alone."
+    "Give only one of --config, --environment and --bootstrap. An install with "
+    "config.json reads its settings from that file alone."
 )
 _NO_SETTINGS = (
     "Give --config a copy of config.json or, if settings are saved in the app, "
-    "--bootstrap a copy of review-bootstrap.json."
+    "--environment the container's variables or --bootstrap a copy of "
+    "review-bootstrap.json."
 )
 _NO_DATABASE = "No file at the --database path. Give it a copy of application.sqlite3."
 _NO_CONFIG = "No file at the --config path. Give it a copy of config.json."
@@ -1978,17 +1987,23 @@ _UNREADABLE_BOOTSTRAP = (
     "This checkout cannot read the --bootstrap file. Give it a copy of the "
     "review-bootstrap.json this install starts with."
 )
+_NO_ENVIRONMENT = (
+    "No file at the --environment path. Give it the container's variables as "
+    "docker inspect prints them."
+)
+_UNREADABLE_ENVIRONMENT = "This checkout cannot read the --environment file."
 _NO_SAVED_SETTINGS = (
     "The --database copy holds no saved settings. Finish setup in the app "
     "first, or give --config if the install uses config.json."
 )
 _UNLISTED_MOUNT = (
-    "A library uses a media mount that the --bootstrap file does not list. "
-    "Give it the review-bootstrap.json this install starts with."
+    "A library uses a media mount that the --environment or --bootstrap file "
+    "does not list. Give it the settings this install starts with."
 )
 _UNREADABLE_SETTINGS = (
     "This checkout cannot combine the settings saved in the --database copy "
-    "with the --bootstrap file. Copy both from an install built from this checkout."
+    "with the --environment or --bootstrap file. Copy both from an install "
+    "built from this checkout."
 )
 
 
@@ -2012,6 +2027,33 @@ def _review_bootstrap(path: Path) -> ReviewBootstrap:
         raise SystemExit(_UNREADABLE_BOOTSTRAP) from error
 
 
+def environment_bootstrap(path: Path) -> ReviewBootstrap:
+    """The bootstrap a file of the container's ``KEY=VALUE`` lines states.
+
+    Only names under the variable prefix are kept, so the image's own
+    variables, such as ``PATH``, are never read. Raises
+    ``ConfigurationError`` naming a refused variable, never its value.
+    """
+    environment = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith(VARIABLE_PREFIX):
+            name, _, value = line.partition("=")
+            environment[name] = value
+    return review_bootstrap_from_environment(environment)
+
+
+def _environment_bootstrap(path: Path) -> ReviewBootstrap:
+    """Read a file of the container's variables, refusing a missing or bad one."""
+    if not path.is_file():
+        raise SystemExit(_NO_ENVIRONMENT)
+    try:
+        return environment_bootstrap(path)
+    except ConfigurationError as error:
+        raise SystemExit(f"{_UNREADABLE_ENVIRONMENT} {error}") from None
+    except (OSError, UnicodeError) as error:
+        raise SystemExit(_UNREADABLE_ENVIRONMENT) from error
+
+
 def _store_configuration(
     connection: sqlite3.Connection, bootstrap: ReviewBootstrap
 ) -> ApplicationConfiguration:
@@ -2020,7 +2062,7 @@ def _store_configuration(
     The owner settings come through the store's own ``read`` on the script's
     read-only connection, which opens no transaction and projects the
     document the way the runtime does; the mounts and address come from the
-    bootstrap. The saved keys never reach the configuration: the settings view
+    startup settings. The saved keys never reach the configuration: the settings view
     carries only whether each one is present.
     """
     try:
@@ -2047,9 +2089,14 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
         help="a copy of config.json, when the install has one",
     )
     parser.add_argument(
+        "--environment",
+        type=Path,
+        help="the container's variables, when settings are saved in the app",
+    )
+    parser.add_argument(
         "--bootstrap",
         type=Path,
-        help="a copy of review-bootstrap.json, when settings are saved in the app",
+        help="a copy of review-bootstrap.json, when the install mounts one",
     )
     parser.add_argument("--database", required=True, type=Path)
     parser.add_argument("--catalogue", required=True, type=Path)
@@ -2076,10 +2123,12 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
     output = sys.stdout if stdout is None else stdout
 
     config: Path | None = arguments.config
+    environment_path: Path | None = arguments.environment
     bootstrap_path: Path | None = arguments.bootstrap
-    if config is not None and bootstrap_path is not None:
+    given = [config, environment_path, bootstrap_path].count(None)
+    if given < 2:
         raise SystemExit(_BOTH_SETTINGS)
-    if config is None and bootstrap_path is None:
+    if given == 3:
         raise SystemExit(_NO_SETTINGS)
     roots = _mount_roots(arguments.mount_root)
     timings = (
@@ -2096,7 +2145,11 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
     if not database.is_file():
         raise SystemExit(_NO_DATABASE)
     file_configuration = None if config is None else _file_configuration(config)
-    bootstrap = None if bootstrap_path is None else _review_bootstrap(bootstrap_path)
+    bootstrap = None
+    if environment_path is not None:
+        bootstrap = _environment_bootstrap(environment_path)
+    elif bootstrap_path is not None:
+        bootstrap = _review_bootstrap(bootstrap_path)
     connection = _open_read_only(database)
     try:
         configuration = (

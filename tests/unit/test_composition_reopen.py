@@ -606,7 +606,7 @@ def test_ordinary_server_releases_first_owner_state_for_interruption_and_resume(
             ),
         ),
         patch.object(composition, "open_repository", return_value=repository),
-        patch.object(composition, "load_review_bootstrap", return_value=bootstrap),
+        patch.object(composition, "resolve_review_bootstrap", return_value=bootstrap),
         patch.object(repository, "close", wraps=repository.close) as close,
         patch.object(
             composition.uvicorn.Server,
@@ -807,7 +807,7 @@ def test_store_server_construction_failure_surfaces_and_closes_what_opened(
         patch.object(
             composition, "open_review_tls_identity", return_value=nullcontext(None)
         ),
-        patch.object(composition, "load_review_bootstrap", return_value=bootstrap),
+        patch.object(composition, "resolve_review_bootstrap", return_value=bootstrap),
         patch.object(composition, "open_repository", return_value=control),
         patch.object(
             composition, "_open_review_session_store", return_value=setup_store

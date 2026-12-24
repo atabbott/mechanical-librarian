@@ -4552,7 +4552,7 @@ def test_store_composition_fault_preserves_pending_restart_acknowledgement(
             side_effect=FileNotFoundError,
         ),
         patch(
-            "mechanical_librarian.bootstrap.composition.load_review_bootstrap",
+            "mechanical_librarian.bootstrap.composition.resolve_review_bootstrap",
             return_value=SimpleNamespace(
                 tls_certificate_file=Path(tls.certificate_file),
                 tls_private_key_file=Path(tls.private_key_file),

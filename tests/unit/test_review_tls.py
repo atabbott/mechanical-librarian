@@ -46,8 +46,12 @@ from mechanical_librarian.infrastructure.security.review_tls import (
     open_review_tls_identity,
 )
 from mechanical_librarian.infrastructure.settings_authority import (
+    ORIGIN_VARIABLE,
     REVIEW_BOOTSTRAP_SCHEMA,
-    load_review_bootstrap,
+    TLS_CERTIFICATE_VARIABLE,
+    TLS_PRIVATE_KEY_VARIABLE,
+    TRUSTED_PROXIES_VARIABLE,
+    resolve_review_bootstrap,
 )
 from mechanical_librarian.interfaces.web.upgrade_waiting import Waiting
 from tests.support.ports import ReservedPort
@@ -583,10 +587,11 @@ def test_missing_or_invalid_tls_fails_before_database_or_server() -> None:
 
 
 def _listener_document(
-    root: Path, mode: str, transport: str, port: int
+    root: Path, mode: str, transport: str, port: int, environment: dict[str, str]
 ) -> tuple[Path, Path]:
-    """The listener as the owner configures it: a file's review section, or
-    the store-mode bootstrap. Returns the config and bootstrap paths."""
+    """The listener as the owner configures it: a file's review section, the
+    store-mode bootstrap file, or its variables, which this sets in the test
+    process's own environment. Returns the config and bootstrap paths."""
     certificate, private_key = synthetic_tls_identity(root)
     listener: dict[str, object] = {
         "canonical_origin": ("http" if transport == "http" else "https")
@@ -623,23 +628,36 @@ def _listener_document(
             "review": listener,
         }
         config.write_text(json.dumps(document), encoding="utf-8")
-    else:
+    elif mode == "store":
         document = {"schema_version": REVIEW_BOOTSTRAP_SCHEMA, **listener}
         bootstrap.write_text(json.dumps(document), encoding="utf-8")
+    else:
+        environment[ORIGIN_VARIABLE] = str(listener["canonical_origin"])
+        environment[TRUSTED_PROXIES_VARIABLE] = (
+            "127.0.0.1" if transport == "proxy" else " "
+        )
+        if transport == "direct":
+            environment[TLS_CERTIFICATE_VARIABLE] = str(certificate)
+            environment[TLS_PRIVATE_KEY_VARIABLE] = str(private_key)
     return config, bootstrap
 
 
 @pytest.mark.parametrize("transport", ["direct", "proxy", "http"])
-@pytest.mark.parametrize("mode", ["file", "store"])
+@pytest.mark.parametrize("mode", ["file", "store", "environment"])
 def test_the_waiting_page_serves_on_the_servers_listener(
-    tmp_path: Path, mode: str, transport: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, transport: str
 ) -> None:
     """A start that waits binds the server's own listener: the same TLS
     identity, protocol, limits and canonical-origin check, and the health
     probe reads it as not ready (#2163)."""
     with closing(ReservedPort()) as reservation:
         port = reservation.number
-        config, bootstrap = _listener_document(tmp_path, mode, transport, port)
+        environment: dict[str, str] = {}
+        config, bootstrap = _listener_document(
+            tmp_path, mode, transport, port, environment
+        )
+        for name, value in environment.items():
+            monkeypatch.setenv(name, value)
         certificate = tmp_path / "review.crt"
         base = f"{'https' if transport == 'direct' else 'http'}://127.0.0.1:{port}"
         seen: dict[str, object] = {}
@@ -699,8 +717,8 @@ def test_the_waiting_page_serves_on_the_servers_listener(
 
         with (
             patch(
-                "mechanical_librarian.bootstrap.composition.load_review_bootstrap",
-                lambda _path: load_review_bootstrap(bootstrap),
+                "mechanical_librarian.bootstrap.composition.resolve_review_bootstrap",
+                lambda environment: resolve_review_bootstrap(environment, bootstrap),
             ),
             patch.object(uvicorn.Server, "run", run),
         ):

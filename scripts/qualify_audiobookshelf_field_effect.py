@@ -39,7 +39,7 @@ from unittest.mock import patch
 AUDIOBOOKSHELF_FIELD_EFFECT_SCHEMA: Final = "audiobookshelf-field-effect-v6"
 
 ROOT = Path(__file__).resolve().parents[1]
-INSTALLED_ROOT = os.environ.get("MECHANICAL_LIBRARIAN_QUALIFICATION_INSTALL")
+INSTALLED_ROOT = os.environ.get("ML_QUALIFICATION_INSTALL")
 IMPORT_ROOT = Path(INSTALLED_ROOT).resolve() if INSTALLED_ROOT else ROOT / "src"
 if str(IMPORT_ROOT) not in sys.path:
     sys.path.insert(0, str(IMPORT_ROOT))
@@ -658,7 +658,7 @@ def _snapshot(
             str(wheels[0]),
         )
         environment = os.environ.copy()
-        environment["MECHANICAL_LIBRARIAN_QUALIFICATION_INSTALL"] = str(installed)
+        environment["ML_QUALIFICATION_INSTALL"] = str(installed)
         environment.pop("PYTHONPATH", None)
         command = [
             sys.executable,

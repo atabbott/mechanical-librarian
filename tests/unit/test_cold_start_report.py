@@ -51,6 +51,8 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.owner_settings import OwnerSettingsDocument
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from mechanical_librarian.infrastructure.settings_authority import (
+    MOUNT_VARIABLE_PREFIX,
+    ORIGIN_VARIABLE,
     REVIEW_BOOTSTRAP_SCHEMA,
 )
 from tests.support.review_cases import _report as _plain_report
@@ -959,6 +961,35 @@ def _write_bootstrap(path: Path, mounts: list[dict[str, object]] | None = None) 
     return path
 
 
+def _write_environment(path: Path, *lines: str) -> Path:
+    """The container's variables as ``docker inspect`` prints them: the
+    image's own beside the bootstrap's, and a trailing empty line."""
+    path.write_text(
+        "\n".join(
+            [
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/bin",
+                *(
+                    lines
+                    or (
+                        f"{ORIGIN_VARIABLE}=http://localhost:8080",
+                        f"{MOUNT_VARIABLE_PREFIX}BOOKS=/library/books:/media/books",
+                    )
+                ),
+                "HOME=/nonexistent",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_the_environment_file_states_the_bootstrap_copy(tmp_path: Path) -> None:
+    assert cold_start.environment_bootstrap(
+        _write_environment(tmp_path / "environment.txt")
+    ) == cold_start._review_bootstrap(_write_bootstrap(tmp_path / "bootstrap.json"))
+
+
 def _seed_store_with_one_work(database: Path) -> None:
     repository, _ = _seed_full_store(database)
     store = cast(SQLiteMetadataReportRepository, repository)
@@ -970,11 +1001,18 @@ def _seed_store_with_one_work(database: Path) -> None:
     store.close()
 
 
-def test_main_reads_saved_settings_and_bootstrap_mounts(tmp_path: Path) -> None:
+@pytest.mark.parametrize("source", ["--bootstrap", "--environment"])
+def test_main_reads_saved_settings_and_bootstrap_mounts(
+    tmp_path: Path, source: str
+) -> None:
     database = tmp_path / "application.sqlite3"
     _seed_store_with_one_work(database)
     before = database.read_bytes()
-    bootstrap = _write_bootstrap(tmp_path / "review-bootstrap.json")
+    bootstrap = (
+        _write_bootstrap(tmp_path / "review-bootstrap.json")
+        if source == "--bootstrap"
+        else _write_environment(tmp_path / "environment.txt")
+    )
     bootstrap_before = bootstrap.read_bytes()
     from mechanical_librarian.adapters.persistence.provider_recovery import (
         SQLiteProviderRecoveryStore,
@@ -993,7 +1031,7 @@ def test_main_reads_saved_settings_and_bootstrap_mounts(tmp_path: Path) -> None:
     output = io.StringIO()
     code = cold_start.main(
         [
-            "--bootstrap",
+            source,
             str(bootstrap),
             "--database",
             str(database),
@@ -1122,11 +1160,20 @@ def _refusal_arguments(case: str, root: Path) -> list[str]:
         database.write_bytes(b"")
     config = root / "config.json"
     bootstrap_path = root / "review-bootstrap.json"
+    environment = root / "environment.txt"
     if case in {"C5", "C7"}:
         config.write_text("{", encoding="utf-8")
         bootstrap_path.write_text("{", encoding="utf-8")
+    if case == "C12":
+        _write_environment(environment, f"{ORIGIN_VARIABLE}=https://secret.test")
+    if case == "C13":
+        environment.write_bytes(b"\xff")
     settings = {
         "C1": ["--config", str(config), "--bootstrap", str(bootstrap_path)],
+        "C11": ["--environment", str(environment)],
+        "C12": ["--environment", str(environment)],
+        "C13": ["--environment", str(environment)],
+        "C14": ["--environment", str(environment), "--bootstrap", str(bootstrap_path)],
         "C2": [],
         "C3": ["--config", str(config)],
         "C4": ["--config", str(config)],
@@ -1142,13 +1189,14 @@ def _refusal_arguments(case: str, root: Path) -> list[str]:
     (
         (
             "C1",
-            "Give --config or --bootstrap, not both. An install with config.json "
-            "reads its settings from that file alone.",
+            "Give only one of --config, --environment and --bootstrap. An install "
+            "with config.json reads its settings from that file alone.",
         ),
         (
             "C2",
             "Give --config a copy of config.json or, if settings are saved in "
-            "the app, --bootstrap a copy of review-bootstrap.json.",
+            "the app, --environment the container's variables or --bootstrap a "
+            "copy of review-bootstrap.json.",
         ),
         (
             "C3",
@@ -1176,14 +1224,30 @@ def _refusal_arguments(case: str, root: Path) -> list[str]:
         ),
         (
             "C9",
-            "A library uses a media mount that the --bootstrap file does not "
-            "list. Give it the review-bootstrap.json this install starts with.",
+            "A library uses a media mount that the --environment or --bootstrap "
+            "file does not list. Give it the settings this install starts with.",
         ),
         (
             "C10",
             "This checkout cannot combine the settings saved in the --database "
-            "copy with the --bootstrap file. Copy both from an install built from "
-            "this checkout.",
+            "copy with the --environment or --bootstrap file. Copy both from an "
+            "install built from this checkout.",
+        ),
+        (
+            "C11",
+            "No file at the --environment path. Give it the container's variables "
+            "as docker inspect prints them.",
+        ),
+        (
+            "C12",
+            "This checkout cannot read the --environment file. These settings do "
+            f"not work together: {ORIGIN_VARIABLE}.",
+        ),
+        ("C13", "This checkout cannot read the --environment file."),
+        (
+            "C14",
+            "Give only one of --config, --environment and --bootstrap. An install "
+            "with config.json reads its settings from that file alone.",
         ),
     ),
 )

@@ -598,6 +598,10 @@ def test_container_definition_keeps_one_non_root_process_volume_and_port() -> No
     assert not (root / "config" / "seccomp").exists()
     assert compose.count("127.0.0.1:8080:8443") == 1
     assert compose.count("mechanical-librarian-data:/data") == 1
+    # A compose-only install: the bootstrap is variables, not a mounted file.
+    assert compose.count("MECHANICAL_LIBRARIAN_ORIGIN: http://localhost:8080") == 1
+    assert "review-bootstrap.json" not in compose
+    assert "/run/secrets" not in compose
     assert "stop_grace_period: 610s" in compose
     # A start waits as long for another holder of /data to stop (#2163).
     assert container.STOP_GRACE_SECONDS == 610

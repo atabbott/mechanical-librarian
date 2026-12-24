@@ -18,6 +18,13 @@ services:
     # you.
     ports:
       - "127.0.0.1:8080:8443"
+    # Without a mounted bootstrap file, startup settings come from these
+    # variables. docs/reference/configuration.md lists every one.
+    environment:
+      MECHANICAL_LIBRARIAN_ORIGIN: http://localhost:8080
+      # A media folder: its path as the library service sees it, then as this
+      # container does. Mount the same folder read-only under volumes.
+      # MECHANICAL_LIBRARIAN_MOUNT_BOOKS: /library/books:/media/books
     healthcheck:
       test:
         ["CMD", "/opt/mechanical-librarian/bin/mechanical-librarian-container-health"]
@@ -56,8 +63,7 @@ services:
     pids_limit: 128
     volumes:
       - mechanical-librarian-data:/data
-      # Prepare this owner-only deployment document before the first start.
-      - ./review-bootstrap.json:/run/secrets/review-bootstrap.json:ro
+      # - /path/to/books:/media/books:ro
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=65532,gid=65532
     # Uvicorn may use the configured 300s maximum to drain HTTP work before

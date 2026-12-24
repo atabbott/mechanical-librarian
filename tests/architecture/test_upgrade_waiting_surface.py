@@ -114,8 +114,7 @@ def test_the_waiting_server_composes_only_the_listener_and_the_page() -> None:
     assert _called(_function("_review_listener")) <= {
         "load_configuration_file",
         "ReviewCaseError",
-        "load_review_bootstrap",
-        "Path",
+        "resolve_review_bootstrap",
         "open_review_tls_identity",
         "nullcontext",
     }

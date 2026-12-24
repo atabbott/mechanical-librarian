@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Annotated, Final, Literal, TypeVar
 
@@ -37,6 +38,39 @@ from mechanical_librarian.infrastructure.configuration import (
 
 ReviewBootstrapSchemaVersion = Literal["review-bootstrap-v2"]
 REVIEW_BOOTSTRAP_SCHEMA: Final[ReviewBootstrapSchemaVersion] = "review-bootstrap-v2"
+REVIEW_BOOTSTRAP_PATH: Final = Path("/run/secrets/review-bootstrap.json")
+
+# The store-mode bootstrap as environment variables, read only when no
+# bootstrap file is mounted. The prefix is a closed set: a name under it that
+# is not one of these is refused rather than ignored.
+VARIABLE_PREFIX: Final = "MECHANICAL_LIBRARIAN_"
+ORIGIN_VARIABLE: Final = VARIABLE_PREFIX + "ORIGIN"
+TRUSTED_PROXIES_VARIABLE: Final = VARIABLE_PREFIX + "TRUSTED_PROXIES"
+TLS_CERTIFICATE_VARIABLE: Final = VARIABLE_PREFIX + "TLS_CERTIFICATE_FILE"
+TLS_PRIVATE_KEY_VARIABLE: Final = VARIABLE_PREFIX + "TLS_PRIVATE_KEY_FILE"
+MOUNT_VARIABLE_PREFIX: Final = VARIABLE_PREFIX + "MOUNT_"
+_MOUNT_NAME: Final = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+_TRANSPORT_VARIABLES: Final = (
+    ORIGIN_VARIABLE,
+    TRUSTED_PROXIES_VARIABLE,
+    TLS_CERTIFICATE_VARIABLE,
+    TLS_PRIVATE_KEY_VARIABLE,
+)
+_FIELD_VARIABLES: Final = {
+    "canonical_origin": ORIGIN_VARIABLE,
+    "trusted_proxy_ips": TRUSTED_PROXIES_VARIABLE,
+    "tls_certificate_file": TLS_CERTIFICATE_VARIABLE,
+    "tls_private_key_file": TLS_PRIVATE_KEY_VARIABLE,
+}
+
+# Draft wording. Each names a variable and never its value: pydantic's own
+# text quotes the input, so it is never shown or chained.
+UNKNOWN_VARIABLE: Final = "{variable} is not a setting this version reads."
+MISSING_ORIGIN: Final = "{variable} is not set."
+INVALID_VARIABLE: Final = "{variable} is not valid."
+INVALID_TRANSPORT: Final = "These settings do not work together: {variables}."
+TOO_MANY_MOUNTS: Final = "Set at most 32 {prefix}<NAME> variables."
+BOTH_SOURCES: Final = "{variable} is set, but {path} is mounted too. Use one."
 
 _Configuration = TypeVar("_Configuration")
 
@@ -94,6 +128,92 @@ def load_review_bootstrap(path: Path) -> ReviewBootstrap:
         return ReviewBootstrap.model_validate(source)
     except (OSError, UnicodeError, ValueError, ValidationError, RecursionError):
         raise ConfigurationError("review bootstrap is unavailable") from None
+
+
+def review_bootstrap_from_environment(
+    environment: Mapping[str, str],
+) -> ReviewBootstrap:
+    """The bootstrap the container's variables state, under the file's rules."""
+    names = sorted(name for name in environment if name.startswith(VARIABLE_PREFIX))
+    # Ordered by the mount name each one becomes, which "_" sorts differently
+    # once lowercased.
+    mounts = sorted(
+        (
+            name
+            for name in names
+            if name.startswith(MOUNT_VARIABLE_PREFIX)
+            and _MOUNT_NAME.fullmatch(name.removeprefix(MOUNT_VARIABLE_PREFIX))
+        ),
+        key=str.lower,
+    )
+    for name in names:
+        if name not in _TRANSPORT_VARIABLES and name not in mounts:
+            raise ConfigurationError(UNKNOWN_VARIABLE.format(variable=name))
+    source: dict[str, object] = {"schema_version": REVIEW_BOOTSTRAP_SCHEMA}
+    for field, name in _FIELD_VARIABLES.items():
+        if name in environment:
+            source[field] = environment[name]
+    # The proxies are one comma-separated value; only a blank one is none.
+    proxies = environment.get(TRUSTED_PROXIES_VARIABLE)
+    if proxies is not None:
+        source["trusted_proxy_ips"] = (
+            [item.strip() for item in proxies.split(",")] if proxies.strip() else []
+        )
+    entries = []
+    for name in mounts:
+        service_path, separator, container_path = environment[name].rpartition(":")
+        entries.append(
+            {
+                "name": name.removeprefix(MOUNT_VARIABLE_PREFIX).lower(),
+                "service_path": service_path if separator else container_path,
+                "container_path": container_path,
+                "read_only": True,
+            }
+        )
+    if entries:
+        source["mounts"] = entries
+    try:
+        return ReviewBootstrap.model_validate(source)
+    except ValidationError as error:
+        first = error.errors()[0]
+        location = first["loc"]
+        if not location:
+            message = INVALID_TRANSPORT.format(
+                variables=", ".join(n for n in _TRANSPORT_VARIABLES if n in names)
+            )
+        elif location == ("mounts",):
+            message = TOO_MANY_MOUNTS.format(prefix=MOUNT_VARIABLE_PREFIX)
+        elif location[0] == "mounts":
+            message = INVALID_VARIABLE.format(variable=mounts[int(location[1])])
+        elif first["type"] == "missing":
+            message = MISSING_ORIGIN.format(variable=ORIGIN_VARIABLE)
+        else:
+            message = INVALID_VARIABLE.format(
+                variable=_FIELD_VARIABLES[str(location[0])]
+            )
+        raise ConfigurationError(message) from None
+
+
+def resolve_review_bootstrap(
+    environment: Mapping[str, str], path: Path = REVIEW_BOOTSTRAP_PATH
+) -> ReviewBootstrap:
+    """The mounted bootstrap file, or the variables when nothing is there.
+
+    Only a genuinely absent path selects the variables; any other answer,
+    a dangling link or an unreadable directory included, leaves the file in
+    charge, where its own checks refuse it. A variable beside a file is
+    refused before the file is read, so neither silently wins.
+    """
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return review_bootstrap_from_environment(environment)
+    except OSError:
+        pass
+    names = sorted(name for name in environment if name.startswith(VARIABLE_PREFIX))
+    if names:
+        raise ConfigurationError(BOTH_SOURCES.format(variable=names[0], path=path))
+    return load_review_bootstrap(path)
 
 
 def store_runtime_configuration(
@@ -198,6 +318,8 @@ def resolve_startup_configuration(
 __all__ = [
     "ReviewBootstrap",
     "load_review_bootstrap",
+    "resolve_review_bootstrap",
     "resolve_startup_configuration",
+    "review_bootstrap_from_environment",
     "store_runtime_configuration",
 ]
