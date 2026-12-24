@@ -1744,9 +1744,16 @@ not be built as written:
    another ledger says "The database changed after this page was shown, so
    nothing was reset. Check the list above, then finish the upgrade." With
    no usable verifier the page leaves out the restore point and previous
-   build lines and gives the reason as its alert; with no owner password
-   its kept line is "Your settings, write permissions and API keys are
-   kept." The finishing page says "Mechanical Librarian starts in a few
+   build lines and gives the reason as its alert, one for each case: a
+   hash file that cannot be read or holds no usable Argon2id hash (file
+   mode), no stored verifier, and a stored verifier this build cannot
+   check, one that is not Argon2id or needs rehashing (store mode), which
+   says "The owner password in this database is stored in a form this
+   build cannot check, so the upgrade cannot finish. Start the previous
+   build, set the owner password again in Settings, then start this build
+   again." With no stored verifier there is no owner password, so only
+   then is the kept line "Your settings, write permissions and API keys
+   are kept." The finishing page says "Mechanical Librarian starts in a few
    minutes. Until then the link below does not answer." over a plain link
    to `/`, "Open Mechanical Librarian", since reloading the answer to a
    form would send it again. The readiness and owner health words are the

@@ -125,6 +125,12 @@ COPY: dict[str, str] = {
         "This database has no owner password yet, so the upgrade cannot finish. "
         "Start the previous build, finish setup, then start this build again."
     ),
+    # Store mode: a stored verifier that is not one this build can check.
+    "password_unusable": (
+        "The owner password in this database is stored in a form this build "
+        "cannot check, so the upgrade cannot finish. Start the previous build, "
+        "set the owner password again in Settings, then start this build again."
+    ),
     "hash_unreadable": (
         "The owner password hash file could not be read, or holds no usable "
         "Argon2id hash, so the upgrade cannot finish. Correct the file, then "
@@ -259,15 +265,16 @@ def finish_update(
 ) -> FinishUpdate:
     """The confirmation for `pending`, checked against the owner password:
     the hash file's in file mode, otherwise the verifier admission read from
-    the store. Without a usable one the page offers no form and says why."""
+    the store. Without a usable one the page offers no form and says why:
+    none stored yet, or one stored in a form this build cannot check."""
     try:
         if password_hash_file is not None:
             unavailable = "hash_unreadable"
             verifier = load_owner_password_verifier(password_hash_file)
         else:
-            unavailable = "no_password"
             if pending.owner_verifier is None:
-                return FinishUpdate(pending, None, unavailable, stop=stop)
+                return FinishUpdate(pending, None, "no_password", stop=stop)
+            unavailable = "password_unusable"
             verifier = owner_password_verifier(pending.owner_verifier)
     except (OSError, ReviewWebError):
         return FinishUpdate(pending, None, unavailable, stop=stop)

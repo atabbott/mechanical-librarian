@@ -362,9 +362,10 @@ def test_the_reset_page_reads_and_finishes_with_the_owner_password(
     ("unavailable", "kept"),
     [
         ("no_password", "reset_kept_no_password"),
+        ("password_unusable", "reset_kept"),
         ("hash_unreadable", "reset_kept"),
     ],
-    ids=["no_password", "hash_unreadable"],
+    ids=["no_password", "password_unusable", "hash_unreadable"],
 )
 def test_without_a_verifier_the_reason_reads_as_the_alert(
     browser: Browser, unavailable: str, kept: str

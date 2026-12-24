@@ -232,6 +232,7 @@ _RESET_WORDS = (
     "restarted",
     "out_of_date",
     "no_password",
+    "password_unusable",
     "hash_unreadable",
     "finishing_title",
     "finishing_heading",
@@ -392,9 +393,10 @@ def test_focus_starts_in_the_field_whenever_a_line_is_shown(status: str) -> None
     ("unavailable", "kept"),
     [
         ("no_password", "reset_kept_no_password"),
+        ("password_unusable", "reset_kept"),
         ("hash_unreadable", "reset_kept"),
     ],
-    ids=["no_password", "hash_unreadable"],
+    ids=["no_password", "password_unusable", "hash_unreadable"],
 )
 def test_without_a_verifier_the_page_offers_no_form(
     unavailable: str, kept: str
@@ -739,10 +741,29 @@ def test_store_mode_checks_the_verifier_admission_read() -> None:
     assert "argon2" not in repr(pending)
 
 
-@pytest.mark.parametrize("verifier", [None, "not-a-verifier"], ids=["none", "unusable"])
+def _needs_rehash() -> str:
+    """An Argon2id verifier under weaker parameters than this build's."""
+    return PasswordHasher(time_cost=1, memory_cost=8, parallelism=1).hash(_PASSWORD)
+
+
+@pytest.mark.parametrize(
+    ("verifier", "unavailable"),
+    [
+        (None, "no_password"),
+        ("not-a-verifier", "password_unusable"),
+        (
+            "$argon2i$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaGhhc2hoYXNo",
+            "password_unusable",
+        ),
+        (_needs_rehash(), "password_unusable"),
+    ],
+    ids=["none", "unusable", "not_argon2id", "needs_rehash"],
+)
 def test_store_mode_without_a_usable_verifier_offers_no_form(
-    verifier: str | None,
+    verifier: str | None, unavailable: str
 ) -> None:
+    """Only a database with no stored verifier has no owner password yet;
+    one stored in a form this build cannot check says so instead."""
     pending = ResetPending((), _DIGEST, owner_verifier=verifier)
     finish = finish_update(pending, None, lambda: None)
-    assert (finish.verifier, finish.unavailable) == (None, "no_password")
+    assert (finish.verifier, finish.unavailable) == (None, unavailable)
