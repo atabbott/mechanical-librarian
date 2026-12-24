@@ -5985,6 +5985,78 @@ describe('owner language in Activity (#1286)', () => {
     expect(screen.queryByRole('link', { name: 'Check Anthropic in Settings' })).toBeNull()
   })
 
+  // The owner's own pause and a lapse come before a paused reviewer service,
+  // in the heading and in the pill (#2279).
+  it.each(['paused', 'lapse'] as const)(
+    'names %s writes before a paused reviewer service',
+    async (state) => {
+      const view =
+        state === 'paused'
+          ? activity({
+              paused: true,
+              enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+            })
+          : activity({
+              configured_libraries: ['fiction', 'history'].map((library) => ({
+                connection: 'primary',
+                library,
+                prepared: { automatic: 0, human: 0, total: 0 },
+              })),
+              capabilities: ['fiction', 'history'].map((library) => ({
+                connection: 'primary',
+                library,
+                state: 'allowed',
+                destinations: [
+                  {
+                    destination: 'title',
+                    state: 'allowed',
+                    consented: library === 'fiction',
+                    prepared: 0,
+                  },
+                ],
+              })),
+              consented_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+              enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+              lapsed_consents: [
+                { connection: 'primary', library: 'history', reason: 'policy_changed' },
+              ],
+            })
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivity: vi.fn(async () => view),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+          ...idlePreparation,
+          reviewer_pauses: [
+            { service: 'anthropic', reason: 'quota_exhausted', next_check_at: null },
+          ],
+        })),
+      }
+      renderRoute('/activity', http)
+      await waitFor(() => expect(http.getPreparation).toHaveBeenCalled())
+      if (state === 'paused') {
+        expect(await screen.findByRole('heading', { name: 'Writes are paused' })).toBeVisible()
+        expect(
+          screen.getByText(
+            'No new write starts until you resume writes. Writes already under way finish.',
+          ),
+        ).toBeVisible()
+        expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Writes paused$/u)
+      } else {
+        expect(await screen.findByRole('heading', { name: 'Some writes are off' })).toBeVisible()
+        expect(
+          screen.getByText(
+            'Write permission for history lapsed because it was given under a policy that is no longer active.',
+          ),
+        ).toBeVisible()
+        expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Action needed$/u)
+      }
+      expect(screen.queryByText('Anthropic is out of credit')).toBeNull()
+      expect(screen.queryByText(/Books are prepared without its advice/u)).toBeNull()
+      expect(screen.queryByRole('link', { name: 'Check Anthropic in Settings' })).toBeNull()
+    },
+  )
+
   it('gives every disclosure in a page a distinct accessible name', async () => {
     const user = userEvent.setup()
     const http: ReviewHttp = {

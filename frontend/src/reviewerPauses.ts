@@ -11,6 +11,12 @@ export type ReviewerPause = PreparationView['reviewer_pauses'][number]
 
 const serviceName = (pause: ReviewerPause) => reviewerServiceNames[pause.service]
 
+// A refusal for lack of credit or a spending limit, which pauses the service
+// and is asked again by itself: no surface offers its own retry for it, or
+// repeats what the pause already says.
+export const creditRefusal = (code: string | null | undefined) =>
+  code === 'quota_exhausted' || code === 'spend_limit_reached'
+
 // When the paused service's next question goes through; nothing for a
 // service with no failed cover waiting on it, which only its next question or
 // a check ends.

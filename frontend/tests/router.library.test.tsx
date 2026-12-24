@@ -8226,6 +8226,48 @@ describe('Library route', () => {
     },
   )
 
+  // A comparison refused for credit is asked again by itself, as its reason
+  // says, so it offers no retry; keyboard order runs on past where the control
+  // stood. Every other failure keeps it (#2279).
+  it.each([
+    ['unavailable', 'quota_exhausted', false],
+    ['failed', 'spend_limit_reached', false],
+    ['failed', 'timed_out', true],
+    ['failed', 'request_refused', true],
+  ] as const)(
+    'offers a visual review retry for a %s comparison (%s): %s',
+    async (reviewerStatus, reviewerFailureCode, offered) => {
+      const user = userEvent.setup()
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+          ...detail,
+          fields: [
+            coverField({ ...retryableCover('failed'), reviewerStatus, reviewerFailureCode }),
+          ],
+        })),
+        getReviewerAccess: vi.fn(async () => retryAccess),
+      }
+      renderRoute('/library?lens=all&preview=case-1&field=cover', http)
+      expect(await screen.findByText('Visual review is unavailable.')).toBeVisible()
+      await waitFor(() => expect(http.getReviewerAccess).toHaveBeenCalled())
+      const covers = screen.getByRole('link', { name: 'Covers' })
+      covers.focus()
+      await user.tab()
+      if (offered) {
+        const retry = await screen.findByRole('button', { name: 'Retry visual review' })
+        expect(retry).toHaveFocus()
+      } else {
+        expect(screen.queryByRole('button', { name: 'Retry visual review' })).toBeNull()
+        // Focus moves on into the comparison, not to the page.
+        expect(document.activeElement).not.toBe(document.body)
+        expect(screen.getByLabelText('Choose a cover')).toContainElement(
+          document.activeElement as HTMLElement,
+        )
+      }
+    },
+  )
+
   it('restores a failed cover retry alert after a failed reload recovers', async () => {
     const user = userEvent.setup()
     let detailFails = false

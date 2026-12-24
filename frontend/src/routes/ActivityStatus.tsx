@@ -25,7 +25,8 @@ const recoveryDispatchLabel: Record<ProviderRecoveryDispatchReason, string> = {
 }
 
 // What most needs the owner, said once: the heading and paragraph name the
-// first condition that applies, in this order. A checking or failed library
+// first condition that applies, in this order. A reviewer out of credit comes
+// after the owner's own pause and a lapse, which only the owner can end (#2279). A checking or failed library
 // connection is said by the shell's connection notice, so the page renders
 // none of this while one holds (#1765).
 export function ActivityStatusCopy({
@@ -67,14 +68,16 @@ export function ActivityStatusCopy({
               ? 'A source needs attention'
               : throttled
                 ? 'A source is limiting lookups'
-                : reviewerPause
-                  ? reviewerPause.heading
-                  : paused
-                    ? 'Writes are paused'
-                    : !writesHeld
-                      ? 'Writes are off'
-                      : lapse
-                        ? 'Some writes are off'
+                : paused
+                  ? 'Writes are paused'
+                  : lapse
+                    ? writesHeld
+                      ? 'Some writes are off'
+                      : 'Writes are off'
+                    : reviewerPause
+                      ? reviewerPause.heading
+                      : !writesHeld
+                        ? 'Writes are off'
                         : 'No action needed'}
       </h2>
       <p>
@@ -90,12 +93,12 @@ export function ActivityStatusCopy({
                 ? throttleRemedy
                   ? 'A source needs its API key added or checked. Its lookups wait until then.'
                   : 'Some lookups wait until the source allows them again.'
-                : reviewerPause
-                  ? reviewerPause.paragraph
-                  : paused
-                    ? 'No new write starts until you resume writes. Writes already under way finish.'
-                    : (lapse ??
-                      (writesHeld
+                : paused
+                  ? 'No new write starts until you resume writes. Writes already under way finish.'
+                  : (lapse ??
+                    (reviewerPause
+                      ? reviewerPause.paragraph
+                      : writesHeld
                         ? ''
                         : 'No library has write permission. Nothing is written until you give it.'))}
       </p>
@@ -104,7 +107,7 @@ export function ActivityStatusCopy({
         <Link to="/settings" search={{ group: 'providers' }}>
           Check sources in Settings
         </Link>
-      ) : reviewerPause && !recoveryCount && !ownerAction ? (
+      ) : reviewerPause && !recoveryCount && !ownerAction && !paused && !lapse ? (
         <Link to="/settings" search={{ group: 'reviewer' }}>
           {reviewerPause.link}
         </Link>

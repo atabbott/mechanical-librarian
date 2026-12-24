@@ -23,6 +23,7 @@ import { StatusPill } from '../components/StatusPill'
 import { tasteSectionHeadings } from '../tasteSections'
 import type { TasteSection } from '../tasteSections'
 import { SettingsPathText } from '../components/SettingsPathText'
+import { creditRefusal } from '../reviewerPauses'
 
 import {
   coverNames,
@@ -1058,8 +1059,11 @@ function LibraryCoverChoicesContent({
       choose={choose}
     />
   )
-  const reviewerUnavailable =
-    consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable'
+  // A comparison refused for credit is asked again once the service has it,
+  // as its reason says, so it offers no retry of its own (#2279).
+  const reviewerRetryable =
+    (consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable') &&
+    !creditRefusal(consideration.reviewerFailureCode)
   return (
     <section
       ref={trackSection}
@@ -1081,7 +1085,7 @@ function LibraryCoverChoicesContent({
           Covers
         </Link>
       ) : null}
-      {reviewerUnavailable && canRetryReviewer && !calibration ? (
+      {reviewerRetryable && canRetryReviewer && !calibration ? (
         <Button
           className="secondary-action"
           type="button"

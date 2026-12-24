@@ -1434,6 +1434,53 @@ describe('owner settings route', () => {
     expect(row.getByText('Key saved')).toBeVisible()
   })
 
+  // A check refused for credit while the row says it is paused adds no second
+  // sentence: the pause line already says it. Any other refusal is said (#2279).
+  it.each([
+    ['quota_exhausted', 'Check again', null],
+    ['spend_limit_reached', 'Check again', null],
+    ['spend_limit_reached', 'Check and save', null],
+    ['request_refused', 'Check again', 'Anthropic refused the request. Retry later.'],
+    [
+      'invalid_key',
+      'Check and save',
+      'Anthropic rejected this key. Replace it and check it again.',
+    ],
+  ] as const)('says a paused row’s failed check (%s, %s) once', async (code, press, alert) => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getPreparation = vi.fn(async (): Promise<PreparationView> => ({
+      ...idlePreparation,
+      reviewer_pauses: [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: null }],
+    }))
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, { keys_configured: { anthropic: true, openai: false, openrouter: false } }),
+    )
+    http.configureLab = vi.fn(async () => {
+      throw new ApiError(422, code)
+    })
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('Anthropic'))
+    const line = 'Out of credit. Add credit to your Anthropic account, then press Check again.'
+    expect(await row.findByText(line)).toBeVisible()
+    if (press === 'Check and save') {
+      await user.click(row.getByRole('button', { name: 'Replace key' }))
+      await user.type(row.getByLabelText('Anthropic API key'), 'sk-ant-synthetic')
+    }
+    await user.click(row.getByRole('button', { name: press }))
+    await waitFor(() => expect(http.configureLab).toHaveBeenCalledOnce())
+    // The check has settled: its control reads as before.
+    expect(await row.findByRole('button', { name: press })).toBeVisible()
+    expect(row.getByText(line)).toBeVisible()
+    if (alert === null) {
+      expect(row.queryByRole('alert')).toBeNull()
+      expect(row.queryByText(/out of credit|spending limit/u)).toBeNull()
+    } else expect(row.getByRole('alert')).toHaveTextContent(alert)
+  })
+
   it('replaces a key behind Replace key and returns focus when kept', async () => {
     const user = userEvent.setup()
     const http = createHttp()

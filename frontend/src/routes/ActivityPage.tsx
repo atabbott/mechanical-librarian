@@ -748,6 +748,9 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     throttled ||
     reviewerPause !== null ||
     data.paused
+  // The pill follows the status heading: a reviewer out of credit gives way
+  // to the owner's pause and to a lapse, which say their own (#2279).
+  const pausePill = reviewerPause !== null && !data.paused && !lapse
   // A checking or failed connection is said by the shell's connection notice
   // directly above, so the status panel adds no heading of its own (#1765).
   const statusCopy = showOperationalSummary && !connection
@@ -808,7 +811,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                     ? 'Action needed'
                     : throttled
                       ? 'A source is limited'
-                      : reviewerPause || permissionNeeded
+                      : permissionNeeded || pausePill
                         ? 'Action needed'
                         : consentState === 'enabling'
                           ? 'Enabling writes'

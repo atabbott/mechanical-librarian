@@ -4,7 +4,7 @@ import { TasteOpenRouterSettings } from './TasteReviewerSettings'
 import { StaleBuildRead } from './StaleBuildRead'
 import { ModelPicker } from './ModelPicker'
 import { modelFamilyLabels, reviewerStateLabels, reviewerTaskNames } from '../labels'
-import { BuildMismatchError } from '../api/http'
+import { ApiError, BuildMismatchError } from '../api/http'
 import type {
   LabEngine,
   ReviewHttp,
@@ -21,7 +21,7 @@ import {
   useReviewerAccess,
 } from '../reviewerAccess'
 import type { ReviewerAccessController, ReviewerService, TaskChoice } from '../reviewerAccess'
-import { checkAgainLabel, settingsPauseCopy } from '../reviewerPauses'
+import { checkAgainLabel, creditRefusal, settingsPauseCopy } from '../reviewerPauses'
 import type { ReviewerPause } from '../reviewerPauses'
 import { usePreparation } from '../router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -125,6 +125,10 @@ function ServiceRow({
     mutation.variables.service === service
   const checking = ours && mutation.isPending && mutation.variables.kind === 'key'
   const removed = tasksOn(view, labView, service).map((task) => reviewerTaskNames[task])
+  // A check refused for credit while the pause line shows says nothing more:
+  // the line already says it, and how to check again (#2279).
+  const pauseShown = saved && pause !== undefined
+  const refusalCode = mutation.error instanceof ApiError ? mutation.error.code : null
   const id = `reviewer-${service}-key`
   const nameId = `reviewer-${service}-name`
   // An empty key checks the saved one again (Check again); a check that
@@ -147,7 +151,7 @@ function ServiceRow({
       <div>
         <h4 id={nameId}>{name}</h4>
         <p>{saved ? 'Key saved' : 'No key'}</p>
-        {saved && pause ? <p>{settingsPauseCopy(pause, new Date())}</p> : null}
+        {pauseShown ? <p>{settingsPauseCopy(pause, new Date())}</p> : null}
         {service === 'openrouter' ? null : <p>{familyLists[service]}</p>}
       </div>
       <div className="settings-field-control">
@@ -262,7 +266,9 @@ function ServiceRow({
             ) : null}
           </div>
         )}
-        {ours && mutation.isError ? <p role="alert">{mutationFailure}</p> : null}
+        {ours && mutation.isError && !(pauseShown && creditRefusal(refusalCode)) ? (
+          <p role="alert">{mutationFailure}</p>
+        ) : null}
       </div>
     </div>
   )
