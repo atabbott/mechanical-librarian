@@ -189,14 +189,14 @@ def test_activity_creates_no_tables_in_an_empty_recovery_file(tmp_path: Path) ->
     (tmp_path / "private").mkdir(mode=0o700)
     recovery = tmp_path / "private" / "provider-recovery.sqlite"
     recovery.write_bytes(b"")
-    with patch(
-        "mechanical_librarian.bootstrap.composition.load_configuration_file",
-        return_value=_activity_configuration(tmp_path),
+    with (
+        patch(
+            "mechanical_librarian.bootstrap.composition.load_configuration_file",
+            return_value=_activity_configuration(tmp_path),
+        ),
+        pytest.raises(ProviderRecoveryStoreError),
     ):
-        try:
-            run_review_activity(tmp_path / "config.json", database)
-        except ProviderRecoveryStoreError:
-            pass
+        run_review_activity(tmp_path / "config.json", database)
     assert recovery.read_bytes() == b""
 
 

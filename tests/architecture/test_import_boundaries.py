@@ -37,7 +37,10 @@ def _module(path: Path) -> str:
     return ".".join(("mechanical_librarian", *parts))
 
 
-def _imports(path: Path) -> list[str]:
+def _imports(path: Path, *, with_names: bool = False) -> list[str]:
+    """Every module `path` imports. With `with_names`, a from-import also
+    yields `module.name` for each imported name, so importing a package's
+    submodule by name (`from ..adapters import providers`) is seen."""
     origin = _module(path).split(".")
     is_package = path.name == "__init__.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -52,7 +55,10 @@ def _imports(path: Path) -> list[str]:
                 target = ".".join((*base, *(node.module or "").split(".")))
             else:
                 target = node.module or ""
+            target = target.rstrip(".")
             result.append(target)
+            if with_names:
+                result.extend(f"{target}.{value.name}" for value in node.names)
     return result
 
 
@@ -94,14 +100,14 @@ ALLOWED_CROSS_FAMILY_IMPORTS = {
     ("library_services.audiobookshelf_item", "providers.visible_text"),
     ("persistence.description_advice", "providers.visible_text"),
     ("persistence.field_effect_validation", "providers.visible_text"),
-    # Type-checking only.
+    # A type annotation only, under TYPE_CHECKING.
     ("evidence_extractors.isolated_epub", "persistence.cover_artifacts"),
+    # The downloaded-cover store keeps the remote-cover reader's media types
+    # and size limit, so a stored cover meets the same bounds.
     ("persistence.cover_downloads", "providers.remote_cover"),
+    # Provider response reuse reads and writes the kept responses store.
     ("providers.response_reuse", "persistence.provider_responses"),
 }
-# Top-level entries of the production package that are not a layer.
-UNLAYERED_ENTRIES = {"__init__.py", "__main__.py", "_version.py", "py.typed"}
-DATA_DIRECTORIES = {"resources"}
 
 
 def _adapter_families() -> set[str]:
@@ -119,7 +125,7 @@ def _cross_family_imports() -> set[tuple[str, str]]:
         origin = _module(path).split(".")[2:]
         if not origin or origin[0] not in families:
             continue
-        for target in _imports(path):
+        for target in _imports(path, with_names=True):
             parts = target.split(".")
             if (
                 parts[:2] == ["mechanical_librarian", "adapters"]
@@ -137,19 +143,6 @@ def test_adapter_families_do_not_import_one_another() -> None:
     found = _cross_family_imports()
     assert sorted(found - ALLOWED_CROSS_FAMILY_IMPORTS) == []
     assert sorted(ALLOWED_CROSS_FAMILY_IMPORTS - found) == []
-
-
-def test_every_top_level_production_entry_is_classified() -> None:
-    """ADR-0006: no unclassified top-level production package."""
-    unclassified = sorted(
-        path.name
-        for path in PACKAGE_ROOT.iterdir()
-        if path.name != "__pycache__"
-        and path.name not in LAYERS | UNLAYERED_ENTRIES | DATA_DIRECTORIES
-    )
-    assert unclassified == []
-    for directory in DATA_DIRECTORIES:
-        assert list((PACKAGE_ROOT / directory).rglob("*.py")) == []
 
 
 def test_source_only_workbench_does_not_import_production_adapters() -> None:

@@ -483,15 +483,18 @@ that is the next attempt.
 
 The container does not start the server on the application database in these
 cases, in file and store mode alike, and changes nothing. A newer build's
-database shows the [waiting page](#the-waiting-page); a clean rebuild still
-exits with one line on standard error and exit status 1. A database prepared
-by another build, or stored in an earlier format this build converts, is
-regenerated or migrated as the container starts ([Upgrading](#upgrading)):
+database shows the [waiting page](#the-waiting-page); a clean rebuild, and a
+database whose tables for your answers and settings were altered by hand or
+by another tool, still exit with one line on standard error and exit
+status 1. A database prepared by another build, or stored in an earlier
+format this build converts, is regenerated or migrated as the container
+starts ([Upgrading](#upgrading)):
 
 | Startup says | Cause | What to do |
 | --- | --- | --- |
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | A newer build converted your answers and settings to its format | Start that build again, or put back the [restore point](#the-restore-point) its upgrade took; if a later run replaced it, your backup from before the upgrade |
 | "This database is from a build this one cannot read, so it needs a clean rebuild. Upgrades has the steps." | Your answers and settings are stored in an earlier format this build cannot convert, or in one from before this format existed | [Clean rebuild](#clean-rebuild) |
+| "The database's records do not match this build, so nothing was changed. Start the build that made it, or restore your backup of /data." | A table or trigger that keeps your answers and settings was altered or removed, by hand or by another tool | Start the build that made the database, or restore your backup of /data, as in [Backups and recovery](backups-and-recovery.md) |
 
 Everything listed under
 [Not supported](../reference/compatibility.md#not-supported) is refused. Two
