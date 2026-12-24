@@ -1434,12 +1434,22 @@ describe('owner settings route', () => {
     expect(row.getByText('Key saved')).toBeVisible()
   })
 
-  // A check refused for credit while the row says it is paused adds no second
-  // sentence: the pause line already says it. Any other refusal is said (#2279).
+  // A check refused for the reason the row's pause line gives adds no second
+  // sentence: the line already says it. Any other refusal, a spending limit
+  // included, is said with its own remedy (#2279).
   it.each([
     ['quota_exhausted', 'Check again', null],
-    ['spend_limit_reached', 'Check again', null],
-    ['spend_limit_reached', 'Check and save', null],
+    ['quota_exhausted', 'Check and save', null],
+    [
+      'spend_limit_reached',
+      'Check again',
+      'Anthropic reached the spending limit set on your account. Raise the limit, or wait for it to reset, then check the key again.',
+    ],
+    [
+      'spend_limit_reached',
+      'Check and save',
+      'Anthropic reached the spending limit set on your account. Raise the limit, or wait for it to reset, then check the key again.',
+    ],
     ['request_refused', 'Check again', 'Anthropic refused the request. Retry later.'],
     [
       'invalid_key',

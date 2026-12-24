@@ -21,7 +21,7 @@ import {
   useReviewerAccess,
 } from '../reviewerAccess'
 import type { ReviewerAccessController, ReviewerService, TaskChoice } from '../reviewerAccess'
-import { checkAgainLabel, creditRefusal, settingsPauseCopy } from '../reviewerPauses'
+import { checkAgainLabel, settingsPauseCopy } from '../reviewerPauses'
 import type { ReviewerPause } from '../reviewerPauses'
 import { usePreparation } from '../router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -125,10 +125,12 @@ function ServiceRow({
     mutation.variables.service === service
   const checking = ours && mutation.isPending && mutation.variables.kind === 'key'
   const removed = tasksOn(view, labView, service).map((task) => reviewerTaskNames[task])
-  // A check refused for credit while the pause line shows says nothing more:
-  // the line already says it, and how to check again (#2279).
+  // A check refused for the reason the pause line shows says nothing more:
+  // the line already says it, and how to check again. A different reason
+  // has a different remedy, so it is said (#2279).
   const pauseShown = saved && pause !== undefined
   const refusalCode = mutation.error instanceof ApiError ? mutation.error.code : null
+  const pauseSaysIt = pauseShown && refusalCode === pause.reason
   const id = `reviewer-${service}-key`
   const nameId = `reviewer-${service}-name`
   // An empty key checks the saved one again (Check again); a check that
@@ -266,9 +268,7 @@ function ServiceRow({
             ) : null}
           </div>
         )}
-        {ours && mutation.isError && !(pauseShown && creditRefusal(refusalCode)) ? (
-          <p role="alert">{mutationFailure}</p>
-        ) : null}
+        {ours && mutation.isError && !pauseSaysIt ? <p role="alert">{mutationFailure}</p> : null}
       </div>
     </div>
   )

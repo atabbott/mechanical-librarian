@@ -326,9 +326,7 @@ def test_while_a_service_is_paused_only_its_oldest_failed_answer_is_due_at_its_c
     elsewhere = _fail(
         connection, 1_300, 7, code="quota_exhausted", engine="anthropic", case="case-e"
     )
-    connection.execute(
-        "INSERT INTO reviewer_service_holds VALUES('openrouter',7,5_000)"
-    )
+    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
     paused = (oldest, other_revision, credit)
     for now in (1_300, 4_999):
         assert [_due(connection, value, now) for value in paused] == [False] * 3
@@ -364,7 +362,7 @@ def test_a_pause_of_a_service_covers_left_leaves_its_answers_to_the_cover_servic
     timed_out = _fail(
         connection, 1_200, None, code="timed_out", engine="anthropic", case="case-c"
     )
-    connection.execute("INSERT INTO reviewer_service_holds VALUES('anthropic',7,9_000)")
+    connection.execute("INSERT INTO reviewer_service_holds VALUES('anthropic',7,9000)")
     assert paused_service_check(connection, (7, "openai")) is None
     assert [_due(connection, value, 1_300, "openai") for value in refused] == [
         True,
@@ -387,16 +385,14 @@ def test_a_projection_reads_the_check_only_when_it_can_decide_the_answer(
     oldest = _fail(connection, 1_000, 7, code="quota_exhausted", case="case-a")
     _fail(connection, 1_100, 7, code="quota_exhausted", case="case-b")
     connection.execute(
-        "INSERT INTO cover_considerations VALUES('answered',NULL,1_200,?)",
+        "INSERT INTO cover_considerations VALUES('answered',NULL,1200,?)",
         (json.dumps({"replay_reference": _REPLAY, "reviewer_engine": "openrouter"}),),
     )
     connection.execute(
         "INSERT INTO current_cover_considerations VALUES('case-c','answered')"
     )
     _work(connection, "case-c", "case-c")
-    connection.execute(
-        "INSERT INTO reviewer_service_holds VALUES('openrouter',7,5_000)"
-    )
+    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
     connection.execute(
         "ALTER TABLE review_preparation_work ADD COLUMN cover_reask INTEGER DEFAULT 0"
     )
@@ -506,9 +502,7 @@ def test_a_paused_service_checks_its_oldest_answer_a_projection_reaches(
         connection, 500, 6, code="timed_out", case="earlier-case", item=_ITEM
     )
     current = _fail(connection, 1_000, 7, code="quota_exhausted", case="current-case")
-    connection.execute(
-        "INSERT INTO reviewer_service_holds VALUES('openrouter',7,5_000)"
-    )
+    connection.execute("INSERT INTO reviewer_service_holds VALUES('openrouter',7,5000)")
     change(connection, _kept_cases)
     assert not _due(connection, current, 4_999)
     assert [_due(connection, value, 5_000) for value in (earlier, current)] == [
