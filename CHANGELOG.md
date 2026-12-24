@@ -1018,12 +1018,26 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Setup's AI advice step no longer shows an empty key box after a key is
+  saved. It leads with the result, for example
+  `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
+  which opens the key box. Keep current key closes it again (#2142).
+- Pressing Enter in the key box of setup's AI advice step now checks the key,
+  as Check key does (#2142).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
   reviewer save, at Scan now, or by itself 1, 2, 4, 8 and 16 hours on. Kept
   or left covers stay decided; an unwritten choice stays if its picture is
   offered again, but a larger copy or Put back is asked again (#2289).
+- Pressing Scan now or Retry a third time on a library with a cover whose
+  reviewer answer failed no longer stops preparation for every library, a
+  stop that a restart did not clear. Each press scans that library afresh,
+  and an install that had stopped prepares again by itself on this build.
+  After a reviewer save, such as a new cover reviewer model, where storing
+  some answers failed once, the retry an hour later no longer leaves the app
+  reporting its database as unavailable or incompatible at the next start;
+  it opens normally (#2350).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as

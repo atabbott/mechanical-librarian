@@ -1326,7 +1326,7 @@ describe('owner settings route', () => {
     [
       'Anthropic',
       new ApiError(400, 'invalid_key'),
-      'Anthropic rejected this key. Replace it and check it again.',
+      'Anthropic rejected this key. Paste another key, then check it again.',
     ],
     [
       'OpenAI',
