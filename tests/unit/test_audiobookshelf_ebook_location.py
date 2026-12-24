@@ -6,6 +6,7 @@ from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue imp
     _entry as catalogue_entry,
 )
 from mechanical_librarian.adapters.library_services.audiobookshelf_ebook_location import (
+    item_relative_path,
     normalize_ebook_location,
 )
 from mechanical_librarian.adapters.library_services.audiobookshelf_item import _snapshot
@@ -187,3 +188,45 @@ def test_flat_item_coordinates_cannot_be_interpreted_as_a_directory() -> None:
     assert "needs-attention" == _catalogue(payload).classification
     with pytest.raises(MetadataReportError):
         _current(payload)
+
+
+@pytest.mark.parametrize(
+    "item_path",
+    [
+        "/media/Author/../../data",
+        "/media/Author/./Book",
+        "/media/Author//Book",
+        "/media/Author/Book/",
+        "/media/Author/Book\n/media/Keep",
+        "/media/Author/Book\r",
+        "/media/Author/\u202eBook",
+        "/media/Author/\u2028Book",
+        "/media/Author/\x00Book",
+    ],
+    ids=[
+        "parent",
+        "dot",
+        "empty-part",
+        "trailing-slash",
+        "line-feed",
+        "carriage-return",
+        "bidi-override",
+        "line-separator",
+        "nul",
+    ],
+)
+def test_an_item_path_that_would_not_read_as_itself_is_refused(item_path: str) -> None:
+    # The Duplicates view shows this path and copies it as one line per path
+    # (#1342); an identifiers file matches against it (#1478).
+    item = {"path": item_path, "isFile": False}
+    with pytest.raises(ValueError, match="ebook item mapping is invalid"):
+        item_relative_path(item, "/media")
+
+
+def test_an_ordinary_item_path_reads_within_its_library() -> None:
+    item = {"path": "/media/Ursula K. Le Guin/A Wizard of Earthsea", "isFile": False}
+    assert (
+        item_relative_path(item, "/media") == "Ursula K. Le Guin/A Wizard of Earthsea"
+    )
+    hebrew = {"path": "/media/\u05d0\u05d1\u05d2/Book", "isFile": False}
+    assert item_relative_path(hebrew, "/media") == "\u05d0\u05d1\u05d2/Book"
