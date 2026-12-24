@@ -1736,10 +1736,11 @@ not be built as written:
 7. **The page.** While a reset is pending the waiting page lists the words
    under "Nothing has been changed yet. This upgrade resets what it cannot
    keep:", then says "Your settings, write permissions, API keys and owner
-   password are kept.", "Finish upgrade first takes a copy of the database
-   as it is now, the restore point. It is kept for 30 days, or until you
-   delete it in Settings." and "To keep everything as it is, start the
-   previous build again." It has one form, the owner password and a Finish
+   password are kept.", "Finish upgrade first copies the database as it is
+   now: the restore point. It is deleted after 30 days, when you delete it
+   in Settings, or when a later upgrade takes its own. To keep what is reset
+   for longer, back up /data before you finish." and "To keep everything as
+   it is, start the previous build again." It has one form, the owner password and a Finish
    upgrade button, sent to `POST /finish-update`. A form from before a
    restart says "The container restarted after this page was shown, so
    nothing was reset. This page is now current: enter the owner password

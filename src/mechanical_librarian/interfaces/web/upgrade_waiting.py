@@ -95,10 +95,13 @@ COPY: dict[str, str] = {
     "reset_kept_no_password": (
         "Your settings, write permissions and API keys are kept."
     ),
+    # The next regeneration replaces the copy, possibly at a newer build's own
+    # start (`_remove_earlier`), so the line names that ending too.
     "reset_copy": (
-        "Finish upgrade first takes a copy of the database as it is now, the "
-        "restore point. It is kept for 30 days, or until you delete it in "
-        "Settings."
+        "Finish upgrade first copies the database as it is now: the restore "
+        "point. It is deleted after 30 days, when you delete it in Settings, or "
+        "when a later upgrade takes its own. To keep what is reset for longer, "
+        "back up /data before you finish."
     ),
     "reset_previous": "To keep everything as it is, start the previous build again.",
     "password": "Owner password",
