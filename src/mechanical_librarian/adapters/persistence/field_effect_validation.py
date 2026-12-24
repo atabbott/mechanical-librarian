@@ -1278,15 +1278,17 @@ def _validate_no_changes(connection: sqlite3.Connection, documents: _Documents) 
     second walk is the one raised: a database with several defects reports the
     same one whatever order the first walk read them in.
     """
-    rows = "SELECT decision_id,review_case_id,report_id,connection_name,library_name,work_id,destination,target_fingerprint,target_version,origin,occurred_at,event_id FROM field_effect_no_changes"
+    rows = connection.execute(
+        "SELECT decision_id,review_case_id,report_id,connection_name,library_name,work_id,destination,target_fingerprint,target_version,origin,occurred_at,event_id FROM field_effect_no_changes"
+    ).fetchall()
     try:
-        for row in connection.execute(
-            rows + " ORDER BY report_id,review_case_id,decision_id"
-        ).fetchall():
+        # Sorted here and not by the statement, which would sort through a
+        # temporary file; `str` orders whatever a column holds.
+        for row in sorted(rows, key=lambda row: (str(row[2]), str(row[1]))):
             _validate_no_change(connection, row, documents)
     except Exception:
         documents = _Documents()
-        for row in connection.execute(rows).fetchall():
+        for row in rows:
             _validate_no_change(connection, row, documents)
         raise
 
