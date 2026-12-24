@@ -248,6 +248,12 @@ CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str
 
 if TYPE_CHECKING:
     from mechanical_librarian.application.duplicate_works import DuplicateCandidates
+    from mechanical_librarian.application.name_variants import (
+        NameGroupsPage,
+        NameRole,
+        NameVariantCount,
+        NameWorksPage,
+    )
     from mechanical_librarian.application.review_covers import (
         CalibrationRow,
         CoverKey,
@@ -824,6 +830,19 @@ class ReviewLibraryStore(Protocol):
     def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None: ...
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
     def read_duplicate_candidates(self) -> DuplicateCandidates: ...
+    def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]: ...
+    def read_name_groups(
+        self, connection: str, library: str, role: NameRole, limit: int, offset: int
+    ) -> NameGroupsPage: ...
+    def read_name_works(
+        self,
+        connection: str,
+        library: str,
+        role: NameRole,
+        form_digest: str,
+        limit: int,
+        offset: int,
+    ) -> NameWorksPage: ...
 
 
 class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
@@ -5001,6 +5020,12 @@ def _needs_attention(
     )
 
 
+def library_work_id(connection: str, library: str, item: str) -> str:
+    """The id a Library row names its work by, which a Library search opens."""
+    material = f"review-library-work-v1\0{connection}\0{library}\0{item}"
+    return "library_work_" + hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
 def _report_authors(target: TargetFacts) -> list[str]:
     """Derive the bounded current author display value without persistence."""
     value = next(
@@ -5684,11 +5709,9 @@ def _library_item(
             }
         )
     )
-    material = (
-        f"review-library-work-v1\0{report.target.connection}\0"
-        f"{report.target.library}\0{report.target.item}"
+    work_id = library_work_id(
+        report.target.connection, report.target.library, report.target.item
     )
-    work_id = "library_work_" + hashlib.sha256(material.encode("utf-8")).hexdigest()
     current_attention_count = (
         len(attention) if attention_count is None else attention_count
     )

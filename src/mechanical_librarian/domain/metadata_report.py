@@ -8863,12 +8863,36 @@ def _duration_band_method(provider_value: str, local_value: str) -> ComparisonMe
     return ComparisonMethod.NONE
 
 
-def _comparison_text(value: str) -> str:
-    normalized = unicodedata.normalize("NFC", value).casefold()
+class CreatorFold(StrEnum):
+    """One step of ADR-0018's creator comparison, which a listing can leave out.
+
+    Leaving one out shows whether a group of forms needs it (#1522): every
+    default path applies all of them.
+    """
+
+    COMPOSITION = "composition"
+    CASE = "case"
+    SPACING = "spacing"
+    PUNCTUATION = "punctuation"
+    NAME_ORDER = "name_order"
+
+
+def _comparison_text(value: str, *, skip: CreatorFold | None = None) -> str:
+    normalized = (
+        value
+        if skip is CreatorFold.COMPOSITION
+        else unicodedata.normalize("NFC", value)
+    )
+    if skip is not CreatorFold.CASE:
+        normalized = normalized.casefold()
+    if skip is CreatorFold.SPACING:
+        return normalized.strip(" ")
     return " ".join(part for part in re.split(r"[\t\n\r\f\v ]+", normalized) if part)
 
 
-def _typographic_text(value: str) -> str | None:
+def _typographic_text(value: str, *, skip: CreatorFold | None = None) -> str | None:
+    if skip is CreatorFold.PUNCTUATION:
+        return _comparison_text(value, skip=skip)
     paired = {
         "\u2018": ("'", True),
         "\u2019": ("'", False),
@@ -8892,12 +8916,26 @@ def _typographic_text(value: str) -> str | None:
         translated.append(mark)
     if stack:
         return None
-    return _comparison_text("".join(translated))
+    return _comparison_text("".join(translated), skip=skip)
 
 
 def creator_comparison_key(value: str) -> str:
     """Return the closed comparison key used to reject creator duplicates."""
     return _typographic_text(value) or _comparison_text(value)
+
+
+def creator_name_key(value: str, *, skip: CreatorFold | None = None) -> str:
+    """One stored creator form's listing key: ADR-0018's comparison with its
+    comma inversion applied to every form, not only to a sole author (#1522).
+
+    By default it is `comma_inverted_name(value) or
+    creator_comparison_key(value)`; `skip` leaves one step out.
+    """
+    return (
+        _comma_inverted(value, skip=skip)
+        or _typographic_text(value, skip=skip)
+        or _comparison_text(value, skip=skip)
+    )
 
 
 def _has_creator_duplicates(values: tuple[str, ...]) -> bool:
@@ -8913,13 +8951,15 @@ def comma_inverted_name(value: str) -> str | None:
     return _comma_inverted(value)
 
 
-def _comma_inverted(value: str) -> str | None:
-    if value.count(",") != 1:
+def _comma_inverted(value: str, *, skip: CreatorFold | None = None) -> str | None:
+    if skip is CreatorFold.NAME_ORDER or value.count(",") != 1:
         return None
-    typographic = _typographic_text(value)
+    typographic = _typographic_text(value, skip=skip)
     if typographic is None or typographic.count(",") != 1:
         return None
-    family, given = (_comparison_text(part) for part in typographic.split(",", 1))
+    family, given = (
+        _comparison_text(part, skip=skip) for part in typographic.split(",", 1)
+    )
     if (
         not family
         or not given
@@ -10077,6 +10117,7 @@ __all__ = [
     "Comparison",
     "ComparisonLink",
     "ComparisonMethod",
+    "CreatorFold",
     "EditionEnrichmentOverflow",
     "FieldResult",
     "FieldState",
@@ -10148,6 +10189,7 @@ __all__ = [
     "comparison_links",
     "complete_creator_identity_bindings",
     "creator_comparison_key",
+    "creator_name_key",
     "creator_list_relation",
     "finalize_candidate_comparisons",
     "manifestation_publication_compatible",

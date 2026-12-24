@@ -53,6 +53,10 @@ from mechanical_librarian.application.continuous_field_effects import (
 )
 from mechanical_librarian.application.cover_taste_build import CoverTasteBuildService
 from mechanical_librarian.application.description_advice import DescriptionAdviceService
+from mechanical_librarian.application.owner_settings import (
+    FileOwnerSettingsRepository,
+    OwnerSettingsOperations,
+)
 from mechanical_librarian.application.review_pipeline import ReviewPipelineError
 from mechanical_librarian.application.reviewer_access import ReviewerAccessOperations
 from mechanical_librarian.application.reviewer_contracts import openrouter_profile
@@ -66,7 +70,13 @@ from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     TargetDestination,
     TargetFacts,
+    TargetFieldState,
     default_target_fields,
+)
+from mechanical_librarian.domain.name_variants import name_form_digest
+from mechanical_librarian.domain.owner_settings import (
+    OWNER_SETTINGS_SCHEMA,
+    OwnerSettingsDocument,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
 from tests.support.close_recordings import (
@@ -87,6 +97,7 @@ from tests.unit.review_app_fixture import (
     create_transport_test_app,
 )
 from tests.unit.test_identifier_import_web import identifier_web
+from tests.unit.test_name_variants import named_report
 from tests.unit.test_reviewer_access_application import _Lab, _OpenRouter
 
 FIXTURES = Path("frontend/tests")
@@ -885,6 +896,75 @@ def test_library_duplicates(tmp_path: Path) -> None:
     finally:
         library.close()
     _expect_wire("get-library-duplicates", capture, {})
+
+
+def test_library_names(tmp_path: Path) -> None:
+    """#1522: each library's counts, an author group and one form's works."""
+    settings = OwnerSettingsOperations(
+        FileOwnerSettingsRepository(
+            OwnerSettingsDocument.model_validate(
+                {
+                    "schema_version": OWNER_SETTINGS_SCHEMA,
+                    "revision": 1,
+                    "connections": [
+                        {
+                            "name": "primary",
+                            "endpoint": "https://library.example.invalid",
+                        }
+                    ],
+                    "libraries": [
+                        {
+                            "name": "audiobooks",
+                            "connection": "primary",
+                            "library_id": "library-2",
+                            "media_kind": "audiobook",
+                        },
+                        {
+                            "name": "ebooks",
+                            "connection": "primary",
+                            "library_id": "library-1",
+                            "media_kind": "ebook",
+                            "display_name": "Synthetic Shelf",
+                        },
+                    ],
+                }
+            )
+        )
+    )
+    repository = open_repository(tmp_path / "reports.sqlite", cross_thread=True)
+    try:
+        authors = ("Given O'Family", "Given O\u2019Family", "O'Family, Given")
+        for index, form in enumerate(authors):
+            report = named_report(index, (form,), title=f"Synthetic named work {index}")
+            repository.publish(report, lambda: True)
+            if index == 0:
+                proposal = evaluate_report(report)
+                repository.publish_proposal(proposal)
+                repository.admit_review_case(proposal)
+        for index, form in enumerate(("Reader One", "READER ONE")):
+            repository.publish(
+                named_report(
+                    10 + index, TargetFieldState.MISSING, (form,), library="audiobooks"
+                ),
+                lambda: True,
+            )
+        with _signed_in(tmp_path, repository, settings=settings) as live:
+            summary = live.call("GET", "/api/v1/library/names")
+            groups = live.call(
+                "GET",
+                "/api/v1/library/names/groups?connection=primary&library=ebooks"
+                "&role=authors",
+            )
+            works = live.call(
+                "GET",
+                "/api/v1/library/names/works?connection=primary&library=ebooks"
+                f"&role=authors&form={name_form_digest(authors[0])}",
+            )
+    finally:
+        repository.close()
+    _expect_wire("get-library-names", summary, {})
+    _expect_wire("get-library-names-groups", groups, {})
+    _expect_wire("get-library-names-works", works, {})
 
 
 def test_identifier_import(tmp_path: Path) -> None:
