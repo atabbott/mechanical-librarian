@@ -1018,6 +1018,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A provider retry that got an answer is no longer recorded as a failure,
+  given up for good, because the other preparation lane was busy, a rescan was
+  still finding the library's items, or the service was stopping. Recovery
+  waits for that lane, or keeps the item and finishes it later without asking
+  the provider again (#2301).
 - iTunes Search and Hardcover are now paced inside their published limits:
   iTunes starts at most one search every 3 seconds, and Hardcover requests
   are spaced by the fields each one holds, counted against its 60 a minute.
