@@ -3839,27 +3839,56 @@ def _written_form_contributor_election(
         for display in _provider_contributor_displays(report, destination, observations)
         if display[0].authority is not None
     )
-    stating: dict[tuple[str, ...], set[str]] = {}
-    for provider, _, value in displays:
-        stating.setdefault(
-            next((key for key in stating if lists_written_alike(key, value)), value),
-            set(),
-        ).add(_provider_correlation(provider))
-    alike = next((key for key in stating if lists_written_alike(key, current)), None)
-    if alike is None or any(
-        type(alternative.value.value) is tuple
-        and not any(
-            lists_written_alike(cast("tuple[str, ...]", alternative.value.value), key)
-            for key in (current, *stating)
+    # Written-alike is not transitive ("Robin Example" matches both "Robin F.
+    # Example" and "Robin G. Example", which do not match each other), so no
+    # grouping depends on the order sources arrive in: the sources supporting
+    # the current list must all match one another, and each other list is
+    # counted with every source that matches it.
+    stated = tuple(
+        (_provider_correlation(provider), value) for provider, _, value in displays
+    )
+    supporting = tuple(
+        (source, value)
+        for source, value in stated
+        if lists_written_alike(value, current)
+    )
+    others = tuple(
+        value for _, value in stated if not lists_written_alike(value, current)
+    )
+    if (
+        not supporting
+        or any(
+            not lists_written_alike(first, second)
+            for _, first in supporting
+            for _, second in supporting
         )
-        for alternative in result.alternatives
+        or any(
+            type(alternative.value.value) is tuple
+            and not any(
+                lists_written_alike(
+                    cast("tuple[str, ...]", alternative.value.value), value
+                )
+                for value in (current, *(value for _, value in stated))
+            )
+            for alternative in result.alternatives
+        )
     ):
         # A list only the book itself states is never outvoted or dropped.
         return result
-    width = len(stating[alike])
-    if len(stating) > 1 and (
+    width = len({source for source, _ in supporting})
+    if others and (
         width < 2
-        or any(len(value) >= width for key, value in stating.items() if key != alike)
+        or any(
+            len(
+                {
+                    source
+                    for source, value in stated
+                    if lists_written_alike(value, other)
+                }
+            )
+            >= width
+            for other in others
+        )
     ):
         return result
     turned = list(current)
@@ -3875,7 +3904,7 @@ def _written_form_contributor_election(
         }
         if len(spellings) == 1:
             turned[index] = next(iter(spellings))
-    if tuple(turned) == current or len(stating) > 1:
+    if tuple(turned) == current or others:
         preserving = tuple(
             alternative
             for alternative in result.alternatives

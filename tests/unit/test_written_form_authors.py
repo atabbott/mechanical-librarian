@@ -269,3 +269,22 @@ def test_a_recording_crediting_the_author_as_the_sources_do_keeps_it() -> None:
         ProposalOutcome.KEEP,
         ("positive_preservation_evidence",),
     )
+
+
+@pytest.mark.parametrize(
+    "order",
+    tuple(__import__("itertools").permutations((0, 1, 2))),
+    ids=lambda order: "".join(map(str, order)),
+)
+@pytest.mark.parametrize(
+    "current",
+    (("Robin Example",), ("Robin F. Example",)),
+    ids=("no_middle", "initial_f"),
+)
+def test_sources_naming_different_middle_initials_still_ask(order, current) -> None:
+    displays = (("Robin Example",), ("Robin F. Example",), ("Robin G. Example",))
+    result = _authors(current, tuple(displays[index] for index in order))
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert "contributor_names_written_alike" not in result.reasons
+    assert result.selected_alternative_id is None
