@@ -8217,7 +8217,15 @@ describe('Library route', () => {
           within(comparison).getByText('The visual review has no result for this cover.'),
         ).toBeVisible()
       } else {
-        expect(within(comparison).getByText('Visual review is unavailable.')).toBeVisible()
+        // This fixture names no reviewer, so an unavailable review was never
+        // asked for and reads as a manual comparison (#2320).
+        expect(
+          within(comparison).getByText(
+            reviewerStatus === 'failed'
+              ? 'Visual review is unavailable.'
+              : 'Manual cover comparison',
+          ),
+        ).toBeVisible()
         expect(within(comparison).queryByText('Visual checks unavailable')).toBeNull()
         expect(
           within(comparison).queryByText('The visual review has no result for this cover.'),
