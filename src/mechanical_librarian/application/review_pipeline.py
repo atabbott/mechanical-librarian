@@ -129,10 +129,11 @@ class ReviewPipelineGuardContention(ReviewPipelineError):
 
 
 class ReviewPipelineDraining(ReviewPipelineError):
-    """The pipeline stopped admitting claims before a staged successor ran.
+    """The pipeline stopped admitting claims before a staged successor finished.
 
-    Nothing was claimed or changed: the staged work stays queued for the next
-    process, so its recovery member is held rather than settled.
+    This lane holds no claim: the staged work stays queued, at whichever stage
+    it reached, for the next process, so its recovery member is held rather
+    than settled.
     """
 
     def __init__(self) -> None:

@@ -205,12 +205,18 @@ def test_successor_finishes_when_another_lane_holds_the_gate_at_an_advance(
     assert not recovery.owned_claims
 
 
-def test_successor_waits_for_the_lane_that_claimed_it_first(staged: _Staged) -> None:
+@pytest.mark.parametrize("draining", [False, True], ids=("finishes", "draining"))
+def test_successor_waits_for_the_lane_that_claimed_it_first(
+    staged: _Staged, draining: bool
+) -> None:
     pipeline = staged.pipeline_for(staged.successor, 30)
     waiting = threading.Event()
     results: list[bool | BaseException] = []
 
     def handover_wait() -> None:
+        if draining:
+            # The service starts stopping while lane 1 still owns the work.
+            pipeline.begin_drain()
         waiting.set()
         time.sleep(0.01)
 
@@ -223,6 +229,7 @@ def test_successor_waits_for_the_lane_that_claimed_it_first(staged: _Staged) -> 
             results.append(error)
 
     recovery_lane = threading.Thread(target=recover)
+    gave_up_while_owned: list[bool] = []
 
     def lane_zero_arrives() -> None:
         # Lane 1 already owns the staged work's provider stage, which holds
@@ -231,6 +238,10 @@ def test_successor_waits_for_the_lane_that_claimed_it_first(staged: _Staged) -> 
         recovery_lane.start()
         while not waiting.wait(0.01) and recovery_lane.is_alive():
             pass
+        if draining:
+            # Lane 1 keeps the work until lane 0 has given up its wait.
+            recovery_lane.join(5)
+            gave_up_while_owned.append(not recovery_lane.is_alive())
 
     staged.on_providers.append(lane_zero_arrives)
 
@@ -240,10 +251,18 @@ def test_successor_waits_for_the_lane_that_claimed_it_first(staged: _Staged) -> 
     recovery_lane.join(10)
 
     assert not recovery_lane.is_alive()
-    assert results == [True]
+    assert not pipeline.owned_claims
+    if draining:
+        # Lane 0 holds its member; lane 1 stopped after the provider stage.
+        assert gave_up_while_owned == [True]
+        assert len(results) == 1 and type(results[0]) is ReviewPipelineDraining
+        assert not staged.package_is_successor()
+        restarted = staged.pipeline_for(staged.successor, 30)
+        assert restarted.run_recovery_successor(staged.successor.report_id)
+    else:
+        assert results == [True]
     assert staged.proposals.count(staged.successor.report_id) == 1
     assert staged.package_is_successor()
-    assert not pipeline.owned_claims
 
 
 def test_draining_holds_the_successor_for_after_restart(staged: _Staged) -> None:
