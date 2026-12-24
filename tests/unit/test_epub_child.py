@@ -3356,3 +3356,35 @@ def test_an_epub_child_past_its_cpu_limit_exits_with_the_resource_code() -> None
 
     assert sys.platform != "linux" or completed.returncode == 71
     assert completed.stdout == b""
+
+
+def test_an_epub_answer_nested_past_the_decoder_is_a_child_failure() -> None:
+    """A child that answers one deeply nested line has not answered the protocol."""
+    program = (
+        "import sys\nsys.stdin.buffer.read()\nsys.stdout.write('[' * 100_000 + '\\n')\n"
+    )
+    launch = subprocess.Popen
+
+    def spawn(_command: object, **kwargs: Any) -> subprocess.Popen[bytes]:
+        return launch([sys.executable, "-I", "-B", "-c", program], **kwargs)
+
+    value = b"synthetic source"
+    source = Fingerprint(
+        "sha256", SchemaVersion("local-file-v1"), hashlib.sha256(value).hexdigest()
+    )
+    with tempfile.TemporaryFile() as fixture:
+        fixture.write(value)
+        fixture.flush()
+        with patch(
+            "mechanical_librarian.adapters.evidence_extractors.process.subprocess.Popen",
+            side_effect=spawn,
+        ):
+            report = run_epub_inspector_child(
+                fixture.fileno(),
+                source,
+                EpubOpeningLimits(),
+                logical_identity=source.digest,
+            )
+
+    assert report.outcome is EpubInspectionOutcome.CHILD_FAILURE
+    assert report.source is None
