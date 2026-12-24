@@ -2,10 +2,12 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -36,6 +38,39 @@ class _TimeoutProcess:
         timeout: float,
     ) -> tuple[bytes, bytes]:
         raise subprocess.TimeoutExpired("epub-child", timeout)
+
+
+class _AnsweringProcess:
+    """A cover child, started in place of the real one, with a fixed answer.
+
+    The answer goes down the descriptor the parent handed over for the child's
+    output, and the child has exited by the time ``communicate`` returns.
+    """
+
+    pid = 999_999
+    stdin = None
+    stdout = None
+    stderr = None
+
+    def __init__(self, answer: bytes) -> None:
+        self._answer = answer
+        self._stdout = -1
+        self.returncode = 0
+
+    def __call__(self, *_: object, stdout: int, **__: object) -> "_AnsweringProcess":
+        self._stdout = os.dup(stdout)
+        return self
+
+    def communicate(self, *_: object, **__: object) -> tuple[None, None]:
+        with open(self._stdout, "wb", buffering=0) as stream:
+            try:
+                stream.write(self._answer)
+            except BrokenPipeError:
+                pass
+        return None, None
+
+    def kill(self) -> None:
+        """The answer is already written, so there is nothing left to stop."""
 
 
 def test_reads_only_declared_cover_member() -> None:
@@ -117,11 +152,10 @@ def test_repeated_child_timeouts_close_every_parent_pipe() -> None:
     ids=("nested_past_the_parser", "media_type_list", "media_type_object"),
 )
 def test_a_child_answer_of_any_shape_is_an_invalid_declaration(payload: bytes) -> None:
-    process = _TimeoutProcess()
-    process.returncode = 0
     with (
-        patch.object(epub_cover.subprocess, "Popen", return_value=process),
-        patch.object(_TimeoutProcess, "communicate", return_value=(payload, b"")),
+        patch.object(
+            epub_cover.subprocess, "Popen", side_effect=_AnsweringProcess(payload)
+        ),
         patch.object(epub_cover, "_stop"),
     ):
         result = read_declared_cover(-1, "0" * 64)
@@ -207,12 +241,11 @@ def test_unsupported_and_ambiguous_cover_declarations_are_not_decoded(
 
 
 def test_malformed_child_protocol_remains_invalid_declaration():
-    process = _TimeoutProcess()
-    process.returncode = 0
     with (
-        patch.object(epub_cover.subprocess, "Popen", return_value=process),
         patch.object(
-            _TimeoutProcess, "communicate", return_value=(b'{"state":"made-up"}', b"")
+            epub_cover.subprocess,
+            "Popen",
+            side_effect=_AnsweringProcess(b'{"state":"made-up"}'),
         ),
         patch.object(epub_cover, "_stop") as stop,
     ):
@@ -592,11 +625,10 @@ def test_fallbacks_never_override_a_valid_or_rejected_declaration(
     ),
 )
 def test_malformed_recovery_protocol_is_an_invalid_declaration(payload: bytes) -> None:
-    process = _TimeoutProcess()
-    process.returncode = 0
     with (
-        patch.object(epub_cover.subprocess, "Popen", return_value=process),
-        patch.object(_TimeoutProcess, "communicate", return_value=(payload, b"")),
+        patch.object(
+            epub_cover.subprocess, "Popen", side_effect=_AnsweringProcess(payload)
+        ),
         patch.object(epub_cover, "_stop"),
     ):
         result = read_declared_cover(-1, "0" * 64)
@@ -765,3 +797,36 @@ def test_encrypted_declared_cover_is_refused_unread(
         assert result.state is None
         assert result.media_type == "image/jpeg"
         assert result.data == b"TRAP: cover bytes must remain opaque"
+
+
+def test_the_answering_stand_in_reaches_the_parent_protocol() -> None:
+    """The seam the shape tests use carries a well-formed answer through."""
+    with (
+        patch.object(
+            epub_cover.subprocess,
+            "Popen",
+            side_effect=_AnsweringProcess(b'{"state":"absent"}'),
+        ),
+        patch.object(epub_cover, "_stop"),
+    ):
+        result = read_declared_cover(-1, "0" * 64)
+    assert result.state is CoverSourceState.ABSENT
+
+
+def test_a_cover_child_that_answers_without_end_is_stopped_at_the_bound() -> None:
+    """The stand-in writes past the bound and then stays; it is never buffered."""
+    script = "import os,time\nos.write(1,b'0'*(3*1024*1024))\ntime.sleep(60)\n"
+    start = subprocess.Popen
+
+    def stand_in(_: object, **options: Any) -> subprocess.Popen[bytes]:
+        return start([sys.executable, "-I", "-c", script], **options)
+
+    started = time.monotonic()
+    with (
+        tempfile.TemporaryFile() as source,
+        patch.object(epub_cover.subprocess, "Popen", side_effect=stand_in) as spawn,
+    ):
+        result = read_declared_cover(source.fileno(), "0" * 64)
+    spawn.assert_called_once()
+    assert result.state is CoverSourceState.INVALID_DECLARATION
+    assert time.monotonic() - started < 20
