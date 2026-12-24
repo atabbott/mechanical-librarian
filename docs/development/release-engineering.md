@@ -26,7 +26,7 @@ and the rules for persisted state are in
 ## Release workflow
 
 `.github/workflows/release.yml` builds releases the way
-[ADR-0116](../architecture/decisions/README.md) decides. It runs in three ways:
+[ADR-0116](../architecture/decisions/0116-cut-releases-from-main-on-a-temporary-release-branch.md) decides. It runs in three ways:
 
 - **A pushed `v*` tag.** A read-only job checks the tag against ADR-0116's
   refusals (`scripts/release_checks.py`), builds linux/amd64 once from the
