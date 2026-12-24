@@ -8,10 +8,12 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 
 from mechanical_librarian.domain.cover_evidence import (
+    DECODER_REJECTED_STATES,
     CoverArtifact,
     CoverEvidenceError,
     CoverSourceState,
@@ -20,7 +22,11 @@ from mechanical_librarian.domain.cover_rules import CoverMeasures
 
 _MAX_ORIGINAL_BYTES = 8 * 1024 * 1024
 _MAX_PREVIEW_BYTES = 1024 * 1024
+# The child's whole answer: its base64 preview and the facts beside it.
+_MAX_ANSWER_BYTES = _MAX_PREVIEW_BYTES * 2
 _WALL_SECONDS = 60
+# How long the answer may take to reach its end once the child has exited.
+_DRAIN_SECONDS = 5.0
 
 
 class CoverDecodeError(RuntimeError):
@@ -47,6 +53,25 @@ class DecodedCover:
     preview: bytes
 
 
+def _drain(
+    descriptor: int, answer: bytearray, process: subprocess.Popen[bytes]
+) -> None:
+    """Read the child's answer, at most one read past its bound.
+
+    A child that answers past the bound is stopped there: its answer is never
+    buffered, and the caller refuses what was read.
+    """
+    try:
+        while len(answer) <= _MAX_ANSWER_BYTES and (
+            chunk := os.read(descriptor, 65_536)
+        ):
+            answer += chunk
+    finally:
+        os.close(descriptor)
+    if len(answer) > _MAX_ANSWER_BYTES:
+        process.kill()
+
+
 def decode_cover(original: bytes, *, deadline: float | None = None) -> DecodedCover:
     """Decode one bounded image in a fresh child with no inherited environment."""
     if (
@@ -65,7 +90,11 @@ def decode_cover(original: bytes, *, deadline: float | None = None) -> DecodedCo
     )
     if timeout <= 0:
         raise CoverDecodeTimeout("cover decode timed out")
-    process: subprocess.Popen[bytes] | None = None
+    stdout = bytearray()
+    try:
+        answer, child_stdout = os.pipe()
+    except OSError as error:
+        raise CoverDecodeError("cover decoder is unavailable") from error
     try:
         process = subprocess.Popen(
             [
@@ -76,29 +105,42 @@ def decode_cover(original: bytes, *, deadline: float | None = None) -> DecodedCo
                 "mechanical_librarian.bootstrap.cover_child",
             ],
             stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
+            stdout=child_stdout,
             stderr=subprocess.DEVNULL,
             env={
                 "LANG": "C.UTF-8",
                 "LC_ALL": "C.UTF-8",
-                "PYTHONDONTWRITEBYTECODE": "1",
-                "PYTHONUTF8": "1",
+                "PATH": "/usr/bin:/bin",
+                "PYTHONIOENCODING": "utf-8",
             },
             cwd="/",
             start_new_session=True,
         )
-        stdout, _ = process.communicate(original, timeout=timeout)
+    except OSError as error:
+        os.close(answer)
+        raise CoverDecodeError("cover decoder is unavailable") from error
+    finally:
+        os.close(child_stdout)
+    reader = threading.Thread(
+        target=_drain, args=(answer, stdout, process), daemon=True
+    )
+    reader.start()
+    try:
+        process.communicate(original, timeout=timeout)
     except subprocess.TimeoutExpired as error:
-        if process is not None:
+        raise CoverDecodeTimeout("cover decode timed out") from error
+    except OSError as error:
+        raise CoverDecodeError("cover decoder is unavailable") from error
+    finally:
+        # Only a child not yet reaped still owns its process group's number.
+        if process.returncode is None:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except OSError:
                 pass
             process.wait()
-        raise CoverDecodeTimeout("cover decode timed out") from error
-    except OSError as error:
-        raise CoverDecodeError("cover decoder is unavailable") from error
-    if process.returncode != 0 or len(stdout) > _MAX_PREVIEW_BYTES * 2:
+        reader.join(_DRAIN_SECONDS)
+    if process.returncode != 0 or reader.is_alive() or len(stdout) > _MAX_ANSWER_BYTES:
         raise CoverDecodeRejected(CoverSourceState.DECODE_FAILED)
     try:
         value = json.loads(stdout)
@@ -106,6 +148,10 @@ def decode_cover(original: bytes, *, deadline: float | None = None) -> DecodedCo
             raise ValueError
         state = CoverSourceState(value["state"])
         if state is not CoverSourceState.RETRIEVED:
+            # The decoder refuses in its own states only; any other statement
+            # is a decoder fault, never a fact about the cover.
+            if state not in DECODER_REJECTED_STATES:
+                raise ValueError
             raise CoverDecodeRejected(state)
         if set(value) != {
             "state",
@@ -129,7 +175,7 @@ def decode_cover(original: bytes, *, deadline: float | None = None) -> DecodedCo
             raise ValueError
     except CoverDecodeRejected:
         raise
-    except (ValueError, TypeError, json.JSONDecodeError) as error:
+    except (ValueError, TypeError, RecursionError) as error:
         raise CoverDecodeRejected(CoverSourceState.DECODE_FAILED) from error
     try:
         artifact = CoverArtifact.create(
