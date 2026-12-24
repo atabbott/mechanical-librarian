@@ -491,7 +491,7 @@ export const createHttp = (): ReviewHttp => ({
   preparationAction: vi.fn(async (): Promise<PreparationView> => idlePreparation),
   dismissPreparation: vi.fn(async (): Promise<PreparationView> => idlePreparation),
   getUpgradeNotice: vi.fn(async () => ({
-    schema_version: 'upgrade-notice-v4' as const,
+    schema_version: 'upgrade-notice-v5' as const,
     notice: null,
   })),
   dismissUpgradeNotice: vi.fn(async () => undefined),

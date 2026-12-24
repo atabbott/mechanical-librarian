@@ -59,7 +59,8 @@ owner-operation gate
 Without a session a client can reach only liveness, readiness and owner words, the
 login form and its assets, the fixed login failure envelope and, while setup
 is unclaimed, the setup page and its nonce, and, while an upgrade waits, one
-fixed page naming no work or value.
+fixed page naming no work or value, and a reset's
+[password form](#sign-in-and-sessions).
 
 ### First-owner setup
 
@@ -135,6 +136,13 @@ sign-in at the global ceiling for everyone, an accepted gap that only an
 allow list or owner lockout would close. Forced Argon2 work stays near one
 verification every three seconds.
 
+A waiting reset's page takes the owner password at `POST /finish-update`,
+with no session or cookie, to authorize that one request
+([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-the-reset-step-is-built-before-its-first-use-2156)).
+It needs the exact Host and Origin, a 4 KiB body, a per-process token and the
+page's keyed digest of the ledger, and counts attempts in memory at sign-in's
+limits. The reset runs only while the ledger still matches the digest.
+
 ### Requests and CSRF
 
 - Exact Host is enforced on every request, exact Origin on every unsafe one.
@@ -172,7 +180,8 @@ refused shows the description as written
 ### Responses and caching
 
 Every response has a restrictive same-origin CSP, frame denial,
-`no-referrer` and `nosniff`, plus HSTS under browser HTTPS. Fonts are
+`no-referrer` and `nosniff`, plus HSTS under browser HTTPS; the reset page
+alone sets `same-origin`, so its form carries its Origin. Fonts are
 vendored. Errors are fixed value-free codes.
 
 Everything is `private, no-store` except content-hashed assets and
@@ -221,9 +230,8 @@ has no searchable source, is refused before any request.
 A search is refused, before any request, unless its title and authors pass
 the owner-entered text rule, its ISBN has a valid checksum and its ASIN
 matches the ASIN grammar. One runs at a time per session and 30 per source per
-sliding hour. A source with a current recovery deferral is refused, and one
-whose shared pacer cannot admit it within 10 seconds is refused as busy. The
-search sends one request in the source's existing shape
+sliding hour. The search sends one request in the source's existing shape,
+and is refused while the source defers or its pacer is busy
 ([provider egress](provider-egress.md#owner-search)).
 
 Search state is held only in process memory, keyed by a digest of the session
@@ -235,12 +243,10 @@ restart.
 
 A preview is served only to the session that owns the search, only for a
 position on that search's cards, and refused, as the write-plan export is,
-when `Sec-Fetch-Site` is present and not `same-origin`. It is fetched only
-from the cover URL the source's adapter admits, only while the connection's
-cover switch is on, and
-decoded and re-encoded to a bounded PNG in the cover child. It is kept with the
-search, served `private, no-store`, never written to disk or the artifact
-store, and never a cover candidate.
+when `Sec-Fetch-Site` is present and not `same-origin`. It is fetched and
+re-encoded as [provider egress](provider-egress.md#owner-search) says, into a
+bounded PNG kept with the search, served `private, no-store` and never a
+cover candidate.
 
 Choose records from the server's retained card, never from an identity the
 browser sends. Choose and withdraw each need an `Idempotency-Key` of 16 to 128
@@ -257,8 +263,7 @@ link before choosing again.
 An [identifiers file](../reference/identifiers-file.md) is sent as its own
 `text/plain` bytes and refused above 1 MiB before it is read, then
 decoded as strict UTF-8 and parsed in process in linear time. Its paths are matched in memory only: no path, row or item ID is
-kept, logged or answered. The preview is held in process memory for its
-session for 15 minutes. Import and withdraw each need an `Idempotency-Key`.
+kept, logged or answered. Import and withdraw each need an `Idempotency-Key`.
 An import's links, its record and its event commit in one transaction, and
 Withdraw this import changes only links still current.
 
