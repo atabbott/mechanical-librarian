@@ -1020,6 +1020,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- **Derived regeneration required.** The audiobook and EPUB readers now finish
+  or refuse an unusual file within their limits. Such a file ends with its own
+  outcome, for example too large to read, and the rest of the book still reads.
+  A chapter whose long title is shortened is kept, not dropped. Some audiobook
+  files that could not be read before now are. Cover readers' answers are
+  checked and bounded (#2406).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
