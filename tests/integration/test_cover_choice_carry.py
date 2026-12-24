@@ -1774,8 +1774,7 @@ def test_a_chosen_cover_on_a_case_that_takes_no_comparison_waits_for_one(
         kept = _admitted_again(prepared, kept_report, prepared.report)
         assert kept.review_case_id != prepared.review_case_id
         assert (
-            repository.current_cover_consideration_document(kept.review_case_id)
-            is None
+            repository.current_cover_consideration_document(kept.review_case_id) is None
         )
         assert cover_answer_owed(repository._connection, kept.review_case_id)
         repository._cover_considerations.check_published_cover_answer(
@@ -1847,7 +1846,9 @@ def test_a_chosen_cover_compared_while_a_source_answered_is_compared_once_it_end
     with _chosen(tmp_path, monkeypatch, link=None) as prepared:
         repository = prepared.repository
         decision, chosen = _choose(prepared)
-        report = _without(prepared.report, _other_source(prepared, chosen["artifact_id"]))
+        report = _without(
+            prepared.report, _other_source(prepared, chosen["artifact_id"])
+        )
         later = _admitted_again(prepared, report, prepared.report)
         answering = _service(later, fetching=True)
         document = _reprepare(answering, later)

@@ -484,17 +484,13 @@ def _cover_check_waits(connection: sqlite3.Connection, review_case_id: str) -> b
         cover_answer_owed,
     )
 
-    return (
-        connection.execute(
-            "SELECT 1 FROM current_cover_considerations pointer "
-            "JOIN cover_considerations consideration "
-            "ON consideration.consideration_id=pointer.consideration_id "
-            "WHERE pointer.review_case_id=? AND " + _ANSWERING_ENDED_SQL,
-            (review_case_id,),
-        ).fetchone()
-        is not None
-        and cover_answer_owed(connection, review_case_id)
-    )
+    return connection.execute(
+        "SELECT 1 FROM current_cover_considerations pointer "
+        "JOIN cover_considerations consideration "
+        "ON consideration.consideration_id=pointer.consideration_id "
+        "WHERE pointer.review_case_id=? AND " + _ANSWERING_ENDED_SQL,
+        (review_case_id,),
+    ).fetchone() is not None and cover_answer_owed(connection, review_case_id)
 
 
 # The current case works with the current comparison of their case as
