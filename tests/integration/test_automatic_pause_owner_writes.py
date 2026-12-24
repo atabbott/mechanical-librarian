@@ -24,13 +24,11 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectOperation,
     FieldEffectPlan,
 )
-from tests.integration.test_policy_activation_waiting_writes import (
-    _FieldLane,
-    _owner_decision_id,
-)
 from tests.support.prepared_library import Library as _Library
 from tests.support.prepared_library import library as library  # noqa: F401
-from tests.unit.test_waiting_plan_identity import _decision_plans
+from tests.support.waiting_writes import FieldLane as _FieldLane
+from tests.support.waiting_writes import decision_plans as _decision_plans
+from tests.support.waiting_writes import owner_decision_id as _owner_decision_id
 
 _STOPS = ("owner_pause", "global_suspension", "category_suspension")
 
