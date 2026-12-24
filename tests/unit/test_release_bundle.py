@@ -272,25 +272,123 @@ def test_the_check_uses_the_oldest_supported_audiobookshelf_by_digest() -> None:
     )
 
 
-def test_the_checksum_command_refuses_an_archive_its_checksums_do_not_name(
+def _release_download(tmp_path: Path) -> bundle.Bundle:
+    """A download folder holding the bundle and the release's whole manifest."""
+    built = _assemble(tmp_path / "download")
+    built.checksums.write_text(
+        check.release_manifest(built.checksums.read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    return built
+
+
+def test_the_release_manifest_lists_the_bundle_once_among_the_release_files(
     tmp_path: Path,
 ) -> None:
-    built = _assemble(tmp_path / "download")
+    built = _release_download(tmp_path)
+    names = [
+        line.split("  ", 1)[1]
+        for line in built.checksums.read_text(encoding="utf-8").splitlines()
+    ]
+    assert names == [*check.RELEASE_MANIFEST_SIBLINGS, built.archive.name]
+
+
+def test_the_checksum_command_passes_on_the_release_manifest_with_only_the_bundle(
+    tmp_path: Path,
+) -> None:
+    built = _release_download(tmp_path)
     command = check.install_command(check.INSTALL_COMMANDS[0], "p")
-    assert command == ["sha256sum", "-c", "SHA256SUMS"]
-    check.run(*command, cwd=built.archive.parent, step="checksum_mismatch")
+    assert check.run(*command, cwd=built.archive.parent) == (
+        f"{built.archive.name}: OK"
+    )
     install = check.unpack(built.archive, tmp_path / "install")
     assert install.name == "mechanical-librarian-1.0.0-rc.1"
     assert (install / "compose.yaml").is_file()
+
+
+def test_the_checksum_command_refuses_a_changed_archive(tmp_path: Path) -> None:
+    built = _release_download(tmp_path)
+    command = check.install_command(check.INSTALL_COMMANDS[0], "p")
     built.archive.write_bytes(built.archive.read_bytes() + b"\0")
     with pytest.raises(check.CheckError, match="checksum_mismatch"):
         check.run(*command, cwd=built.archive.parent, step="checksum_mismatch")
 
 
+def test_the_checksum_command_refuses_a_manifest_without_the_bundle(
+    tmp_path: Path,
+) -> None:
+    built = _assemble(tmp_path / "download")
+    built.checksums.write_text(check.release_manifest(""), encoding="utf-8")
+    command = check.install_command(check.INSTALL_COMMANDS[0], "p")
+    with pytest.raises(check.CheckError, match="checksum_mismatch"):
+        check.run(*command, cwd=built.archive.parent, step="checksum_mismatch")
+
+
+def test_the_checksum_command_refuses_a_second_bundle_line_that_differs(
+    tmp_path: Path,
+) -> None:
+    built = _release_download(tmp_path)
+    with built.checksums.open("a", encoding="utf-8") as manifest:
+        manifest.write(f"{'0' * 64}  {built.archive.name}\n")
+    command = check.install_command(check.INSTALL_COMMANDS[0], "p")
+    with pytest.raises(check.CheckError, match="checksum_mismatch"):
+        check.run(*command, cwd=built.archive.parent, step="checksum_mismatch")
+
+
+def test_a_run_that_stops_before_tagging_removes_no_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def missing(*command: str, **options: object) -> str:
+        calls.append(command)
+        raise check.CheckError(str(options.get("step")))
+
+    def recorded(command: tuple[str, ...], **options: object) -> object:
+        calls.append(tuple(command))
+        return None
+
+    monkeypatch.setattr(check, "run", missing)
+    monkeypatch.setattr(check.subprocess, "run", recorded)
+    with pytest.raises(check.CheckError, match="image_missing"):
+        check.install_and_check("typo:1", "1.0.0", tmp_path, check.Report(), False)
+    assert calls == [("docker", "image", "inspect", "typo:1", "--format", "{{.Id}}")]
+
+
+def test_a_run_removes_only_the_tag_it_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    removed: list[str] = []
+
+    def docker(*command: str, **options: object) -> str:
+        if command[:3] == ("docker", "image", "inspect"):
+            return DIGEST
+        if command[:3] == ("docker", "image", "tag"):
+            return ""
+        raise check.CheckError("stop_here")
+
+    class Completed:
+        returncode = 0
+        stdout = DIGEST
+
+    def subprocess_run(command: tuple[str, ...], **options: object) -> Completed:
+        if tuple(command[:3]) == ("docker", "image", "rm"):
+            removed.append(command[3])
+        return Completed()
+
+    monkeypatch.setattr(check, "run", docker)
+    monkeypatch.setattr(check.subprocess, "run", subprocess_run)
+    report = check.Report()
+    with pytest.raises(check.CheckError, match="stop_here"):
+        check.install_and_check("local:1", "1.0.0", tmp_path, report, False)
+    project = report.facts["compose_project"]
+    assert removed == [f"{check.RELEASE_IMAGE_REF}:{project}"]
+
+
 def test_install_commands_run_as_root_in_a_project_of_their_own() -> None:
     commands = [check.install_command(c, "p") for c in check.INSTALL_COMMANDS]
     assert commands == [
-        ["sha256sum", "-c", "SHA256SUMS"],
+        ["sha256sum", "--ignore-missing", "-c", "SHA256SUMS"],
         ["chown", "65532:65532", "review-bootstrap.json"],
         ["chmod", "600", "review-bootstrap.json"],
         ["docker", "compose", "--project-name", "p", "up", "-d"],

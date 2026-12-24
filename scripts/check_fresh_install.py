@@ -64,10 +64,18 @@ AUDIOBOOKSHELF_IMAGE: Final = IMAGES[AUDIOBOOKSHELF_VERSION]
 SERVICE: Final = "mechanical-librarian"
 ORIGIN: Final = "http://localhost:8080"
 LICENCE_EXPRESSION: Final = "AGPL-3.0-or-later AND OFL-1.1"
+# The other files the release workflow lists in its signed `SHA256SUMS`, which
+# an owner who downloads only the bundle does not have.
+RELEASE_MANIFEST_SIBLINGS: Final = (
+    "image.txt",
+    "build-provenance.json",
+    "sbom.spdx.json",
+    "image-scan.json",
+)
 # The commands of INSTALL.md this check runs, word for word; the tests hold
 # INSTALL.md to them.
 INSTALL_COMMANDS: Final = (
-    "sha256sum -c SHA256SUMS",
+    "sha256sum --ignore-missing -c SHA256SUMS",
     "sudo chown 65532:65532 review-bootstrap.json",
     "sudo chmod 600 review-bootstrap.json",
     "docker compose up -d",
@@ -157,8 +165,12 @@ def port_answers(host: str, port: int) -> bool:
         return probe.connect_ex((host, port)) == 0
 
 
-def release_digest(image: str) -> str:
-    """Tag `image` under the release name and return the digest it resolves by."""
+def release_digest(image: str, tag: str, created: list[str]) -> str:
+    """Tag `image` as `tag` under the release name; return the digest it resolves by.
+
+    The tag is added to `created` only once this run has made it, so teardown
+    never removes a tag that was already on the host.
+    """
     digest = run(
         "docker", "image", "inspect", image, "--format", "{{.Id}}", step="image_missing"
     )
@@ -169,9 +181,10 @@ def release_digest(image: str) -> str:
         "image",
         "tag",
         image,
-        f"{RELEASE_IMAGE_REF}:fresh-install-check",
+        f"{RELEASE_IMAGE_REF}:{tag}",
         step="image_tag_failed",
     )
+    created.append(f"{RELEASE_IMAGE_REF}:{tag}")
     # On the containerd image store the ID is the manifest digest, so the
     # bundle's `name@digest` reference resolves to this image without a pull.
     resolved = subprocess.run(
@@ -193,6 +206,12 @@ def release_digest(image: str) -> str:
 
 
 # --- the install, as INSTALL.md describes it -------------------------------
+
+
+def release_manifest(bundle_line: str) -> str:
+    """`SHA256SUMS` shaped as the release publishes it, around the bundle's line."""
+    siblings = [f"{'0' * 64}  {name}\n" for name in RELEASE_MANIFEST_SIBLINGS]
+    return "".join(siblings) + bundle_line
 
 
 def install_command(command: str, project: str) -> list[str]:
@@ -756,8 +775,9 @@ def install_and_check(
     report.facts["compose_project"] = project
     compose = ["docker", "compose", "--project-name", project]
     install: Path | None = None
+    tags: list[str] = []
     try:
-        digest = release_digest(image)
+        digest = release_digest(image, project, tags)
         report.facts["image"] = f"{RELEASE_IMAGE_REF}@{digest}"
         bundle = assemble(
             version=version,
@@ -766,6 +786,11 @@ def install_and_check(
             output=work / "download",
         )
         report.facts["bundle_sha256"] = bundle.sha256
+        # Check against the release's whole manifest, as an owner would.
+        bundle.checksums.write_text(
+            release_manifest(bundle.checksums.read_text(encoding="utf-8")),
+            encoding="utf-8",
+        )
         run(
             *install_command(checksum, project),
             cwd=bundle.archive.parent,
@@ -835,16 +860,12 @@ def install_and_check(
                         timeout=900,
                     )
             finally:
-                subprocess.run(
-                    (
-                        "docker",
-                        "image",
-                        "rm",
-                        f"{RELEASE_IMAGE_REF}:fresh-install-check",
-                    ),
-                    check=False,
-                    capture_output=True,
-                )
+                for tag in tags:
+                    subprocess.run(
+                        ("docker", "image", "rm", tag),
+                        check=False,
+                        capture_output=True,
+                    )
 
 
 def source_revision() -> dict[str, object]:

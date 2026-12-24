@@ -16,13 +16,21 @@ download folder is the one that holds
 one level above this folder. Run this there:
 
 ```text
-sha256sum -c SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
 ```
+
+`SHA256SUMS` lists every file in the release, not only the bundle. You
+need only the bundle and `SHA256SUMS`. The `--ignore-missing` option skips
+the release files you did not download.
 
 It prints `mechanical-librarian-{{version}}-bundle.tar.gz: OK` when the
 download matches the release. On any other result, delete both downloaded
 files and the `mechanical-librarian-{{version}}` folder, and download both
 files again.
+
+`FAILED` means the bundle does not match the release. `no file was
+verified` means `SHA256SUMS` has no line for the bundle under its current
+name. You likely downloaded the wrong `SHA256SUMS` or renamed the bundle.
 
 ## Install
 
