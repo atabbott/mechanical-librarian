@@ -344,7 +344,7 @@ every file. A removal out of attempts still takes its place, is tried again a
 day later and frees it once it succeeds, and the list stays within its byte
 budget.
 
-## Amendment 1: what counts as an omnibus and as one volume's cover (#2385)
+## Amendment: what counts as an omnibus and as one volume's cover (2026-12-24, #2385)
 
 - Status: proposed (2026-12-24); the owner's acceptance is recorded here.
 
