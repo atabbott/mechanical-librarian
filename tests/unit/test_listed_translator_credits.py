@@ -861,10 +861,11 @@ def test_the_corroborated_rule_reads_the_authors_a_listed_translator_leaves() ->
     # more author (#1878, settlement 12a).
     assert _corroborated((_AUTHOR, _CREDIT))
     assert _corroborated((_AUTHOR, _CREDIT), (_AUTHOR, _HYPHENED))
-    # The authors left must still meet the local ones: a listing that shares
-    # only its translator with the item names another author's book.
-    assert not _corroborated(("Author B", _CREDIT), (_AUTHOR, _HYPHENED))
-    assert not _corroborated(("Author B", _CREDIT), (_AUTHOR, _TRANSLATOR))
+    # It reads the translator as one more author, as main did: a listing that
+    # shares its translator with the local authors is admitted as before
+    # (settlement 12b), and one that shares nothing is still refused.
+    assert _corroborated(("Author B", _CREDIT), (_AUTHOR, _HYPHENED))
+    assert _corroborated(("Author B", _CREDIT), (_AUTHOR, _TRANSLATOR))
     assert not _corroborated(("Author B", _CREDIT))
     assert not _corroborated(("Author B",))
     # Any other veto still refuses.
@@ -1131,14 +1132,8 @@ def test_every_match_main_made_is_kept_and_any_other_is_the_lift() -> None:
             ), (stored, product)
         if before and not after:
             lost.add((stored, tuple(value["name"] for value in product["authors"])))
-    # The one loss is the corroborated rule's author check (12a): the listing
-    # shares only its translator with the item, and its one remaining author
-    # is another.
-    assert lost == {
-        ((_AUTHOR, _CREDIT), ("Author B", _CREDIT)),
-        ((_HYPHENED, _AUTHOR), ("Author B", _CREDIT)),
-        ((_AUTHOR, _TRANSLATOR), ("Author B", _CREDIT)),
-    }
+    # No match main makes is lost.
+    assert lost == set()
 
 
 # -- T9 and T13: the keep rule and the recording its own ASIN names -----------

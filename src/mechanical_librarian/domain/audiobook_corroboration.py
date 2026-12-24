@@ -72,7 +72,6 @@ from mechanical_librarian.domain.metadata_report import (
     duration_milliseconds,
     echoed_target_values,
     field_evidence_providers,
-    listed_credit_authors,
     listed_translation_local_authors,
     local_identifier_asins,
     owner_link_lanes,
@@ -1764,11 +1763,8 @@ def corroborated_recording_candidate(
     identity.
 
     A translator a source listed among a product's authors does not veto it
-    (#1878). The rule chooses as it did when that translator was one more
-    author, and the product it chooses is then admitted only when the
-    authors left beside the translator are not disjoint from the local
-    ones, a local credit for that same translator left out: it admits only
-    what it admitted before.
+    (#1878). The rule reads that translator as one more author, as it did
+    before, so it admits exactly what it admitted before.
     """
     if (
         type(candidates) is not tuple
@@ -1810,19 +1806,6 @@ def corroborated_recording_candidate(
     ):
         return None
     chosen = min(qualified, key=lambda value: (value[0], value[1].identity))[1]
-    if listed_credit_authors(chosen) and narrator_cast_disjoint(
-        listed_translation_local_authors(chosen, authors),
-        tuple(
-            claim.value
-            for claim in chosen.claims
-            if claim.scope is ClaimScope.WORK
-            and claim.kind is ClaimKind.CREATOR
-            and claim.role == "author"
-            and claim.state is FieldState.VALID
-            and claim.value is not None
-        ),
-    ):
-        return None
     return chosen
 
 
