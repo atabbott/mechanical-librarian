@@ -1097,6 +1097,12 @@ brackets are GitHub issues.
   series that Audible, Audnexus or AudioSilo lists with a blank number now
   counts, with its number missing, and that source's other series count too.
   Works asked again because of the order settle by themselves (#2364).
+- **Derived regeneration required.** One volume's cover is no longer suggested
+  for an omnibus or used to fill its empty ebook cover. A work is an omnibus
+  when its title says so, as in "omnibus", "trilogy", "box set" or
+  "Books 1-3", unless the title names one volume, such as "Book 2", or its
+  series gives one position. A cover is one volume's when every source that
+  titles it gives a title with no such word. You can still choose it (#2385).
 - **Derived regeneration required.** When a current cover's only fault is a
   short side under 300 px, Mechanical Librarian now suggests a copy of the
   same picture of at least 300 px before any different picture. Until now, it

@@ -343,3 +343,31 @@ database that cannot say which it uses leaves the copy without a list, keeping
 every file. A removal out of attempts still takes its place, is tried again a
 day later and frees it once it succeeds, and the list stays within its byte
 budget.
+
+## Amendment 1: what counts as an omnibus and as one volume's cover (#2385)
+
+- Status: proposed (2026-12-24); the owner's acceptance is recorded here.
+
+This amends rule 5 under "One deterministic stage".
+
+A work is an omnibus when its library title is marked as a collection by the
+closed word list that
+[ADR-0096](0096-owner-chosen-work-identity-strictness.md) uses to keep an
+omnibus apart from its volumes: omnibus, trilogy, collection, box set,
+complete, books, volumes, a number range such as 1-3, and others. It is not
+one when the title names one volume (book, volume, vol., part or # followed
+by a single number, number word or Roman numeral, such as "Book 2" or
+"Part II"), or when the library's series or the file states a single series
+position, such as 2 or 2.5.
+
+A candidate cover is one volume's when every provider record it comes from
+has a title that the word list does not mark. For an edition's cover the
+edition title is read first, then the work title. A cover with no titled
+record behind it, such as the file's own cover, is never one volume's.
+
+For an omnibus, the stage leaves one volume's cover out, so it never fills,
+replaces or is suggested. The owner can still choose it by hand.
+
+The EPUB opening pages' "omnibus" fact is not used. It is recorded whenever
+the word appears, so it cannot tell an omnibus from a part of one, and the
+report does not keep it.
