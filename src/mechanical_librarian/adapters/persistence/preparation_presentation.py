@@ -640,7 +640,8 @@ def reopen_preparation_projection(
             raise MetadataReportError("review preparation persistence failed")
         scan_id, ordinal, connection_name, library_name, title = row
         enrollment = connection.execute(
-            "SELECT cycle_id,ordinal FROM review_preparation_presentation "
+            "SELECT COALESCE(cycle_id,pending_cycle_id),ordinal,cycle_id IS NULL "
+            "FROM review_preparation_presentation "
             "WHERE row_kind='enrollment' AND scan_id=?",
             (scan_id,),
         ).fetchone()
@@ -669,11 +670,16 @@ def reopen_preparation_projection(
                 ),
             )
         else:
-            cycle_id, enrollment_ordinal = enrollment
+            # An enrollment accepted while its scan ran under an earlier run
+            # has only its pending cycle; the projection opens that cycle, as
+            # the scan's next discovery would have.
+            cycle_id, enrollment_ordinal, pending_only = enrollment
             connection.execute(
-                "UPDATE review_preparation_presentation SET cycle_state='processing',updated_at=? "
+                "UPDATE review_preparation_presentation SET cycle_id=?,"
+                "pending_cycle_id=CASE WHEN ? THEN NULL ELSE pending_cycle_id END,"
+                "cycle_state='processing',updated_at=? "
                 "WHERE row_kind='enrollment' AND scan_id=?",
-                (updated_at, scan_id),
+                (cycle_id, pending_only, updated_at, scan_id),
             )
         connection.execute(
             "INSERT INTO review_preparation_presentation("
@@ -1695,7 +1701,14 @@ def validate_preparation_presentation(connection: sqlite3.Connection) -> None:
                         _enrollment_updated_at < scan_updated_at
                     ):
                         raise ValueError("invalid terminal presentation cycle")
-                    if cycle_state != scan_state:
+                    # A finished cycle is history once its scan moved on:
+                    # to another state, or through a later run of its own
+                    # that no trigger enrolled, such as a requeue reopening
+                    # the closed scan and closing it again in the same state.
+                    if (
+                        cycle_state != scan_state
+                        or _enrollment_updated_at < scan_updated_at
+                    ):
                         historical_cycles.add((scan_id, cycle_id))
                 elif (
                     cycle_state

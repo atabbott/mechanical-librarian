@@ -49,6 +49,7 @@ from tests.support.preparation_pipeline import _pipeline_configuration
 from tests.support.reviewer_answer_volume import (
     ITEMS,
     KEY,
+    PRODUCER,
     _report,
     _Reviewer,
     _Volume,
@@ -435,6 +436,51 @@ def _resume(library: _Library) -> None:
     library.read()
 
 
+def test_a_triggered_requeue_opens_the_cycle_of_a_scan_now_on_a_reopened_scan(
+    library: _Library,
+) -> None:
+    """A Scan now made while Resume's requeue has the closed scan open again
+    under a finished run is enrolled with only its pending cycle; a reviewer
+    save's requeue then opens that cycle for the projections it shows,
+    instead of refusing the save's comparison request.
+
+    Negative control: with the enrollment's `cycle_id` alone read in
+    `reopen_preparation_projection`, the requeue fails the presentation
+    table's CHECK constraint."""
+    _queue(library)
+    repository = open_repository(library.database)
+    try:
+        connection = repository._connection
+        repository.request_review_scan(
+            "primary",
+            "ebooks",
+            "lib-1",
+            PRODUCER,
+            library.now,
+            trigger=PreparationTrigger.MANUAL_SCAN,
+        )
+        assert connection.execute(
+            "SELECT cycle_id IS NULL,pending_cycle_id IS NULL,cycle_state "
+            "FROM review_preparation_presentation WHERE row_kind='enrollment'"
+        ).fetchall() == [(1, 0, "queued")]
+        rows = connection.execute(
+            "SELECT work_id,scan_id FROM review_preparation_work ORDER BY work_id"
+        ).fetchall()
+        connection.execute("BEGIN IMMEDIATE")
+        review_preparation.requeue_projection_work(
+            connection, rows, library.now, PreparationTrigger.REVIEWER_CHANGED
+        )
+        connection.execute("COMMIT")
+        assert connection.execute(
+            "SELECT cycle_id IS NULL,pending_cycle_id IS NULL,cycle_state "
+            "FROM review_preparation_presentation WHERE row_kind='enrollment'"
+        ).fetchall() == [(0, 1, "processing")]
+    finally:
+        repository.close()
+    library.read()
+    assert library.triggers() == [("manual_scan", 1), ("reviewer_changed", 1)]
+
+
 def test_a_requeue_asks_a_failed_cover_answer_only_when_it_is_due(
     library: _Library,
 ) -> None:
@@ -580,6 +626,40 @@ def test_scan_now_asks_once_though_the_projection_then_fails(
     library.now += _HOUR
     library.read()
     assert library.asked() == 2
+
+
+def test_a_store_whose_closed_scan_ran_again_without_a_trigger_opens(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reviewer save whose projections fail once leaves its run finished
+    with failures; an hour on, the retry reopens the closed scan with no
+    trigger and closes it again in the same state, the works now complete.
+    The finished cycle Preparation shows is history from then on, so its
+    works may differ from the authoritative ones, and the store still opens
+    and reads.
+
+    Negative control: with `_enrollment_updated_at < scan_updated_at`
+    dropped from `validate_preparation_presentation`, the next open refuses
+    the store as incompatible."""
+    persist = SQLiteMetadataReportRepository.persist_shadow_outcome
+    failed: set[str] = set()
+
+    def fail_once(self: Any, review_case_id: str, *args: Any, **kwargs: Any) -> Any:
+        if review_case_id not in failed:
+            failed.add(review_case_id)
+            raise sqlite3.OperationalError("synthetic projection failure")
+        return persist(self, review_case_id, *args, **kwargs)
+
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "persist_shadow_outcome", fail_once
+    )
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    assert library.read(saved=True) == 2
+    library.now += _HOUR
+    library.read()
+    library.now += _HOUR
+    library.read()
+    assert library.triggers() == [("reviewer_changed", 1)]
 
 
 def test_scan_now_while_a_projection_runs_past_its_comparison_asks_next(
