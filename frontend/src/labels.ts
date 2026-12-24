@@ -166,6 +166,18 @@ const materialReasonLabels = {
   subtitle_segment_decorated_consensus:
     'The part after the colon reads as part of the title: no source has it, or at least as many sources include it as leave it out',
   provider_consensus_contributor_display: 'Independent sources agree on how the names are written',
+  // #2250: placeholders until the owner approves the wording.
+  sources_agree_title: 'TODO(2250 wording)',
+  current_title_most_stated: 'TODO(2250 wording)',
+  title_edition_named: 'TODO(2250 wording)',
+  title_is_series_name: 'TODO(2250 wording)',
+  decoration_tidy_order_inverted_series_prefix: 'TODO(2250 wording)',
+  decoration_tidy_leading_sequence_token: 'TODO(2250 wording)',
+  decoration_tidy_series_segment: 'TODO(2250 wording)',
+  decoration_tidy_sales_blurb_segment: 'TODO(2250 wording)',
+  decoration_tidy_generic_tail: 'TODO(2250 wording)',
+  contributor_names_written_alike: 'TODO(2250 wording)',
+  contributor_name_turned_round: 'TODO(2250 wording)',
 }
 export type MaterialComparisonReason = keyof typeof materialReasonLabels
 export const materialReasonLabel = (code: string) =>
