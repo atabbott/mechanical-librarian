@@ -63,7 +63,8 @@ Provider specifics:
     with a burst of 10
     ([rate limits](https://github.com/hardcoverapp/hardcover-docs/blob/main/src/content/docs/api/Getting-Started.mdx#rate-limits)),
     so a request of n fields holds the next one for n seconds: 3 for an ISBN
-    search, 2 for a title search or a linked book, 1 for an edition page.
+    search, 2 for a title search or a linked book, 1 for an edition page. Its
+    cover downloads keep their own one-second clock.
   - Open Library starts at most one request a second, its limit for
     unidentified clients (three for identified ones)
     ([API usage](https://openlibrary.org/developers/api)).
@@ -73,8 +74,10 @@ Provider specifics:
     undocumented, and the Audnexus and AudioSilo servers default to 100 a
     minute and 100 a second per client.
 
-  The pacer and an uncommitted Google hold are in memory and are lost on
-  restart; a recorded wait survives restart.
+  The pacer and an uncommitted Google hold are in memory: a restart loses
+  them, and so does any settings save in the browser, Retry now included. A
+  recorded wait survives a restart and an ordinary settings save; Retry now
+  ends it for every outstanding lookup.
 
 Header values themselves are never stored.
 
