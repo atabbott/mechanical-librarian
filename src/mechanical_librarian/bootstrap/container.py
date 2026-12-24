@@ -15,6 +15,10 @@ from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
 from mechanical_librarian.adapters.persistence.store_set_aside import set_aside_stores
+from mechanical_librarian.application.configuration import (
+    ConfigurationFileInvalid,
+    ReviewBootstrapUnavailable,
+)
 from mechanical_librarian.application.metadata_report import PersistedStateRefusal
 from mechanical_librarian.application.regenerate_derived import (
     regenerate_derived,
@@ -44,6 +48,17 @@ PORT = 8443
 # Compose's `stop_grace_period`: how long a start waits for another holder of
 # /data to stop before it shows the waiting page.
 STOP_GRACE_SECONDS = 610
+# The line a start prints when it cannot read its settings (#2379); the
+# reason stays out of it, as for every other startup refusal.
+CONFIGURATION_UNREADABLE = (
+    "Mechanical Librarian could not read its settings from /data/config.json "
+    "and did not start. Correct the file, then restart Mechanical Librarian."
+)
+SETUP_SETTINGS_UNREADABLE = (
+    "Mechanical Librarian could not read the settings it needs to start and "
+    "did not start. Check the file mounted at /run/secrets/review-bootstrap.json, "
+    "then restart Mechanical Librarian."
+)
 
 
 def _exit_on_container_stop(_signal_number: int, _frame: object) -> None:
@@ -68,6 +83,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     except PersistedStateRefusal as refusal:
         # One line on stderr and exit status 1, the owner's guidance only.
         raise SystemExit(str(refusal)) from None
+    except ConfigurationFileInvalid:
+        raise SystemExit(CONFIGURATION_UNREADABLE) from None
+    except ReviewBootstrapUnavailable:
+        raise SystemExit(SETUP_SETTINGS_UNREADABLE) from None
 
 
 def _data_volume() -> None:

@@ -6,8 +6,9 @@ build's migrations reach, asks for `regenerate-derived`; a later ledger
 format says a newer build upgraded the database (#2152); any other ledger
 format, or no ledger record, asks for a clean rebuild; a difference only in
 plain indexes on derived tables asks for `regenerate-derived` too (#2149);
-and any other extra or altered object in either partition refuses as it did
-before. Startup never migrates and never creates or drops an index.
+an altered or missing ledger object says the records do not match this
+build (#2379); and any other extra or altered object in either partition
+refuses as it did before. Startup never migrates and never creates or drops an index.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from mechanical_librarian.application.configuration import ApplicationConfigurat
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
+    LedgerAltered,
     LedgerFromNewerBuild,
     LedgerMigrationRequired,
     LedgerRebuildRequired,
@@ -60,6 +62,10 @@ _REBUILD = (
 _NEWER = (
     "This database was upgraded by a newer build. Start that build again, or "
     "put back the restore point. Upgrades has the steps."
+)
+_LEDGER_ALTERED = (
+    "The database's records do not match this build, so nothing was changed. "
+    "Start the build that made it, or restore your backup of /data."
 )
 _REGENERATION_ROW = (
     "INSERT INTO derived_regenerations(regeneration_id,derived_epoch_before,"
@@ -211,10 +217,6 @@ def test_a_later_format_says_a_newer_build_upgraded_it(
         "CREATE UNIQUE INDEX planted_unique ON review_cases(review_case_id,report_id)",
         # Another build's trigger on a ledger table is derived (ADR-0108).
         "CREATE TRIGGER planted AFTER INSERT ON owner_links BEGIN SELECT 1; END",
-        "ALTER TABLE owner_links ADD COLUMN planted TEXT",
-        # An altered ledger object refuses before the derived record is read.
-        "ALTER TABLE owner_links ADD COLUMN planted TEXT; "
-        f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}",
     ],
     ids=[
         "derived_table",
@@ -222,8 +224,6 @@ def test_a_later_format_says_a_newer_build_upgraded_it(
         "ledger_index",
         "plain_beside_unique",
         "trigger_on_ledger_table",
-        "ledger_table",
-        "ledger_table_and_derived",
     ],
 )
 def test_an_extra_or_altered_object_refuses_as_today(store: Path, change: str) -> None:
@@ -235,6 +235,38 @@ def test_an_extra_or_altered_object_refuses_as_today(store: Path, change: str) -
     refusal = _refusal(store)
     assert not isinstance(refusal, PersistedStateRefusal)
     assert str(refusal) == _TODAY
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "ALTER TABLE owner_links ADD COLUMN planted TEXT",
+        "DROP TABLE owner_links",
+        "DROP TRIGGER owner_links_validate_insert",
+        # An altered ledger object refuses before the derived record is read.
+        "ALTER TABLE owner_links ADD COLUMN planted TEXT; "
+        f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}",
+    ],
+    ids=[
+        "ledger_table",
+        "dropped_table",
+        "dropped_trigger",
+        "ledger_table_and_derived",
+    ],
+)
+def test_an_altered_ledger_object_refuses_with_the_owner_line(
+    store: Path, change: str
+) -> None:
+    """The container prints it as one line (#2379), in regenerate-derived's
+    words for the same case."""
+    connection = sqlite3.connect(store)
+    try:
+        connection.executescript(change)
+    finally:
+        connection.close()
+    refusal = _refusal(store)
+    assert type(refusal) is LedgerAltered
+    assert str(refusal) == _LEDGER_ALTERED
 
 
 @pytest.mark.parametrize(

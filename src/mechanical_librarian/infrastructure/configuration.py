@@ -26,6 +26,7 @@ from mechanical_librarian.application.configuration import (
     ApplicationConfiguration,
     ConfigSchemaVersion,
     ConfigurationError,
+    ConfigurationFileInvalid,
     LibraryConfiguration,
     MediaMountConfiguration,
     ProviderConnectionConfiguration,
@@ -495,14 +496,16 @@ def load_configuration_document(payload: bytes) -> ApplicationConfiguration:
 
 
 def load_configuration_file(path: Path) -> ApplicationConfiguration:
+    """Read the configuration file; any failure but its absence is
+    ``ConfigurationFileInvalid`` with the reason it gives today."""
     try:
         return load_configuration_document(_read_regular(path))
-    except ConfigurationError:
-        raise
+    except ConfigurationError as error:
+        raise ConfigurationFileInvalid(str(error)) from None
     except FileNotFoundError:
         raise
     except (OSError, UnicodeError, ValueError, ValidationError, RecursionError):
-        raise ConfigurationError("configuration document is invalid") from None
+        raise ConfigurationFileInvalid("configuration document is invalid") from None
 
 
 def _provider_connection(value: ProviderInput) -> ProviderConnectionConfiguration:

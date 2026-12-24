@@ -9,7 +9,9 @@ import mechanical_librarian.interfaces.web
 from mechanical_librarian.application.configuration import (
     AUDIOBOOK_PROVIDER_ADAPTERS,
     ConfigurationError,
+    ConfigurationFileInvalid,
     ProviderConnectionConfiguration,
+    ReviewBootstrapUnavailable,
 )
 from mechanical_librarian.application.cover_consideration import (
     _COVER_EVIDENCE_STATEMENTS,
@@ -54,7 +56,7 @@ def test_absent_file_selects_store(tmp_path: Path) -> None:
 def test_invalid_present_file_does_not_select_store(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     path.write_text("{", encoding="utf-8")
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(ConfigurationFileInvalid, match="configuration document"):
         resolve_startup_configuration(path, lambda: "store")
 
 
@@ -73,8 +75,14 @@ def test_bootstrap_is_strict_private_and_closed(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     os.chmod(path, 0o600)
-    with pytest.raises(ConfigurationError, match="bootstrap"):
+    with pytest.raises(ReviewBootstrapUnavailable, match="bootstrap"):
         load_review_bootstrap(path)
+
+
+def test_a_missing_bootstrap_is_the_unreadable_bootstrap(tmp_path: Path) -> None:
+    """The container prints one line for it (#2379)."""
+    with pytest.raises(ReviewBootstrapUnavailable):
+        load_review_bootstrap(tmp_path / "review-bootstrap.json")
 
 
 def test_store_projection_combines_only_deploy_bootstrap_and_store_authority() -> None:

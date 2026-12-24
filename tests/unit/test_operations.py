@@ -37,7 +37,12 @@ from mechanical_librarian.adapters.persistence.reviewer_answers import (
 )
 from mechanical_librarian.adapters.private_recovery import PrivateCoverRecoveryStore
 from mechanical_librarian.application import operations
+from mechanical_librarian.application.configuration import (
+    ConfigurationError,
+    ReviewBootstrapUnavailable,
+)
 from mechanical_librarian.application.metadata_report import (
+    LedgerAltered,
     LedgerFromNewerBuild,
     LedgerRebuildRequired,
     MetadataReportError,
@@ -71,7 +76,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectPlan,
 )
 from mechanical_librarian.domain.setup_state import claim_token_digest
-from mechanical_librarian.infrastructure.first_boot import FirstBootError, FirstBootMode
+from mechanical_librarian.infrastructure.first_boot import FirstBootMode
 from mechanical_librarian.interfaces.web.upgrade_waiting import Waiting
 from tests.support.ledger_partition import rewrite
 from tests.support.store_set_aside import BUILDERS as SET_ASIDE_BUILDERS
@@ -265,7 +270,7 @@ _START_CASES: list[tuple[str, Callable[[Path], None] | None, object]] = [
     (
         "altered_ledger_object",
         _sql("DROP TRIGGER owner_authored_descriptions_no_update"),
-        FirstBootError,
+        LedgerAltered,
     ),
     (
         "altered_derived_object",
@@ -307,8 +312,8 @@ def test_the_start_matrix(
     """Every start runs the upgrade first, in file and store mode: plain
     indexes are updated and the server starts as before; a start that cannot
     go ahead serves the waiting page instead, with the database unchanged and
-    no exit; a clean rebuild and an altered ledger object refuse as today
-    (#2163). A derived partition of another build and an earlier ledger are
+    no exit; a clean rebuild and an altered ledger object refuse with one line
+    (#2163, #2379). A derived partition of another build and an earlier ledger are
     regenerated and migrated, then served (#2155). The fake server opens the database as the real one does."""
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
@@ -332,15 +337,10 @@ def test_the_start_matrix(
         patch.object(container, "run_review_server", side_effect=server) as serve,
         patch.object(container, "serve_upgrade_waiting") as page,
     ):
-        if refusal is LedgerRebuildRequired:
+        if refusal in (LedgerRebuildRequired, LedgerAltered):
             with pytest.raises(SystemExit) as exited:
                 container.main([])
-            assert exited.value.code == str(LedgerRebuildRequired())
-        elif refusal is FirstBootError:
-            with pytest.raises(
-                FirstBootError if mode == "store" else MetadataReportError
-            ):
-                container.main([])
+            assert exited.value.code == str(cast(type[Exception], refusal)())
         else:
             container.main([])
     events = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
@@ -540,6 +540,111 @@ def test_container_file_mode_prints_one_refusal_line_and_exits_1(
     ):
         container.main([])
     assert raised.value.code == str(refusal())
+
+
+_LEDGER_ALTERED = (
+    "The database's records do not match this build, so nothing was changed. "
+    "Start the build that made it, or restore your backup of /data."
+)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "ALTER TABLE owner_links ADD COLUMN planted TEXT",
+        "DROP TABLE owner_links",
+        "DROP TRIGGER owner_links_validate_insert",
+    ],
+    ids=["altered_table", "dropped_table", "dropped_trigger"],
+)
+def test_container_start_on_an_altered_ledger_prints_one_line_and_changes_nothing(
+    tmp_path: Path, change: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A start on a database whose ledger was altered by hand stops with the
+    line regenerate-derived prints for it, not a traceback (#2379)."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    database = root / "application.sqlite3"
+    _claimed(database)
+    connection = sqlite3.connect(database)
+    try:
+        connection.executescript(change)
+    finally:
+        connection.close()
+    before = sorted(os.listdir(root)), database.read_bytes()
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(container, "run_review_server") as serve,
+        patch.object(container, "serve_upgrade_waiting") as page,
+        pytest.raises(SystemExit) as raised,
+    ):
+        container.main([])
+    assert raised.value.code == _LEDGER_ALTERED
+    assert raised.value.__suppress_context__
+    serve.assert_not_called()
+    page.assert_not_called()
+    assert (sorted(os.listdir(root)), database.read_bytes()) == before
+
+
+def test_container_start_on_an_unreadable_configuration_file_prints_one_line(
+    tmp_path: Path,
+) -> None:
+    """File mode whose /data/config.json is not valid settings (#2379's
+    related case): one line, no traceback."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    (root / "config.json").write_text("{", encoding="utf-8")
+    (root / "config.json").chmod(0o600)
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        pytest.raises(SystemExit) as raised,
+    ):
+        container.main([])
+    assert raised.value.code == container.CONFIGURATION_UNREADABLE
+    assert raised.value.__suppress_context__
+
+
+def test_container_start_without_readable_setup_settings_prints_one_line(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(
+            container,
+            "run_review_server",
+            side_effect=ReviewBootstrapUnavailable("review bootstrap is unavailable"),
+        ),
+        pytest.raises(SystemExit) as raised,
+    ):
+        container.main([])
+    assert raised.value.code == container.SETUP_SETTINGS_UNREADABLE
+    assert raised.value.__suppress_context__
+
+
+def test_container_lets_another_configuration_failure_propagate(
+    tmp_path: Path,
+) -> None:
+    """Only the two start-time reads have a line; a configuration failure
+    raised later keeps its own report."""
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    (root / "config.json").write_text("{}", encoding="utf-8")
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        patch.object(
+            container,
+            "run_review_server",
+            side_effect=ConfigurationError("provider recovery store is unavailable"),
+        ),
+        pytest.raises(ConfigurationError),
+    ):
+        container.main([])
 
 
 def test_container_lets_any_other_failure_propagate(tmp_path: Path) -> None:
