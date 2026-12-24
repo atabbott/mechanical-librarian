@@ -1020,6 +1020,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Automatic cover replacement no longer stops for want of room to keep the
+  replaced originals while upgrades keep coming. An upgrade's restore point
+  now holds back only the originals its copy can still put back, and released
+  originals it holds no longer count against the store's 2,000 and 2 GiB. The
+  list of automatic switches keeps the newest 1,000 within 1.5 GiB, and a
+  removal that failed three times is tried again once a day (#1418).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a

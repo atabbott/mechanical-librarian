@@ -1021,3 +1021,52 @@ def test_the_list_also_keeps_within_its_byte_budget(
     assert sorted(path.name for path in _root(effects).glob("*.retained")) == sorted(
         f"{_digest_of(index)}.retained" for index in (3, 4)
     )
+
+
+def test_a_removal_out_of_attempts_is_tried_again_a_day_later(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three failures in a row no longer hold the place for good: a day
+    after the last one, the removal is tried again; one more failure waits
+    another day (#1418)."""
+    store = RetainedCoverStore(_root(effects))
+    service = _service(effects, store)
+    planned = _automatic_plan(effects, service)
+    effects.preclaim.callback = lambda plan: effects.target.drift(
+        plan, "cover_" + "8" * 64
+    )
+    real_remove = store.remove
+    failing = [True]
+
+    def remove(digest: str) -> None:
+        if failing[0]:
+            raise OSError("synthetic removal failure")
+        real_remove(digest)
+
+    monkeypatch.setattr(store, "remove", remove)
+    assert service.apply(planned.plan.plan_id).state == "stale"
+    for _ in range(4):
+        service.run_pending_cleanups()
+    assert _removals(effects) == [(planned.plan.plan_id, "unverified", "pending", 3)]
+    day = retained_covers.STUCK_REMOVAL_RETRY_SECONDS
+    # Still failing a day later: tried once, then waits another day.
+    effects.clock.value += day
+    assert service.run_pending_cleanups() == 0
+    assert service.run_pending_cleanups() == 0
+    assert (
+        effects.repository.pending_retained_cover_removals(
+            10, effects.clock.value + day - 2
+        )
+        == ()
+    )
+    # The fault has passed by the next day: the file goes and so does its place.
+    failing[0] = False
+    effects.clock.value += day
+    assert service.run_pending_cleanups() == 1
+    assert _removals(effects) == [(planned.plan.plan_id, "unverified", "completed", 3)]
+    assert not (_root(effects) / f"{OLD_DIGEST}.retained").exists()
+    connection = sqlite3.connect(effects.database_path)
+    try:
+        assert retained_covers.retained_covers_in_use(connection) == frozenset()
+    finally:
+        connection.close()
