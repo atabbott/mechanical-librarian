@@ -22,7 +22,7 @@ The same rule applies to the first report and to every retry:
 | Burst throttling, identified from the provider's own response | After the provider's burst window |
 | Daily quota exhausted | After the provider's daily reset |
 | Other rate limiting, or rate-limit evidence that is missing, malformed or unknown | After a valid `Retry-After` of 1 second to 24 hours (a longer one waits 24 hours), otherwise 2, 4, 8, 16 and 24 hours, then once a day |
-| Temporary failure | On the first report, after a 503's valid `Retry-After` of 1 second to 24 hours; otherwise 2, 4, 8, 16 and 24 hours, then once a day |
+| Temporary failure | After a 503's valid `Retry-After` of 1 second to 24 hours; otherwise 2, 4, 8, 16 and 24 hours, then once a day |
 | Authentication, authorisation or configuration | Dormant until **Retry now** |
 
 Each item has five tries. An item that has used them steps aside so the next

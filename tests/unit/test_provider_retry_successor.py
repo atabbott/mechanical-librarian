@@ -1085,6 +1085,49 @@ def test_validated_final_retry_after_is_carried_by_shared_failure(
     )
 
 
+@pytest.mark.parametrize(
+    "status,category,expected",
+    (
+        (ProviderStatus.UNAVAILABLE, "http_503", ("transient", 86_400)),
+        (ProviderStatus.UNAVAILABLE, "http_429", ("transient", None)),
+        (ProviderStatus.INCOMPLETE, "http_503", ("transient", None)),
+        (ProviderStatus.RATE_LIMITED, "http_503", ("rate_limited", None)),
+    ),
+    ids=("503_transient", "429_not_transient", "503_not_incomplete", "503_not_429"),
+)
+def test_final_delay_rides_only_on_the_shared_failure_of_its_kind(
+    retry: _Retry,
+    status: ProviderStatus,
+    category: str,
+    expected: tuple[str, int | None],
+) -> None:
+    record = ProviderAttemptRecord("catalogue", 1, category, 86_400.0, 0.1, "terminal")
+    provider = _Provider(
+        provider_observation(
+            "catalogue",
+            (ProviderLaneResult(retry.failed, status),),
+            authority="open_library",
+        ),
+        (record,),
+    )
+    service = retry.service(
+        ConfiguredProviderRetry(
+            ProviderBinding("catalogue", True, lambda: provider, "open_library"),
+            "open_library",
+            2,
+        )
+    )
+    with pytest.raises(ProviderRetrySharedFailure) as raised:
+        service.run(
+            retry.report.report_id,
+            (retry.failed.identity,),
+            provider_name="catalogue",
+            adapter="open_library",
+            generation=2,
+        )
+    assert expected == (raised.value.failure, raised.value.retry_after)
+
+
 def test_retry_observation_uses_the_same_exact_burst_rule_as_initial_report(
     retry: _Retry,
 ) -> None:

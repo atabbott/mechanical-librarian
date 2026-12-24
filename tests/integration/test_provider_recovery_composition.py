@@ -1085,11 +1085,16 @@ def test_restart_delivers_generation_cutover_once_after_dormant_health(
 
 
 @pytest.mark.parametrize(
-    "adapter,burst",
-    (("google_books", False), ("inventaire", False), ("google_books", True)),
+    "adapter,burst,unavailable",
+    (
+        ("google_books", False, False),
+        ("inventaire", False, False),
+        ("google_books", True, False),
+        ("inventaire", False, True),
+    ),
 )
 def test_three_work_shared_failure_then_real_f22_cutover(
-    adapter: str, burst: bool
+    adapter: str, burst: bool, unavailable: bool
 ) -> None:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
@@ -1350,7 +1355,12 @@ def test_three_work_shared_failure_then_real_f22_cutover(
             def respond(request: httpx.Request) -> httpx.Response:
                 assert request.url.path == "/api/entities/by-uris"
                 if status is ProviderStatus.RATE_LIMITED:
-                    return httpx.Response(429, headers={"Retry-After": "37"})
+                    # A retry's own 503 asks a day's wait, as on a first report.
+                    return (
+                        httpx.Response(503, headers={"Retry-After": "86400"})
+                        if unavailable
+                        else httpx.Response(429, headers={"Retry-After": "37"})
+                    )
                 return httpx.Response(
                     200,
                     json={
@@ -1442,7 +1452,13 @@ def test_three_work_shared_failure_then_real_f22_cutover(
                 "FROM provider_recovery_events WHERE job_attempt IS NOT NULL"
             ).fetchall()
             assert len(diagnostic) == 1
-            assert diagnostic[0][0] == ("burst_throttled" if burst else "rate_limited")
+            assert diagnostic[0][0] == (
+                "burst_throttled"
+                if burst
+                else "transient"
+                if unavailable
+                else "rate_limited"
+            )
             assert diagnostic[0][1] == (0 if burst else 1)
             assert diagnostic[0][3] == "observed"
             if burst:
@@ -1451,6 +1467,11 @@ def test_three_work_shared_failure_then_real_f22_cutover(
             if burst:
                 assert len(physical) == 1
                 assert recovery.snapshot()[0].next_eligible_at == 7_282
+            if unavailable:
+                # The 503's own day wins over the four-hour transient backoff.
+                assert recovery.snapshot()[0].next_eligible_at == 7_200 + 86_400
+                supervisor.stop()
+                return
             clock[0] = 7_282 if burst else 7_237
             with patch.object(
                 recovery, "authorize_fanout", side_effect=KeyboardInterrupt
