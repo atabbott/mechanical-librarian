@@ -354,13 +354,13 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     admitted: 'one exact eligible source list',
     transformation: 'adds only values absent from Genres',
     effect: 'extends Genres',
-    fallback: 'makes no change when no list is eligible',
+    fallback: 'makes no change when no list can be used',
   },
   'genres:replace': {
     admitted: 'one exact eligible source list',
     transformation: 'uses that list without combining providers',
     effect: 'replaces Genres',
-    fallback: 'makes no change when no list is eligible',
+    fallback: 'makes no change when no list can be used',
   },
   'tags:off': {
     admitted: 'no source value',
@@ -384,7 +384,7 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     admitted: 'one exact eligible source list',
     transformation: 'uses that list without combining providers',
     effect: 'replaces Tags',
-    fallback: 'makes no change when no list is eligible',
+    fallback: 'makes no change when no list can be used',
   },
   'description_fill:safe_plain_text': {
     admitted:
