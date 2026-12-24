@@ -415,6 +415,33 @@ def test_a_feed_started_again_after_its_last_move_still_scans(tmp_path: Path) ->
     assert not list(staging.rglob("*.m4b"))
 
 
+@pytest.mark.parametrize("side", ["staging", "library"], ids=["staging", "library"])
+def test_feed_refuses_a_linked_folder_before_moving_anything(
+    tmp_path: Path, side: str
+) -> None:
+    staging, library = tmp_path / "staging", tmp_path / "library"
+    outside = tmp_path / "outside"
+    books = benchmark.parse_book_list(
+        _list(
+            _entry(folder="Bo Other/First", file="first.m4b"),
+            _entry(folder="Ann Author/A Book"),
+        )
+    )
+    benchmark.generate(books[:1], staging, io.StringIO(), resume=False)
+    benchmark.generate(books[1:], outside, io.StringIO(), resume=False)
+    # The second book's author folder is a link out of staging (a source
+    # elsewhere) or out of the library (a book "already moved" elsewhere).
+    root = staging if side == "staging" else library
+    root.mkdir(exist_ok=True)
+    (root / "Ann Author").symlink_to(outside / "Ann Author")
+    with pytest.raises(benchmark.BenchmarkError, match="Book 2 .* link"):
+        benchmark.feed(books, staging, library, 60, io.StringIO(), batch=1)
+    # Nothing moved: not the first book, and nothing outside either folder.
+    assert (staging / "Bo Other" / "First" / "first.m4b").is_file()
+    assert (outside / "Ann Author" / "A Book" / "A Book.m4b").is_file()
+    assert not (library / "Bo Other").exists()
+
+
 def test_feed_checks_every_book_before_moving_any(tmp_path: Path) -> None:
     staging, library = tmp_path / "staging", tmp_path / "library"
     books = benchmark.parse_book_list(

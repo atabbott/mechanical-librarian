@@ -653,6 +653,17 @@ def _request_scan(client: httpx.Client, token: str, library_id: str) -> None:
         )
 
 
+def _linked(root: Path, book: Book) -> bool:
+    """Whether any part of the book's path below ``root`` is a link, which
+    could carry a move out of the two folders."""
+    path = root
+    for part in book.relative_path.parts:
+        path = path / part
+        if path.is_symlink():
+            return True
+    return False
+
+
 def _pending(books: Sequence[Book], staging: Path, library: Path) -> list[Book]:
     """The books still to move, checked before anything moves.
 
@@ -661,9 +672,14 @@ def _pending(books: Sequence[Book], staging: Path, library: Path) -> list[Book]:
     """
     pending: list[Book] = []
     for book in books:
+        if _linked(staging, book) or _linked(library, book):
+            raise BenchmarkError(
+                f"Book {book.index + 1} of the list sits under a link; the "
+                "staging and library folders must hold real folders only."
+            )
         source = staging.joinpath(*book.relative_path.parts)
         moved = library.joinpath(*book.relative_path.parts).exists()
-        if source.is_file() and not source.is_symlink():
+        if source.is_file():
             if moved:
                 raise BenchmarkError(
                     f"Book {book.index + 1} of the list is in both folders."
