@@ -456,7 +456,11 @@ configuration and data paths:
 | `review-activity` | Read-only guarded-write and recovery history |
 | `provider-recovery` | Run one provider recovery claim ([provider recovery](provider-recovery.md)) |
 
-They use the same application services as the browser and bypass no consent or
+`policy-preview`, `cover-review`, `review-activity` and `provider-recovery`
+read their settings only from the file given as `--config`, so they work in
+file mode only. `review-serve` also works in store mode.
+
+All five use the same application services as the browser and bypass no consent or
 write check. Catalogue, report and batch tools are not installed; they are
 contributor tools described in the
 [contributor workbench](../development/contributor-workbench.md).

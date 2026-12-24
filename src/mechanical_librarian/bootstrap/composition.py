@@ -155,6 +155,7 @@ from mechanical_librarian.application.catalogue import (
 )
 from mechanical_librarian.application.configuration import (
     ConfigurationError,
+    ConfigurationFileRequired,
     MediaMountConfiguration,
     ProviderConnectionConfiguration,
     ReviewWebConfiguration,
@@ -3467,6 +3468,18 @@ class _OfflineSessionStore:
         raise self._unavailable()
 
 
+def _file_mode_configuration(config_path: Path) -> ApplicationConfiguration:
+    """The configuration file a by-hand command reads its settings from.
+
+    These commands have no path for settings saved in the app, so a missing
+    file is named for what it is (#2386); any other failure is unchanged.
+    """
+    try:
+        return load_configuration_file(config_path)
+    except FileNotFoundError:
+        raise ConfigurationFileRequired(config_path) from None
+
+
 def run_cover_review(
     config_path: Path,
     database_path: Path,
@@ -3479,7 +3492,7 @@ def run_cover_review(
     confirm_unverified_match: bool = False,
 ) -> dict[str, object]:
     """Project or record one cover outcome through the installed application seams."""
-    configuration = load_configuration_file(config_path)
+    configuration = _file_mode_configuration(config_path)
     if configuration.review is None:
         raise ConfigurationError("review configuration is unavailable")
     repository = open_repository(database_path, create=False)
@@ -3576,7 +3589,7 @@ def run_review_activity(
     database_path: Path,
 ) -> dict[str, object]:
     """Read installed guarded application and recovery history through CLI."""
-    configuration = load_configuration_file(config_path)
+    configuration = _file_mode_configuration(config_path)
     if configuration.review is None:
         raise ConfigurationError("review configuration is unavailable")
     repository = open_repository(database_path, create=False)
@@ -3606,7 +3619,7 @@ def run_provider_recovery_once(
     artifact_store_path: Path,
 ) -> None:
     """Run the same one-claim recovery path used by the preparation supervisor."""
-    configuration = load_configuration_file(config_path)
+    configuration = _file_mode_configuration(config_path)
     if configuration.review is None:
         raise ConfigurationError("review configuration is unavailable")
     private_root = _private_root(database_path)
@@ -3636,7 +3649,7 @@ def run_policy_preview(
 ) -> dict[str, object]:
     """Compose the existing read-only policy notebook for one CLI preview."""
 
-    configuration = load_configuration_file(config_path)
+    configuration = _file_mode_configuration(config_path)
     repository = open_shadow_preview_repository(database_path)
     try:
         # ``SQLiteShadowPreviewRepository`` implements the read-only policy
