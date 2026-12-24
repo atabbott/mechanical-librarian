@@ -2624,6 +2624,10 @@ brackets are GitHub issues.
   synthetic libraries of 10,000 books it fell from 128 to 96 and from 188 to
   121 seconds of processor time in the container. It looks at the same things
   and refuses the same damaged databases with the same messages (#2852).
+- A description you chose from the adviser, kept for a later reading of the
+  work and not yet written, now shows on the work's page as your choice even
+  where no advice was prepared for that reading, as when the description
+  adviser was removed since. It shows the text that will be written (#2172).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

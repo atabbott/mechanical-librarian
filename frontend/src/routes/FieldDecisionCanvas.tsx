@@ -625,7 +625,9 @@ export function FieldDecisionCanvas({
                 </div>
               ) : null}
             </div>
-            {selectedAdvice ? (
+            {/* A choice carried to a case no advice ran on has no adviser
+                status to show, and nothing to retry (#2172). */}
+            {selectedAdvice?.attempt_id ? (
               <DescriptionAdvicePreparation
                 key={selectedReviewCaseId}
                 advice={selectedAdvice}

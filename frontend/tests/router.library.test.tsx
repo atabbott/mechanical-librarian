@@ -16494,6 +16494,51 @@ it.each(['requested', 'running', 'failed', 'interrupted', 'succeeded'] as const)
   },
 )
 
+it('shows a carried description choice on a case no advice attempt ran on', async () => {
+  // The owner removed the description adviser after choosing, so the next
+  // reading's case has the carried choice and no attempt (#2172).
+  const { default: retries } = await import('./descriptionAdviceRetryFixture.json')
+  const carried = {
+    ...retries.failed,
+    state: null,
+    failure: null,
+    engine: null,
+    model: null,
+    attempt_id: null,
+    candidate: null,
+    current: false,
+    binding: retries.failed.selection.binding,
+  }
+  const payload = {
+    ...descriptionAdviceFixture,
+    fields: descriptionAdviceFixture.fields.map((field) =>
+      field.destination === 'description' ? { ...field, description_advice: carried } : field,
+    ),
+  }
+  const authored = readCaseDetail(payload)
+  const field = authored.fields.find((item) => item.destination === 'description')
+  if (!field?.descriptionAdvice?.selected_advice) throw new Error('carried fixture required')
+  expect(field.descriptionAdvice.attempt_id).toBeNull()
+  renderRoute('/library?lens=all&preview=case-1&field=description', {
+    ...createHttp(),
+    getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+      ...authored,
+      id: 'case-1',
+      fields: [field],
+    })),
+  })
+  const choice = await screen.findByRole('radio', {
+    name: 'Choose advised value: Authored synthetic description.',
+  })
+  expect(choice).toHaveAttribute('aria-checked', 'true')
+  expect(choice).toBeDisabled()
+  expect(choice).toHaveTextContent('Description adviser · Earlier choice')
+  expect(choice).toHaveAccessibleDescription(/Your choice/u)
+  expect(choice).toHaveAccessibleDescription(/Activity shows whether the library was changed\./u)
+  expect(screen.queryByRole('button', { name: 'Retry description advice' })).toBeNull()
+  expect(document.querySelector('.description-advice-preparation')).toBeNull()
+})
+
 it('keeps retained automatic advice reversible during a preservation-only retry', async () => {
   const { default: payload } = await import('./descriptionAdvicePreservationFixture.json')
   const authored = readCaseDetail(payload)

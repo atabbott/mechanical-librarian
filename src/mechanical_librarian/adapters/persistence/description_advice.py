@@ -1221,11 +1221,9 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             "LEFT JOIN description_advice_candidates c ON c.attempt_id=p.attempt_id WHERE p.review_case_id=?",
             (review_case_id,),
         ).fetchone()
-        if row is None:
-            return None
-        binding = DescriptionAdviceBinding.model_validate_json(row[6])
         # The owner's half reads its own copy of the chosen candidate, so a
-        # carried choice shows once its candidate row is gone (ADR-0108).
+        # carried choice shows once its candidate row is gone (ADR-0108), and
+        # where no advice ran on the case at all (#2172).
         selected = self._connection.execute(
             "SELECT d.document,d.candidate_document FROM current_description_decisions p "
             "JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id "
@@ -1241,8 +1239,12 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             if selected is None
             else AuthoredDescriptionDecision.from_json(selected[0])
         )
+        if row is None and selection is None:
+            return None
         candidate = (
-            None if row[5] is None else DescriptionAdviceCandidate.from_json(row[5])
+            None
+            if row is None or row[5] is None
+            else DescriptionAdviceCandidate.from_json(row[5])
         )
         selected_advice = None
         if selection is not None:
@@ -1274,6 +1276,27 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             ).fetchone()
             if applied is not None:
                 application_outcome = applied[0]
+        if row is None:
+            # No advice ran on the case: the owner's choice shows alone, with
+            # the selection's own binding and no attempt (#2172).
+            assert selection is not None
+            return {
+                "current": False,
+                "selection": selection.model_dump(),
+                "selected_advice": selected_advice,
+                "application_outcome": application_outcome,
+                "state": None,
+                "failure": None,
+                "engine": None,
+                "model": None,
+                "attempt_id": None,
+                "candidate": None,
+                "formatted": None,
+                "visible_text": None,
+                "readable": True,
+                "binding": selection.binding.model_dump(),
+            }
+        binding = DescriptionAdviceBinding.model_validate_json(row[6])
         return {
             "current": self.binding_is_current(binding)
             if candidate is None

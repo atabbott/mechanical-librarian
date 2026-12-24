@@ -74,7 +74,9 @@ not yet written once. It asks you again when the choices or the value in
 Audiobookshelf changed, even where Automatic decided the field there; with no
 choice to make, the field reads as decided. For a description you chose from
 the adviser, the choices are its sources' descriptions and your cleanup
-choices. A change of reviewer model alone does not ask it again. Withdrawing a
+choices. A change of reviewer model alone does not ask it again, and the
+work's page shows the kept description as your choice even with no
+description adviser set up. Withdrawing a
 decision gives the field back to your answer from an earlier read, if there is
 one, and Automatic stays off it; otherwise Automatic decides it from the next
 read. After Resume automatic handling, Automatic's decision for the field, if

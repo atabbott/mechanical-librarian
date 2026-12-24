@@ -59,6 +59,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.interfaces.web.app import _DescriptionAdviceResponse
 from tests.support.description_advice import (
     DescriptionOpenRouter,
     _description_candidate,
@@ -467,6 +468,74 @@ def test_a_new_reviewer_model_still_carries(tmp_path: Path) -> None:
             "primary", ("ebooks",), ("description",), 921
         )
         assert _written(library, tmp_path, 922) == [(carried, _CHOSEN)]
+        assert_record_recomputes(library.root._connection)
+
+
+def test_a_carried_description_shows_with_no_adviser(tmp_path: Path) -> None:
+    """#2172: after the choice the owner removes the description adviser, so
+    no advice runs on the next reading's case. Its page still shows the
+    owner's carried choice as current with the text that will be written,
+    with no attempt, and consent writes that text."""
+    with prepared(tmp_path, automatic=True, library_model="publication") as library:
+        _store(library)
+        _, chosen = _choose(library, _book())
+        access = _access(library, _never)
+        access.select_none(
+            expected_revision=access.read().revision, task="description_rewrite"
+        )
+        case_id = _again(library, "reread", 900)
+        outcome, carried = _outcome(library, chosen, case_id)
+        assert outcome == "carried" and carried is not None
+        assert library.root._connection.execute(
+            "SELECT count(*) FROM current_description_advice WHERE review_case_id=?",
+            (case_id,),
+        ).fetchone() == (0,)
+
+        def page() -> dict[str, Any]:
+            field = next(
+                field
+                for field in InspectCurrentReviewCase(library.root).run(case_id)[
+                    "fields"
+                ]
+                if field["destination"] == "description"
+            )
+            return field["description_advice"]
+
+        advice = page()
+        assert advice["selection"]["decision_id"] == carried
+        assert advice["selection"]["origin"] == "human"
+        assert advice["selected_advice"]["current"] is True
+        assert advice["selected_advice"]["visible_text"] == _CHOSEN
+        assert advice["binding"] == advice["selection"]["binding"]
+        assert {
+            key: advice[key]
+            for key in (
+                "state",
+                "failure",
+                "engine",
+                "model",
+                "attempt_id",
+                "candidate",
+                "current",
+                "application_outcome",
+            )
+        } == {
+            "state": None,
+            "failure": None,
+            "engine": None,
+            "model": None,
+            "attempt_id": None,
+            "candidate": None,
+            "current": False,
+            "application_outcome": None,
+        }
+        _DescriptionAdviceResponse.model_validate(advice)
+        library.root.grant_field_effect_consents(
+            "primary", ("ebooks",), ("description",), 921
+        )
+        assert _written(library, tmp_path, 922) == [(carried, _CHOSEN)]
+        assert page()["application_outcome"] == "verified"
+        _DescriptionAdviceResponse.model_validate(page())
         assert_record_recomputes(library.root._connection)
 
 

@@ -1042,11 +1042,13 @@ class _SelectedDescriptionAdvice(_ClosedModel):
 
 
 class _DescriptionAdviceResponse(_ClosedModel):
-    state: Literal["requested", "running", "succeeded", "failed", "interrupted"]
+    # The attempt's half is null where no advice ran on the case and the
+    # owner's choice carries from an earlier reading (#2172).
+    state: Literal["requested", "running", "succeeded", "failed", "interrupted"] | None
     failure: Literal["unavailable", "invalid_output", "interrupted"] | None
-    engine: Literal["anthropic", "openai", "openrouter"]
-    model: str = Field(max_length=256)
-    attempt_id: str = Field(pattern=r"^description_attempt_[0-9a-f]{32}$")
+    engine: Literal["anthropic", "openai", "openrouter"] | None
+    model: str | None = Field(max_length=256)
+    attempt_id: str | None = Field(pattern=r"^description_attempt_[0-9a-f]{32}$")
     current: bool
     candidate: _DescriptionCandidateCopy | None
     binding: DescriptionAdviceBinding
@@ -1076,6 +1078,18 @@ class _DescriptionAdviceResponse(_ClosedModel):
             raise ValueError("description selection snapshot mismatch")
         if self.application_outcome is not None and self.selection is None:
             raise ValueError("description outcome requires selection")
+        attempt = (self.state, self.engine, self.model, self.attempt_id)
+        if any(part is None for part in attempt) and any(
+            part is not None for part in attempt
+        ):
+            raise ValueError("description attempt mismatch")
+        if self.attempt_id is None and (
+            self.failure is not None
+            or self.candidate is not None
+            or self.current
+            or self.selection is None
+        ):
+            raise ValueError("description attempt mismatch")
         if self.candidate is not None and (
             self.candidate.attempt_id != self.attempt_id
             or self.candidate.engine != self.engine
