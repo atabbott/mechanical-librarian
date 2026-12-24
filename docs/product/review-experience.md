@@ -192,8 +192,7 @@ or raw source response. Once the catalogue no longer matches, the row reads
 Library, the complete work list and the only place you make decisions, opens
 with its write handoff in place, so the notice never moves the works.
 Finished runs show [Library progress](library-progress.md).
-[Duplicates](duplicates.md) lists works held more than once;
-[Names](names.md), names stored under several forms.
+[Duplicates](duplicates.md) lists works held more than once.
 
 ### Counts and lenses
 
