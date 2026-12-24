@@ -1296,7 +1296,9 @@ def _signed_in_updates(
     _signed_in(web)
     # A closed channel ends an admitted stream at once, so the read is finite.
     web.client.app.state.review_application.updates.close()
-    return web.client.get("/api/v1/updates", headers=headers)
+    return web.client.get(
+        "/api/v1/updates", headers={"Accept": "text/event-stream", **headers}
+    )
 
 
 def _expired_read(web: ReviewWebContext[FakeReviewRepository]) -> object:

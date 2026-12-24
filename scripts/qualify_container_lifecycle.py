@@ -528,7 +528,11 @@ def _active_preparation_stream(
         )
         request = urllib.request.Request(
             f"{scheme}://127.0.0.1:{port}/api/v1/updates",
-            headers={"Host": "review.test", "Origin": f"{scheme}://review.test"},
+            headers={
+                "Host": "review.test",
+                "Origin": f"{scheme}://review.test",
+                "Accept": "text/event-stream",
+            },
         )
         stream = opener.open(request, timeout=65)
         if stream.status != 200 or "text/event-stream" not in stream.headers.get(
