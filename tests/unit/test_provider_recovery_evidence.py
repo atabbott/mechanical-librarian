@@ -483,8 +483,8 @@ def test_fixed_budget_replay_counts_actual_decided_fields_not_reason_labels() ->
             observers=lambda *_: (_ for _ in ()).throw(AssertionError("unused")),
             provider_resolver=lambda *_: None,
             pipeline=lambda: None,
-            enqueue=lambda jobs, enqueued_at, outcomes: store.enqueue_jobs(
-                jobs, enqueued_at=enqueued_at, outcomes=outcomes
+            enqueue=lambda jobs, enqueued_at, outcomes, holds: store.enqueue_jobs(
+                jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=holds
             ),
             clock=lambda: 1,
         )
@@ -683,6 +683,43 @@ def test_initial_report_keeps_specific_plus_generic_rate_limit_evidence_ambiguou
     ] == observer.calls
 
 
+def test_initial_report_carries_retry_after_into_health() -> None:
+    # The first report's generic rate limit waits as long as the source asked,
+    # read by adapter from the process-local hold (#2432).
+    observer = _Observer()
+    asked: list[str] = []
+
+    def remaining(adapter: str, kind: str) -> int | None:
+        asked.append(adapter)
+        return 3_600 if (adapter, kind) == ("inventaire", "rate_limited") else None
+
+    observation = ProviderObservation(
+        "catalogue-a",
+        ProviderStatus.RATE_LIMITED,
+        authority="inventaire",
+        diagnostics=(
+            FailureDiagnostic(
+                FailureCategory.QUOTA_RATE_LIMIT,
+                FailureComponent.PROVIDER,
+                FailureStage.RESPONSE,
+            ),
+        ),
+    )
+    record_provider_recovery_observations(
+        observer,
+        _report(observation),
+        adapters={"catalogue-a": "inventaire"},
+        scope="books",
+        generation=4,
+        now=7,
+        retry_after_remaining=remaining,
+    )
+    assert ["inventaire"] == asked
+    assert [
+        ("catalogue-a", "inventaire", "books", 4, "rate_limited", 7, 3_600)
+    ] == observer.calls
+
+
 def test_non_terminal_providers_are_never_observed() -> None:
     observer = _Observer()
     record_provider_recovery_observations(
@@ -850,8 +887,8 @@ def test_enrollment_keys_every_job_by_its_package_report() -> None:
             observers=lambda *_: (_ for _ in ()).throw(AssertionError("unused")),
             provider_resolver=lambda *_: None,
             pipeline=lambda: None,
-            enqueue=lambda jobs, enqueued_at, outcomes: store.enqueue_jobs(
-                jobs, enqueued_at=enqueued_at, outcomes=outcomes
+            enqueue=lambda jobs, enqueued_at, outcomes, holds: store.enqueue_jobs(
+                jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=holds
             ),
             clock=lambda: 1,
         )
@@ -876,6 +913,81 @@ def test_enrollment_keys_every_job_by_its_package_report() -> None:
             ("catalogue-a", package[1], package[1]),
             ("catalogue-b", package[1], package[1]),
         ] == jobs
+        repository.close()
+        store.close()
+
+
+def test_first_enrollment_gives_a_503_wait_only_to_an_unavailable_source() -> None:
+    """An incomplete answer never takes a 503's wait at enrolment (#2432).
+
+    Both sources' pacers hold a day-long transient wait. The policy hands it
+    to the unavailable source's scope; the incomplete one keeps the two-hour
+    fallback, as it would on a later retry.
+    """
+    fields = _fields(current_title="Current title enrolled")
+    local_claims = (_publication_local_isbn(),)
+    lane = metadata_discovery_plan(
+        TargetSnapshot("ebook", "Current title enrolled", (), fields=fields),
+        local_claims,
+    ).lanes[0]
+    report = MetadataReport.create(
+        target=TargetFacts("primary", "books", "item-enrolled", fields),
+        file=FileFacts(0, "e" * 64, "f" * 64),
+        local_claims=local_claims,
+        local_reasons=("package_metadata_identifier",),
+        providers=tuple(
+            provider_observation(
+                name, (ProviderLaneResult(lane, status),), authority=authority
+            )
+            for name, authority, status in (
+                ("catalogue-a", "hardcover", ProviderStatus.INCOMPLETE),
+                ("catalogue-b", "open_library", ProviderStatus.UNAVAILABLE),
+            )
+        ),
+    )
+    read: list[tuple[str, str]] = []
+
+    def remaining(adapter: str, kind: str) -> int | None:
+        read.append((adapter, kind))
+        return 86_400 if kind == "transient" else None
+
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        repository = open_repository(Path(directory) / "reports.sqlite")
+        activation = ProviderRecoveryActivation(
+            configuration=_CONFIGURATION,
+            repository_factory=lambda: repository,
+            observers=lambda *_: (_ for _ in ()).throw(AssertionError("unused")),
+            provider_resolver=lambda *_: None,
+            pipeline=lambda: None,
+            enqueue=lambda jobs, enqueued_at, outcomes, holds: store.enqueue_jobs(
+                jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=holds
+            ),
+            clock=lambda: 1,
+            retry_after_remaining=remaining,
+        )
+        proposal = evaluate_report(report)
+        repository.publish(report, lambda: True)
+        repository.publish_proposal(proposal)
+        repository.admit_review_case(proposal)
+        package = repository.current_review_package("primary", "books", "item-enrolled")
+        assert package is not None
+        repository._connection.execute("BEGIN IMMEDIATE")
+        repository._recovery_outbox.enqueue(
+            "primary", "books", "item-enrolled", package, 0
+        )
+        repository._connection.execute("COMMIT")
+        assert () == activation.drain_outbox(repository)
+
+        health = store._connection.execute(
+            "SELECT connection,state,next_eligible_at FROM provider_recovery_health "
+            "ORDER BY connection"
+        ).fetchall()
+        assert [
+            ("catalogue-a", "waiting", 7_200),
+            ("catalogue-b", "waiting", 86_400),
+        ] == health
+        assert [("open_library", "transient")] == read
         repository.close()
         store.close()
 

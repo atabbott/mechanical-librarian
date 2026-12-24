@@ -21,16 +21,9 @@ A failure sets the next attempt, on the first report and on every retry:
 | --- | --- |
 | Burst throttling, identified from the provider's own response | After the provider's burst window |
 | Daily quota exhausted | After the provider's daily reset |
-| Other rate limiting, or rate-limit evidence that is missing, malformed or unknown | 2, 4, 8, 16 and 24 hours, then once a day |
-| Temporary failure | 2, 4, 8, 16 and 24 hours, then once a day |
+| Other rate limiting, or rate-limit evidence that is missing, malformed or unknown | After a valid `Retry-After` of 1 second to 24 hours (a longer one waits 24 hours), otherwise 2, 4, 8, 16 and 24 hours, then once a day |
+| Temporary failure | After a 503's valid `Retry-After` of more than 1 minute, up to 24 hours (a longer one waits 24 hours), otherwise 2, 4, 8, 16 and 24 hours, then once a day. A `Retry-After` of 1 minute or less is retried within the request itself, and if that fails the same schedule applies |
 | Authentication, authorisation or configuration | Dormant until **Retry now** |
-
-One response can shorten a step. When a retry ends on a rate-limit response
-whose `Retry-After` is 1 to 60 whole seconds, the next attempt comes after
-that wait; it still uses one of the item's tries. A first report does not use
-`Retry-After`, so other rate limiting starts at the two-hour step, and a
-rate-limit response from Google Books or Open Library never sets the wait
-this way.
 
 Each item has five tries. An item that has used them steps aside so the next
 one is tried. While the source keeps failing, once none has a try left every
@@ -70,7 +63,8 @@ Provider specifics:
     with a burst of 10
     ([rate limits](https://github.com/hardcoverapp/hardcover-docs/blob/main/src/content/docs/api/Getting-Started.mdx#rate-limits)),
     so a request of n fields holds the next one for n seconds: 3 for an ISBN
-    search, 2 for a title search or a linked book, 1 for an edition page.
+    search, 2 for a title search or a linked book, 1 for an edition page. Its
+    cover downloads keep their own one-second clock.
   - Open Library starts at most one request a second, its limit for
     unidentified clients (three for identified ones)
     ([API usage](https://openlibrary.org/developers/api)).
@@ -80,8 +74,10 @@ Provider specifics:
     undocumented, and the Audnexus and AudioSilo servers default to 100 a
     minute and 100 a second per client.
 
-  The pacer and an uncommitted Google hold are in memory and are lost on
-  restart; a recorded wait survives restart.
+  The pacer and an uncommitted Google hold are in memory: a restart loses
+  them, and so does any settings save in the browser, Retry now included. A
+  recorded wait survives a restart and an ordinary settings save; Retry now
+  ends it for every outstanding lookup.
 
 Header values themselves are never stored.
 
