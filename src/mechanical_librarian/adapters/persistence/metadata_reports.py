@@ -1495,9 +1495,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         )
 
     def pending_retained_cover_removals(
-        self, limit: int
+        self, limit: int, now: int
     ) -> tuple[tuple[str, str, bool], ...]:
-        return self._retained_covers.pending_retained_cover_removals(limit)
+        return self._retained_covers.pending_retained_cover_removals(limit, now)
 
     def complete_retained_cover_removal(self, plan_id: str, changed_at: int) -> None:
         self._retained_covers.complete_retained_cover_removal(plan_id, changed_at)
