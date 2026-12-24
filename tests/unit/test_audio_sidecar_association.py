@@ -349,6 +349,87 @@ def test_a_hostile_json_document_is_dropped_whole(document: str) -> None:
     assert all(reading.facts == () for reading in interpretation.sidecars)
 
 
+@pytest.mark.parametrize(
+    ("surface", "name", "line"),
+    (
+        (_NFO, "book.nfo", "Narrator" + " " * 56 + ":" + " " * 20_000 + "x" * 513),
+        (_CUE, "book.cue", "TITLE" + " " * 400_000 + "x" * 513),
+    ),
+    ids=("nfo", "cue"),
+)
+def test_a_padded_line_is_read_in_one_pass(
+    surface: AudioEvidenceSurface, name: str, line: str
+) -> None:
+    """A run of spaces before a value too long to read is not divided again."""
+    started = time.monotonic()
+    [reading] = _interpret(AudioSidecar(surface, name, line)).sidecars
+    assert time.monotonic() - started < 0.5
+    assert reading.facts == ()
+    assert reading.title is None
+
+
+@pytest.mark.parametrize(
+    ("line", "narrators"),
+    (
+        ("Narrator: Example Narrator", [_NARRATOR]),
+        ("  Narrator \t:  Example Narrator  ", [_NARRATOR]),
+        ("Narrator" + " " * 57 + ": Example Narrator", [_NARRATOR]),
+        ("Narrator:" + "x" * 280, ["x" * 280]),
+        ("Narrator:Example Narrator" + " " * 496, [_NARRATOR]),
+        ("Narrator:Example Narrator" + " " * 496 + ".", []),
+        ("Narrator:", []),
+        ("Narrator:" + " " * 600, []),
+        ("N" + "a" * 64 + ": Example Narrator", []),
+        ("Narrator Example Narrator", []),
+    ),
+    ids=(
+        "plain",
+        "spaced",
+        "key_past_its_width_in_spaces",
+        "widest_fact",
+        "value_at_512",
+        "value_at_513",
+        "no_value",
+        "only_spaces",
+        "key_past_its_width",
+        "no_colon",
+    ),
+)
+def test_an_nfo_line_is_read_at_its_bounds(line: str, narrators: list[str]) -> None:
+    [reading] = _interpret(AudioSidecar(_NFO, "book.nfo", line)).sidecars
+    assert [fact.observed_value for fact in reading.facts] == narrators
+
+
+@pytest.mark.parametrize(
+    ("line", "narrators"),
+    (
+        ('REM NARRATOR "Example Narrator"', [_NARRATOR]),
+        ("  REM \t NARRATOR \t Example Narrator", [_NARRATOR]),
+        ("REM NARRATOR " + "x" * 280, ["x" * 280]),
+        ("REM NARRATOR Example Narrator" + " " * 496, [_NARRATOR]),
+        ("REM NARRATOR Example Narrator" + " " * 496 + ".", []),
+        ("REM NARRATOR", []),
+        ("REM NARRATOR" + " " * 600, []),
+        ("REM NARRATORS Example Narrator", []),
+        ("REMNARRATOR Example Narrator", []),
+    ),
+    ids=(
+        "quoted",
+        "spaced",
+        "widest_fact",
+        "value_at_512",
+        "value_at_513",
+        "no_value",
+        "only_spaces",
+        "another_key",
+        "no_space_after_rem",
+    ),
+)
+def test_a_cue_line_is_read_at_its_bounds(line: str, narrators: list[str]) -> None:
+    [reading] = _interpret(AudioSidecar(_CUE, "book.cue", line)).sidecars
+    assert [fact.observed_value for fact in reading.facts] == narrators
+
+
 def test_the_last_duplicate_json_key_wins() -> None:
     document = '{"asin": "%s", "asin": "%s"}' % (_OTHER_ASIN, _ASIN)
     [reading] = _interpret(

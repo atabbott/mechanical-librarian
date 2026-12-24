@@ -575,6 +575,63 @@ def test_the_interpretation_child_caps_its_own_process_count_on_linux() -> None:
     assert (resource.RLIMIT_NPROC, (1, 1)) in applied
 
 
+def test_the_interpretation_childs_cpu_limit_leaves_room_to_answer_it() -> None:
+    """The kernel signals at the soft limit and kills at the hard one.
+
+    At one value only the kill is delivered, the child's own exit code is never
+    written, and the parent reads a breach as a child failure.
+    """
+    applied: list[tuple[int, tuple[int, int]]] = []
+    with (
+        patch.object(
+            child.resource,
+            "getrlimit",
+            return_value=(resource.RLIM_INFINITY, resource.RLIM_INFINITY),
+        ),
+        patch.object(
+            child.resource,
+            "setrlimit",
+            side_effect=lambda limit, value: applied.append((limit, value)),
+        ),
+    ):
+        child._apply_limits()
+
+    [(soft, hard)] = [value for limit, value in applied if limit == resource.RLIMIT_CPU]
+    assert soft == child._CPU_SECONDS
+    assert hard > soft
+
+
+def test_a_child_past_its_cpu_limit_exits_with_the_resource_code() -> None:
+    """The real entry point, its limit lowered to one second, never answering."""
+    program = (
+        "import sys\n"
+        "from mechanical_librarian.bootstrap import audio_child\n"
+        "audio_child._CPU_SECONDS = 1\n"
+        "def busy(*_arguments):\n"
+        "    while True:\n"
+        "        pass\n"
+        "audio_child.interpret = busy\n"
+        "raise SystemExit(audio_child.main(sys.argv[1:]))\n"
+    )
+    control_read, control_write = os.pipe()
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-B", "-c", program, str(control_read), str(os.getpid())],
+            input=json.dumps(_context()).encode(),
+            pass_fds=(control_read,),
+            capture_output=True,
+            env={"PYTHONPATH": str(Path(child.__file__).parents[2])},
+            cwd="/",
+            timeout=30,
+        )
+    finally:
+        os.close(control_read)
+        os.close(control_write)
+
+    assert sys.platform != "linux" or completed.returncode == 71
+    assert completed.stdout == b""
+
+
 def test_a_missing_probe_binary_is_a_configuration_outcome() -> None:
     with patch.object(process, "resolve_probe_path", return_value=None):
         payload, outcome = run_probe_child(0, AudioInspectionLimits())
@@ -638,6 +695,62 @@ def test_the_parent_runs_the_real_child_over_a_recorded_probe_document() -> None
         ("asin", "path_file", "B0CW1KL2QD"),
         ("series", "sidecar_nfo", "Synthetic Series"),
         ("duration", "container_format", "4.000"),
+    }
+
+
+def _recorded(document: bytes, *, path_file: str = "book.m4b") -> AudioInspection:
+    """The real child over one supplied probe document."""
+    with (
+        tempfile.NamedTemporaryFile() as media,
+        patch.object(
+            process,
+            "run_probe_child",
+            return_value=(document, AudioInspectionOutcome.SUCCESS),
+        ),
+    ):
+        return run_audio_inspector_child(
+            media.fileno(), _SOURCE, AudioInspectionLimits(), path_file=path_file
+        )
+
+
+def test_a_probe_document_inside_its_ceiling_fits_the_context_in_any_script() -> None:
+    """The context ceiling has to hold a probe document its own ceiling admits.
+
+    Written as escapes, two-byte text costs three times its bytes, and a
+    document well inside the probe ceiling was refused as a resource limit.
+    """
+    title = "\u0436" * 250
+    document = json.dumps(
+        {
+            "format": {"format_name": "mp3", "duration": "11000.000"},
+            "streams": [{"codec_type": "audio", "codec_name": "mp3"}],
+            "chapters": [
+                {
+                    "start_time": f"{index}.000",
+                    "end_time": f"{index + 1}.000",
+                    "tags": {"title": title},
+                }
+                for index in range(11_000)
+            ],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    assert 6_000_000 < len(document) <= AudioInspectionLimits().probe_output_bytes
+
+    report = _recorded(document)
+
+    assert report.outcome is AudioInspectionOutcome.SUCCESS
+    assert len(report.chapters) == MAX_CHAPTERS
+    assert report.chapters[0].title == title
+
+
+def test_a_file_name_utf8_cannot_carry_still_reaches_the_child() -> None:
+    report = _recorded(_PROBE.encode(), path_file="book [B0CW1KL2QD]\udcff.m4b")
+
+    assert report.outcome is AudioInspectionOutcome.SUCCESS
+    assert ("asin", "path_file", "B0CW1KL2QD") in {
+        (value.field.value, value.surface.value, value.observed_value)
+        for value in _all_facts(report)
     }
 
 
