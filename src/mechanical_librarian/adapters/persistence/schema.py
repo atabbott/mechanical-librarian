@@ -664,8 +664,8 @@ def _offer_rule_asking_sql(proposal_set: str) -> str:
 
     It is the policy the proposal set was evaluated under, and the posture of
     each field a rule reads by it: ISBN form, date precision, and for a
-    subtitle the predicate the policy's Ask reads it by
-    (`_POLICY_ASK_ATTENTION_SQL`). A case with no stored policy row reads as
+    subtitle either of its two controls, Subtitle or Title and subtitle, on
+    Ask me. A case with no stored policy row reads as
     asking, so no rule quiets it before `refresh_policy_settled_field_facts`
     derives its facts again.
     """
@@ -681,15 +681,11 @@ def _offer_rule_asking_sql(proposal_set: str) -> str:
         "WHEN 'isbn' THEN " + destinations.format("isbn_form") + "<>'ask' "
         "WHEN 'publishedDate' THEN "
         + destinations.format("date_precision")
-        + "<>'ask' WHEN 'subtitle' THEN NOT (("
+        + "<>'ask' WHEN 'subtitle' THEN NOT ("
         + title_layout
         + "='ask' OR "
         + subtitle
-        + "='ask') AND "
-        + title_layout
-        + "<>'automatic' AND "
-        + subtitle
-        + "<>'automatic') ELSE 1 END)"
+        + "='ask') ELSE 1 END)"
     )
 
 
@@ -699,7 +695,11 @@ def _offer_rule_sql(case_document: str, alternatives: str) -> str:
     subtitle alone."""
     row = case_document.removesuffix(".document")
     subtitle = "json_extract(result.value,'$.destination')='subtitle'"
+    # Every rule reads a choice or a proposed change; skipping the call for
+    # any other outcome keeps open-time validation cheap.
     return (
+        "CASE WHEN json_extract(result.value,'$.outcome') IN "
+        "('unresolved_choice','propose_change') THEN "
         "ml_offer_rule(result.value," + alternatives + ",json_extract("
         "json_extract("
         + case_document
@@ -711,7 +711,7 @@ def _offer_rule_sql(case_document: str, alternatives: str) -> str:
         "'$.value') FROM json_each("
         + case_document
         + ",'$.target.fields') title_field "
-        "WHERE json_extract(title_field.value,'$.destination')='title') END)"
+        "WHERE json_extract(title_field.value,'$.destination')='title') END) END"
     )
 
 

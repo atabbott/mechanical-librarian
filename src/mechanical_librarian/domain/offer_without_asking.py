@@ -37,7 +37,10 @@ OFFER_RULE_ABSTENTIONS: Final[dict[OfferRule, tuple[str, ...]]] = {
     "isbn_editions": ("manifestation_verification_required",),
     "asin_confirmed": (),
     "date_year_kept": (),
-    "subtitle_repeats_title": ("ambiguous_evidence",),
+    "subtitle_repeats_title": (
+        "ambiguous_evidence",
+        "subtitle_local_corroboration_required",
+    ),
     "subtitle_single_source": ("subtitle_local_corroboration_required",),
     "single_source": ("insufficient_support",),
 }

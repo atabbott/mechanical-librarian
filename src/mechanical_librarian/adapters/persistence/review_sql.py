@@ -218,10 +218,11 @@ _CURRENT_LIBRARY_FROM_SQL = (
     "ON rc.review_case_id=ml.review_case_id"
 )
 # A field an offer rule names is the owner's choice without asking (#2252):
-# its choice, Automatic's abstention and, for a subtitle rule, the title,
-# subtitle and series combination's manual review do not ask about it. #1310's
-# single source keeps that manual review, as it did; the policy's Ask, a
-# safety pause and the record still ask. Automatic abstaining on the field
+# its choice and Automatic's abstention do not ask about it, and a subtitle
+# that only repeats the title leaves the title, subtitle and series
+# combination's manual review; its title and series keep theirs, and every
+# other rule keeps that review (ADR-0097). The policy's Ask, a safety pause
+# and the record still ask. Automatic abstaining on the field
 # for a reason its rule does not answer voids the rule.
 _OFFER_RULE_VOIDED_SQL = (
     "EXISTS (SELECT 1 FROM shadow_outcome_field_facts void_outcome "
@@ -246,7 +247,7 @@ _NO_OFFER_RULE_SQL = "(result.offer_rule IS NULL OR " + _OFFER_RULE_VOIDED_SQL +
 _REVIEW_MANUAL_BIBLIOGRAPHIC_SQL = (
     "(result.manual_bibliographic_attention=1 AND ("
     + _NO_OFFER_RULE_SQL
-    + " OR result.offer_rule='single_source'))"
+    + " OR result.offer_rule<>'subtitle_repeats_title'))"
 )
 # Original case-bound policy only: automatic projection must not become Ask.
 # "Authors and narrators" is one Policy control, so narrators asks under the

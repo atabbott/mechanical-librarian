@@ -5030,8 +5030,9 @@ def _needs_attention(
     option is off; the facts read those options, so the detail passes their
     settled destinations (#1310). A value only one uncorroborated source
     proposes is not queued either (#1310), nor is a choice an offer rule
-    names, as its facts read it; a subtitle rule's field also leaves the
-    title, subtitle and series combination's manual review (#2252).
+    names, as its facts read it; a subtitle that only repeats the title also
+    leaves the title, subtitle and series combination's manual review
+    (#2252, ADR-0097).
     """
     result = proposal["result"]
     assert type(result) is dict
@@ -5054,7 +5055,7 @@ def _needs_attention(
                 proposal["manual_required"] is True
                 or "no_safe_bibliographic_combination" in reasons
             )
-            and offer_rule in (None, "single_source")
+            and offer_rule != "subtitle_repeats_title"
         )
     )
 

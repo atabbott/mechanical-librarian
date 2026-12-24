@@ -455,6 +455,66 @@ def test_ask_me_keeps_asking_except_for_the_asin(tmp_path: Path, rule: str) -> N
         assert read["field"]["classification_reason"] == OFFER_RULE_REASONS[rule]
 
 
+def test_a_subtitle_one_source_splits_from_a_decorated_title_leaves_attention(
+    tmp_path: Path,
+) -> None:
+    """The proposed-change shape of a subtitle that repeats the title: one
+    source splits the current decorated title, and Automatic abstains because
+    nothing in the file attests the subtitle. The rule answers that
+    abstention, so the field does not ask (review finding 1)."""
+    report = _bibliographic_report(
+        current_title="Secret History: A Tale of Courage",
+        providers=(
+            _source(
+                "catalogue",
+                "edition-1",
+                titles=("Secret History",),
+                subtitle="A Tale of Courage",
+            ),
+        ),
+    )
+    database = tmp_path / "application.sqlite3"
+    with closing(open_repository(database)) as repository:
+        case_id, _ = _publish(repository, report)
+    read = _read_field(database, case_id, "subtitle")
+    assert read["offer_rule"] == "subtitle_repeats_title"
+    assert read["queued"] is False
+    assert read["field"]["classification"] == "owner_choosable"
+    assert (
+        read["field"]["classification_reason"]
+        == OFFER_RULE_REASONS["subtitle_repeats_title"]
+    )
+
+
+@pytest.mark.parametrize("ask", [("subtitle",), ("title_layout",)])
+@pytest.mark.parametrize(
+    "rule",
+    ["subtitle_repeats_title", "subtitle_restates_series", "subtitle_single_source"],
+)
+def test_either_subtitle_control_on_ask_me_keeps_it_asking(
+    tmp_path: Path, rule: str, ask: tuple[str, ...]
+) -> None:
+    """Subtitle and Title and subtitle both decide the subtitle, so with
+    either one on Ask me no rule applies and the field reads as it does
+    without #2252 (review finding 2). With Title and subtitle on Ask me it
+    asks; with Subtitle alone, the policy's Ask needs both controls off
+    Automatic (`_POLICY_ASK_ATTENTION_SQL`), so a proposed change asks only
+    where it did before."""
+    build, destination, _ = _RULES[rule]
+    database = tmp_path / "application.sqlite3"
+    with closing(open_repository(database)) as repository:
+        case_id, _ = _publish(repository, build(), ask=ask)
+    read = _read_field(database, case_id, destination)
+    assert read["offer_rule"] is None
+    assert read["field"]["classification_reason"] not in {
+        OFFER_RULE_REASONS[name]
+        for name in OFFER_RULE_REASONS
+        if name != "single_source" and name != "subtitle_single_source"
+    }
+    if ask == ("title_layout",) or rule == "subtitle_repeats_title":
+        assert read["queued"] is True
+
+
 def test_a_safety_pause_keeps_asking(tmp_path: Path) -> None:
     """Automatic paused holds a rule's field for the owner, as before."""
     database = tmp_path / "application.sqlite3"
