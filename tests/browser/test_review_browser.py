@@ -15209,13 +15209,24 @@ def test_review_complete_comes_into_view_and_fits_its_card() -> None:
             page.goto(f"{origin}/library?lens=all&preview={case_id}")
             heading = page.get_by_role("heading", name="Review complete", exact=True)
             choice = page.locator(".decision-canvas [role=radio][aria-checked=false]")
+            group = page.locator(".decision-canvas [role=radiogroup]")
             while not heading.count():
+                asked = group.get_attribute("aria-label")
                 choice.first.focus()
                 with page.expect_response(
                     lambda response: response.url.endswith("/decisions")
                 ):
                     page.keyboard.press("Space")
-                expect(heading.or_(choice.first)).to_be_visible()
+                # The decided field keeps its other option on screen until the
+                # next field, or Review complete, takes its place.
+                expect(
+                    heading.or_(
+                        page.locator(
+                            f".decision-canvas [role=radiogroup]:not([aria-label={json.dumps(asked)}])"
+                            " [role=radio][aria-checked=false]"
+                        ).first
+                    )
+                ).to_be_visible()
             failures = []
             for theme in ("light", "dark"):
                 toggle = page.get_by_role("button", name=f"Use {theme} mode")

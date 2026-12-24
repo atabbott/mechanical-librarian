@@ -559,6 +559,33 @@ def test_store_authority_carries_the_order_only_while_audible_is_enabled() -> No
     )
 
 
+@pytest.mark.parametrize("automatic", [True, False], ids=["on", "off"])
+def test_store_authority_carries_the_owners_automatic_description_choice(
+    automatic: bool,
+) -> None:
+    bootstrap = ReviewBootstrap.model_validate(
+        {
+            "schema_version": REVIEW_BOOTSTRAP_SCHEMA,
+            "canonical_origin": "https://review.example.invalid",
+            "tls_certificate_file": "/run/secrets/tls.crt",
+            "tls_private_key_file": "/run/secrets/tls.key",
+        }
+    )
+    view = SettingsView(
+        document=_audiobook_document(
+            description_advice={"automatic_application": automatic}
+        ),
+        fields=(),
+        secrets=(),
+        authority="store",
+    )
+
+    configuration = store_runtime_configuration(view, bootstrap)
+
+    assert configuration.review is not None
+    assert configuration.review.description_automatic_application is automatic
+
+
 def test_the_settings_marketplace_vocabulary_stays_one_closed_set() -> None:
     """Three restatements of one order, held together because none can import
     the others: the domain names it, the settings contract encodes it as a
@@ -652,6 +679,16 @@ def test_bootstrap_accepts_exact_browser_modes(tmp_path: Path, mode: str) -> Non
         {"trusted_proxy_ips": ["127.0.0.1", "127.0.0.1"]},
         {"trusted_proxy_ips": ["127.0.0.0/8"]},
         {"allow_http": True},
+        {
+            "mounts": [
+                {
+                    "name": "books",
+                    "container_path": "/media/books",
+                    "service_path": "/library/books",
+                    "read_only": False,
+                }
+            ]
+        },
         {},
     ],
 )
