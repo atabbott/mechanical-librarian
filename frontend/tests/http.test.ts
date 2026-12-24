@@ -1725,16 +1725,16 @@ describe('ReviewApiClient', () => {
       ).rejects.toThrow(new ApiError(502, 'invalid_history_item_0_decision_outcome'))
     // A choice or a keep names its cover's picture; a null leaves no key, so
     // the exact views above stand (#2276).
+    const ids = {
+      review_case_id: 'review_case_' + '1'.repeat(64),
+      consideration_id: 'cover_consideration_' + '2'.repeat(64),
+      decision_id: 'human_decision_' + '3'.repeat(64),
+    }
     const pictureUrl =
-      '/api/v1/covers/history-choice?case=review_case_' +
-      '1'.repeat(64) +
-      '&consideration=cover_consideration_' +
-      '2'.repeat(64) +
-      '&decision=human_decision_' +
-      '3'.repeat(64)
-    expect(
-      (await readHistory({ ...payload, items: [{ ...cover, picture_url: pictureUrl }] })).items[0],
-    ).toEqual({
+      `/api/v1/covers/history-choice?case=${ids.review_case_id}` +
+      `&consideration=${ids.consideration_id}&decision=${ids.decision_id}`
+    const own = { ...cover, ...ids, picture_url: pictureUrl }
+    expect((await readHistory({ ...payload, items: [own] })).items[0]).toEqual({
       category: 'cover',
       occurredAt: 3,
       candidateCount: 1,
@@ -1748,14 +1748,14 @@ describe('ReviewApiClient', () => {
     })
     for (const pictured of [
       {
-        ...cover,
+        ...own,
         kind: 'kept_incumbent',
         decision: decisionProjection({ outcome: 'keep_current' }),
-        picture_url: pictureUrl,
       },
       {
-        ...cover,
+        ...own,
         decision: coverAutomaticDecision(),
+        decision_id: 'automatic_decision_' + '3'.repeat(64),
         picture_url: pictureUrl.replace('human_decision_', 'automatic_decision_'),
       },
     ])
@@ -1763,15 +1763,16 @@ describe('ReviewApiClient', () => {
         'pictureUrl',
         pictured.picture_url,
       )
-    // A declined change, or an entry with no decision, never names one.
+    // A declined change, an entry with no decision, another kind of entry, or
+    // a valid address naming another entry's choice never shows.
     for (const unpictured of [
-      {
-        ...cover,
-        kind: 'no_action',
-        decision: decisionProjection({ outcome: 'reject' }),
-        picture_url: pictureUrl,
-      },
-      { ...cover, kind: 'stale', decision: null, picture_url: pictureUrl },
+      { ...own, kind: 'no_action', decision: decisionProjection({ outcome: 'reject' }) },
+      { ...own, kind: 'stale', decision: null },
+      { ...own, kind: 'superseded' },
+      { ...own, decision_id: null },
+      { ...own, consideration_id: 'cover_consideration_' + '4'.repeat(64) },
+      { ...own, decision_id: 'human_decision_' + '5'.repeat(64) },
+      { ...own, review_case_id: 'review_case_' + '6'.repeat(64) },
     ])
       await expect(readHistory({ ...payload, items: [unpictured] })).rejects.toThrow(
         new ApiError(502, 'invalid_history_item_0_picture'),
@@ -1783,7 +1784,7 @@ describe('ReviewApiClient', () => {
       'https://elsewhere.test' + pictureUrl,
     ])
       await expect(
-        readHistory({ ...payload, items: [{ ...cover, picture_url: url }] }),
+        readHistory({ ...payload, items: [{ ...own, picture_url: url }] }),
       ).rejects.toThrow(ApiError)
   })
 

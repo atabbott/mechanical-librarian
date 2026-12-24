@@ -3693,13 +3693,20 @@ const mapCoverHistoryItem = (
   // X53: a cover decision is an owner choice or the automatic candidate.
   if (decisionOutcome !== undefined && !ownerOutcome && !automaticOutcome)
     throw new ApiError(502, `invalid_history_item_${String(index)}_decision_outcome`)
-  // A picture is the cover a choice or a keep named, never a declined change's (#2276).
+  // A picture is the cover this entry's own choice or keep named, never a
+  // declined change's nor another entry's, as the server's model checks (#2276).
   const pictureUrl = item.picture_url
   if (
     pictureUrl !== null &&
-    ownerOutcome !== 'accept' &&
-    ownerOutcome !== 'keep_current' &&
-    !automaticOutcome
+    ((ownerOutcome !== 'accept' && ownerOutcome !== 'keep_current' && !automaticOutcome) ||
+      (item.kind !== 'selected' && item.kind !== 'kept_incumbent') ||
+      item.decision_id === null ||
+      pictureUrl !==
+        `/api/v1/covers/history-choice?${new URLSearchParams({
+          case: item.review_case_id,
+          consideration: item.consideration_id,
+          decision: item.decision_id,
+        }).toString()}`)
   )
     throw new ApiError(502, `invalid_history_item_${String(index)}_picture`)
   const { policy } = consideration
