@@ -12,8 +12,9 @@ A reset (#2156) is the one reason the owner can act on here. Its page lists
 what the upgrade resets and asks for the owner password; `POST /finish-update`
 checks, in order, the exact Origin, a body of at most 4 KiB, exactly one
 password, page token and digest, that the token is this process's and the
-digest the page's, the attempt throttle and the password, then serves the
-finishing page and stops the server, handing the confirmed digest back
+digest the page's, the password's length, the attempt throttle and the
+password, then serves the finishing page and stops the server, handing the
+confirmed digest back
 (`FinishUpdate`). It still sets no cookie and reads no session: the password
 is the sign-in, for this one request.
 """
@@ -90,9 +91,14 @@ COPY: dict[str, str] = {
     "reset_kept": (
         "Your settings, write permissions, API keys and owner password are kept."
     ),
+    # Without an owner password the kept line cannot name it.
+    "reset_kept_no_password": (
+        "Your settings, write permissions and API keys are kept."
+    ),
     "reset_copy": (
-        "A copy of the database as it is now is kept as the restore point. "
-        "Delete it in Settings once you are satisfied."
+        "Finish upgrade first takes a copy of the database as it is now, the "
+        "restore point. It is kept for 30 days, or until you delete it in "
+        "Settings."
     ),
     "reset_previous": "To keep everything as it is, start the previous build again.",
     "password": "Owner password",
@@ -103,7 +109,14 @@ COPY: dict[str, str] = {
         "Too many password attempts from this device. Wait five minutes, then "
         "try again."
     ),
-    # The line sits by the field, under the list.
+    # A form from another process: its token is not this one's.
+    "restarted": (
+        "The container restarted after this page was shown, so nothing was "
+        "reset. This page is now current: enter the owner password again to "
+        "finish the upgrade."
+    ),
+    # The start's own second attempt found another ledger. The line sits by
+    # the field, under the list.
     "out_of_date": (
         "The database changed after this page was shown, so nothing was reset. "
         "Check the list above, then finish the upgrade."
@@ -113,15 +126,17 @@ COPY: dict[str, str] = {
         "Start the previous build, finish setup, then start this build again."
     ),
     "hash_unreadable": (
-        "The owner password hash file could not be read, so the password cannot "
-        "be checked. Check the file's path and permissions, then restart the "
-        "container."
+        "The owner password hash file could not be read, or holds no usable "
+        "Argon2id hash, so the upgrade cannot finish. Correct the file, then "
+        "restart the container."
     ),
     "finishing_title": "Upgrading · Mechanical Librarian",
     "finishing_heading": "Upgrading",
     "finishing": (
-        "Mechanical Librarian starts in a few minutes. Reload this page then."
+        "Mechanical Librarian starts in a few minutes. Until then the link "
+        "below does not answer."
     ),
+    "finishing_link": "Open Mechanical Librarian",
 }
 # The refusals end by naming the upgrades guide; on the page that name links
 # to it, as the sign-in page links its guide.
@@ -137,8 +152,9 @@ _HEALTH = frozenset({"/health/live", "/health/ready", "/health/owner"})
 WAITING_CSS = review_frontend.LOGIN_CSS + (
     "main p{margin:0;line-height:1.55;overflow-wrap:anywhere}\n"
     "main ul{margin:.5rem 0 1rem;padding-left:1.25rem;line-height:1.55;overflow-wrap:anywhere}\n"
-    "main ul+p{margin-bottom:.75rem}\n"
-    "#finish-status{min-height:1.3em;color:var(--danger);font-weight:700}\n"
+    "main p+p{margin-top:.75rem}\n"
+    "main [role=alert]{color:var(--danger);font-weight:700}\n"
+    "#finish-status{min-height:1.3em}\n"
 )
 # The form's limits (#2156): its body, its three fields and the password's
 # bytes, and the sign-in throttle's window and counts (#1384).
@@ -261,28 +277,41 @@ def finish_update(
 def reset_html(finish: FinishUpdate, status: str | None = None) -> str:
     """The reset's page: what it resets, what is kept, and the form, or why
     there is none. `status` names the line above the button; an out-of-date
-    confirmation shows its own. The page sends its Origin with the form,
-    which `no-referrer` would make `null`."""
+    confirmation shows its own, and focus starts in the field whenever a
+    line is shown. Without a form the page leaves out the restore point and
+    the previous build's line: the reason says what to do instead. The page
+    sends its Origin with the form, which `no-referrer` would make `null`,
+    and validates the field itself, so an empty one gets the page's own
+    line."""
     words = {key: html.escape(value) for key, value in COPY.items()}
     items = "".join(f"<li>{html.escape(word)}</li>" for word in finish.pending.words)
+    kept = (
+        "reset_kept_no_password"
+        if finish.unavailable == "no_password"
+        else "reset_kept"
+    )
     body = (
         f"<p>{words[Waiting.RESET]}</p>\n      <ul>{items}</ul>\n"
-        f"      <p>{words['reset_kept']}</p>\n      <p>{words['reset_copy']}</p>\n"
-        f"      <p>{words['reset_previous']}</p>"
+        f"      <p>{words[kept]}</p>"
     )
     if finish.verifier is None:
         assert finish.unavailable is not None
         form = f'<p role="alert">{words[finish.unavailable]}</p>'
     else:
+        body += (
+            f"\n      <p>{words['reset_copy']}</p>"
+            f"\n      <p>{words['reset_previous']}</p>"
+        )
         shown = status or ("out_of_date" if finish.pending.out_of_date else None)
         invalid = (
             ' aria-invalid="true"'
             if shown in {"enter_password", "wrong_password"}
             else ""
         )
-        form = f"""<form method="post" action="/finish-update">
+        focus = "" if shown is None else " autofocus"
+        form = f"""<form method="post" action="/finish-update" novalidate>
         <label for="password">{words["password"]}</label>
-        <input id="password" name="password" type="password" autocomplete="current-password" required aria-describedby="finish-status"{invalid}>
+        <input id="password" name="password" type="password" autocomplete="current-password" required aria-describedby="finish-status"{invalid}{focus}>
         <input type="hidden" name="token" value="{html.escape(finish.token)}">
         <input type="hidden" name="digest" value="{html.escape(finish.pending.digest)}">
         <p id="finish-status" role="alert">{"" if shown is None else words[shown]}</p>
@@ -297,11 +326,14 @@ def reset_html(finish: FinishUpdate, status: str | None = None) -> str:
 
 
 def finishing_html() -> str:
-    """The page a confirmed reset answers with, as the server stops."""
+    """The page a confirmed reset answers with, as the server stops. Its
+    link is a plain `GET` of the start page: reloading this answer would
+    send the form again."""
     return _page(
         "finishing_title",
         "finishing_heading",
-        f"<p>{html.escape(COPY['finishing'])}</p>",
+        f"<p>{html.escape(COPY['finishing'])}</p>\n"
+        f'      <p><a href="/">{html.escape(COPY["finishing_link"])}</a></p>',
     )
 
 
@@ -346,12 +378,14 @@ def _finish_route(
                 form["digest"].encode(), finish.pending.digest.encode()
             )
         ):
-            return page(409, "out_of_date")
-        if not finish.admit(client_identity(request, trusted_proxy_ips)):
-            return page(429, "throttled")
+            return page(409, "restarted")
+        # A password outside its bounds is never verified, so it counts as
+        # no attempt.
         password = form["password"]
         if not 1 <= len(password.encode()) <= _PASSWORD_BYTES:
             return page(400, "enter_password")
+        if not finish.admit(client_identity(request, trusted_proxy_ips)):
+            return page(429, "throttled")
         verifier = finish.verifier
         assert verifier is not None
         if not await run_in_threadpool(verifier, password):

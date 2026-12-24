@@ -55,6 +55,23 @@ _BRAND_CONTAINED = """() => {
   return mark.scrollWidth <= mark.clientWidth && mark.scrollHeight <= mark.clientHeight
     && mark.getBoundingClientRect().width === 32;
 }"""
+# The space between each paragraph of the card and the next.
+_PARAGRAPH_GAPS = """() => {
+  const paragraphs = [...document.querySelectorAll('.login-card > p')];
+  return paragraphs.slice(1).map((paragraph, index) =>
+    paragraph.getBoundingClientRect().top
+      - paragraphs[index].getBoundingClientRect().bottom);
+}"""
+_ROOT_PIXELS = "() => parseFloat(getComputedStyle(document.documentElement).fontSize)"
+# A colour token of the sign-in stylesheet, as the page computes it.
+_TOKEN_COLOUR = """token => {
+  const probe = document.createElement('p');
+  probe.style.color = `var(${token})`;
+  document.body.append(probe);
+  const colour = getComputedStyle(probe).color;
+  probe.remove();
+  return colour;
+}"""
 _GUIDE = (
     "https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/"
     "upgrades.md#the-waiting-page"
@@ -233,9 +250,12 @@ def test_the_reset_page_reads_and_finishes_with_the_owner_password(
     browser: Browser,
 ) -> None:
     """At every width, theme and text size the reset's page lists what it
-    resets without sideways scrolling; the password field then the button
-    take focus in order; a wrong password shows its status, and the owner
-    password shows the finishing page and confirms the page's digest."""
+    resets without sideways scrolling, each paragraph spaced from the next;
+    the password field then the button take focus in order; an empty field
+    gets the page's own line, a wrong password and a form from before a
+    restart each show theirs with focus back in the field, and the owner
+    password shows the finishing page, whose link opens the start page with
+    a plain GET, and confirms the page's digest."""
     stopped: list[None] = []
     finish = FinishUpdate(
         ResetPending(
@@ -275,6 +295,10 @@ def test_the_reset_page_reads_and_finishes_with_the_owner_password(
                         expect(
                             page.get_by_role("button", name=COPY["finish"])
                         ).to_be_visible()
+                        gaps = page.evaluate(_PARAGRAPH_GAPS)
+                        rem = page.evaluate(_ROOT_PIXELS)
+                        assert len(gaps) == 3, gaps
+                        assert min(gaps) >= 0.7 * rem, (width, size, gaps)
                 finally:
                     page.context.close()
         page = _open(browser, origin, width=390, scheme="light", saved=None, errors=[])
@@ -283,6 +307,12 @@ def test_the_reset_page_reads_and_finishes_with_the_owner_password(
             expect(page.get_by_label(COPY["password"])).to_be_focused()
             page.keyboard.press("Tab")
             expect(page.get_by_role("button", name=COPY["finish"])).to_be_focused()
+            # An empty field is sent: the page's line, not the browser's.
+            with page.expect_response(origin + "/finish-update") as empty:
+                page.get_by_role("button", name=COPY["finish"]).click()
+            assert empty.value.status == 400
+            expect(page.get_by_role("alert")).to_have_text(COPY["enter_password"])
+            expect(page.get_by_label(COPY["password"])).to_be_focused()
             page.get_by_label(COPY["password"]).fill("wrong")
             with page.expect_response(origin + "/finish-update") as refused:
                 page.get_by_role("button", name=COPY["finish"]).click()
@@ -291,13 +321,90 @@ def test_the_reset_page_reads_and_finishes_with_the_owner_password(
             expect(page.get_by_label(COPY["password"])).to_have_attribute(
                 "aria-invalid", "true"
             )
+            expect(page.get_by_label(COPY["password"])).to_be_focused()
+            # A page from before a restart carries another process's token.
+            page.locator('input[name="token"]').evaluate(
+                "input => { input.value = '0'.repeat(43); }"
+            )
+            page.get_by_label(COPY["password"]).fill(_PASSWORD)
+            with page.expect_response(origin + "/finish-update") as restarted:
+                page.get_by_role("button", name=COPY["finish"]).click()
+            assert restarted.value.status == 409
+            expect(page.get_by_role("alert")).to_have_text(COPY["restarted"])
+            expect(page.get_by_label(COPY["password"])).to_be_focused()
+            assert stopped == []
             page.get_by_label(COPY["password"]).fill(_PASSWORD)
             with page.expect_response(origin + "/finish-update") as finished:
                 page.get_by_role("button", name=COPY["finish"]).click()
             assert finished.value.status == 200
             expect(page).to_have_title(COPY["finishing_title"])
-            expect(page.locator("main p")).to_have_text(COPY["finishing"])
+            expect(page.locator(".login-card > p")).to_have_text(
+                [COPY["finishing"], COPY["finishing_link"]]
+            )
+            link = page.get_by_role("link", name=COPY["finishing_link"])
+            expect(link).to_have_attribute("href", "/")
+            assert link.evaluate("link => getComputedStyle(link).color") == (
+                page.evaluate(_TOKEN_COLOUR, "--accent-strong")
+            )
+            (gap,) = page.evaluate(_PARAGRAPH_GAPS)
+            assert gap >= 0.7 * page.evaluate(_ROOT_PIXELS)
+            with page.expect_request(origin + "/") as opened:
+                link.click()
+            assert opened.value.method == "GET"
+            assert opened.value.post_data is None
         finally:
             page.context.close()
     assert errors == []
     assert (finish.confirmed, stopped) == ("d" * 64, [None])
+
+
+@pytest.mark.parametrize(
+    ("unavailable", "kept"),
+    [
+        ("no_password", "reset_kept_no_password"),
+        ("hash_unreadable", "reset_kept"),
+    ],
+    ids=["no_password", "hash_unreadable"],
+)
+def test_without_a_verifier_the_reason_reads_as_the_alert(
+    browser: Browser, unavailable: str, kept: str
+) -> None:
+    """With no owner password to check, the page lists the reset, says what
+    is kept, and gives the reason as its alert, spaced from the line above
+    and styled as the form's status line is: danger colour, bold."""
+    finish = FinishUpdate(
+        ResetPending(("the test shelf and its labels",), "d" * 64),
+        None,
+        unavailable,
+        stop=lambda: None,
+    )
+    errors: list[str] = []
+    with _served(finish) as origin:
+        widths: tuple[tuple[int, Literal["light", "dark"]], ...] = (
+            (390, "light"),
+            (1440, "dark"),
+        )
+        for width, scheme in widths:
+            page = _open(
+                browser, origin, width=width, scheme=scheme, saved=None, errors=errors
+            )
+            try:
+                expect(page.locator(".login-card > p")).to_have_text(
+                    [COPY[Waiting.RESET], COPY[kept], COPY[unavailable]]
+                )
+                alert = page.get_by_role("alert")
+                expect(alert).to_have_text(COPY[unavailable])
+                expect(page.locator("form")).to_have_count(0)
+                style = alert.evaluate(
+                    "alert => [getComputedStyle(alert).color,"
+                    " getComputedStyle(alert).fontWeight]"
+                )
+                assert style == [page.evaluate(_TOKEN_COLOUR, "--danger"), "700"]
+                for size in ("", "200%"):
+                    set_root_text(page, size)
+                    assert page.evaluate(_NO_SIDEWAYS_SCROLL), (width, size)
+                    gaps = page.evaluate(_PARAGRAPH_GAPS)
+                    assert min(gaps) >= 0.7 * page.evaluate(_ROOT_PIXELS), gaps
+            finally:
+                page.context.close()
+    assert errors == []

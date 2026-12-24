@@ -221,6 +221,7 @@ def test_plain_http_sends_no_hsts() -> None:
 # Every key the reset's pages add to the one table of words.
 _RESET_WORDS = (
     "reset_kept",
+    "reset_kept_no_password",
     "reset_copy",
     "reset_previous",
     "password",
@@ -228,12 +229,14 @@ _RESET_WORDS = (
     "enter_password",
     "wrong_password",
     "throttled",
+    "restarted",
     "out_of_date",
     "no_password",
     "hash_unreadable",
     "finishing_title",
     "finishing_heading",
     "finishing",
+    "finishing_link",
 )
 _PASSWORD = "correct horse battery"
 _DIGEST = "d" * 64
@@ -344,34 +347,76 @@ def test_the_reset_page_names_what_it_resets_and_asks_for_the_password() -> None
     assert before.index("</ul>") < before.index(html.escape(COPY["reset_kept"]))
     for key in ("password", "finish"):
         assert html.escape(COPY[key]) in form
-    assert '<form method="post" action="/finish-update">' in page
+    # The page validates the field itself, so an empty one gets its line.
+    assert '<form method="post" action="/finish-update" novalidate>' in page
     assert re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', page) == [
         ("token", finish.token),
         ("digest", _DIGEST),
     ]
     assert _status(page) == ""
     assert 'autocomplete="current-password"' in page and "aria-invalid" not in page
+    assert "autofocus" not in page
     assert stopped == []
     assert len(finish.token) >= 43 and finish.token != _finish()[0].token
 
 
 def test_the_reset_page_says_when_the_confirmation_was_out_of_date() -> None:
+    """The start's own second attempt found another ledger: the page says
+    the database changed, not that the container restarted."""
     finish, _ = _finish(ResetPending(_PENDING.words, _DIGEST, out_of_date=True))
-    assert _status(_reset_client(finish).get("/").text) == COPY["out_of_date"]
+    page = _reset_client(finish).get("/").text
+    assert _status(page) == COPY["out_of_date"]
+    assert COPY["out_of_date"].startswith("The database changed after")
+    assert _status(page) != COPY["restarted"]
+    assert " autofocus>" in page
 
 
-@pytest.mark.parametrize("unavailable", ["no_password", "hash_unreadable"], ids=str)
-def test_without_a_verifier_the_page_offers_no_form(unavailable: str) -> None:
-    """No usable owner password: the page says why, and nothing accepts a
-    confirmation."""
+@pytest.mark.parametrize(
+    "status",
+    ["enter_password", "wrong_password", "throttled", "restarted", "out_of_date"],
+    ids=str,
+)
+def test_focus_starts_in_the_field_whenever_a_line_is_shown(status: str) -> None:
+    """Each refusal is a new page: focus goes back to the field, which the
+    line describes."""
+    finish, _ = _finish()
+    page = reset_html(finish, status)
+    (field,) = re.findall(r'<input id="password"[^>]*>', page)
+    assert field.endswith(" autofocus>")
+    assert 'aria-describedby="finish-status"' in field
+    assert _status(page) == COPY[status]
+    assert page.count("autofocus") == 1
+
+
+@pytest.mark.parametrize(
+    ("unavailable", "kept"),
+    [
+        ("no_password", "reset_kept_no_password"),
+        ("hash_unreadable", "reset_kept"),
+    ],
+    ids=["no_password", "hash_unreadable"],
+)
+def test_without_a_verifier_the_page_offers_no_form(
+    unavailable: str, kept: str
+) -> None:
+    """No usable owner password: the page lists the reset, says what is
+    kept and why it cannot finish, and nothing accepts a confirmation. It
+    leaves out the restore point, which no attempt can take, and the
+    previous build's line, which the reason replaces; with no owner
+    password the kept line does not name one."""
     finish, _ = _finish(verifier=False, unavailable=unavailable)
     client = _reset_client(finish)
     page = client.get("/").text
     assert "<form" not in page and "<input" not in page
+    assert re.findall(r"<p(?: role=\"alert\")?>(.*?)</p>", page) == [
+        html.escape(COPY[key]) for key in (Waiting.RESET, kept, unavailable)
+    ]
     assert re.findall(r'<p role="alert">(.*?)</p>', page) == [
         html.escape(COPY[unavailable])
     ]
-    assert page.index(html.escape(COPY["reset_previous"])) < page.index('role="alert"')
+    assert html.escape(COPY["reset_copy"]) not in page
+    assert html.escape(COPY["reset_previous"]) not in page
+    assert ("owner password are kept" in page) is (unavailable != "no_password")
     assert _post(client, _form(finish)).status_code == 405
     assert finish.confirmed is None
 
@@ -397,8 +442,13 @@ def test_the_owner_password_finishes_the_upgrade_and_stops_the_server() -> None:
     assert answer.headers["content-type"] == "text/html; charset=utf-8"
     _secured(answer.headers, hsts=True)
     assert "<title>Upgrading · Mechanical Librarian</title>" in answer.text
-    (paragraph,) = re.findall(r"<p>(.*?)</p>", answer.text)
-    assert paragraph == COPY["finishing"]
+    # Its own line, then a plain link to the start page: reloading this
+    # answer would send the form again.
+    assert re.findall(r"<p>(.*?)</p>", answer.text) == [
+        COPY["finishing"],
+        f'<a href="/">{COPY["finishing_link"]}</a>',
+    ]
+    assert "<form" not in answer.text
     assert (finish.confirmed, stopped) == (_DIGEST, [None])
 
 
@@ -534,17 +584,22 @@ def test_a_body_that_is_not_the_three_fields_is_refused(body: str | bytes) -> No
 
 
 @pytest.mark.parametrize("field", ["token", "digest"], ids=str)
-def test_a_stale_page_is_out_of_date_and_not_counted(field: str) -> None:
-    """Another process's token or another page's digest: nothing is reset,
-    the page is shown again with this process's, and no attempt is
-    counted."""
+def test_a_stale_page_says_the_container_restarted_and_is_not_counted(
+    field: str,
+) -> None:
+    """Another process's token or another page's digest, as from a page
+    left open across a restart: nothing is reset, the page is shown again
+    with this process's, it says the container restarted (the database did
+    not change), and no attempt is counted."""
     finish, stopped = _finish()
     client = _reset_client(finish)
     for _ in range(6):
         answer = _post(client, _form(finish, **{field: "0" * 43}))
         assert answer.status_code == 409
-        assert answer.content == reset_html(finish, "out_of_date").encode()
-    assert _status(answer.text) == COPY["out_of_date"]
+        assert answer.content == reset_html(finish, "restarted").encode()
+    assert _status(answer.text) == COPY["restarted"]
+    assert COPY["restarted"].startswith("The container restarted after")
+    assert _status(answer.text) != COPY["out_of_date"]
     assert _post(client, _form(finish)).status_code == 200
     assert stopped == [None]
 
@@ -553,11 +608,20 @@ def test_a_stale_page_is_out_of_date_and_not_counted(field: str) -> None:
     "password", ["", "é" * 512 + "x"], ids=["empty", "over_1024_bytes"]
 )
 def test_a_password_outside_its_bounds_asks_for_it(password: str) -> None:
-    finish, _ = _finish()
-    answer = _post(_reset_client(finish), _form(finish, password=password))
-    assert answer.status_code == 400
-    assert _status(answer.text) == COPY["enter_password"]
-    assert 'aria-invalid="true"' in answer.text
+    """It is checked before the throttle: it is never verified, so it uses
+    up no attempt, however many times it is sent."""
+    finish, stopped = _finish()
+    client = _reset_client(finish)
+    for _ in range(6):
+        answer = _post(client, _form(finish, password=password))
+        assert answer.status_code == 400
+        assert _status(answer.text) == COPY["enter_password"]
+        assert 'aria-invalid="true"' in answer.text
+    assert len(finish._attempts) == 0
+    for _ in range(4):
+        assert _post(client, _form(finish, password="wrong")).status_code == 401
+    assert _post(client, _form(finish)).status_code == 200
+    assert stopped == [None]
 
 
 def test_a_wrong_password_is_not_accepted() -> None:
@@ -572,21 +636,22 @@ def test_a_wrong_password_is_not_accepted() -> None:
 
 
 def test_attempts_are_throttled_per_client_before_the_password() -> None:
-    """Five attempts from one client in five minutes, whatever their
-    password, then 429 without checking it; another client still gets
-    its five, and the window frees them."""
+    """Five attempts from one client in five minutes, then 429 without
+    checking the password; a password outside its bounds is still refused
+    as such, before the throttle; another client still gets its five, and
+    the window frees them."""
     clock = _Clock()
     finish, stopped = _finish(clock=clock)
     client = _reset_client(finish, trusted_proxy_ips=("testclient",))
     first = {"x-forwarded-for": "192.0.2.1"}
-    for password in ("", "wrong", "wrong", "wrong", "wrong"):
-        assert _post(client, _form(finish, password), headers=first).status_code in {
-            400,
-            401,
-        }
+    for _ in range(5):
+        answer = _post(client, _form(finish, "wrong"), headers=first)
+        assert answer.status_code == 401
     throttled = _post(client, _form(finish), headers=first)
     assert throttled.status_code == 429
     assert _status(throttled.text) == COPY["throttled"]
+    empty = _post(client, _form(finish, ""), headers=first)
+    assert (empty.status_code, _status(empty.text)) == (400, COPY["enter_password"])
     assert finish.confirmed is None
     other = {"x-forwarded-for": "192.0.2.2"}
     assert _post(client, _form(finish, "wrong"), headers=other).status_code == 401
