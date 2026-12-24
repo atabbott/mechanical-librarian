@@ -1025,7 +1025,7 @@ brackets are GitHub issues.
   library and medium, the questions asked per 100 books, the automatic
   decisions by what they did, the abstentions, the extraction failures and how
   each provider's lookups ended. Rebuild checks saves it as
-  `settled-library-report.json` (#TRACKING).
+  `settled-library-report.json` (#2340).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a

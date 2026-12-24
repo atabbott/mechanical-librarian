@@ -9,12 +9,13 @@ cold-start report it builds from the same reads is embedded unchanged under
 
 Beside it the report says whether the install is quiet and settled. Quiet
 means nothing would run again by itself: no scan, work, retry, delivery,
-reviewer request or provider recovery job is due, apart from a finished
-work's scheduled search and the library poll. A failed work or a recovery job
-whose source failed its last checks is tried again every day for ever, so
-``quiescent_apart_from_daily_retries`` leaves those out. Settled also needs
-every recovery job finished or given up and nothing waiting for the owner.
-Without ``--recovery-database`` neither can be known and both are null.
+reviewer request, cover answer or provider recovery job is due, apart from a
+finished work's scheduled search, a kept case's retirement and the library
+poll. A failed work or a recovery job whose source failed its last checks is
+tried again every day for ever, so ``quiescent_apart_from_daily_retries``
+leaves those out. Settled also needs every recovery job finished or given
+up and nothing waiting for the owner. Without ``--recovery-database`` neither
+can be known and both are null.
 
 It also counts, per library and medium, the books, the questions the owner is
 asked, the automatic decisions by what they did, the automatic abstentions by
@@ -50,9 +51,15 @@ from mechanical_librarian.adapters.persistence.provider_recovery import (
     ProviderRecoveryStoreError,
     SQLiteProviderRecoveryStore,
 )
+from mechanical_librarian.adapters.persistence.review_preparation import (
+    _FAILED_ANSWER_PACE_SQL,
+    _FAILED_ANSWER_SQL,
+    _proposal_actionable,
+)
 from mechanical_librarian.adapters.persistence.review_sql import (
     _CURRENT_COVER_ATTENTION_AUTHORITY_SQL,
     _CURRENT_LIBRARY_FROM_SQL,
+    _LATEST_VERIFIED_WRITE_SQL,
     _REVIEW_ATTENTION_SQL,
     _STORED_COVER_ATTENTION_AUTHORITY_SQL,
 )
@@ -65,6 +72,7 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import canonical_target_fields
 from mechanical_librarian.domain.provider_recovery import MAX_RECOVERY_ATTEMPT
+from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS
 
 # Direct execution puts scripts/ on sys.path; the test import resolves the
 # report as the scripts namespace package.
@@ -212,6 +220,31 @@ _CONDITIONS_SQL = (
     "WHERE state IN ('paused','checking')"
 )
 _PAUSED_SQL = "SELECT paused FROM review_preparation_owner_control WHERE singleton=1"
+# Each current case's current cover comparison whose reviewer answer failed
+# and that the owner has not decided (#2289), with its proposal set and
+# whether the answer's pace asks it again at all. Bound to `_END_OF_TIME` as
+# `:now`, the pace's hours always pass, leaving its limit: five failures in a
+# row under one reviewer.
+_COVER_ANSWERS_SQL = (
+    "SELECT ml.connection_name,ml.library_name,ml.proposal_set_id,"
+    + _FAILED_ANSWER_PACE_SQL
+    + " FROM current_review_packages ml "
+    "JOIN current_cover_considerations pointer "
+    "ON pointer.review_case_id=ml.review_case_id "
+    "JOIN cover_considerations consideration "
+    "ON consideration.consideration_id=pointer.consideration_id "
+    "WHERE " + _FAILED_ANSWER_SQL
+)
+_END_OF_TIME = 2**63 - 1
+# Each current case kept for a recent write (#1523), by its work.
+_KEPT_SQL = (
+    "SELECT pointer.connection_name,pointer.library_name,pointer.item_id "
+    "FROM current_review_case_lineages pointer "
+    "JOIN review_case_transitions transition "
+    "ON transition.transition_id=pointer.transition_id "
+    "WHERE pointer.outcome IN ('admitted','superseded') "
+    "AND transition.reason='recent_write'"
+)
 _LAST_ACCESS_SQL = (
     "SELECT ml.connection_name,ml.library_name,"
     "MAX(json_extract(provider.value,'$.accessed_at')) "
@@ -261,39 +294,52 @@ _ABSTENTIONS_SQL = (
     "WHERE json_extract(outcome.value,'$.disposition')='abstention' "
     "GROUP BY 1,2,3,4,5,6"
 )
-# The recovery job rules (#1238 contract S4), first match wins. `h` is the
-# job's own scope health in the job's generation.
+# A spent member: failed at its fifth attempt, or queued at it, which the next
+# claim fails before anything else (`_terminalize_exhausted_jobs`).
+_SPENT_SQL = "(j.attempt>=5 AND j.state IN ('failed','queued'))"
+# Whether another member of the job's scope is queued or running below its
+# fifth attempt: one that keeps a claim of the scope from finding nothing.
+_SCOPE_ACTIVE_SQL = (
+    "EXISTS (SELECT 1 FROM provider_recovery_jobs active "
+    "WHERE active.connection=j.connection AND active.adapter=j.adapter "
+    "AND active.scope=j.scope AND active.generation=j.generation "
+    "AND active.attempt<5 AND active.state IN ('queued','running'))"
+)
+# The recovery job rules (#1238 contract S4 and A1), first match wins. `h` is
+# the job's own scope health in the job's generation; `:last` the last
+# recovery attempt.
 _RECOVERY_RULES_SQL = (
     "SELECT j.connection,j.adapter,j.target_connection,j.library,CASE "
     "WHEN j.state='complete' THEN 'completed' "
-    "WHEN j.generation<? THEN 'pending_generation' "
+    "WHEN j.generation<:generation THEN 'pending_generation' "
     # A store holding a newer generation than the settings is refused.
-    "WHEN j.generation>? THEN 'inconsistent' "
-    "WHEN h.state='dormant' OR (j.state='failed' AND j.attempt>=5 AND EXISTS ("
+    "WHEN j.generation>:generation THEN 'inconsistent' "
+    "WHEN h.state='dormant' OR (" + _SPENT_SQL + " AND EXISTS ("
     "SELECT 1 FROM provider_recovery_health dormant "
     "WHERE dormant.connection=j.connection AND dormant.adapter=j.adapter "
     "AND dormant.generation=j.generation AND dormant.state='dormant')) "
     "THEN 'dormant' "
-    "WHEN j.state IN ('queued','running') "
+    "WHEN j.state IN ('queued','running') AND NOT " + _SPENT_SQL + " "
     "AND h.state IN ('waiting','checking','fanout') THEN 'scheduled' "
     "WHEN j.state='stale' THEN 'stale' "
     "WHEN j.state='failed' AND j.attempt<5 THEN 'ended_early' "
     # The scope `_terminalize_exhausted_jobs` queues spent members again for.
-    "WHEN j.state='failed' AND (h.state='recovered' OR "
-    "(h.state IN ('waiting','exhausted') AND h.attempt=?)) AND NOT EXISTS ("
-    "SELECT 1 FROM provider_recovery_jobs active "
-    "WHERE active.connection=j.connection AND active.adapter=j.adapter "
-    "AND active.scope=j.scope AND active.generation=j.generation "
-    "AND active.state IN ('queued','running')) AND NOT EXISTS ("
+    "WHEN " + _SPENT_SQL + " AND (h.state='recovered' OR "
+    "(h.state IN ('waiting','exhausted') AND h.attempt=:last)) "
+    "AND NOT " + _SCOPE_ACTIVE_SQL + " AND NOT EXISTS ("
     "SELECT 1 FROM provider_recovery_health owner "
     "WHERE owner.connection=j.connection AND owner.adapter=j.adapter "
     "AND owner.generation=j.generation "
     "AND owner.state IN ('checking','fanout','dormant')) THEN 'spent_requeued' "
-    "WHEN j.state='failed' AND h.state='exhausted' AND h.attempt<? "
+    # An exhausted scope below the last attempt is never claimed again; a
+    # waiting one with nothing to claim is exhausted at its next claim at the
+    # same attempt (`complete_missing_jobs`), so neither queues it again.
+    "WHEN " + _SPENT_SQL + " AND h.attempt<:last AND (h.state='exhausted' OR "
+    "(h.state='waiting' AND NOT " + _SCOPE_ACTIVE_SQL + ")) "
     "THEN 'spent_given_up' "
-    "WHEN j.state='failed' THEN 'spent_pending' "
+    "WHEN " + _SPENT_SQL + " THEN 'spent_pending' "
     "ELSE 'inconsistent' END,"
-    "COALESCE(h.attempt=?,0),count(*) "
+    "COALESCE(h.attempt=:last,0),count(*) "
     "FROM provider_recovery_jobs j LEFT JOIN provider_recovery_health h "
     "ON h.connection=j.connection AND h.adapter=j.adapter AND h.scope=j.scope "
     "AND h.generation=j.generation GROUP BY 1,2,3,4,5,6 ORDER BY 1,2,3,4,5,6"
@@ -359,6 +405,43 @@ def _decision_rows(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
     return [(*key, count) for key, count in sorted(counts.items(), key=str)]
 
 
+def _cover_answer_rows(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
+    """(connection, library, paced, count) of failed cover answers.
+
+    A paced answer is asked again by itself; one past its limit only by a
+    reviewer save or Scan now. A kept case asks no advice, so neither asks
+    its answer again and it is not counted.
+    """
+    counts: Counter[tuple[object, object, bool]] = Counter()
+    for name, library, proposal_set_id, paced in connection.execute(
+        _COVER_ANSWERS_SQL, {"now": _END_OF_TIME}
+    ).fetchall():
+        if _proposal_actionable(connection, proposal_set_id):
+            counts[(name, library, bool(paced))] += 1
+    return [(*key, count) for key, count in sorted(counts.items(), key=str)]
+
+
+def _kept_rows(connection: sqlite3.Connection) -> list[tuple[object, ...]]:
+    """(connection, library, count, first retirement) of kept cases.
+
+    A case kept for a recent write goes back to admission, which retires it,
+    at the first discovery once its work's latest verified write is 30 days
+    old (#1523).
+    """
+    retirements: dict[tuple[object, object], list[int]] = {}
+    for name, library, item in connection.execute(_KEPT_SQL).fetchall():
+        (written,) = connection.execute(
+            _LATEST_VERIFIED_WRITE_SQL, (name, library, item)
+        ).fetchone()
+        retirements.setdefault((name, library), []).append(
+            (written or 0) + KEPT_CASE_SECONDS
+        )
+    return [
+        (*key, len(times), min(times))
+        for key, times in sorted(retirements.items(), key=str)
+    ]
+
+
 def settled_snapshot(
     connection: sqlite3.Connection, generated_at: int
 ) -> dict[str, object]:
@@ -380,6 +463,8 @@ def settled_snapshot(
             "last_access": rows(connection, _LAST_ACCESS_SQL),
             "decisions": _decision_rows(connection),
             "abstentions": rows(connection, _ABSTENTIONS_SQL),
+            "cover_answers": _cover_answer_rows(connection),
+            "kept": _kept_rows(connection),
         }
     finally:
         connection.execute("COMMIT")
@@ -402,17 +487,13 @@ def _read_settlement(path: Path, generation: int) -> dict[str, object]:
     try:
         connection.execute("BEGIN")
         try:
-            rules = cold_start._rows(
-                connection,
-                _RECOVERY_RULES_SQL,
-                (
-                    generation,
-                    generation,
-                    MAX_RECOVERY_ATTEMPT,
-                    MAX_RECOVERY_ATTEMPT,
-                    MAX_RECOVERY_ATTEMPT,
-                ),
-            )
+            rules = [
+                tuple(row)
+                for row in connection.execute(
+                    _RECOVERY_RULES_SQL,
+                    {"generation": generation, "last": MAX_RECOVERY_ATTEMPT},
+                ).fetchall()
+            ]
         finally:
             connection.execute("COMMIT")
     except sqlite3.Error as error:
@@ -530,6 +611,9 @@ def _quiescence(
         ),
         "outbox_undelivered": total("outbox", 2),
         "description_requests": total("description_requests", 2),
+        "cover_answers_retrying": sum(
+            cast("int", row[3]) for row in configured("cover_answers") if row[2]
+        ),
         "reviewer_requests_in_flight": cast(
             "int", cast("list[tuple[object, ...]]", settled["reviewer_requests"])[0][0]
         ),
@@ -541,6 +625,9 @@ def _quiescence(
     }
     waiting = {
         "failed_works": sum(cast("int", row[8]) for row in failed if row[5]),
+        "cover_answers_waiting": sum(
+            cast("int", row[3]) for row in configured("cover_answers") if not row[2]
+        ),
         "connections_refused": sum(
             1 for row in conditions if row[1] in _REFUSED_CONDITIONS
         ),
@@ -568,6 +655,10 @@ def _quiescence(
         "research_due": total("research", 3),
         "next_research_at": min(due, default=None),
         "next_library_poll_at": poll,
+        "kept_for_recent_write": total("kept", 2),
+        "next_kept_retirement_at": min(
+            (cast("int", row[3]) for row in configured("kept")), default=None
+        ),
     }
     requested = [
         cast("int", row[4]) for row in configured("scans") if row[4] is not None

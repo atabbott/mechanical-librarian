@@ -2,9 +2,10 @@
 
 The report's reads run against real stores, whose rows the tests write
 directly where no product path is cheap to drive. The recovery job rules are
-also checked against the store's own consumers: a claim queues again the
-spent members the report says will run, and leaves the ones it says were
-given up; the scheduled lookup finds the jobs the report schedules.
+also checked against their real consumers: the app's recovery runner tries
+the spent members the report says will run and never the ones it says were
+given up, and the store's scheduled lookup finds the jobs the report
+schedules. Failed cover answers are checked against discovery's own test.
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ import hashlib
 import io
 import json
 import re
-import shutil
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
@@ -31,11 +31,17 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     SQLiteProviderRecoveryStore,
 )
+from mechanical_librarian.adapters.persistence.review_preparation import (
+    _FAILED_ANSWER_DUE_SQL,
+)
 from mechanical_librarian.adapters.persistence.schema import _pin_fingerprint
 from mechanical_librarian.application.configuration import (
     ApplicationConfiguration,
     LibraryConfiguration,
     ReviewWebConfiguration,
+)
+from mechanical_librarian.application.provider_recovery_runner import (
+    ScopedProviderRecoveryRunner,
 )
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
@@ -45,6 +51,8 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.review_case import KEPT_CASE_SECONDS
+from tests.support.owner_values import OwnerStore
 from tests.support.review_cases import _report as _plain_report
 from tests.unit.test_bibliographic_bundles import _bibliographic_report
 from tests.unit.test_bibliographic_bundles import _source as _bibliographic_source
@@ -57,6 +65,8 @@ from tests.unit.test_cold_start_report import (
     _seed_store_with_one_work,
     _write_bootstrap,
 )
+from tests.unit.test_kept_review_case import _read_back as _read_back_kept
+from tests.unit.test_kept_review_case import _write as _write_kept_title
 
 _GENERATED_AT = 10_000
 _ACCESSED = "1970-01-01T00:16:40.000000Z"  # 1000 in epoch seconds
@@ -320,6 +330,8 @@ def test_a_quiet_store_is_quiescent_and_settled_despite_due_searches(
         "next_research_at": 20_000,
         # No review settings, so no poll interval to add.
         "next_library_poll_at": None,
+        "kept_for_recent_write": 0,
+        "next_kept_retirement_at": None,
     }
     # The earliest recorded request is the first-boot scan's; the last
     # provider activity the later of the job attempt and the report access.
@@ -458,6 +470,24 @@ def _busy(tmp_path: Path, name: str) -> Path:
         ("condition-authentication", "connections_refused", True, True),
         ("condition-authorization", "connections_refused", True, True),
     ),
+    ids=(
+        "scan",
+        "queued",
+        "delayed",
+        "running",
+        "stale",
+        "retrying",
+        "daily",
+        "outbox",
+        "reviewer",
+        "description",
+        "condition-unavailable",
+        "owner",
+        "paused",
+        "condition-tls",
+        "condition-authentication",
+        "condition-authorization",
+    ),
 )
 def test_each_thing_left_to_do_or_held_for_the_owner_is_named(
     tmp_path: Path, name: str, key: str, quiescent: bool, relaxed: bool
@@ -501,6 +531,9 @@ def _rule_store(path: Path) -> Path:
             ("p8", "ebooks", 2, "failed", 5),
             ("p9", "ebooks", 2, "failed", 5),
             ("p10", "ebooks", 2, "queued", 0),
+            ("p9", "ebooks", 2, "queued", 0),
+            ("p8b", "ebooks", 2, "failed", 5),
+            ("p8c", "ebooks", 2, "queued", 5),
         ),
         health=(
             ("p3", "ebooks", 2, "dormant", 0, None),
@@ -512,23 +545,10 @@ def _rule_store(path: Path) -> Path:
             ("p8", "ebooks", 2, "exhausted", 3, None),
             ("p9", "ebooks", 2, "waiting", 2, 100),
             ("p10", "ebooks", 2, "exhausted", 0, None),
+            ("p8b", "ebooks", 2, "waiting", 2, 100),
+            ("p8c", "ebooks", 2, "waiting", 1, 100),
         ),
     )
-
-
-def _job_state(path: Path, provider: str, scope: str = "ebooks") -> tuple[object, ...]:
-    connection = sqlite3.connect(path)
-    try:
-        return cast(
-            "tuple[object, ...]",
-            connection.execute(
-                "SELECT state,attempt FROM provider_recovery_jobs "
-                "WHERE connection=? AND scope=?",
-                (provider, scope),
-            ).fetchone(),
-        )
-    finally:
-        connection.close()
 
 
 def test_every_recovery_job_is_classed_by_the_first_rule_it_meets(
@@ -553,6 +573,9 @@ def test_every_recovery_job_is_classed_by_the_first_rule_it_meets(
         ("p6", "ended_early", False),
         ("p7", "spent_requeued", True),
         ("p8", "spent_given_up", False),
+        ("p8b", "spent_given_up", False),
+        ("p8c", "spent_given_up", False),
+        ("p9", "scheduled", False),
         ("p9", "spent_pending", False),
         ("p10", "inconsistent", False),
     }
@@ -560,19 +583,19 @@ def test_every_recovery_job_is_classed_by_the_first_rule_it_meets(
         "completed": 1,
         "pending_generation": 1,
         "dormant": 2,
-        "scheduled": 2,
+        "scheduled": 3,
         "stale": 1,
         "ended_early": 1,
         "spent_requeued": 1,
-        "spent_given_up": 1,
+        "spent_given_up": 3,
         "spent_pending": 1,
         "inconsistent": 2,
     }
     assert settlement["jobs"] == {
-        "total": 13,
+        "total": 16,
         "completed": 1,
-        "terminal": 3,
-        "will_run": 5,
+        "terminal": 5,
+        "will_run": 6,
         "waiting_for_owner": 2,
         "inconsistent": 2,
         "will_run_daily": 2,
@@ -595,19 +618,112 @@ def test_every_recovery_job_is_classed_by_the_first_rule_it_meets(
     finally:
         store.close()
 
-    # A claim queues again the spent member the report says will run, and
-    # leaves the given-up, the pending and the dormant-held ones failed.
-    claimed = tmp_path / "claimed.sqlite"
-    shutil.copyfile(path, claimed)
-    writer = SQLiteProviderRecoveryStore.open(claimed)
+
+def _tried(path: Path) -> tuple[list[str], tuple[object, ...]]:
+    """The members the runner tries in the app's own runs, an hour, two days
+    and forty days on, and the first member's state and attempt after them.
+
+    Each run claims a scope, then its canary or, with none, settles the scope
+    without one, as `ScopedProviderRecoveryRunner.run_one` does in the app.
+    Every try answers.
+    """
+    tried: list[str] = []
+    store = SQLiteProviderRecoveryStore.open(path)
+    runner = ScopedProviderRecoveryRunner(
+        store=store,
+        generation=1,
+        retry=lambda _recovery, job, _renew: tried.append(job.member_id),
+        classify_failure=lambda _error: ("transient", None),
+    )
     try:
-        writer.claim_one(generation=2, now=200, token="token-1")
+        for now in (200, 200 + 2 * 86_400, 200 + 40 * 86_400):
+            for run in range(8):
+                if runner.run_one(now=now, token=f"run-{now}-{run}").state == "idle":
+                    break
+        (state,) = store._connection.execute(
+            "SELECT state,attempt FROM provider_recovery_jobs "
+            "WHERE member_id='report-p-ebooks-0'"
+        ).fetchall()
     finally:
-        writer.close()
-    assert _job_state(claimed, "p7") == ("queued", 0)
-    assert _job_state(claimed, "p8") == ("failed", 5)
-    assert _job_state(claimed, "p9") == ("failed", 5)
-    assert _job_state(claimed, "p3", "audio") == ("failed", 5)
+        store.close()
+    return tried, tuple(state)
+
+
+@pytest.mark.parametrize(
+    ("jobs", "health", "rules"),
+    (
+        (
+            (("p", "ebooks", 1, "failed", 5),),
+            (("p", "ebooks", 1, "waiting", 2, 100),),
+            {("spent_given_up", False)},
+        ),
+        (
+            (("p", "ebooks", 1, "queued", 5),),
+            (("p", "ebooks", 1, "waiting", 2, 100),),
+            {("spent_given_up", False)},
+        ),
+        (
+            (("p", "ebooks", 1, "failed", 5), ("p", "ebooks", 1, "queued", 0)),
+            (("p", "ebooks", 1, "waiting", 2, 100),),
+            {("spent_pending", False), ("scheduled", False)},
+        ),
+        (
+            (("p", "ebooks", 1, "failed", 5),),
+            (("p", "ebooks", 1, "waiting", 5, 100),),
+            {("spent_requeued", True)},
+        ),
+        (
+            (("p", "ebooks", 1, "queued", 5),),
+            (("p", "ebooks", 1, "waiting", 5, 100),),
+            {("spent_requeued", True)},
+        ),
+        ((("p", "ebooks", 1, "failed", 5),), (), {("spent_requeued", False)}),
+        (
+            (("p", "ebooks", 1, "failed", 5),),
+            (("p", "ebooks", 1, "exhausted", 3, None),),
+            {("spent_given_up", False)},
+        ),
+    ),
+    ids=(
+        "failed-under-waiting-scope-nothing-to-claim",
+        "queued-under-waiting-scope-nothing-to-claim",
+        "failed-beside-a-member-to-claim",
+        "failed-under-scope-at-last-attempt",
+        "queued-under-scope-at-last-attempt",
+        "failed-under-recovered-scope",
+        "failed-under-exhausted-scope",
+    ),
+)
+def test_the_runner_tries_a_spent_member_only_when_the_report_says_it_will_run(
+    tmp_path: Path,
+    jobs: tuple[tuple[object, ...], ...],
+    health: tuple[tuple[object, ...], ...],
+    rules: set[tuple[str, bool]],
+) -> None:
+    """Each store holds only the scope under test. A spent member the report
+    counts as will run is tried by the runner; one it counts as given up is
+    never tried, however long the runner goes on, and stays failed.
+
+    Negative controls: with the waiting-scope half of `spent_given_up` taken
+    out of the rules, the first two cases are reported as will run while the
+    runner exhausts their scope without trying them; with `scheduled` taking
+    a member queued at its fifth attempt, or the scope's active check
+    counting one, the queued cases are misclassed."""
+    path = _recovery(tmp_path / "provider-recovery.sqlite", jobs=jobs, health=health)
+
+    settlement = settled._settlement(settled._read_settlement(path, 1))
+    tried, spent = _tried(path)
+
+    groups = cast("list[dict[str, object]]", settlement["groups"])
+    assert {(group["rule"], group["daily"]) for group in groups} == rules
+    will_run = ("spent_given_up", False) not in rules
+    assert ("report-p-ebooks-0" in tried) is will_run
+    if will_run:
+        assert spent[0] == "complete"
+    else:
+        assert spent == ("failed", 5)
+    after = settled._settlement(settled._read_settlement(path, 1))
+    assert cast("dict[str, int]", after["jobs"])["will_run"] == 0
 
 
 def test_daily_recovery_retries_leave_only_the_relaxed_flag_true(
@@ -621,7 +737,7 @@ def test_daily_recovery_retries_leave_only_the_relaxed_flag_true(
     )
     weekly = _recovery(
         tmp_path / "pending.sqlite",
-        jobs=(("p9", "ebooks", 1, "failed", 5),),
+        jobs=(("p9", "ebooks", 1, "failed", 5), ("p9", "ebooks", 1, "queued", 0)),
         health=(("p9", "ebooks", 1, "waiting", 2, 100),),
     )
     held = _recovery(
@@ -643,6 +759,167 @@ def test_daily_recovery_retries_leave_only_the_relaxed_flag_true(
         "pending": (False, False, False),
         "held": (True, True, False),
     }
+
+
+def _fail_cover_answers(
+    database: Path, failures: int, *, review_case_id: str | None = None
+) -> None:
+    """Supersede a current cover comparison by `failures` comparisons in a
+    row whose reviewer answer failed, an hour apart from 1000.
+
+    Without `review_case_id` the store's one current comparison is copied;
+    with it the case gets a first comparison of its own.
+    """
+    connection = sqlite3.connect(database)
+    connection.create_function(
+        "ml_pin_fingerprint", 2, _pin_fingerprint, deterministic=True
+    )
+    with connection:
+        if review_case_id is not None:
+            first = "cover_consideration_" + _hex("first")
+            connection.execute(
+                "INSERT INTO cover_considerations(consideration_id,review_case_id,"
+                "report_id,replay_digest,document_digest,supersedes_id,occurred_at,"
+                "currentness_document,document) SELECT ?,review_case_id,report_id,"
+                "?,?,NULL,900,'{\"manual_ready\":0}',"
+                "json_object('report_document_digest',?) "
+                "FROM review_cases WHERE review_case_id=?",
+                (
+                    first,
+                    _hex("replay"),
+                    _hex("document"),
+                    _hex("report"),
+                    review_case_id,
+                ),
+            )
+            connection.execute(
+                "INSERT INTO current_cover_considerations VALUES(?,?)",
+                (review_case_id, first),
+            )
+        (current,) = connection.execute(
+            "SELECT consideration_id FROM current_cover_considerations"
+        ).fetchone()
+        for index in range(failures):
+            later = "cover_consideration_" + _hex(f"failed-{index}")
+            connection.execute(
+                "INSERT INTO cover_considerations(consideration_id,review_case_id,"
+                "report_id,replay_digest,document_digest,supersedes_id,occurred_at,"
+                "currentness_document,document) SELECT ?,review_case_id,report_id,"
+                "replay_digest,document_digest,consideration_id,?,"
+                "currentness_document,json_set(document,'$.reviewer_failure',"
+                "json(?),'$.reviewer_engine','openrouter','$.reviewer_model',"
+                "'synthetic/reviewer','$.reviewer_access_revision',7) "
+                "FROM cover_considerations WHERE consideration_id=?",
+                (
+                    later,
+                    1000 + index * 3600,
+                    json.dumps({"attempts": [], "code": "unavailable"}),
+                    current,
+                ),
+            )
+            connection.execute(
+                "UPDATE current_cover_considerations SET consideration_id=? "
+                "WHERE consideration_id=?",
+                (later, current),
+            )
+            current = later
+    connection.close()
+
+
+def _asked_again_by_its_pace(database: Path) -> bool:
+    """Whether discovery's own test asks the current failed answer again at
+    some time under a ready reviewer at the answer's revision."""
+    connection = sqlite3.connect(database)
+    try:
+        (due,) = connection.execute(
+            "SELECT " + _FAILED_ANSWER_DUE_SQL + " FROM current_cover_considerations "
+            "pointer JOIN cover_considerations consideration "
+            "ON consideration.consideration_id=pointer.consideration_id",
+            {"ready": 7, "now": 1_000_000_000},
+        ).fetchone()
+    finally:
+        connection.close()
+    return bool(due)
+
+
+@pytest.mark.parametrize(
+    ("failures", "retrying", "waiting"),
+    ((1, 1, 0), (5, 1, 0), (6, 0, 1)),
+    ids=("one-failure", "five-failures-in-a-row", "six-failures-in-a-row"),
+)
+def test_a_failed_cover_answer_is_retrying_until_its_sixth_failure(
+    tmp_path: Path, failures: int, retrying: int, waiting: int
+) -> None:
+    """A failed cover answer within its pace is asked again by itself, so the
+    install is not quiet; after the sixth failure in a row only a reviewer
+    save or Scan now asks it, so the install is quiet and not settled. The
+    report agrees with discovery's own test of the same rows.
+
+    Negative controls: binding `:now` to the report's generation time
+    instead of the end of time, an answer within its pace but not yet due is
+    counted as waiting for the owner; leaving out the pace, the sixth failure
+    is counted as retrying."""
+    database = tmp_path / "application.sqlite3"
+    repository = open_repository(database)
+    _publish_current_cover_consideration(
+        repository,
+        root=tmp_path,
+        connection="primary",
+        library="ebooks",
+        item="covered",
+        identity="4",
+    )
+    repository.close()
+    _fail_cover_answers(database, failures)
+
+    report = _assemble(
+        database, _recovery(tmp_path / "provider-recovery.sqlite"), generated_at=1500
+    )
+
+    quiescence = cast("dict[str, dict[str, object]]", report["quiescence"])
+    assert quiescence["will_run"]["cover_answers_retrying"] == retrying
+    assert quiescence["waiting_for_owner"]["cover_answers_waiting"] == waiting
+    assert _asked_again_by_its_pace(database) is bool(retrying)
+    flags = cast("dict[str, object]", report["quiescence"])
+    assert (flags["quiescent"], flags["quiescent_apart_from_daily_retries"]) == (
+        (not retrying,) * 2
+    )
+    assert flags["settled"] is False
+
+
+def test_a_case_kept_for_a_recent_write_is_scheduled_to_retire(
+    tmp_path: Path,
+) -> None:
+    """A case kept for a recent write retires at the first discovery once the
+    write is 30 days old, which can move the headline with no request: it is
+    scheduled, apart from quiet. A kept case asks no advice, so its failed
+    cover answer is neither retrying nor waiting.
+
+    Negative control: without the actionable check the kept case's failed
+    answer is counted as retrying and the install is not quiet."""
+    store = OwnerStore(tmp_path, _plain_report())
+    try:
+        written_at = _write_kept_title(store)
+        assert store.admit(
+            _read_back_kept(), now=written_at + KEPT_CASE_SECONDS - 1
+        ) == ("superseded")
+        kept = store.case.review_case_id
+    finally:
+        store.close()
+    database = tmp_path / "owner.sqlite"
+    _fail_cover_answers(database, 1, review_case_id=kept)
+
+    report = _assemble(database, _recovery(tmp_path / "provider-recovery.sqlite"))
+
+    quiescence = cast("dict[str, dict[str, object]]", report["quiescence"])
+    assert quiescence["scheduled"]["kept_for_recent_write"] == 1
+    assert (
+        quiescence["scheduled"]["next_kept_retirement_at"]
+        == written_at + KEPT_CASE_SECONDS
+    )
+    assert quiescence["will_run"]["cover_answers_retrying"] == 0
+    assert quiescence["waiting_for_owner"]["cover_answers_waiting"] == 0
+    assert cast("dict[str, object]", report["quiescence"])["quiescent"] is True
 
 
 def test_an_unreadable_recovery_copy_is_refused(tmp_path: Path) -> None:
@@ -1143,7 +1420,7 @@ def test_main_embeds_the_cold_start_report_and_redacts(
         == json.dumps(report, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
     )
     assert {path: path.read_bytes() for path in copies} == copies
-    assert report["settlement"]["jobs"]["total"] == 13
+    assert report["settlement"]["jobs"]["total"] == 16
     text = output.getvalue()
     for leaked in (
         "Runner work",
@@ -1187,7 +1464,11 @@ def test_the_document_is_deterministic_and_holds_no_identity_of_the_store(
     assert report == _assemble(database, recovery)
 
 
-@pytest.mark.parametrize("case", ("C1", "C3", "C8"))
+@pytest.mark.parametrize(
+    "case",
+    ("C1", "C3", "C8"),
+    ids=("config-and-bootstrap", "no-database-file", "no-saved-settings"),
+)
 def test_main_refuses_what_the_cold_start_report_refuses(
     tmp_path: Path, case: str
 ) -> None:

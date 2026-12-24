@@ -41,9 +41,16 @@ rebuild checks describes.
 `quiescence.quiescent` is true when nothing would run again by itself: every
 count under `will_run` is zero. Those are scans and works in flight, stale
 works, failed works waiting on their backoff, undelivered recovery handoffs,
-description and reviewer requests, connections waiting to be checked, and
-provider recovery jobs still to run. A finished work's scheduled search and
-the library poll are left out; `scheduled` gives when the next of each is due.
+description and reviewer requests, failed cover answers the reviewer is asked
+again on their own schedule (`cover_answers_retrying`), connections waiting
+to be checked, and provider recovery jobs still to run. A finished work's
+scheduled search, a kept case's retirement and the library poll are left out;
+`scheduled` gives when the next of each is due.
+
+A case kept for a recent write goes back to admission at the first discovery
+once the write is 30 days old, and admission retires it. The headline can
+then move with no provider request: `kept_for_recent_write` counts those
+cases and `next_kept_retirement_at` gives the first retirement.
 
 A failed work, and a recovery job whose source failed its last checks, is
 tried again once a day for as long as it keeps failing.
@@ -52,8 +59,9 @@ counts are `failed_retrying_daily` and `recovery_jobs_daily`.
 
 `settled` is true when the install is quiet, every recovery job is finished
 or given up, and nothing waits for the owner: no failed work waiting for Scan
-now or Retry, no refused connection, preparation not paused and no recovery
-job held by a dormant provider (`waiting_for_owner`). A given-up job stays
+now or Retry, no cover answer that failed six times in a row (asked again
+only by a reviewer save or Scan now), no refused connection, preparation not
+paused and no recovery job held by a dormant provider (`waiting_for_owner`). A given-up job stays
 given up until the owner's Retry now.
 
 Without `--recovery-database` neither can be known: the three flags,
@@ -92,12 +100,15 @@ install went quiet, only bounds on it:
 A recovery job is classed by the first rule it meets, under the settings'
 `provider_recovery_generation`: `completed`; `pending_generation` (written
 under an earlier generation, queued again when the settings take effect);
-`dormant`; `scheduled` (queued under a waiting or checking scope); `stale`;
-`ended_early` (failed before its fifth try, or given up after it);
-`spent_requeued` (spent, and the next claim queues it again);
-`spent_given_up` (spent under a scope that gave up); `spent_pending`
-(spent, waiting for its scope); otherwise `inconsistent`, which includes a
-job from a newer generation than the settings.
+`dormant`; `scheduled` (queued before its fifth try, or running, under a
+waiting or checking scope); `stale`; `ended_early` (failed before its fifth
+try); `spent_requeued` (spent, and the next claim queues it again);
+`spent_given_up` (spent under a scope that gave up, or under a waiting scope
+before its last attempt with nothing else to try, which its next claim gives
+up); `spent_pending` (spent, waiting for its scope to settle); otherwise
+`inconsistent`, which includes a job from a newer generation than the
+settings. A spent job failed its fifth try, or is queued for one, which the
+next claim fails first.
 
 Throttling, source failures and no-match answers are counted three ways, and
 they do not add up to each other: requests in `cold_start.libraries[].dispatches`,
@@ -114,6 +125,9 @@ recovery store records no work for them.
   current case; this report's counts only the latest.
 - Reviewer requests in flight are counted for the whole install, since they
   name no library.
+- Failed cover answers are counted whether or not a cover reviewer is ready,
+  which the copies cannot say. A case kept for a recent write asks no advice,
+  so its failed answer is not counted.
 - `next_library_poll_at` is `null` when a library's latest scan did not
   complete or the settings have no review section: a scan that ended with
   failures waits on a backoff the install keeps in memory.
