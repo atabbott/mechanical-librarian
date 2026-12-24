@@ -5524,6 +5524,7 @@ def provider_candidate_set_work_identity_admission(
     library_languages: tuple[str, ...] = (),
     echoed_languages: tuple[str, ...] = (),
     narrators: tuple[str, ...] = (),
+    deferred_corroboration: RecordingCorroboration | None = None,
 ) -> ProviderWorkIdentitySetAdmission:
     """Admit exactly one work identity and one lineage from a candidate set.
 
@@ -5560,7 +5561,10 @@ def provider_candidate_set_work_identity_admission(
     product (#1878), so every set admitted before keeps its candidates and
     lineage. On every reading a product an earlier build's reading admits,
     its listed translator one more author (`listed_reading_admission`), is
-    admitted that way, and its listed translator never vetoes it.
+    admitted that way, and its listed translator never vetoes it. The lift
+    runs only where the corroborated rule, read as before, refuses too;
+    `deferred_corroboration` is that rule's corroboration on the exact pass,
+    which leaves such a set to the rule's own pass, as its replay reads it.
     """
 
     def as_listed(
@@ -5662,26 +5666,40 @@ def provider_candidate_set_work_identity_admission(
     banded = admit(tight)
     if banded.admitted:
         return banded
+    rule = corroboration if corroboration is not None else deferred_corroboration
+
+    def corroborated_reading(
+        lift: Callable[[ProviderCandidate], bool],
+    ) -> ProviderWorkIdentitySetAdmission:
+        if rule is None or not audiobook:
+            return banded
+        return _corroborated_set_admission(
+            candidates,
+            local_title,
+            local_authors,
+            dispatch_lineage,
+            claims,
+            rule,
+            tight,
+            library_languages,
+            echoed_languages,
+            as_listed(tight),
+            lift,
+            narrators,
+        )
+
+    # The rule as read before runs before the lift, so a lifted product
+    # never displaces the one it chose (#1878).
+    chosen = corroborated_reading(lambda _candidate: False)
+    if chosen.admitted:
+        return chosen if corroboration is not None else banded
     for reading in (tight_reading(False), tight):
         lifted = admit(reading, listed)
         if lifted.admitted:
             return lifted
-    if corroboration is None or not audiobook:
+    if corroboration is None:
         return banded
-    return _corroborated_set_admission(
-        candidates,
-        local_title,
-        local_authors,
-        dispatch_lineage,
-        band_claims,
-        corroboration,
-        tight,
-        library_languages,
-        echoed_languages,
-        as_listed(tight),
-        listed,
-        narrators,
-    )
+    return corroborated_reading(listed)
 
 
 def _corroborated_set_admission(
@@ -5762,7 +5780,8 @@ def _corroborated_set_admission(
         if chosen is None:
             continue
         # The one tight product replays alone through the path that admitted
-        # it, so the lane records it and its own lineage.
+        # it, so the lane records it and its own lineage, read as the report
+        # replays it, beside the corroboration (#1878).
         return provider_candidate_set_work_identity_admission(
             (chosen,),
             local_title,
@@ -5770,6 +5789,7 @@ def _corroborated_set_admission(
             dispatch_lineage,
             audiobook=True,
             band_claims=band_claims,
+            corroboration=corroboration,
             leading_number=True,
             library_languages=library_languages,
             echoed_languages=echoed_languages,

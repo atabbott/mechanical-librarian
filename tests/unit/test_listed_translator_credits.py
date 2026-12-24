@@ -1159,6 +1159,32 @@ def test_band_first_keeps_main_choice_beside_a_translated_second_listing() -> No
     )
 
 
+@pytest.mark.parametrize("translated_first", [False, True])
+def test_a_lifted_listing_never_displaces_main_corroborated_choice(
+    translated_first: bool,
+) -> None:
+    # Re-review at 8c66b0a, finding 1: main's corroborated rule admits the
+    # tight listing that adds a second credited author, though the band
+    # refuses it. The tight listing that puts the translator among the
+    # authors is admitted by the lift alone, and the lift runs only after
+    # every reading main made refuses, so main's choice still stands.
+    coauthored = _listing("B000000011", (_AUTHOR, "Author B"))
+    translated = _listing("B000000012", (_AUTHOR, _CREDIT))
+    products = (
+        (translated, coauthored) if translated_first else (coauthored, translated)
+    )
+
+    assert _walk_identities((_AUTHOR,), (coauthored,), _claims()) == (
+        "audible-product-B000000011",
+    )
+    assert _walk_identities((_AUTHOR,), (translated,), _claims()) == (
+        "audible-product-B000000012",
+    )
+    assert _walk_identities((_AUTHOR,), products, _claims()) == (
+        "audible-product-B000000011",
+    )
+
+
 _EXACT_LEVEL = WorkIdentityLevel.TITLE_AND_CREATOR_EXACT
 _WIDE_LEVEL = WorkIdentityLevel.TITLE_AND_CREATOR
 
@@ -1325,6 +1351,13 @@ def _grid() -> tuple[_Row, ...]:
             ),
             (translated, _listing("B000000014", (_AUTHOR, _CREDIT), 975)),
             (_listing("B000000012", (_AUTHOR, _CREDIT), 900),),
+            # Main's corroborated rule chooses one of a co-authored and a
+            # translated tight listing by identity, in either order, and the
+            # lift never displaces that choice (re-review at 8c66b0a).
+            (_listing("B000000011", (_AUTHOR, "Author B")), translated),
+            (translated, _listing("B000000011", (_AUTHOR, "Author B"))),
+            (_listing("B000000031", (_AUTHOR, "Author B")), translated),
+            (translated, _listing("B000000031", (_AUTHOR, "Author B"))),
         )
         for narrator in (_NARRATOR, None)
     )
@@ -1343,7 +1376,7 @@ def _level_admissions(
 
 
 def test_every_match_main_made_is_kept_and_any_other_is_the_lift() -> None:
-    # Property over a synthetic grid of 480 items: main's projection against
+    # Property over a synthetic grid of 504 items: main's projection against
     # this one, through the whole walk and the report's replay, and at both
     # wider Book matching levels (ADR-0096).
     lost: list[object] = []

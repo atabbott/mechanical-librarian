@@ -4071,6 +4071,10 @@ def qualify_provider_observation(
         and lookup.title_basis is None
         and observation.authority in AUDIOBOOK_PROVIDER_AUTHORITIES
     )
+    # The exact pass defers to the rule's pass where the rule would admit
+    # (#1878), so the lane replays as recorded.
+    rule = lookup.recording_corroboration if asserted_band else None
+    rule = rule if observation.authority == CORROBORATED_RULE_AUTHORITY else None
     set_admission = provider_candidate_set_work_identity_admission(
         observation.candidates,
         lookup.title or "",
@@ -4078,13 +4082,8 @@ def qualify_provider_observation(
         observation.dispatch_lineage,
         audiobook=lookup.audio is not None,
         band_claims=lookup.local_claims if asserted_band else None,
-        corroboration=(
-            lookup.recording_corroboration
-            if corroborate
-            and asserted_band
-            and observation.authority == CORROBORATED_RULE_AUTHORITY
-            else None
-        ),
+        corroboration=rule if corroborate else None,
+        deferred_corroboration=rule,
         leading_number=asserted_band
         and observation.authority == CORROBORATED_RULE_AUTHORITY,
         library_languages=lookup.library_languages,
