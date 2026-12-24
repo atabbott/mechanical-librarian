@@ -868,6 +868,35 @@ def test_child_protocol_requires_exact_bool_chapter_omission(value) -> None:
         )
 
 
+def test_child_protocol_refuses_an_answer_nested_past_the_decoder() -> None:
+    with pytest.raises(ValueError, match="protocol"):
+        AudioInspection.from_json("[" * 100_000)
+
+
+def test_an_answer_nested_past_the_decoder_is_a_child_failure(tmp_path: Path) -> None:
+    """A child that answers one deeply nested line has not answered the protocol."""
+    stand_in = tmp_path / "child"
+    stand_in.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "sys.stdin.buffer.read()\n"
+        "sys.stdout.write('[' * 100_000 + '\\n')\n"
+    )
+    stand_in.chmod(0o755)
+    with (
+        patch.object(
+            process,
+            "run_probe_child",
+            return_value=(_PROBE.encode(), AudioInspectionOutcome.SUCCESS),
+        ),
+        patch.object(process.sys, "executable", str(stand_in)),
+    ):
+        report = run_audio_inspector_child(0, _SOURCE, AudioInspectionLimits())
+
+    assert report.outcome is AudioInspectionOutcome.CHILD_FAILURE
+    assert report.source is None
+
+
 def test_child_protocol_refuses_missing_omission_and_actual_v3_producer() -> None:
     document = json.loads(
         AudioInspection(AudioInspectionOutcome.SUCCESS, _SOURCE).to_json()
