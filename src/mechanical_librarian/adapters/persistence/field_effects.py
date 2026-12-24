@@ -1363,6 +1363,20 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         lost, in plan order: (plan, connection, library, work, destination).
         Each is its connection's probe (#2245); one held by anything else
         while its connection is up waits for revival, not for a probe."""
+        # No connection is lost most of the time, and then no write can be
+        # a probe: say so from the suspensions, not by reading every stored
+        # write (#2467).
+        if (
+            self._connection.execute(
+                "SELECT 1 FROM field_effect_suspensions lost "
+                "WHERE lost.scope='connection' "
+                "AND lost.reason='connection_unavailable' "
+                "AND (? IS NULL OR lost.connection_name=?) LIMIT 1",
+                (connection, connection),
+            ).fetchone()
+            is None
+        ):
+            return []
         rows = self._connection.execute(
             "SELECT effect.plan_id,effect.connection_name,effect.library_name,"
             "effect.work_id,effect.destination,effect.updated_at,"
