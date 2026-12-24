@@ -31,7 +31,7 @@ no new holdout or population accuracy claim is made.
 
 ## Amendment: an ISBN the file states (2026-12-24, #2253)
 
-Status: Proposed
+Status: accepted (accepted by the owner on 2026-12-24)
 
 An empty ebook ISBN may also be elected from the file's own statement. Every
 condition must hold:

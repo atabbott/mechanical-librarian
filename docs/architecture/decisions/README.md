@@ -90,7 +90,7 @@ status line that says who accepted it and when.
 | [0077](0077-owned-responsive-review-reads.md) | accepted; #2117 amendment proposed | Own responsive review reads with compact currentness checks |
 | [0078](0078-preparation-claim-and-crash-recovery.md) | accepted | Keep preparation ownership and recover from crashes |
 | [0079](0079-supported-title-preservation-and-recovery.md) | accepted | Preserve supported titles and requeue explicit recovery |
-| [0080](0080-isbn-evidence-without-image.md) | accepted; amendment for file-stated ISBNs proposed | Verify ebook ISBNs without image retrieval |
+| [0080](0080-isbn-evidence-without-image.md) | accepted; amended for #2253 | Verify ebook ISBNs without image retrieval |
 | [0081](0081-image-owned-reviewer-provisioning.md) | superseded by 0109 | Ship and validate the contained reviewer profile |
 | [0082](0082-runtime-activity-facts.md) | accepted; amended by 0108 | Reuse Activity facts with exact source witnesses |
 | [0083](0083-validated-browse-document-reuse.md) | accepted | Reuse validated browse documents by exact bytes |
