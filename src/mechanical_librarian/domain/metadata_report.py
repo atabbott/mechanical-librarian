@@ -4070,15 +4070,79 @@ def provider_candidate_work_identity_admission(
     `translation_lifted` is set only where `listed_translation_admissible`
     admitted the product (#1878): its listed translator does not veto.
 
-    On an audiobook, a product whose listed credits the local authors name
-    exactly is read as its source listed them (`listed_credits_compared`);
-    against any other product a local translator credit is left out only
-    where the product lists that translator (#1878).
+    On an audiobook, a product listing a translator among its authors is
+    first read as an earlier build read it, the translator one more author
+    and the local authors as stored (`listed_reading_admission`): what that
+    admits is admitted. Otherwise a local translator credit is left out
+    only where the product lists that translator (#1878).
     """
-    as_listed = listed_credits_compared(candidate, local_authors, audiobook=audiobook)
-    if audiobook and not as_listed:
+    if audiobook and _listed_translators(candidate):
+        admission = listed_reading_admission(
+            candidate,
+            local_title,
+            local_authors,
+            dispatch_lineage,
+            runtime_tight=runtime_tight,
+            leading_number=leading_number,
+        )
+        if admission.admitted:
+            return admission
         local_authors = listed_translation_local_authors(candidate, local_authors)
-    lifted = audiobook and translation_lifted and not as_listed
+    return _work_identity_reading(
+        candidate,
+        local_title,
+        local_authors,
+        dispatch_lineage,
+        audiobook=audiobook,
+        runtime_tight=runtime_tight,
+        leading_number=leading_number,
+        lifted=audiobook and translation_lifted,
+    )
+
+
+def listed_reading_admission(
+    candidate: ProviderCandidate,
+    local_title: str,
+    local_authors: tuple[str, ...],
+    dispatch_lineage: WorkDispatchLineage | None,
+    *,
+    runtime_tight: bool = False,
+    leading_number: bool = False,
+) -> WorkIdentityAdmission:
+    """An audiobook product's admission as an earlier build read it (#1878).
+
+    Its listed translators are authors as listed (`listed_credit_authors`)
+    and veto nothing, and the local authors are compared as stored: exactly
+    the comparison made before the translator was read, Latin and initials
+    folds included. Refused for a product that lists no translator.
+    """
+    if not _listed_translators(candidate) or not local_authors:
+        return WorkIdentityAdmission(False)
+    return _work_identity_reading(
+        candidate,
+        local_title,
+        local_authors,
+        dispatch_lineage,
+        audiobook=True,
+        runtime_tight=runtime_tight,
+        leading_number=leading_number,
+        as_listed=True,
+    )
+
+
+def _work_identity_reading(
+    candidate: ProviderCandidate,
+    local_title: str,
+    local_authors: tuple[str, ...],
+    dispatch_lineage: WorkDispatchLineage | None,
+    *,
+    audiobook: bool,
+    runtime_tight: bool,
+    leading_number: bool,
+    lifted: bool = False,
+    as_listed: bool = False,
+) -> WorkIdentityAdmission:
+    """One reading of `provider_candidate_work_identity_admission` (#1878)."""
     claims = (
         _linked_edition_work_identity_claims(
             candidate, local_title, lifted=lifted, as_listed=as_listed
@@ -4180,15 +4244,48 @@ def provider_candidate_exact_work_identity_admission(
     `translation_lifted` is set only on an audiobook's ASIN lane work check
     where `listed_translation_admissible` admitted the product (#1878). The
     local authors are read against the product as in
-    `provider_candidate_work_identity_admission`.
+    `provider_candidate_work_identity_admission`: an earlier build's reading
+    first (`listed_exact_reading_admission`), then the narrowed one.
     """
-    as_listed = listed_credits_compared(candidate, local_authors, audiobook=audiobook)
-    if audiobook and not as_listed:
+    if audiobook and _listed_translators(candidate):
+        admission = listed_exact_reading_admission(
+            candidate, local_title, local_authors
+        )
+        if admission.admitted:
+            return admission
         local_authors = listed_translation_local_authors(candidate, local_authors)
-    claims = _provider_candidate_work_identity_claims(
+    return _exact_work_identity_reading(
         candidate,
-        lifted=audiobook and translation_lifted and not as_listed,
-        as_listed=as_listed,
+        local_title,
+        local_authors,
+        audiobook=audiobook,
+        lifted=audiobook and translation_lifted,
+    )
+
+
+def listed_exact_reading_admission(
+    candidate: ProviderCandidate, local_title: str, local_authors: tuple[str, ...]
+) -> WorkIdentityAdmission:
+    """`listed_reading_admission` without dispatch replay (#1878)."""
+    if not _listed_translators(candidate) or not local_authors:
+        return WorkIdentityAdmission(False)
+    return _exact_work_identity_reading(
+        candidate, local_title, local_authors, audiobook=True, as_listed=True
+    )
+
+
+def _exact_work_identity_reading(
+    candidate: ProviderCandidate,
+    local_title: str,
+    local_authors: tuple[str, ...],
+    *,
+    audiobook: bool,
+    lifted: bool = False,
+    as_listed: bool = False,
+) -> WorkIdentityAdmission:
+    """One reading of `provider_candidate_exact_work_identity_admission`."""
+    claims = _provider_candidate_work_identity_claims(
+        candidate, lifted=lifted, as_listed=as_listed
     )
     if claims is None:
         return WorkIdentityAdmission(False)
@@ -5356,25 +5453,6 @@ def listed_credit_authors(candidate: ProviderCandidate) -> tuple[str, ...]:
     )
 
 
-def listed_credits_compared(
-    candidate: ProviderCandidate, local_authors: tuple[str, ...], *, audiobook: bool
-) -> bool:
-    """Whether a recording's authors are read as its source listed them (#1878).
-
-    Where the local authors as stored name exactly the product's credits
-    with each listed translator among them, the product is read as an
-    earlier build read it, the translator one more author: a match made
-    that way before stays made, and nothing else is.
-    """
-    listed = listed_credit_authors(candidate)
-    return (
-        audiobook
-        and bool(listed)
-        and bool(local_authors)
-        and closed_author_multiset_equal(local_authors, listed)
-    )
-
-
 def listed_translation_local_authors(
     candidate: ProviderCandidate, local_authors: tuple[str, ...]
 ) -> tuple[str, ...]:
@@ -5480,18 +5558,34 @@ def provider_candidate_set_work_identity_admission(
     readings refuse is read again with a translator the source listed inside
     its authors set aside, where `listed_translation_admissible` admits the
     product (#1878), so every set admitted before keeps its candidates and
-    lineage. On every reading a product whose listed credits the local
-    authors name exactly is read as its source listed them, so its listed
-    translator never vetoes it (`listed_credits_compared`).
+    lineage. On every reading a product an earlier build's reading admits,
+    its listed translator one more author (`listed_reading_admission`), is
+    admitted that way, and its listed translator never vetoes it.
     """
 
-    def as_listed(candidate: ProviderCandidate) -> bool:
-        return listed_credits_compared(candidate, local_authors, audiobook=audiobook)
+    def as_listed(
+        tight: Callable[[ProviderCandidate], bool],
+    ) -> Callable[[ProviderCandidate], bool]:
+        def read(candidate: ProviderCandidate) -> bool:
+            return (
+                audiobook
+                and listed_reading_admission(
+                    candidate,
+                    local_title,
+                    local_authors,
+                    dispatch_lineage,
+                    runtime_tight=tight(candidate),
+                    leading_number=leading_number,
+                ).admitted
+            )
+
+        return read
 
     def admit(
         tight: Callable[[ProviderCandidate], bool],
-        lifted: Callable[[ProviderCandidate], bool] = as_listed,
+        lifted: Callable[[ProviderCandidate], bool] = lambda _candidate: False,
     ) -> ProviderWorkIdentitySetAdmission:
+        before = as_listed(tight)
         return _provider_candidate_set_work_identity_admission(
             candidates,
             lambda candidate: provider_candidate_work_identity_admission(
@@ -5505,7 +5599,7 @@ def provider_candidate_set_work_identity_admission(
                 translation_lifted=lifted(candidate),
             ),
             audiobook=audiobook,
-            lifted=lifted,
+            lifted=lambda candidate: before(candidate) or lifted(candidate),
         )
 
     unwidened = admit(lambda _candidate: False)
@@ -5569,7 +5663,7 @@ def provider_candidate_set_work_identity_admission(
     if banded.admitted:
         return banded
     for reading in (tight_reading(False), tight):
-        lifted = admit(reading, lambda value: as_listed(value) or listed(value))
+        lifted = admit(reading, listed)
         if lifted.admitted:
             return lifted
     if corroboration is None or not audiobook:
@@ -5584,7 +5678,8 @@ def provider_candidate_set_work_identity_admission(
         tight,
         library_languages,
         echoed_languages,
-        lambda value: as_listed(value) or listed(value),
+        as_listed(tight),
+        listed,
         narrators,
     )
 
@@ -5599,15 +5694,20 @@ def _corroborated_set_admission(
     tight: Callable[[ProviderCandidate], bool],
     library_languages: tuple[str, ...],
     echoed_languages: tuple[str, ...] = (),
+    as_listed: Callable[[ProviderCandidate], bool] = lambda _candidate: False,
     listed: Callable[[ProviderCandidate], bool] = lambda _candidate: False,
     narrators: tuple[str, ...] = (),
 ) -> ProviderWorkIdentitySetAdmission:
     """Try the band-first set rule, then the corroborated rule (#1307).
 
-    The band-first rule reads a product `listed` admits with its listed
-    translator set aside (#1878). The corroborated rule sets every listed
-    translator aside and reads the authors left (#1878): it admits only a
-    product it admitted when the translator was one more author.
+    The band-first rule first reads the products admitted as an earlier
+    build read them, a product `as_listed` admits with its listed
+    translator one more author. Only when it keeps none is it read again
+    with a product `listed` admits, its listed translator set aside (#1878),
+    so a second listing of the same recording that lists the translator
+    never takes away the product the rule chose before. The corroborated
+    rule reads a listed translator as one more author, as before (#1878),
+    and runs only where the earlier reading admitted no product one by one.
     """
     from mechanical_librarian.domain.audiobook_corroboration import (
         band_first_candidate,
@@ -5624,25 +5724,33 @@ def _corroborated_set_admission(
         for candidate in candidates
         if not _provider_candidate_has_work_identity_veto(candidate, lifted=True)
     )
-    lifted = {candidate.identity for candidate in candidates if listed(candidate)}
-    admitted = tuple(
-        candidate
-        for candidate in candidates
-        if not _provider_candidate_has_work_identity_veto(
-            candidate, lifted=candidate.identity in lifted
+
+    def admitted_by(
+        lifted: Callable[[ProviderCandidate], bool],
+    ) -> tuple[ProviderCandidate, ...]:
+        return tuple(
+            candidate
+            for candidate in candidates
+            if not _provider_candidate_has_work_identity_veto(
+                candidate, lifted=as_listed(candidate) or lifted(candidate)
+            )
+            and provider_candidate_work_identity_admission(
+                candidate,
+                local_title,
+                local_authors,
+                dispatch_lineage,
+                audiobook=True,
+                runtime_tight=tight(candidate),
+                leading_number=True,
+                translation_lifted=lifted(candidate),
+            ).admitted
         )
-        and provider_candidate_work_identity_admission(
-            candidate,
-            local_title,
-            local_authors,
-            dispatch_lineage,
-            audiobook=True,
-            runtime_tight=tight(candidate),
-            leading_number=True,
-            translation_lifted=candidate.identity in lifted,
-        ).admitted
-    )
-    if admitted:
+
+    before = admitted_by(lambda _candidate: False)
+    with_lift = admitted_by(listed)
+    for admitted in (before, with_lift if with_lift != before else ()):
+        if not admitted:
+            continue
         chosen = band_first_candidate(
             admitted,
             local_title,
@@ -5652,7 +5760,7 @@ def _corroborated_set_admission(
             echoed_languages,
         )
         if chosen is None:
-            return refused
+            continue
         # The one tight product replays alone through the path that admitted
         # it, so the lane records it and its own lineage.
         return provider_candidate_set_work_identity_admission(
@@ -5667,6 +5775,8 @@ def _corroborated_set_admission(
             echoed_languages=echoed_languages,
             narrators=narrators,
         )
+    if before:
+        return refused
     chosen = corroborated_recording_candidate(
         eligible,
         local_title,
@@ -5774,8 +5884,10 @@ def provider_candidate_set_exact_work_identity_admission(
             candidate, local_title, local_authors, audiobook=audiobook
         ),
         audiobook=audiobook,
-        lifted=lambda candidate: listed_credits_compared(
-            candidate, local_authors, audiobook=audiobook
+        lifted=lambda candidate: (
+            listed_exact_reading_admission(
+                candidate, local_title, local_authors
+            ).admitted
         ),
     )
 
@@ -7925,9 +8037,7 @@ def recording_association_references(
         return ()
     # A product read as its source listed it compares its listed translator
     # as one more author, as before (#1878).
-    as_listed = listed_credits_compared(
-        candidate, context[1], audiobook=audio is not None
-    )
+    as_listed = listed_exact_reading_admission(candidate, *context).admitted
     if _provider_candidate_has_work_identity_veto(candidate, lifted=as_listed):
         return ()
     admission = provider_candidate_set_exact_work_identity_admission(

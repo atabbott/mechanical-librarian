@@ -104,6 +104,7 @@ from mechanical_librarian.domain.metadata_report import (
     echoed_target_values,
     field_evidence_providers,
     isbn_family,
+    listed_credit_authors,
     manifestation_publication_compatible,
     manifestation_publication_contradicted,
     normalize_date_value,
@@ -4649,8 +4650,10 @@ class LevelIdentityInputs:
     The target is the report's stored title and AUTHORS, never a query
     spelling. The record is its single valid work title (``None`` unless it
     states exactly one) and its valid work author creators in raw order,
-    each once. The level seam reads exactly these, so an offline replay
-    reads the same inputs through this one function.
+    each once; on an audiobook, a translator its source listed among the
+    authors is one of them, as listed (#1878). The level seam reads exactly
+    these, so an offline replay reads the same inputs through this one
+    function.
     """
 
     target_title: str | None
@@ -4670,6 +4673,10 @@ def level_identity_inputs(
     (#1477, ADR-0104 decision 5).
     """
     titles = _level_work_claims(candidate, ClaimKind.TITLE)
+    # On an audiobook a translator the source listed among the authors is
+    # one more creator, as before #1878, so a wider level admits exactly
+    # what it admitted then.
+    listed = listed_credit_authors(candidate) if report.audio is not None else ()
     link = report.owner_link
     target_title, target_authors = (
         (report.target.current_title, _target_stored_authors(report))
@@ -4682,7 +4689,9 @@ def level_identity_inputs(
         target_title,
         target_authors,
         titles[0] if len(titles) == 1 else None,
-        tuple(dict.fromkeys(_level_work_claims(candidate, ClaimKind.CREATOR))),
+        tuple(
+            dict.fromkeys(listed or _level_work_claims(candidate, ClaimKind.CREATOR))
+        ),
     )
 
 
@@ -4760,6 +4769,8 @@ def level_contradiction(
             target_authors,
             fold_initials=True,
             partial_authors=wide,
+            as_listed=report.audio is not None
+            and bool(listed_credit_authors(candidate)),
         )
         is WorkIdentityContradiction.EXPLICIT
     ):
@@ -4886,7 +4897,10 @@ def provider_candidate_level_admission(
     The target is the report's stored title and AUTHORS, never a query
     spelling, so an item with no stored author gets no level admission and an
     inverted query-only creator form never reaches the predicate (#1380). The
-    record is its single valid work title and its valid work author creators.
+    record is its single valid work title and its valid work author creators;
+    on an audiobook a translator its source listed among the authors is one
+    more creator and vetoes nothing, as before #1878, so a level admits
+    exactly what it admitted then.
     S6's set rule runs over every retained set holding the candidate: a work
     identity with a vetoed sibling is refused, and when candidates of more
     than one work identity meet the level in one set, none is admitted. A
@@ -4903,13 +4917,18 @@ def provider_candidate_level_admission(
     ):
         return LevelAdmissionRecord(None, "truncated")
     key = _level_work_key(candidate)
+    # A translator listed among an audiobook's authors is one more creator
+    # here (`level_identity_inputs`), so it vetoes nothing (#1878).
+    lifted = report.audio is not None
     for members in _level_candidate_sets(provider, candidate):
         vetoed = {
             _level_work_key(value)
             for value in members
-            if _provider_candidate_has_work_identity_veto(value)
+            if _provider_candidate_has_work_identity_veto(value, lifted=lifted)
         }
-        if key in vetoed or _provider_candidate_has_work_identity_veto(candidate):
+        if key in vetoed or _provider_candidate_has_work_identity_veto(
+            candidate, lifted=lifted
+        ):
             return LevelAdmissionRecord(None, "refused")
         meeting = {
             _level_work_key(value)

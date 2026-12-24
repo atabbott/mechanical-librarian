@@ -1679,8 +1679,8 @@ def _corroborated_distance(
     """The tight-band distance of one product the rule admits, or ``None``.
 
     A translator the source listed among the authors is read as one more
-    author here, as before #1878; `corroborated_recording_candidate` reads
-    the authors left beside it.
+    author here, as before #1878, and nothing else reads it: the rule admits
+    exactly the product it admitted before.
     """
     local = local_claim_runtime_seconds(local_claims)
     stated = candidate_runtime_seconds(candidate)

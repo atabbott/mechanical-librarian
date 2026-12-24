@@ -246,9 +246,9 @@ refuses. A listed translator does not veto a recording that the ASIN in its
 own files identifies, which compares no authors, so a recording matched that
 way today stays matched. A listed translator also does not veto where the
 product would have matched before this amendment, with the translator
-counted as an author, on every matching path. A local credit that names the translator without a
-suffix still refuses. Initial qualification, retry successors, persisted
-readback and ProposalSet replay read the one predicate. A stored author whom
-an audiobook listing credits as translator is never proposed for removal. The
-comparison policy stays `-v6`; the report schema advances to
+counted as an author, on every matching path. A local credit that names the
+translator without a suffix still refuses. Initial qualification, retry
+successors, persisted readback and ProposalSet replay read the one predicate. A
+stored author whom an audiobook listing credits as translator is never proposed
+for removal. The comparison policy stays `-v6`; the report schema advances to
 `metadata-report-v89`.

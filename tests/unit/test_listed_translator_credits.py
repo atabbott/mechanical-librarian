@@ -78,6 +78,7 @@ from mechanical_librarian.domain.work_identity import (
     comparison_author,
     split_credit_suffix,
 )
+from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.audiobook_providers import payload
 from tests.support.metadata_report_doubles import single_track_audio_facts
 
@@ -271,7 +272,15 @@ def _searched(
 
     def handle(request: httpx.Request) -> httpx.Response:
         if "/catalog/products/" in request.url.path:
-            return _json({"product": products[0]})
+            asin = request.url.path.rsplit("/", 1)[-1]
+            return _json(
+                {
+                    "product": next(
+                        (value for value in products if value["asin"] == asin),
+                        products[0],
+                    )
+                }
+            )
         return _json({"total_results": len(products), "products": list(products)})
 
     provider = _audible(handle)
@@ -433,7 +442,7 @@ def test_a_local_translator_credit_is_left_out_only_against_its_own_listing() ->
     assert comparison_author(_CREDIT) == _CREDIT
 
 
-def test_a_product_is_read_as_listed_only_where_the_stored_authors_name_it() -> None:
+def test_a_product_is_read_as_listed_only_where_main_admits_it() -> None:
     listed = _audible_candidate(_product(authors=(_CREDIT, _AUTHOR)))
 
     # The credits as the source listed them, in its own order.
@@ -443,11 +452,21 @@ def test_a_product_is_read_as_listed_only_where_the_stored_authors_name_it() -> 
     )
     sole = _audible_candidate(_product(authors=(_CREDIT,)))
     assert d.listed_credit_authors(sole) == (_CREDIT,)
-    for stored in ((_AUTHOR, _HYPHENED), (_HYPHENED, _AUTHOR), (_AUTHOR, _CREDIT)):
-        assert d.listed_credits_compared(listed, stored, audiobook=True)
-        assert not d.listed_credits_compared(listed, stored, audiobook=False)
-    for other in ((_AUTHOR,), (_AUTHOR, _TRANSLATOR), (_AUTHOR, _HYPHENED, "B B")):
-        assert not d.listed_credits_compared(listed, other, audiobook=True)
+    # The earlier reading admits exactly what main's exact comparison
+    # admitted, the translator one more author and the stored authors as
+    # stored, in order (checked against main c95cf4e's own tree).
+    for stored in ((_HYPHENED, _AUTHOR), (_CREDIT, _AUTHOR)):
+        assert d.listed_exact_reading_admission(listed, _TITLE, stored).admitted
+    for other in (
+        (_AUTHOR, _HYPHENED),
+        (_AUTHOR,),
+        (_AUTHOR, _TRANSLATOR),
+        (_HYPHENED, _AUTHOR, "B B"),
+    ):
+        assert not d.listed_exact_reading_admission(listed, _TITLE, other).admitted
+    # A product listing no translator has no earlier reading.
+    plain = _audible_candidate(_product(authors=(_AUTHOR,)))
+    assert not d.listed_exact_reading_admission(plain, _TITLE, (_AUTHOR,)).admitted
 
 
 # -- T2: Audible's projection, its round trip and a sole translator ----------
@@ -1055,16 +1074,168 @@ def test_a_translated_tag_never_matches_a_listing_naming_no_translator(
     assert ProviderStatus.CANDIDATES is not _searched(plan, product).status
 
 
-def _main_walk_admits(
+_UNACCENTED = "Elena Garcia Ortiz"
+_ACCENTED = "Elena García Ortiz"
+
+
+@pytest.mark.parametrize(
+    ("stored", "listed", "product", "claims"),
+    (
+        (
+            (_UNACCENTED, _CREDIT),
+            (_ACCENTED, _CREDIT),
+            {},
+            {"narrator": None},
+        ),
+        ((_UNACCENTED, _CREDIT), (_ACCENTED, _CREDIT), {"minutes": None}, {}),
+        (
+            (_UNACCENTED, _CREDIT),
+            (_ACCENTED, _CREDIT),
+            {"narrators": ()},
+            {"narrator": None},
+        ),
+        (
+            ("J R Penman", _CREDIT),
+            ("J. R. Penman", _CREDIT),
+            {"narrators": ()},
+            {"narrator": None},
+        ),
+        (("J R Penman", _CREDIT), ("J. R. Penman", _CREDIT), {}, {"narrator": None}),
+    ),
+    ids=(
+        "accents_no_local_narrator",
+        "accents_listing_states_no_runtime",
+        "accents_no_narrators",
+        "initials_no_narrators",
+        "initials_no_local_narrator",
+    ),
+)
+def test_main_folded_spellings_still_match_beside_the_listed_credit(
     stored: tuple[str, ...],
+    listed: tuple[str, ...],
     product: dict[str, Any],
+    claims: dict[str, Any],
+) -> None:
+    # Re-review finding 1: main admitted these through its Latin and
+    # initials folds, the translator one more author on both sides. Main's
+    # own reading decides first, so they still match.
+    assert _walk_admits(stored, _product(authors=listed, **product), _claims(**claims))
+
+
+def _walk_identities(
+    stored: tuple[str, ...],
+    products: tuple[dict[str, Any], ...],
     claims: tuple[LocalClaim, ...],
-) -> bool:
-    """The walk as main c95cf4e projected the product: no translator read.
+) -> tuple[str, ...]:
+    """The products the catalogue walk admits from one answer, and replays."""
+    plan = _plan(claims, stored)
+    observation = _searched(plan, *products)
+    if ProviderStatus.CANDIDATES is not observation.status:
+        return ()
+    report = _report(plan, observation, stored)
+    (provider,) = report.providers
+    assert all(
+        p.provider_candidate_represents_target_work(report, provider, candidate)
+        for candidate in provider.candidates
+    )
+    return tuple(sorted(candidate.identity for candidate in provider.candidates))
+
+
+def test_band_first_keeps_main_choice_beside_a_translated_second_listing() -> None:
+    # Re-review finding 2: the same recording sold under a second ASIN whose
+    # listing puts the translator among the authors adds a tight sibling,
+    # but main chose the tight untranslated listing and still does.
+    untranslated = (
+        _product(asin="B000000011", authors=(_AUTHOR,)),
+        _product(asin="B000000013", authors=(_AUTHOR,), minutes=900),
+    )
+    second = _product(asin="B000000012")
+
+    assert _walk_identities((_AUTHOR,), untranslated, _claims()) == (
+        "audible-product-B000000011",
+    )
+    assert _walk_identities((_AUTHOR,), (*untranslated, second), _claims()) == (
+        "audible-product-B000000011",
+    )
+
+
+_EXACT_LEVEL = WorkIdentityLevel.TITLE_AND_CREATOR_EXACT
+_WIDE_LEVEL = WorkIdentityLevel.TITLE_AND_CREATOR
+
+
+def _levels(
+    stored: tuple[str, ...],
+    products: tuple[dict[str, Any], ...],
+    claims: tuple[LocalClaim, ...],
+) -> tuple[tuple[str, str | None, str | None], ...]:
+    """Each retained product's ADR-0096 admission at both wider levels."""
+    plan = _plan(claims, stored)
+    report = _report(plan, _searched(plan, *products), stored)
+    (provider,) = report.providers
+
+    def level(candidate: ProviderCandidate, value: WorkIdentityLevel) -> str | None:
+        record = p.provider_candidate_level_admission(
+            report, provider, candidate, value
+        )
+        if record is None or record.admission is None:
+            return None
+        return record.admission.level.value
+
+    return tuple(
+        (
+            candidate.identity,
+            level(candidate, _EXACT_LEVEL),
+            level(candidate, _WIDE_LEVEL),
+        )
+        for candidate in (
+            *provider.candidates,
+            *provider.identity_refused_candidates,
+        )
+    )
+
+
+def test_a_wider_level_admits_a_listed_translation_as_main_did() -> None:
+    # Re-review finding 3: outside the band, a wider Book matching level
+    # admitted these with the translator one more author, and still does.
+    far = (_product(minutes=900),)
+    product = "audible-product-B000000001"
+
+    assert _levels((_AUTHOR,), far, _claims()) == (
+        (product, None, "title_and_creator"),
+    )
+    assert _levels((_AUTHOR, _CREDIT), far, _claims()) == (
+        (product, "title_and_creator_exact", "title_and_creator_exact"),
+    )
+    # Never more than main: another author beside the translator is refused.
+    assert _levels(("Author B",), far, _claims()) == ((product, None, None),)
+
+
+_Outcome = tuple[tuple[str, ...], tuple[tuple[str, str | None, str | None], ...]]
+_Row = tuple[tuple[str, ...], tuple[dict[str, Any], ...], str | None]
+
+
+def _outcome(
+    stored: tuple[str, ...],
+    products: tuple[dict[str, Any], ...],
+    narrator: str | None,
+) -> _Outcome:
+    """The walk's admitted and replayed products, and both wider levels."""
+    claims = _claims(narrator=narrator)
+    walk = _walk_identities(stored, products, claims)
+    return walk, _levels(stored, products, claims)
+
+
+def _main_outcome(
+    stored: tuple[str, ...],
+    products: tuple[dict[str, Any], ...],
+    narrator: str | None,
+) -> _Outcome:
+    """`_outcome` as main c95cf4e projected the products: no translator read.
 
     With no listed translator in its candidates, this build admits exactly as
-    main did; the fix round checked that against main's own tree on a wider
-    grid of the same shape.
+    main did. Fix round 2 ran every row of `_grid` on main's own tree as
+    well (a temporary worktree of c95cf4e) and this stand-in agreed with it
+    on every row, walk and levels.
     """
 
     def unread(value: object) -> str | None:
@@ -1073,21 +1244,28 @@ def _main_walk_admits(
     original = audible_catalog_metadata.listed_translator_name
     audible_catalog_metadata.listed_translator_name = unread
     try:
-        return _walk_admits(stored, product, claims)
+        return _outcome(stored, products, narrator)
     finally:
         audible_catalog_metadata.listed_translator_name = original
 
 
-def _grid() -> tuple[
-    tuple[tuple[str, ...], dict[str, Any], tuple[LocalClaim, ...]], ...
-]:
-    return tuple(
+def _listing(
+    asin: str, authors: tuple[str, ...], minutes: int | None = 970, **changes: Any
+) -> dict[str, Any]:
+    return _product(asin=asin, authors=authors, minutes=minutes, **changes)
+
+
+def _grid() -> tuple[_Row, ...]:
+    narrated = (((_NARRATOR,), _NARRATOR), ((_NARRATOR,), None), ((), _NARRATOR))
+    single = tuple(
         (
             stored,
-            _product(
-                title=title, authors=authors, minutes=minutes, narrators=narrators
+            (
+                _product(
+                    title=title, authors=authors, minutes=minutes, narrators=narrators
+                ),
             ),
-            _claims(narrator=narrator),
+            narrator,
         )
         for stored in (
             (_AUTHOR,),
@@ -1106,34 +1284,108 @@ def _grid() -> tuple[
         )
         for title in (_TITLE, "Plain Work Saga")
         for minutes in (970, None)
-        for narrators, narrator in (
-            ((_NARRATOR,), _NARRATOR),
-            ((_NARRATOR,), None),
-            ((), _NARRATOR),
-        )
+        for narrators, narrator in narrated
     )
+    # Main's Latin and initials folds (re-review finding 1).
+    folded = tuple(
+        (stored, (_product(authors=authors, minutes=minutes, narrators=narrators),), n)
+        for stored in (
+            (_UNACCENTED, _CREDIT),
+            (_UNACCENTED, _HYPHENED),
+            (_UNACCENTED,),
+            ("J R Penman", _CREDIT),
+            ("J R Penman",),
+        )
+        for authors in (
+            (_ACCENTED, _CREDIT),
+            (_ACCENTED,),
+            ("J. R. Penman", _CREDIT),
+        )
+        for minutes in (970, None)
+        for narrators, n in narrated
+    )
+    # The same recording under a second ASIN listing the translator
+    # (finding 2), and beside untranslated listings outside the band, where
+    # only the lift relates the item to the tight translated one.
+    translated = _listing("B000000012", (_AUTHOR, _CREDIT))
+    sets = tuple(
+        (stored, products, narrator)
+        for stored in ((_AUTHOR,), (_AUTHOR, _CREDIT), (_HYPHENED, _AUTHOR))
+        for products in (
+            (
+                _listing("B000000011", (_AUTHOR,)),
+                _listing("B000000013", (_AUTHOR,), 900),
+                translated,
+            ),
+            (_listing("B000000011", (_AUTHOR,)), translated),
+            (
+                _listing("B000000021", (_AUTHOR,), 900),
+                _listing("B000000022", (_AUTHOR,), 1040),
+                translated,
+            ),
+            (translated, _listing("B000000014", (_AUTHOR, _CREDIT), 975)),
+            (_listing("B000000012", (_AUTHOR, _CREDIT), 900),),
+        )
+        for narrator in (_NARRATOR, None)
+    )
+    return (*single, *folded, *sets)
+
+
+def _level_admissions(
+    levels: tuple[tuple[str, str | None, str | None], ...],
+) -> set[tuple[str, int, str]]:
+    return {
+        (identity, index, value)
+        for identity, *values in levels
+        for index, value in enumerate(values)
+        if value is not None
+    }
 
 
 def test_every_match_main_made_is_kept_and_any_other_is_the_lift() -> None:
-    # Property over a synthetic grid of 360 items: main's projection against
-    # this one, through the whole walk and the report's replay.
-    lost = set()
-    for stored, product, claims in _grid():
-        before = _main_walk_admits(stored, product, claims)
-        after = _walk_admits(stored, product, claims)
-        if after and not before:
+    # Property over a synthetic grid of 480 items: main's projection against
+    # this one, through the whole walk and the report's replay, and at both
+    # wider Book matching levels (ADR-0096).
+    lost: list[object] = []
+    gained: list[object] = []
+    levels: list[object] = []
+    for stored, products, narrator in _grid():
+        before, before_levels = _main_outcome(stored, products, narrator)
+        after, after_levels = _outcome(stored, products, narrator)
+        for identity in sorted(set(after) - set(before)):
             # A gain is only ever the guarded lift.
+            product = next(
+                value
+                for value in products
+                if f"audible-product-{value['asin']}" == identity
+            )
+            claims = _claims(narrator=narrator)
             assert listed_translation_admissible(
                 _audible_candidate(product, claims),
                 product["title"],
                 stored,
                 claims,
-                (),
+                () if narrator is None else (narrator,),
             ), (stored, product)
-        if before and not after:
-            lost.add((stored, tuple(value["name"] for value in product["authors"])))
-    # No match main makes is lost.
-    assert lost == set()
+            gained.append((stored, identity))
+        lost.extend((stored, value) for value in set(before) - set(after))
+        # Each product a wider level admits, and at which level. A product
+        # the lift admits on the walk is already the target work, so what a
+        # level says of it adds nothing (ADR-0096 lists only products the
+        # walk does not represent); a product the walk leaves refused is
+        # listed only where a level admits it.
+        lifted = set(after) - set(before)
+        if {
+            value for value in _level_admissions(after_levels) if value[0] not in lifted
+        } != _level_admissions(before_levels):
+            levels.append((stored, products, before_levels, after_levels))
+    # No match main makes is lost, at the walk or at a wider level, and a
+    # wider level admits nothing main did not.
+    assert lost == []
+    assert levels == []
+    # The lift's gains: the tight translated listing beside two untranslated
+    # ones outside the band, which main refused as two works.
+    assert len(gained) == 1
 
 
 # -- T9 and T13: the keep rule and the recording its own ASIN names -----------
