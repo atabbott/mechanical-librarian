@@ -533,8 +533,9 @@ Only an answer given in Mechanical Librarian, or a pin, held a field.
   product last left is the value the field's latest verified write sent,
   whatever its origin and with a title's subtitle companion counting for the
   subtitle, or the value a no-change row recorded later kept. Values compare
-  exactly, as a write's read-back does, and a description also compares
-  without spacing, case or a leading header line. A change is recorded once:
+  exactly, as a write's read-back does, and a description compared with a
+  value a write sent also compares without spacing, case or a leading header
+  line. A change is recorded once:
   nothing is recorded for a field it already holds, or whose latest change
   names the same write or keep and the same library value. Nothing is
   noticed while the case still reads the report that write or keep was
@@ -542,10 +543,12 @@ Only an answer given in Mechanical Librarian, or a pin, held a field.
   values, as when the owner puts back the value the product replaced, and is
   noticed), after a Resume asked of the field in a later second than that
   write or keep (one in the same second does not count, so a tie leaves the
-  change asked), or while
-  a later write of the field may have reached the library without a verified
-  read-back: the library's value is then no sign of a hand, and the next
-  write or keep of the field starts the comparison again.
+  change asked): the library's value is then no sign of a hand, and the next
+  write or keep of the field starts the comparison again. Nor is a value
+  noticed that a later write of the field, not verified, would leave,
+  whatever became of that write: it is the product's own, which may have
+  landed without a read-back. Any other value is noticed beside such a
+  write, so a retry waiting to be sent again does not hide a hand edit.
 - **Automatic leaves the field.** While the field's latest change is above
   every Resume asked of the field and the record holds no answer for it,
   Automatic records no decision for the field, or for the bundle it belongs

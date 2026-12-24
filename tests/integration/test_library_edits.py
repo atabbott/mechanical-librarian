@@ -35,6 +35,7 @@ from tests.support.automatic_title import (
 from tests.support.automatic_title import case_field as _field
 from tests.support.automatic_title import queued_write as _queued
 from tests.support.automatic_title import title_store as _store
+from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.owner_field_record import (
     record_recomputes,  # noqa: F401
     resume,
@@ -42,6 +43,7 @@ from tests.support.owner_field_record import (
 from tests.support.owner_values import OwnerStore, rewritten
 
 TYPED = "Typed In Audiobookshelf"
+_LATER = "Different Example Title"  # what the sources agree on later
 
 
 def _edits(store: OwnerStore) -> list[tuple[str, str, str]]:
@@ -338,3 +340,67 @@ def test_the_ledger_migration_adds_the_table() -> None:
     migration = LEDGER_MIGRATIONS[-1]
     assert migration.source == 7
     assert ("table", "owner_library_edits") in migration.created
+
+
+# Found by the second review of #2394: a retry that a read showed had not
+# landed hid a hand edit beside it, and Automatic wrote over the owner's value.
+# Only a value an unverified write would leave is the product's.
+def test_a_hand_edit_beside_a_retry_known_not_to_have_landed_is_noticed(
+    tmp_path: Path,
+) -> None:
+    store, report, _ = _store(tmp_path)
+    _automatic_writes_first(store, report)
+    second = isbn_title_report(current=SOURCES, titles=(_LATER,))
+    store.publish(second)
+    queued = _queued(store)
+    assert queued is not None
+    operation = store.plan(queued)
+    store.target.ambiguous_next = "pre"  # an odd answer; nothing written
+    waiting = store.service.apply(operation.plan.plan_id)
+    assert (waiting.state, waiting.failure) == ("retryable", "not_applied")
+    store.target._write(operation.plan, TYPED)  # the owner's hand edit
+    store.publish(rewritten(second, title=TYPED))
+    assert _edits(store) == [("title", "write", f'"{TYPED}"')]
+    again = _queued(store)
+    if again is not None:
+        store.write(again)
+    assert store.target.read(operation.plan).value == TYPED
+    store.close()
+
+
+def _lost_after_send(plan: object) -> None:
+    raise RuntimeError("connection lost after the request was sent")
+
+
+# Found by the second review of #2394: Automatic's own write that landed
+# without a read-back, then ended without one, read as a hand edit.
+@pytest.mark.parametrize("ending", ["abandon", "backup", "capability"])
+def test_automatics_own_write_landed_unverified_is_not_a_hand_edit(
+    tmp_path: Path, ending: str
+) -> None:
+    store, report, _ = _store(tmp_path)
+    _automatic_writes_first(store, report)
+    second = isbn_title_report(current=SOURCES, titles=(_LATER,))
+    store.publish(second)
+    queued = _queued(store)
+    assert queued is not None
+    operation = store.plan(queued)
+    store.target.after_apply = _lost_after_send  # lands; the answer is lost
+    applied = store.service.apply(operation.plan.plan_id)
+    assert (applied.state, applied.failure) == ("retryable", "target_failure")
+    assert store.target.read(operation.plan).value == _LATER
+    if ending == "abandon":
+        ended = store.service.abandon(operation.plan.plan_id)
+    elif ending == "backup":
+        store.service._backup.ready_value = False
+        ended = store.service.apply(operation.plan.plan_id)
+    else:
+        store.service._capabilities.digest = "d" * 64
+        ended = store.service.apply(operation.plan.plan_id)
+    assert ended.state in {"abandoned", "stale"}
+    store.publish(rewritten(second, title=_LATER))
+    assert _edits(store) == []
+    assert _field(store, "title")["automatic_withheld_reason"] != (
+        LIBRARY_EDIT_HELD_TEXT
+    )
+    store.close()

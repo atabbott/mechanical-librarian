@@ -10,9 +10,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from mechanical_librarian.adapters.persistence.library_edits import (
-    BASIS_SUPERSEDED_SQL,
     LATEST_KEEP_SQL,
     LATEST_WRITE_SQL,
+    RESUMED_SINCE_BASIS_SQL,
+    UNVERIFIED_WRITES_SQL,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 
@@ -48,7 +49,8 @@ def test_the_latest_write_and_the_superseding_check_scan_no_table(
     # index search bounds to one book.
     for sql, parameters in (
         (LATEST_WRITE_SQL, (*_KEY, "title")),
-        (BASIS_SUPERSEDED_SQL, (*_KEY, 1, *_KEY, "title", 1)),
+        (RESUMED_SINCE_BASIS_SQL, (*_KEY, 1)),
+        (UNVERIFIED_WRITES_SQL, (*_KEY, "title")),
     ):
         plan = _plan(tmp_path, sql, parameters)
         assert not [step for step in plan if step.startswith("SCAN")], plan

@@ -109,7 +109,8 @@ def _key_held(connection: sqlite3.Connection, key: tuple[str, str, str, str]) ->
 # event log's rowid), and its latest no-change row. Each reads by index, once
 # per field per projection; tests/unit/test_library_edit_plans.py pins it.
 LATEST_WRITE_SQL = (
-    "SELECT effect.plan_id,effect.document,landed.occurred_at FROM field_effects effect "
+    "SELECT effect.plan_id,effect.document,landed.occurred_at,landed.rowid "
+    "FROM field_effects effect "
     "JOIN field_effect_events landed ON landed.plan_id=effect.plan_id "
     "AND landed.kind='verified' WHERE effect.connection_name=? "
     "AND effect.library_name=? AND effect.work_id=? AND effect.state='verified' "
@@ -129,13 +130,15 @@ class _Basis(NamedTuple):
     """What the product last left in a field: a verified write (by its plan
     id) or a later no-change row (by its decision id), the version of the
     value it left, the report it was decided on (None once regeneration has
-    dropped that write's case), and when."""
+    dropped that write's case), when, and for a write its verified event's
+    place in the event log."""
 
     kind: str
     basis_id: str
     version: str
     report_id: str | None
     at: int
+    event: int | None = None
 
 
 def _latest_write(
@@ -164,6 +167,7 @@ def _latest_write(
         field_value_version(destination, member.desired_value),
         None if decided is None else str(decided[0]),
         int(row[2]),
+        int(row[3]),
     )
 
 
@@ -181,33 +185,83 @@ def _basis(
     return write
 
 
-# Since the basis, Resume was asked of the field (one not superseded), or a
-# write of it may have reached the service without a verified read-back: the
+# Since the basis, Resume was asked of the field (one not superseded): the
 # library's value is then no evidence of the owner's hand, so nothing is
 # noticed until the product writes or keeps the field again. Bound by the
 # item key, the destination and the basis's time. The two logs share no
 # sequence, only a clock in whole seconds, so a Resume asked in the same
 # second as the basis does not count as after it: a tie leaves the change
 # noticed and asked, never written over (#2394 review).
-BASIS_SUPERSEDED_SQL = (
+RESUMED_SINCE_BASIS_SQL = (
     "SELECT 1 FROM owner_field_events resumed WHERE resumed.connection_name=? "
     "AND resumed.library_name=? AND resumed.item_id=? AND resumed.destination=? "
     "AND resumed.kind='resume_requested' AND resumed.occurred_at>? "
     "AND NOT EXISTS (SELECT 1 FROM owner_field_events superseded "
     "WHERE superseded.request_id=resumed.event_id "
-    "AND superseded.kind='resume_superseded') "
-    "UNION ALL SELECT 1 FROM field_effects effect "
-    "JOIN field_effect_events latest ON latest.plan_id=effect.plan_id "
-    "AND latest.rowid=(SELECT MAX(last.rowid) FROM field_effect_events last "
-    "WHERE last.plan_id=effect.plan_id) "
-    "WHERE effect.connection_name=? AND effect.library_name=? AND effect.work_id=? "
-    "AND (effect.destination=? OR (?='subtitle' AND effect.destination='title' "
-    "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL)) "
-    "AND latest.occurred_at>=? AND (effect.state IN "
-    "('claimed','applying','reconciling','retryable') OR json_extract("
-    "effect.document,'$.failure') IN "
-    "('ambiguous','readback','restart_readback','third_value')) LIMIT 1"
+    "AND superseded.kind='resume_superseded') LIMIT 1"
 )
+# The field's writes not verified, of any state, with the place and time of
+# each one's latest event. A value one of them, newer than the basis, would
+# leave is the product's own and no sign of a hand: it may have landed without
+# a read-back, or be landing now (second review of #2394). Its state does not
+# decide it, as a write that was sent and then ended stale or abandoned may
+# still have landed, and a retry that a read showed had not landed proves
+# nothing about another value.
+UNVERIFIED_WRITES_SQL = (
+    "SELECT effect.document,"
+    "(SELECT MAX(event.rowid) FROM field_effect_events event "
+    "WHERE event.plan_id=effect.plan_id),"
+    "(SELECT MAX(event.occurred_at) FROM field_effect_events event "
+    "WHERE event.plan_id=effect.plan_id) "
+    "FROM field_effects effect WHERE effect.connection_name=? "
+    "AND effect.library_name=? AND effect.work_id=? AND effect.state<>'verified' "
+    "AND (effect.destination=? OR (?='subtitle' AND effect.destination='title' "
+    "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL))"
+)
+
+
+def _sends(sent: object, observed: str, destination: str, value: object) -> bool:
+    """Whether a library value is what a write of `sent` leaves: the same
+    version, or for a description the same text without spacing, case or a
+    leading header line, as the question check compares descriptions."""
+    try:
+        if field_value_version(destination, sent) == observed:
+            return True
+    except FieldEffectError:
+        return False
+    if destination != "description" or type(value) is not str or type(sent) is not str:
+        return False
+    description = TargetDestination.DESCRIPTION
+    return canonical_text(description, value) == canonical_text(description, sent)
+
+
+def _unverified_write_sends(
+    connection: sqlite3.Connection,
+    key: tuple[str, str, str, str],
+    basis: _Basis,
+    observed: str,
+    value: object,
+) -> bool:
+    """Whether a write of the field newer than the basis, not verified, would
+    leave the library's value. Newer is by the event log for a write basis,
+    and by time for a keep, where a tie counts as newer: either way the value
+    is the product's."""
+    connection_name, library, item, destination = key
+    for document, event, at in connection.execute(
+        UNVERIFIED_WRITES_SQL,
+        (connection_name, library, item, destination, destination),
+    ):
+        if event is None or (
+            int(event) <= basis.event if basis.event is not None else int(at) < basis.at
+        ):
+            continue
+        plan = FieldEffectOperation.from_json(document).plan
+        member = plan if plan.destination == destination else plan.subtitle_plan()
+        if member is not None and _sends(
+            member.desired_value, observed, destination, value
+        ):
+            return True
+    return False
 
 
 def notice_library_edits(
@@ -252,9 +306,7 @@ def notice_library_edits(
             # where its values are the old ones, as when the owner undoes a
             # write by hand.
             or case.report_id == basis.report_id
-            or connection.execute(
-                BASIS_SUPERSEDED_SQL, (*key, basis.at, *key, destination, basis.at)
-            ).fetchone()
+            or connection.execute(RESUMED_SINCE_BASIS_SQL, (*key, basis.at)).fetchone()
             is not None
         ):
             continue
@@ -263,8 +315,10 @@ def notice_library_edits(
             observed = field_value_version(destination, value)
         except FieldEffectError:
             continue
-        if observed == basis.version or _description_landed(
-            connection, destination, basis, value
+        if (
+            observed == basis.version
+            or _description_landed(connection, destination, basis, value)
+            or _unverified_write_sends(connection, key, basis, observed, value)
         ):
             continue
         latest = connection.execute(
