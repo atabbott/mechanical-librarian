@@ -451,7 +451,11 @@ policy moves to `fixed-conservative-v42`.
 The owner accepted on 2026-12-24 that a title, author list or cover that asks
 only because of how a value is written is decided by the rules below. They
 run only on a title the elections above leave unresolved, so every title
-those elections decide is decided exactly as before.
+those elections decide is decided exactly as before. They never decide a
+title those elections ask about because the clean title would lose a
+subtitle or a series (`provider_consensus_title_colon_unused`,
+`provider_consensus_title_series_unpreserved`,
+`decoration_tidy_series_unpreserved`): it still asks.
 
 **One comparison.** Two values are written alike when they are equal after
 folding case, accents, straight and curly quotes and apostrophes,
@@ -479,15 +483,23 @@ rule outvotes it.
    one decoration.
 3. *Take the title the sources agree on.* When at least two independent
    sources state a title and no source states another, it replaces the
-   current one. Either the new title appears whole in the current one, or
-   the records came from the book's own ISBN.
+   current one. Where at least two of those records came from the book's own
+   ISBN, the title may leave out other text of the current one, as ADR-0075's
+   election already does. Records found any other way must state the current
+   title written differently, less at most one decoration.
 4. *Take the clean title.* The current title is replaced when removing one
    decoration leaves a title that at least two independent sources state,
    and at least as many as state the current title. One source is enough
    when the removed text names a series the book's own evidence states. A
    decoration is series text before or after the title (`Saga 05 - Example
    Title`, `Example Title (Saga Book 5)`, `Example Title: The Saga`), a sales
-   blurb after a colon, or a generic tail (`A Novel`, `Stories`).
+   blurb after a colon, or a generic tail (`A Novel`, `Stories`). Bracketed
+   text is series text only when it is a series label (`Saga Book 5`,
+   `Saga, #2`, `Book 5`) or names a series the book's own evidence states:
+   `(Unabridged)` or `(Penguin Classics)` is part of the title. A bracketed
+   series is removed only when the book keeps that series; otherwise the
+   field asks with `decoration_tidy_series_unpreserved`, as the tidy above
+   does.
 5. *Authors.* `R. F. Example` and `R.F. Example`, a dropped accent, one
    missing middle initial, and `Example, Robin` against `Robin Example` name
    the same person. The current spelling stays, except that `Last, First` is
@@ -508,7 +520,10 @@ support and is neither the current title nor the clean one
 (`decoration_equivalence_provider_dissent`).
 
 **What is written.** A replacement keeps a source's own spelling, or the
-current title's letters where every source writes the title in capitals.
+current title's letters where every source writes the title in capitals. A
+spelling only the book's own pages state is never written. A title these
+rules decide that no safe combination with subtitle and series can carry
+goes back to what the elections above left, with every option.
 
 **Media.** Title rules 2 to 4 apply to ebooks only. Audiobook title
 authority is chosen by the effect of a write, not by the rule that proposed
@@ -530,7 +545,8 @@ ADR-0092 decision 5 lets a relaxation act only on owner-labelled value
 precision measured through #1418, because a relaxation can pick a value the
 owner never stated. These rules pick no new value: every value they write is
 one that independent sources state, differing from the current one only in
-how it is written or by text the closed list names. The evidence that
+how it is written or by text the closed list names, or, from records of the
+book's own ISBN, the title ADR-0075's election already takes. The evidence that
 matters is therefore whether the rules ever change which book a field names.
 It comes from a replay over the owner's own store, which reports each
 changed field by rule and how the rules compare with the owner's own answers
@@ -538,7 +554,8 @@ and with existing automatic decisions, and from the owner reading the
 private list of every changed value before merge. This exception covers
 these rules only; every other relaxation still meets decision 5.
 
-**Evidence.** `scripts/written_form_replay.py` over the owner's store
+**Evidence**, measured before the guard, series and spelling corrections
+above. `scripts/written_form_replay.py` over the owner's store
 (1,620 reports, current report schema; the rules switched off reproduced
 every stored title, author and cover result): ebook titles asking fell from
 469 to 345, authors from 93 to 33 and covers from 80 to 38; 12 titles now ask

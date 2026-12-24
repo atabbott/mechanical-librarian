@@ -303,11 +303,12 @@ Ebook automatic title replacement has three qualified operations:
   already plain, it is kept and nothing is written
   ([ADR-0067](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md)).
 
-An ebook title these leave asking only over how sources write it is decided
-by the [written-form rules](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250).
-The current title is kept, the title independent sources agree on replaces it
-under `provider_consensus_noise`, or one decoration is removed under
-`decoration_tidy`. A title never loses an edition name or shrinks to its
+An ebook title these leave asking over how it is written follows the
+[written-form rules](../architecture/decisions/0067-decoration-equivalence-and-compound-admission.md#titles-authors-and-covers-that-differ-only-in-how-they-are-written-2250):
+it is kept, replaced under `provider_consensus_noise` by the title sources
+agree on, or tidied under `decoration_tidy`. Without records from the book's
+ISBN, only spelling or one decoration changes; brackets count only as series
+text the book keeps. A title never loses an edition name or shrinks to its
 series name. Audiobook titles are left alone.
 
 A supported title that stays the same records one Automatic no-change decision
