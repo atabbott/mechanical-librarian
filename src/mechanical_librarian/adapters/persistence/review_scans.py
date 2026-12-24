@@ -964,7 +964,13 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                         "WHERE scan_id=?",
                         (library_id, producer_fingerprint, row[0]),
                     )
-            refresh_preparation_presentation(self._connection, latest)
+            # What preparation shows never moves back in time: a library added
+            # while paused is stamped at its own time, which can be later than
+            # any scan or work (#2471).
+            presented = self._connection.execute(
+                "SELECT COALESCE(MAX(updated_at),0) FROM review_preparation_presentation"
+            ).fetchone()[0]
+            refresh_preparation_presentation(self._connection, max(latest, presented))
             transaction.commit()
         except BaseException as error:
             transaction.rollback()

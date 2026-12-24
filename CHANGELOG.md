@@ -1018,6 +1018,9 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Adding a library in Settings while preparation is paused no longer stops
+  preparation at the next start; the addition keeps waiting until you resume
+  (#2471).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its
