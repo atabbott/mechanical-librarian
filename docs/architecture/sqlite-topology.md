@@ -50,7 +50,8 @@ tables stay separate is recorded in
   also moves every other database of another schema to `/data/set-aside/`.
 - **Owner-only files.** The application, session, provider-response and
   catalogue databases are created `0600` and must be owned by the runtime
-  user. The application and catalogue databases refuse a parent directory
+  user. The provider-recovery database is created `0600` too, and a writable
+  open takes group and other access off one an earlier build left `0644`. The application and catalogue databases refuse a parent directory
   other users can access. The session, provider-recovery and provider-response
   databases live in `/data/private`, which must be a private directory.
 - **Serialised writes.** Every connection has its own serialisation lock, and

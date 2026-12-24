@@ -138,8 +138,12 @@ ANSWER_COLUMNS: Final = {
         "pin_fingerprint",
         "cover_selection_id",
     ),
-    "owner_answer_ordinal": ("singleton",),
 }
+# Counters a start moves on: a later census needs a value at least as high.
+COUNTER_COLUMNS: Final = {"owner_answer_ordinal": "ordinal"}
+# Where an owner's decision is recorded, append-only: the rollback case looks
+# here for the answer given on the candidate.
+DECISION_TABLES: Final = ("human_decisions", "human_decision_events")
 # A synthetic, generated library: titles and people are invented.
 BOOKS: Final = (
     ("drill-one", "Synthetic Drill One", "Ada Synthetic", "en"),
@@ -234,15 +238,21 @@ def census(data: Path, ledger_tables: frozenset[str]) -> dict[str, object]:
                             f"PRAGMA table_info({quoted})"
                         )
                     }
+                    if not set(ANSWER_COLUMNS[table]) <= present:
+                        # A narrower comparison would pass unnoticed.
+                        raise DrillError("census_invalid")
                     columns = ",".join(
-                        '"' + column + '"'
-                        for column in ANSWER_COLUMNS[table]
-                        if column in present
+                        '"' + column + '"' for column in ANSWER_COLUMNS[table]
                     )
                     ledger[table]["answer_digests"] = sorted(
                         _row_digest(row)
                         for row in connection.execute(f"SELECT {columns} FROM {quoted}")
                     )
+                if table in COUNTER_COLUMNS:
+                    counter = connection.execute(
+                        f'SELECT max("{COUNTER_COLUMNS[table]}") FROM {quoted}'
+                    ).fetchone()[0]
+                    ledger[table]["counter"] = counter if type(counter) is int else 0
             else:
                 derived_tables += 1
                 derived_rows += connection.execute(
@@ -415,9 +425,15 @@ def ledger_kept(before: dict[str, object], after: dict[str, object]) -> list[str
     Rows the later census added are allowed: a started build records new
     events. A row whose content changed counts as lost, since its old digest
     is gone. The tables in ``ANSWER_COLUMNS`` compare by the owner's choice
-    instead, so an answer the build carried to a later case is kept.
+    instead, so an answer the build carried to a later case is kept, and the
+    counters in ``COUNTER_COLUMNS`` only by never going back.
     """
     first, second = _ledger(before), _ledger(after)
+
+    def went_back(entry: dict[str, object], later: object) -> bool:
+        counter = entry["counter"]
+        moved = later.get("counter") if type(later) is dict else None
+        return type(moved) is not int or type(counter) is not int or moved < counter
 
     def rows(entry: object) -> Counter[str]:
         if type(entry) is not dict:
@@ -430,7 +446,38 @@ def ledger_kept(before: dict[str, object], after: dict[str, object]) -> list[str
         )
 
     return sorted(
-        table for table, entry in first.items() if rows(entry) - rows(second.get(table))
+        table
+        for table, entry in first.items()
+        if (
+            went_back(entry, second.get(table))
+            if "counter" in entry
+            else rows(entry) - rows(second.get(table))
+        )
+    )
+
+
+def rows_added(
+    before: dict[str, object], after: dict[str, object], tables: Sequence[str]
+) -> Counter[tuple[str, str]]:
+    """The whole rows of ``tables`` that ``after`` holds and ``before`` does not."""
+    first, second = _ledger(before), _ledger(after)
+
+    def rows(entry: object) -> Counter[str]:
+        digests = entry.get("row_digests") if type(entry) is dict else None
+        return Counter(
+            value
+            for value in (digests if type(digests) is list else ())
+            if type(value) is str
+        )
+
+    return Counter(
+        {
+            (table, digest): count
+            for table in tables
+            for digest, count in (
+                rows(second.get(table)) - rows(first.get(table))
+            ).items()
+        }
     )
 
 
@@ -1373,8 +1420,8 @@ def _preparation(owner: _Owner) -> dict[str, object]:
     return _mapping(value, "preparation_unavailable")
 
 
-def _prepared(owner: _Owner) -> None:
-    """Wait until the library's every item is checked."""
+def _prepared(owner: _Owner, scan_id: str | None = None) -> None:
+    """Wait until the library's every item is checked, by ``scan_id`` if given."""
     deadline = time.monotonic() + PREPARATION_SECONDS
     while time.monotonic() < deadline:
         libraries = _preparation(owner).get("libraries")
@@ -1382,6 +1429,7 @@ def _prepared(owner: _Owner) -> None:
             type(value) is dict
             and value.get("total") == len(BOOKS)
             and value.get("checked") == len(BOOKS)
+            and (scan_id is None or value.get("scan_id") == scan_id)
             for value in libraries
         ):
             return
@@ -1781,12 +1829,16 @@ def _backup_restore(resources: _Resources, image: str) -> dict[str, object]:
         status, _ = owner.post("/api/v1/review-preparation/resume")
         if status != 200:
             raise DrillError("preparation_resume_failed")
-        status, _ = owner.post(
+        status, scan = owner.post(
             f"/api/v1/review-preparation/{CONNECTION_NAME}/{LIBRARY_NAME}/scan"
         )
         if status != 202:
             raise DrillError("rescan_failed")
-        _prepared(owner)
+        # The restored volume already holds a finished scan: wait for this one.
+        _prepared(
+            owner,
+            _text(_mapping(scan, "rescan_failed").get("scan_id"), "rescan_failed"),
+        )
         case.passed("prepared_again")
         _stop_product(resources, name)
         after = _inside_volume(image, restored_volume, "census")
@@ -1804,6 +1856,10 @@ def _backup_restore(resources: _Resources, image: str) -> dict[str, object]:
         )
     except DrillError as error:
         case.failure = error.code
+    except (OSError, ValueError, LookupError, TypeError):
+        # A refused connection, an unreadable answer or a missing key: still
+        # one closed code, so the verdict is written and the steps show where.
+        case.failure = "unexpected_failure"
     return case.verdict()
 
 
@@ -1867,6 +1923,10 @@ def _rollback(
         upgraded = _inside_volume(candidate, deployment.data, "census")
         if upgraded["restore_point_copies"] != 1:
             raise DrillError("restore_point_missing")
+        if upgraded["hot_journals"]:
+            # The steps put back only the database; a journal left beside it
+            # would be rolled into the copy.
+            raise DrillError("hot_journal_after_stop")
         case.passed("restore_point_kept")
         # "To go back to the build before the regeneration", steps 2 to 4.
         _as_root(
@@ -1876,7 +1936,6 @@ def _rollback(
             "mv private/provider-recovery.sqlite /tmp/moved/; "
             "set -- regeneration-backup/epoch-*.sqlite3; "
             'install -m 0600 -o 65532 -g 65532 "$1" application.sqlite3; '
-            "rm -f application.sqlite3-journal; "
             "rm -f regeneration-backup/epoch-*.files",
             "rollback_steps_failed",
         )
@@ -1899,10 +1958,13 @@ def _rollback(
         if lost:
             raise DrillError("ledger_rows_lost_after_rollback")
         case.passed("every_ledger_row_kept")
-        candidate_only = ledger_kept(upgraded, after)
-        if not candidate_only:
+        added = rows_added(before, upgraded, DECISION_TABLES)
+        if not added:
+            raise DrillError("candidate_answer_not_recorded")
+        if rows_added(before, after, DECISION_TABLES) & added:
             raise DrillError("candidate_answer_survived_rollback")
         case.passed("candidate_answer_gone")
+        candidate_only = ledger_kept(upgraded, after)
         case.facts.update(
             {
                 "ledger": ledger_summary(before),
@@ -1916,6 +1978,10 @@ def _rollback(
         )
     except DrillError as error:
         case.failure = error.code
+    except (OSError, ValueError, LookupError, TypeError):
+        # A refused connection, an unreadable answer or a missing key: still
+        # one closed code, so the verdict is written and the steps show where.
+        case.failure = "unexpected_failure"
     return case.verdict()
 
 

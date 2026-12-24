@@ -126,9 +126,18 @@ def test_an_answer_carried_to_a_later_case_is_kept(tmp_path: Path) -> None:
         database.commit()
         carried = drill.census(data, tables)
         database.execute(
+            "UPDATE owner_field_answers SET value_document="
+            '\'{"kind":"text","value":"Changed"}\' WHERE answer_id='
+            "(SELECT min(answer_id) FROM owner_field_answers "
+            "WHERE outcome='accept' AND value_document LIKE '%\"text\"%')"
+        )
+        database.commit()
+        changed = drill.census(data, tables)
+        database.execute(
             "DELETE FROM owner_field_answers WHERE answer_id="
             "(SELECT min(answer_id) FROM owner_field_answers)"
         )
+        database.execute("UPDATE owner_answer_ordinal SET ordinal=1")
         database.commit()
         lost = drill.census(data, tables)
     finally:
@@ -138,7 +147,51 @@ def test_an_answer_carried_to_a_later_case_is_kept(tmp_path: Path) -> None:
         "owner_field_answers",
     ]
     assert drill.ledger_kept(before, carried) == []
-    assert drill.ledger_kept(before, lost) == ["owner_field_answers"]
+    assert drill.ledger_kept(carried, changed) == ["owner_field_answers"]
+    # A lost answer, and an answer counter that went back.
+    assert drill.ledger_kept(before, lost) == [
+        "owner_answer_ordinal",
+        "owner_field_answers",
+    ]
+
+
+def test_a_census_refuses_an_answer_table_without_a_compared_column(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    database = sqlite3.connect(data / "application.sqlite3")
+    try:
+        for (trigger,) in database.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        ).fetchall():
+            database.execute(f'DROP TRIGGER "{trigger}"')
+        database.execute(
+            "ALTER TABLE owner_field_answers RENAME COLUMN pin_fingerprint TO pin_digest"
+        )
+        database.commit()
+    finally:
+        database.close()
+    with pytest.raises(drill.DrillError) as error:
+        drill.census(data, frozenset(LEDGER_TABLES))
+    assert error.value.code == "census_invalid"
+
+
+def test_the_candidate_answer_is_found_by_its_own_rows() -> None:
+    before = _census(human_decisions=["a"], human_decision_events=["x"])
+    upgraded = _census(
+        human_decisions=["a", "candidate"],
+        human_decision_events=["x", "candidate-event"],
+        ledger_meta=["regenerated"],
+    )
+    gone = _census(human_decisions=["a", "carried"], human_decision_events=["x"])
+    kept = _census(human_decisions=["a", "candidate"], human_decision_events=["x"])
+    added = drill.rows_added(before, upgraded, drill.DECISION_TABLES)
+    assert set(added) == {
+        ("human_decisions", "candidate"),
+        ("human_decision_events", "candidate-event"),
+    }
+    assert not drill.rows_added(before, gone, drill.DECISION_TABLES) & added
+    assert drill.rows_added(before, kept, drill.DECISION_TABLES) & added
 
 
 def test_a_duplicated_row_is_counted_as_a_row() -> None:
