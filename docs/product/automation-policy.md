@@ -647,8 +647,7 @@ Attention holds only what you can improve:
 - a pinned field whose value changed in Audiobookshelf
 
 A value only one source proposes, with nothing to confirm it, does not ask.
-A choice that does not ask stays yours on the work's page. A field set to Ask
-me still asks, except ASIN.
+A choice that does not ask stays yours on the work's page.
 
 A work written in the last 30 days keeps its case when nothing is left to
 decide; it joins Attention only for a pinned field whose value changed.
