@@ -108,6 +108,27 @@ def test_repeated_child_timeouts_close_every_parent_pipe() -> None:
 
 
 @pytest.mark.parametrize(
+    "payload",
+    (
+        b"[" * 200_000,
+        b'{"state":"declared","media_type":[],"length":1,"identity":"cover"}',
+        b'{"state":"declared","media_type":{},"length":1,"identity":"cover"}',
+    ),
+    ids=("nested_past_the_parser", "media_type_list", "media_type_object"),
+)
+def test_a_child_answer_of_any_shape_is_an_invalid_declaration(payload: bytes) -> None:
+    process = _TimeoutProcess()
+    process.returncode = 0
+    with (
+        patch.object(epub_cover.subprocess, "Popen", return_value=process),
+        patch.object(_TimeoutProcess, "communicate", return_value=(payload, b"")),
+        patch.object(epub_cover, "_stop"),
+    ):
+        result = read_declared_cover(-1, "0" * 64)
+    assert result.state is CoverSourceState.INVALID_DECLARATION
+
+
+@pytest.mark.parametrize(
     "name,data,expected",
     (
         ("EPUB/", b"", None),
