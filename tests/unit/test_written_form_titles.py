@@ -1,0 +1,282 @@
+"""Titles that differ only in how they are written (#2250, rules 2-4)."""
+
+import pytest
+
+from mechanical_librarian.domain.proposal_set import (
+    ProposalOutcome,
+    ProposalResult,
+    evaluate_report,
+)
+from tests.support.evidence_led_titles import isbn_title_report
+
+SERIES_PREFIX = "Saga 05 - Example Title"
+BLURB = "Example Title: The brand new epic Saga novel from the international bestseller"
+
+
+def _title(**options) -> ProposalResult:
+    proposal = evaluate_report(isbn_title_report(**options))
+    return next(r for r in proposal.results if r.destination.value == "title")
+
+
+def _selected(result: ProposalResult) -> object:
+    return next(
+        a.value.value
+        for a in result.alternatives
+        if a.alternative_id == result.selected_alternative_id
+    )
+
+
+@pytest.mark.parametrize(
+    ("current", "titles"),
+    (
+        (
+            "Example Title",
+            (
+                "Example Title",
+                "Example Title",
+                "Example Title: A History of Examples",
+            ),
+        ),
+        ("Example Title", ("Example Title", "Example Title: A Novel")),
+        ("Example Title", ("Example Title", "Saga 05 - Example Title")),
+    ),
+    ids=("most_stated", "plus_generic_tail", "plus_series_prefix"),
+)
+def test_rule_2_keeps_the_current_title(current, titles) -> None:
+    result = _title(current=current, titles=titles)
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.KEEP,
+        ("current_title_most_stated",),
+    )
+    assert result.selected_alternative_id is None
+    assert [a.value.value for a in result.alternatives] == [current]
+
+
+def test_rule_2_does_not_keep_against_an_equal_other_title() -> None:
+    result = _title(
+        current="Example Title", titles=("Example Title", "Example Title Two")
+    )
+
+    assert result.reasons == ("isbn_title_material_conflict",)
+
+
+@pytest.mark.parametrize(
+    ("current", "titles", "expected"),
+    (
+        (
+            "Saga 05 - Example Cafe",
+            ("Example Caf\u00e9", "Example Cafe"),
+            {"Example Caf\u00e9", "Example Cafe"},
+        ),
+        (
+            "Saga 05 - Example and Title",
+            ("Example & Title", "Example and Title"),
+            {"Example & Title", "Example and Title"},
+        ),
+        (
+            "Other Wording",
+            ("Example Caf\u00e9", "Example Cafe"),
+            {"Example Caf\u00e9", "Example Cafe"},
+        ),
+    ),
+    ids=("accent", "ampersand", "isbn_backed_without_containment"),
+)
+def test_rule_3_takes_the_title_the_sources_agree_on(current, titles, expected) -> None:
+    result = _title(current=current, titles=titles)
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.PROPOSE_CHANGE,
+        ("sources_agree_title",),
+    )
+    assert _selected(result) in expected
+    assert [a.alternative_id for a in result.alternatives] == [
+        result.selected_alternative_id
+    ]
+
+
+def test_rule_3_writes_the_current_letters_where_every_source_writes_capitals() -> None:
+    # The heading is local, not a source, but makes the ISBN election conflict.
+    result = _title(
+        current=SERIES_PREFIX,
+        titles=("EXAMPLE TITLE", "EXAMPLE TITLE"),
+        content_title="Example Heading",
+    )
+
+    assert result.reasons == ("sources_agree_title",)
+    assert _selected(result) == "Example Title"
+    (alternative,) = result.alternatives
+    assert alternative.evidence_references and all(
+        reference.startswith("provider_")
+        for reference in alternative.evidence_references
+    )
+
+
+def test_rule_3_needs_records_carrying_the_books_authors() -> None:
+    result = _title(
+        current="Saga 05 - Example Cafe",
+        titles=("Example Caf\u00e9", "Example Cafe"),
+        provider_authors=("Other Author",),
+    )
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+
+
+def test_rule_3_needs_two_independent_sources() -> None:
+    result = _title(
+        current="Saga 05 - Example Title",
+        titles=("EXAMPLE TITLE",),
+        content_title="Example Heading",
+    )
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+
+
+@pytest.mark.parametrize(
+    ("current", "titles", "reason"),
+    (
+        (
+            SERIES_PREFIX,
+            ("Example Title", "Example Title", SERIES_PREFIX),
+            "decoration_tidy_order_inverted_series_prefix",
+        ),
+        (
+            BLURB,
+            ("Example Title", "Example Title", BLURB),
+            "decoration_tidy_sales_blurb_segment",
+        ),
+        (
+            "Example Title: A Novel",
+            ("Example Title", "Example Title", "Example Title: A Novel"),
+            "decoration_tidy_generic_tail",
+        ),
+        (
+            "Example Title (Saga Book 5)",
+            ("Example Title", "Example Title", "Example Title (Saga Book 5)"),
+            "decoration_tidy_parenthesized_series_name",
+        ),
+    ),
+    ids=("series_prefix", "sales_blurb", "generic_tail", "trailing_series"),
+)
+def test_rule_4_takes_the_clean_title(current, titles, reason) -> None:
+    result = _title(current=current, titles=titles)
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.PROPOSE_CHANGE,
+        (reason,),
+    )
+    assert _selected(result) == "Example Title"
+
+
+def test_rule_4_takes_a_colon_series_name_the_book_states() -> None:
+    current = "Example Title: The Saga"
+    result = _title(
+        current=current,
+        titles=("Example Title", "Example Title", current),
+        target_series="Saga",
+    )
+
+    assert result.reasons == ("decoration_tidy_series_segment",)
+    assert _selected(result) == "Example Title"
+
+
+def test_rule_4_needs_one_source_when_the_book_states_the_removed_series() -> None:
+    titles = ("Example Title", SERIES_PREFIX)
+
+    assert _title(
+        current=SERIES_PREFIX, titles=titles, target_series="Saga"
+    ).reasons == ("decoration_tidy_order_inverted_series_prefix",)
+    assert _title(current=SERIES_PREFIX, titles=titles).reasons == (
+        "isbn_title_material_conflict",
+    )
+
+
+def test_the_current_title_stated_most_is_kept_over_a_clean_one() -> None:
+    result = _title(
+        current=SERIES_PREFIX,
+        titles=("Example Title", SERIES_PREFIX, SERIES_PREFIX),
+        target_series="Saga",
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.KEEP,
+        ("current_title_most_stated",),
+    )
+
+
+@pytest.mark.parametrize(
+    ("current", "titles", "options", "reason"),
+    (
+        (
+            "Example Title (Illustrated Edition)",
+            ("Example Title", "Example Title", "Example Title (Illustrated Edition)"),
+            {},
+            "title_edition_named",
+        ),
+        (
+            "Example Title (Saga Omnibus)",
+            ("Example Title", "Example Title", "Example Title (Saga Omnibus)"),
+            {},
+            "title_edition_named",
+        ),
+        (
+            "Saga: A Novel",
+            ("Saga", "Saga", "Saga: A Novel"),
+            {"target_series": "Saga"},
+            "title_is_series_name",
+        ),
+        (
+            "Saga: The Second Story",
+            ("Saga", "Saga"),
+            {"target_series": "Saga", "content_title": "Example Heading"},
+            "title_is_series_name",
+        ),
+        (
+            SERIES_PREFIX,
+            ("Example Title", "Example Title", "Other Title"),
+            {},
+            "decoration_equivalence_provider_dissent",
+        ),
+    ),
+    ids=(
+        "edition",
+        "omnibus",
+        "series_name_tidy",
+        "series_name_agree",
+        "provider_dissent",
+    ),
+)
+def test_refusals_never_shorten_the_title(current, titles, options, reason) -> None:
+    result = _title(current=current, titles=titles, **options)
+
+    assert result.outcome is ProposalOutcome.UNRESOLVED_CHOICE
+    assert reason in result.reasons
+    assert result.selected_alternative_id is None
+
+
+def test_a_title_the_existing_elections_decide_is_unchanged() -> None:
+    result = _title(current=SERIES_PREFIX, titles=("Example Title", "Example Title"))
+
+    assert result.reasons == ("isbn_creator_supported_title",)
+
+
+@pytest.mark.parametrize(
+    "options",
+    (
+        {"provider_languages": ("English", "fr")},
+        {"role": "translator", "variant_conflict": True},
+        {"second_work": True},
+    ),
+    ids=("language", "translator", "second_work"),
+)
+def test_a_material_variant_is_never_decided_by_how_titles_are_written(options):
+    result = _title(
+        current="Saga 05 - Example Cafe",
+        titles=("Example Caf\u00e9", "Example Cafe"),
+        **options,
+    )
+
+    assert (result.outcome, result.reasons) == (
+        ProposalOutcome.UNRESOLVED_CHOICE,
+        ("isbn_title_material_conflict",),
+    )

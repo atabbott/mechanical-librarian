@@ -103,6 +103,22 @@ def title_appears_whole(inner: str, outer: str) -> bool:
     )
 
 
+def written_span(text: str, other: str) -> str | None:
+    """The run of words in `text` written alike with `other`, in `text`'s own
+    letters: "Example Title" from "Saga 05 - Example Title" for "EXAMPLE
+    TITLE". None when no run is."""
+    key, words = title_key(other), text.split()
+    return next(
+        (
+            span
+            for start in range(len(words))
+            for end in range(start + 1, len(words) + 1)
+            if title_key(span := _clean(" ".join(words[start:end]))) == key
+        ),
+        None,
+    )
+
+
 def edition_named(text: str) -> bool:
     """Whether text names an edition: illustrated, anniversary, deluxe,
     omnibus, abridged, collector's, or an edition label. `Unabridged` is not
@@ -262,4 +278,5 @@ __all__ = [
     "title_decorations",
     "title_key",
     "titles_written_alike",
+    "written_span",
 ]
