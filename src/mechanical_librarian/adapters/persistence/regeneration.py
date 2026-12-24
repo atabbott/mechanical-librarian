@@ -791,8 +791,10 @@ def _reset_pending(connection: sqlite3.Connection, key: bytes) -> ResetPending |
         "SELECT value FROM owner_setting_secrets "
         "WHERE field_id='owner.password.verifier'"
     ).fetchone()
+    # The page lists a word two steps share once, as the notice does; the
+    # digest still binds each step's own words.
     return ResetPending(
-        tuple(word for step in steps for word in step.reset_words),
+        tuple(dict.fromkeys(word for step in steps for word in step.reset_words)),
         hmac.new(key, _canonical_json(bound).encode(), hashlib.sha256).hexdigest(),
         owner_verifier=(
             verifier[0] if verifier is not None and type(verifier[0]) is str else None

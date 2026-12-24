@@ -1719,7 +1719,8 @@ not be built as written:
    `owner_field_answers` lists no answer as set aside, since none is left to
    ask again.
 6. **A pending reset stops every run until it is confirmed.** Admission
-   reports the steps' words in order and one digest: an HMAC-SHA-256 over
+   reports the steps' words in order, a word two steps name listed once,
+   and one digest: an HMAC-SHA-256 over
    every ledger table's digest, the source and target formats, and each
    pending step's source format, tables and words. Its key is 32 random
    bytes the start's store makes for itself and never shows, so the digest

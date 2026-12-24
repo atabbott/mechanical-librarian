@@ -1441,6 +1441,33 @@ def test_the_digest_on_the_page_is_keyed_to_its_own_process(
     assert not (path.parent / _BACKUP).exists()
 
 
+def test_a_word_two_steps_share_is_listed_once_and_each_steps_words_are_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page lists the words in step order, a word two steps name once,
+    as the notice does; the digest still binds each step's own words, so
+    two chains whose lists read the same give different digests."""
+    path = _copy(tmp_path / "data")
+    store = SQLiteRegenerationStore(path, lambda: 1_700_000_000)
+    shelf, notes = "the test shelf and its labels", "notes you made on test items"
+    digests = []
+    for later in ((shelf,), (shelf, notes)):
+        chain(
+            monkeypatch,
+            *_PRODUCTION,
+            _resetting(_COVER_TASTE, (notes, shelf)),
+            dataclasses.replace(
+                _resetting(("carry_outcomes",), later), source=_FORMAT + 1
+            ),
+            current=_FORMAT + 2,
+        )
+        pending = _start(path, store=store)
+        assert type(pending) is ResetPending
+        assert pending.words == (notes, shelf)
+        digests.append(pending.digest)
+    assert digests[0] != digests[1]
+
+
 _PRODUCTION = ledger_migrations.LEDGER_MIGRATIONS
 
 
