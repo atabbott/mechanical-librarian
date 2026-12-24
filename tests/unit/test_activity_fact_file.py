@@ -327,10 +327,17 @@ def test_an_order_row_missing_its_document_or_search_is_damage(
     whose document or search text is gone is read, and refused, rather than
     silently left out of the page and its count."""
     facts = ledger.store._path
+    newest = _newest(facts)
     with _raw(facts) as raw:
-        raw.execute(f"DELETE FROM {table} WHERE kind=? AND identity=?", _newest(facts))
-    assert _pages(ledger.reader) == _pages(ledger.canonical)
+        (text,) = raw.execute(
+            "SELECT search FROM fact_search WHERE kind=? AND identity=?", newest
+        ).fetchone()
+        raw.execute(f"DELETE FROM {table} WHERE kind=? AND identity=?", newest)
+    # A search the fact matches, read first: its page is short.
+    query = ((text.decode()[:8], "all", 90, 1, 25),)
+    assert _pages(ledger.reader, query) == _pages(ledger.canonical, query)
     assert ledger.store._rebuilt and not ledger.store._disabled
+    assert _pages(ledger.reader) == _pages(ledger.canonical)
     ledger.reader.initialize_activity_facts()
     head = ledger.store.status(_borrower(ledger.reader))
     assert head is not None and head.serving
