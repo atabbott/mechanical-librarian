@@ -25,6 +25,9 @@ resource limits and the entry point returns 0. Any failure after the kernel
 said it supports Landlock is raised, never half applied. The seccomp filter
 is mandatory on Linux. Other platforms are development-only and unconfined.
 
+The EPUB and audio children also take their resource limits and their
+parent-death guard from here.
+
 This module is stdlib only, so a child imports nothing parent-side for it.
 """
 
