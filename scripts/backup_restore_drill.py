@@ -13,7 +13,8 @@ Two cases, each on fresh volumes:
 ``backup-restore`` (always). The candidate is set up through first run and
 used: it prepares the library, the owner answers fields (a value and a cover
 accepted, written to Audiobookshelf and read back, one field kept as it is and
-one pinned), grants write consent, and pauses both writes and preparation. The drill then follows
+one pinned), grants write consent, and pauses both writes and preparation. Every file the build left in
+``/data`` must be owner-only. The drill then follows
 ``docs/operations/backups-and-recovery.md`` step by step: a graceful stop, a
 copy of the complete ``/data`` volume preserving ownership and modes, and the
 copy verified as the page says (integrity and foreign-key checks, and every
@@ -1717,6 +1718,11 @@ def _backup_restore(resources: _Resources, image: str) -> dict[str, object]:
         case.facts["ledger_items_missing_before_backup"] = missing
         if missing:
             raise DrillError("ledger_items_missing_before_backup")
+        # "Startup refuses files with the wrong owner or mode": the volume a
+        # build leaves must already be owner-only for a copy to keep it so.
+        case.facts["files_not_owner_only"] = before["not_owner_only"]
+        if before["not_owner_only"]:
+            raise DrillError("data_not_owner_only")
         case.passed("ledger_recorded")
         backup = resources.volume(f"ml-drill-backup-{deployment.suffix}")
         _backup(image, deployment.data, backup)

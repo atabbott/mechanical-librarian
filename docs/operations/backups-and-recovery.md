@@ -153,6 +153,9 @@ uv run python scripts/backup_restore_drill.py --source-sha "$(git rev-parse HEAD
   prepares the library and uses it as you would: it accepts a value and a
   sharper cover and lets both be written to Audiobookshelf, keeps one field as
   it is, pins one, grants write permission, and pauses writes and preparation.
+  Before taking the backup, it checks that every file the build left in
+  `/data` is owner-only, because startup refuses files with the wrong owner
+  or mode.
   It follows [Taking a backup](#taking-a-backup) exactly, deletes the volume,
   restores the copy as [Restoring](#restoring) says and starts the container.
   Every answer, setting, permission, pause, pin, written value and written
@@ -169,8 +172,11 @@ The result is one JSON verdict on standard output and, with `--output`, in a
 new file only you can read; an existing file is not overwritten. It holds only
 step names, counts and digests, never a title, value, path or password. The
 command exits 0 when every case passed and 1 otherwise. A failure is named by
-a short code such as `ledger_rows_lost_after_rollback`. Each case takes about
-20 minutes on a small machine.
+a short code such as `ledger_rows_lost_after_rollback`. On a small 4-core
+cloud machine, with the two product images already built, both cases together
+took 125 seconds. Building a product image from scratch takes longer. The
+drill builds the images itself unless `--image` and `--previous-image` name
+images already built from those commits and labelled with the commit.
 
 The drill does not replace checking your own backups as
 [Taking a backup](#taking-a-backup) says.
