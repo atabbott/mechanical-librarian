@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import ctypes
 import errno
 import json
@@ -32,6 +33,12 @@ _MACHINES = {
     # machine: (arch, socket, execve, clone, clone3, getpid, ptrace, socketpair)
     "x86_64": (0xC000003E, 41, 59, 56, 435, 39, 101, 53),
     "aarch64": (0xC00000B7, 198, 221, 220, 435, 172, 117, 199),
+}
+_PID = 4242
+# machine: (kill, tkill, rt_sigqueueinfo, rt_tgsigqueueinfo, pidfd_send_signal), tgkill
+_SIGNALS = {
+    "x86_64": ((62, 200, 129, 297, 424), 234),
+    "aarch64": ((129, 130, 138, 240, 424), 131),
 }
 _LINUX = sys.platform.startswith("linux") and platform.machine() in _MACHINES
 linux_only = pytest.mark.skipif(not _LINUX, reason="Linux parser confinement")
@@ -69,7 +76,7 @@ def test_the_filter_checks_the_architecture_before_any_number(machine: str) -> N
     arch, socket_call, _execve, _clone, _clone3, getpid, _ptrace, _pair = _MACHINES[
         machine
     ]
-    program = child_confinement.filter_program(machine, allow_exec=False)
+    program = child_confinement.filter_program(machine, allow_exec=False, own_pid=_PID)
     for foreign in (0, 0x40000003, 0xC000003E ^ 0xC00000B7 ^ arch):
         for syscall in (socket_call, getpid, 102, 359):
             assert _evaluate(program, arch=foreign, syscall=syscall) == _KILL
@@ -77,7 +84,7 @@ def test_the_filter_checks_the_architecture_before_any_number(machine: str) -> N
 
 
 def test_the_filter_kills_x32_numbers_that_share_the_x86_64_arch() -> None:
-    program = child_confinement.filter_program("x86_64", allow_exec=False)
+    program = child_confinement.filter_program("x86_64", allow_exec=False, own_pid=_PID)
     for syscall in (0x40000000 | 41, 0x40000000 | 39, 0x40000000, 0x7FFFFFFF):
         assert _evaluate(program, arch=0xC000003E, syscall=syscall) == _KILL
 
@@ -85,14 +92,14 @@ def test_the_filter_kills_x32_numbers_that_share_the_x86_64_arch() -> None:
 @pytest.mark.parametrize("machine", tuple(_MACHINES))
 def test_the_filter_refuses_network_processes_and_exec(machine: str) -> None:
     arch, socket_call, execve, clone, clone3, getpid, ptrace, pair = _MACHINES[machine]
-    program = child_confinement.filter_program(machine, allow_exec=False)
+    program = child_confinement.filter_program(machine, allow_exec=False, own_pid=_PID)
     for syscall in (socket_call, pair, execve, ptrace, 425, 434, 438):
         assert _evaluate(program, arch=arch, syscall=syscall) == _EPERM
     assert _evaluate(program, arch=arch, syscall=clone) == _EPERM
     assert _evaluate(program, arch=arch, syscall=clone, argument_0=0x3D0F00) == _ALLOW
     assert _evaluate(program, arch=arch, syscall=clone3) == _ENOSYS
     assert _evaluate(program, arch=arch, syscall=getpid) == _ALLOW
-    probe = child_confinement.filter_program(machine, allow_exec=True)
+    probe = child_confinement.filter_program(machine, allow_exec=True, own_pid=_PID)
     assert _evaluate(probe, arch=arch, syscall=execve) == _ALLOW
     assert _evaluate(probe, arch=arch, syscall=socket_call) == _EPERM
 
@@ -110,14 +117,35 @@ def test_the_filter_refuses_changes_landlock_does_not_cover(
     machine: str, arch: int, changes: tuple[int, ...]
 ) -> None:
     for allow_exec in (False, True):
-        program = child_confinement.filter_program(machine, allow_exec=allow_exec)
+        program = child_confinement.filter_program(
+            machine, allow_exec=allow_exec, own_pid=_PID
+        )
         for syscall in changes:
             assert _evaluate(program, arch=arch, syscall=syscall) == _EPERM
 
 
+@pytest.mark.parametrize("machine", tuple(_MACHINES))
+def test_the_filter_refuses_signals_to_any_other_process(machine: str) -> None:
+    arch = _MACHINES[machine][0]
+    refused, tgkill = _SIGNALS[machine]
+    for allow_exec in (False, True):
+        program = child_confinement.filter_program(
+            machine, allow_exec=allow_exec, own_pid=_PID
+        )
+        for syscall in refused:
+            assert _evaluate(program, arch=arch, syscall=syscall) == _EPERM
+        # tgkill reaches only this process: how the C library raises a signal.
+        for target in (1, _PID - 1, _PID + 1, 0):
+            assert (
+                _evaluate(program, arch=arch, syscall=tgkill, argument_0=target)
+                == _EPERM
+            )
+        assert _evaluate(program, arch=arch, syscall=tgkill, argument_0=_PID) == _ALLOW
+
+
 def test_an_unknown_machine_is_refused_rather_than_left_open() -> None:
     with pytest.raises(child_confinement.ConfinementError):
-        child_confinement.filter_program("riscv64", allow_exec=False)
+        child_confinement.filter_program("riscv64", allow_exec=False, own_pid=_PID)
 
 
 def test_a_root_of_the_whole_filesystem_is_never_made_readable() -> None:
@@ -190,7 +218,7 @@ def listener() -> Iterator[tuple[int, list[bytes]]]:
 
 
 _PROBES = """
-import json, os, socket, sys, threading
+import json, os, signal, socket, sys, threading
 def attempt(action):
     try:
         action()
@@ -205,6 +233,12 @@ def thread():
     worker = threading.Thread(target=lambda: None)
     worker.start()
     worker.join()
+def raise_own_signal():
+    raised = []
+    signal.signal(signal.SIGUSR1, lambda *_arguments: raised.append(True))
+    signal.raise_signal(signal.SIGUSR1)
+    if not raised:
+        raise RuntimeError("signal not delivered")
 def report(extra=None):
     result = {
         "read_other": attempt(lambda: open(SECRET, "rb").read()),
@@ -220,6 +254,8 @@ def report(extra=None):
         "proc_of_parent": attempt(
             lambda: open(f"/proc/{os.getppid()}/environ", "rb").read()
         ),
+        "signal_parent": attempt(lambda: os.kill(os.getppid(), 0)),
+        "signal_self": attempt(raise_own_signal),
         "lazy_import": attempt(lambda: __import__("encodings.cp1252")),
         "thread": attempt(thread),
     }
@@ -257,6 +293,8 @@ _CONFINED = {
     "fork": "PermissionError",
     "exec": "PermissionError",
     "proc_of_parent": "PermissionError",
+    "signal_parent": "PermissionError",
+    "signal_self": "allowed",
     "lazy_import": "allowed",
     "thread": "allowed",
 }
@@ -305,15 +343,93 @@ def test_without_landlock_the_filter_and_limits_still_hold(
         port,
     )
     assert code == 0
+    # Whether this test process's `/proc` is open to its child depends on
+    # whether an earlier test here started a parser child (which clears the
+    # dumpable flag); the protected-parent test below pins that case.
+    result.pop("proc_of_parent")
+    expected = {
+        key: value for key, value in _CONFINED.items() if key != "proc_of_parent"
+    }
     assert result == {
-        **_CONFINED,
+        **expected,
         "abi": 0,
         "read_other": "allowed",
         "append_other": "allowed",
         "create": "allowed",
-        "proc_of_parent": "allowed",
     }
     assert received == []
+
+
+_PROTECTED_PARENT = """
+import os, subprocess, sys
+from mechanical_librarian.adapters import child_confinement
+child_confinement.protect_spawning_process()
+completed = subprocess.run(
+    [sys.executable, "-I", "-B", "-c", sys.stdin.read()],
+    env={"PYTHONPATH": os.environ["PYTHONPATH"], "LC_ALL": "C.UTF-8"},
+    capture_output=True,
+    check=False,
+)
+os.write(2, completed.stderr)
+"""
+_READ_PARENT = """
+import json, os
+from mechanical_librarian.adapters import child_confinement
+child_confinement.landlock_abi = lambda: 0
+child_confinement.confine_interpreter()
+result = {}
+for name, flags in (("mem", os.O_RDWR), ("environ", os.O_RDONLY), ("fd", os.O_RDONLY)):
+    try:
+        os.close(os.open(f"/proc/{os.getppid()}/{name}", flags))
+        result[name] = "allowed"
+    except OSError as error:
+        result[name] = error.__class__.__name__
+os.write(2, json.dumps(result).encode() + b"\\n")
+"""
+
+
+@linux_only
+def test_without_landlock_a_child_cannot_reach_a_protected_parent() -> None:
+    """Without Landlock, file permissions alone guard `/proc`. The server is
+    not dumpable before it starts a child, so a child running as the same
+    user cannot write the server's memory or read its environment."""
+    completed = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", _PROTECTED_PARENT],
+        input=_READ_PARENT.encode(),
+        capture_output=True,
+        cwd="/",
+        env={"PYTHONPATH": _SOURCE, "LC_ALL": "C.UTF-8"},
+        timeout=30,
+        check=False,
+    )
+    if os.geteuid() == 0:
+        pytest.skip("root opens any /proc entry; the container runs as 65532")
+    lines = completed.stderr.decode().strip().splitlines()
+    assert json.loads(lines[-1]) == {
+        "mem": "PermissionError",
+        "environ": "PermissionError",
+        "fd": "PermissionError",
+    }
+
+
+def test_every_parser_spawn_protects_the_spawning_process() -> None:
+    """Each function that starts a child also clears its own dumpable flag."""
+    root = Path(_SOURCE) / "mechanical_librarian"
+    spawning: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for function in ast.walk(tree):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            calls = {
+                ast.unparse(node.func)
+                for node in ast.walk(function)
+                if isinstance(node, ast.Call)
+            }
+            if calls & {"subprocess.Popen", "subprocess.run", "os.fork"}:
+                spawning.append(f"{path.name}:{function.name}")
+                assert "protect_spawning_process" in calls, spawning[-1]
+    assert len(spawning) == 5, spawning
 
 
 # socket(AF_INET, SOCK_STREAM, 0) as i386 system call 359 via int 0x80.

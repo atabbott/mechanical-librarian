@@ -25,7 +25,8 @@ environment and own session.
   the media mounts and other processes' `/proc` entries are out of reach.
   Writes to the output pipes it was handed are unaffected.
 - Where the kernel supports them, TCP bind and connect, abstract Unix sockets
-  and signals to processes outside the helper are refused too.
+  and signals to processes outside the helper are refused too (the filter
+  refuses those signals on every kernel).
 - A Landlock domain also stops the helper tracing, or reading the memory or
   descriptors of, the server.
 
@@ -44,8 +45,21 @@ environment and own session.
 - It refuses any new process: `fork`, `vfork` and `clone` without
   `CLONE_THREAD`. Threads still work; `clone3` answers "not implemented" so
   the C library falls back to `clone`.
+- It refuses signals to any other process: `kill`, `tkill`,
+  `rt_sigqueueinfo`, `rt_tgsigqueueinfo` and `pidfd_send_signal`. `tgkill`
+  is allowed only to the helper itself, which is how the C library raises a
+  signal.
 - The Python children may not `execve` at all. The probe shim's filter allows
   the one exec into `ffprobe`, and Landlock limits what can be executed.
+
+## The spawning process
+
+Before it starts a helper, the server (or any process that starts one) clears
+its own dumpable flag with `protect_spawning_process`. Its `/proc` entries then
+belong to root, so a helper running as the same user cannot open its memory,
+environment or descriptors, with or without Landlock. Each helper clears its
+own flag as it confines itself, so helpers cannot reach each other either
+(the probe's flag is set again by its exec into `ffprobe`).
 
 ## Order
 
@@ -63,12 +77,14 @@ This behaviour is decided in
 Landlock needs Linux 5.13 or newer with it enabled, and a container profile
 that admits its three calls; the supported Compose profile and Docker Engine
 25's default profile both do. Where it is missing, the helpers still run with
-the system-call filter and their limits. Sockets, new processes,
-truncation and metadata changes stay refused, and so does exec for the Python
-children; the probe can then execute other programs, which still run under
-the filter and limits. Reading and writing files is then guarded only by
-ordinary permissions: a compromised helper could read or overwrite what the
-container user can. Nothing in the product reports this state.
+the system-call filter and their limits. Sockets, new processes, signals to
+other processes, truncation and metadata changes stay refused, and so does
+exec for the Python children; the probe can then execute other programs, which
+still run under the filter and limits. Reading and writing files is then
+guarded only by ordinary permissions: a compromised helper could read or
+overwrite the files the container user can, but not the server's memory,
+environment or descriptors, which the cleared dumpable flag keeps from it.
+Nothing in the product reports this state.
 
 Any Landlock failure after the kernel reports support stops the helper rather
 than leaving it half confined. The filter itself is required: on an

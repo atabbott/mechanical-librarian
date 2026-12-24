@@ -63,14 +63,15 @@ _RET_ERRNO = 0x00050000
 _RET_ALLOW = 0x7FFF0000
 _X32_BIT = 0x40000000
 _CLONE_THREAD = 0x00010000
+_PR_SET_DUMPABLE = 4
 _PR_SET_NO_NEW_PRIVS = 38
 _SECCOMP_SET_MODE_FILTER = 1
 _SECCOMP_FILTER_FLAG_TSYNC = 1
 
 
 # Per machine: audit architecture, the syscall numbers this module calls, and
-# the refused calls. `clone` and `clone3` are handled apart; `fork` and
-# `vfork` exist on x86_64 only.
+# the refused calls. `clone`, `clone3` and `tgkill` are handled apart; `fork`
+# and `vfork` exist on x86_64 only.
 class _Machine(NamedTuple):
     arch: int
     x32: bool
@@ -79,6 +80,7 @@ class _Machine(NamedTuple):
     clone: int
     clone3: int
     exec: tuple[int, int]
+    tgkill: int
     refused: tuple[int, ...]
 
 
@@ -91,6 +93,7 @@ _MACHINES = {
         clone=56,
         clone3=435,
         exec=(59, 322),
+        tgkill=234,
         # socket, socketpair, io_uring_setup/enter/register, ptrace,
         # process_vm_readv/writev, pidfd_open, pidfd_getfd, unshare, setns,
         # fork, vfork, bpf, perf_event_open, userfaultfd, keyctl, add_key,
@@ -102,7 +105,11 @@ _MACHINES = {
         # utime, utimes, futimesat, utimensat, setxattr, lsetxattr, fsetxattr,
         # setxattrat, removexattr, lremovexattr, fremovexattr, removexattrat.
         + (76, 90, 91, 268, 452, 92, 93, 94, 260, 132, 235, 261, 280)
-        + (188, 189, 190, 463, 197, 198, 199, 466),
+        + (188, 189, 190, 463, 197, 198, 199, 466)
+        # Signals to another process: kill, tkill, rt_sigqueueinfo,
+        # rt_tgsigqueueinfo, pidfd_send_signal. `tgkill` is allowed only to
+        # this process, which is how the C library raises a signal.
+        + (62, 200, 129, 297, 424),
     ),
     "aarch64": _Machine(
         arch=0xC00000B7,
@@ -112,12 +119,14 @@ _MACHINES = {
         clone=220,
         clone3=435,
         exec=(221, 281),
+        tgkill=131,
         # The same calls in the same order, without the ones aarch64 lacks
         # (fork, vfork, chmod, chown, lchown, utime, utimes, futimesat).
         refused=(198, 199, 425, 426, 427, 117, 270, 271, 434, 438, 97, 268)
         + (280, 241, 282, 219, 217, 218)
         + (45, 52, 53, 452, 55, 54, 88)
-        + (5, 6, 7, 463, 14, 15, 16, 466),
+        + (5, 6, 7, 463, 14, 15, 16, 466)
+        + (129, 130, 138, 240, 424),
     ),
 }
 _MACHINE_ALIASES = {"amd64": "x86_64", "arm64": "aarch64"}
@@ -135,8 +144,8 @@ def _machine(value: str | None = None) -> _Machine:
     return machine
 
 
-def filter_program(machine_name: str, *, allow_exec: bool) -> bytes:
-    """Return the classic BPF program for one machine."""
+def filter_program(machine_name: str, *, allow_exec: bool, own_pid: int) -> bytes:
+    """Return the classic BPF program for one machine and one process."""
     machine = _machine(machine_name)
     instructions: list[tuple[int, int, int, int]] = [
         (_LD_W_ABS, 0, 0, _ARCH_OFFSET),
@@ -158,6 +167,11 @@ def filter_program(machine_name: str, *, allow_exec: bool) -> bytes:
         )
     instructions.extend(
         (
+            (_JEQ_K, 0, 4, machine.tgkill),
+            (_LD_W_ABS, 0, 0, _ARGUMENT_0_OFFSET),
+            (_JEQ_K, 0, 1, own_pid),
+            (_RET_K, 0, 0, _RET_ALLOW),
+            (_RET_K, 0, 0, _RET_ERRNO | errno.EPERM),
             (_JEQ_K, 0, 1, machine.clone3),
             (_RET_K, 0, 0, _RET_ERRNO | errno.ENOSYS),
             (_JEQ_K, 0, 5, machine.clone),
@@ -184,7 +198,9 @@ def _libc() -> ctypes.CDLL:
 
 def _install_filter(machine: _Machine, *, allow_exec: bool) -> None:
     library = _libc()
-    payload = filter_program(platform.machine(), allow_exec=allow_exec)
+    payload = filter_program(
+        platform.machine(), allow_exec=allow_exec, own_pid=os.getpid()
+    )
     buffer = ctypes.create_string_buffer(payload, len(payload))
     program = _Program(len(payload) // _INSTRUCTION.size, ctypes.addressof(buffer))
     if (
@@ -304,14 +320,31 @@ def _confine(
     allow_exec: bool,
 ) -> int:
     machine = _machine()
-    if _libc().prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+    library = _libc()
+    if library.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
         raise ConfinementError(ctypes.get_errno(), "no_new_privs is unavailable")
+    if library.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+        raise ConfinementError(ctypes.get_errno(), "dumpable flag is unavailable")
     abi = landlock_abi()
     if abi:
         loader = ((_LOADER_CACHE, _READ_FILE),) if os.path.isfile(_LOADER_CACHE) else ()
         _restrict(machine, abi, directories, (*loader, *files))
     _install_filter(machine, allow_exec=allow_exec)
     return abi
+
+
+def protect_spawning_process() -> None:
+    """Keep this process's memory, environment and descriptors from its children.
+
+    Call it before starting a parser child. A process that is not dumpable
+    has its `/proc` entries owned by root, so a child running as the same
+    user cannot open them even where Landlock is missing. The flag stays set
+    for the life of the process; the children's own exec clears it for them.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    if _libc().prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+        raise ConfinementError(ctypes.get_errno(), "dumpable flag is unavailable")
 
 
 def confine_interpreter() -> int:
@@ -383,4 +416,5 @@ __all__ = [
     "confine_probe",
     "filter_program",
     "landlock_abi",
+    "protect_spawning_process",
 ]
