@@ -1,0 +1,1012 @@
+"""Translator credits a source lists inside its authors (#1878, ADR-0018).
+
+Audible and Audnexus give a translator inside a product's authors, the role
+after the name: "Name — Translator". These cases prove the closed suffix table,
+the adapters' translator claims and their readback, the one predicate that
+lifts the translation veto for a listed translator on an audiobook, the paths
+that read it, the audiobook-only local drop, the stored-author keep rule, and
+that a recording its own ASIN names loses nothing. Every title, name and
+identifier here is synthetic.
+"""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+import pytest
+
+from mechanical_librarian.adapters.persistence.provider_responses import (
+    SQLiteProviderResponseStore,
+)
+from mechanical_librarian.adapters.providers import audible_catalog_metadata
+from mechanical_librarian.adapters.providers.audible_catalog_metadata import (
+    AudibleCatalogMetadataProvider,
+)
+from mechanical_librarian.adapters.providers.audnexus_metadata import (
+    AUDNEXUS_BOOKS_URL,
+    AudnexusMetadataProvider,
+)
+from mechanical_librarian.adapters.providers.audnexus_metadata import (
+    _candidate as audnexus_candidate,
+)
+from mechanical_librarian.adapters.providers.response_reuse import (
+    ProviderResponseReuse,
+    RetainingProvider,
+)
+from mechanical_librarian.application import metadata_report as m
+from mechanical_librarian.application.metadata_report import (
+    TargetFile,
+    TargetSnapshot,
+)
+from mechanical_librarian.application.provider_retry_successor import _retry_plan
+from mechanical_librarian.domain import metadata_report as d
+from mechanical_librarian.domain import proposal_set as p
+from mechanical_librarian.domain.audiobook_corroboration import (
+    listed_translation_admissible,
+)
+from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
+    ClaimScope,
+    FieldState,
+    LocalClaim,
+    MetadataReport,
+    ProviderCandidate,
+    ProviderClaim,
+    ProviderEvidence,
+    ProviderEvidenceKind,
+    ProviderQueryKind,
+    ProviderStatus,
+    ReportValueError,
+    TargetDestination,
+    TargetField,
+    TargetFieldState,
+    default_target_fields,
+)
+from mechanical_librarian.domain.proposal_set import (
+    ProposalAssessment,
+    evaluate_report,
+)
+from mechanical_librarian.domain.work_identity import (
+    PRODUCER_CREDIT_SUFFIXES,
+    TRANSLATOR_CREDIT_SUFFIXES,
+    comparison_author,
+    comparison_authors,
+    split_credit_suffix,
+)
+from tests.support.audiobook_providers import payload
+from tests.support.metadata_report_doubles import single_track_audio_facts
+
+_TITLE = "Plain Work"
+_AUTHOR = "Author A"
+_CREDIT = "Trans T — Translator"
+_TRANSLATOR = "Trans T"
+_NARRATOR = "Nell Reader"
+_ASIN = "B000000001"
+# 58,244 s locally: 970 minutes is inside the tight band, 900 outside the
+# loose one.
+_RUNTIME = "58244.201"
+_DIGEST = "b" * 64
+
+
+def _local(
+    kind: ClaimKind,
+    value: str,
+    occurrence: int,
+    *,
+    basis: str = "embedded_tag",
+    role: str | None = None,
+    scope: ClaimScope | None = None,
+) -> LocalClaim:
+    return LocalClaim.create(
+        kind=kind,
+        observed=value,
+        canonical=value,
+        excerpt=value,
+        applicability="not_applicable",
+        basis=basis,
+        checksum="not_applicable",
+        applicability_basis="not_applicable",
+        role=role,
+        occurrence=occurrence,
+        scope=scope,
+    )
+
+
+def _title_claim(title: str = _TITLE) -> LocalClaim:
+    return _local(
+        ClaimKind.TITLE, title, 0, basis="target_metadata", scope=ClaimScope.WORK
+    )
+
+
+def _claims(
+    *,
+    title: str = _TITLE,
+    runtime: str | None = _RUNTIME,
+    narrator: str | None = _NARRATOR,
+    language: str | None = None,
+) -> tuple[LocalClaim, ...]:
+    return (
+        _title_claim(title),
+        *(() if runtime is None else (_local(ClaimKind.DURATION, runtime, 1),)),
+        *(
+            ()
+            if narrator is None
+            else (_local(ClaimKind.CONTRIBUTOR, narrator, 2, role="narrator"),)
+        ),
+        *(() if language is None else (_local(ClaimKind.LANGUAGE, language, 3),)),
+    )
+
+
+def _fields(
+    authors: tuple[str, ...] = (_AUTHOR,),
+    *,
+    title: str = _TITLE,
+    asin: str | None = None,
+) -> tuple[TargetField, ...]:
+    overrides = {
+        TargetDestination.AUTHORS: TargetField(
+            TargetDestination.AUTHORS, TargetFieldState.VALUE, authors
+        )
+    }
+    if asin is not None:
+        overrides[TargetDestination.ASIN] = TargetField(
+            TargetDestination.ASIN, TargetFieldState.VALUE, asin
+        )
+    return tuple(
+        overrides.get(field.destination, field)
+        for field in default_target_fields(title)
+    )
+
+
+def _snapshot(
+    authors: tuple[str, ...] = (_AUTHOR,),
+    *,
+    title: str = _TITLE,
+    asin: str | None = None,
+    media: str = "audiobook",
+) -> TargetSnapshot:
+    return TargetSnapshot(
+        media,
+        title,
+        (TargetFile("a" * 64, "book.m4b", "m4b"),) if media == "audiobook" else (),
+        fields=_fields(authors, title=title, asin=asin),
+    )
+
+
+def _plan(
+    claims: tuple[LocalClaim, ...],
+    authors: tuple[str, ...] = (_AUTHOR,),
+    *,
+    title: str = _TITLE,
+    asin: str | None = None,
+) -> m.MetadataDiscoveryPlan:
+    return m.audiobook_discovery_plan(
+        _snapshot(authors, title=title, asin=asin),
+        claims,
+        audio=single_track_audio_facts(_DIGEST),
+    )
+
+
+def _report(
+    plan: m.MetadataDiscoveryPlan,
+    observation: d.ProviderObservation,
+    authors: tuple[str, ...] = (_AUTHOR,),
+    *,
+    title: str = _TITLE,
+    asin: str | None = None,
+) -> MetadataReport:
+    report = MetadataReport.create(
+        target=d.TargetFacts(
+            "primary", "audio", "item-1", _fields(authors, title=title, asin=asin)
+        ),
+        file=d.FileFacts(0, "a" * 64, _DIGEST, "m4b"),
+        local_claims=plan.local_claims,
+        local_reasons=("embedded_tag_duration",),
+        providers=(observation,),
+        audio=plan.audio,
+    )
+    assert MetadataReport.from_json(report.to_json()) == report
+    return report
+
+
+def _json(value: object) -> httpx.Response:
+    return httpx.Response(200, headers={"content-type": "application/json"}, json=value)
+
+
+# -- Audible -----------------------------------------------------------------
+
+
+def _product(
+    *,
+    asin: str = _ASIN,
+    title: str = _TITLE,
+    authors: tuple[str, ...] = (_AUTHOR, _CREDIT),
+    narrators: tuple[str, ...] = (_NARRATOR,),
+    minutes: int | None = 970,
+    language: str | None = None,
+    subtitle: str | None = None,
+) -> dict[str, Any]:
+    product: dict[str, Any] = {
+        "asin": asin,
+        "title": title,
+        "authors": [{"name": value} for value in authors],
+        "narrators": [{"name": value} for value in narrators],
+    }
+    if minutes is not None:
+        product["runtime_length_min"] = minutes
+    if language is not None:
+        product["language"] = language
+    if subtitle is not None:
+        product["subtitle"] = subtitle
+    return product
+
+
+def _audible(
+    handle: Callable[[httpx.Request], httpx.Response],
+    responses: ProviderResponseReuse | None = None,
+) -> AudibleCatalogMetadataProvider:
+    return AudibleCatalogMetadataProvider(
+        "audible",
+        httpx.Client(transport=httpx.MockTransport(handle)),
+        262_144,
+        5.0,
+        marketplaces=("us",),
+        responses=responses,
+        clock=lambda: 0.0,
+        wall_clock=lambda: 1_700_000_000.0,
+        sleep=lambda _value: None,
+        jitter=lambda: 0.0,
+    )
+
+
+def _searched(
+    plan: m.MetadataDiscoveryPlan, *products: dict[str, Any]
+) -> d.ProviderObservation:
+    """The catalogue's walk of `plan`, every page answering `products`."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if "/catalog/products/" in request.url.path:
+            return _json({"product": products[0]})
+        return _json({"total_results": len(products), "products": list(products)})
+
+    provider = _audible(handle)
+    try:
+        return m.observe_provider(
+            "audible", "audible_catalog", provider, plan
+        ).observation
+    finally:
+        provider._client.close()
+
+
+def _audible_candidate(
+    product: dict[str, Any], claims: tuple[LocalClaim, ...] = ()
+) -> ProviderCandidate:
+    return audible_catalog_metadata._candidate(
+        "audible",
+        product,
+        claims,
+        marketplace="us",
+        schema_rejections=lambda _count: None,
+    )
+
+
+def _claims_of(
+    candidate: ProviderCandidate, kind: ClaimKind, role: str | None = None
+) -> tuple[ProviderClaim, ...]:
+    return tuple(
+        claim
+        for claim in candidate.claims
+        if claim.kind is kind and (role is None or claim.role == role)
+    )
+
+
+# -- Audnexus ----------------------------------------------------------------
+
+
+def _book(**changes: object) -> dict[str, Any]:
+    book = copy.deepcopy(payload("audnexus_book"))
+    book["authors"] = [
+        {"name": "Corin Halloway"},
+        {"name": "Trans T — Translator"},
+    ]
+    book.update(changes)
+    return book
+
+
+def _audnexus_observation(
+    plan: m.MetadataDiscoveryPlan, book: dict[str, Any]
+) -> d.ProviderObservation:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/chapters"):
+            return _json(payload("audnexus_chapters"))
+        assert str(request.url).startswith(AUDNEXUS_BOOKS_URL)
+        return _json(book)
+
+    provider = AudnexusMetadataProvider(
+        "audnexus",
+        httpx.Client(transport=httpx.MockTransport(handle)),
+        262_144,
+        5.0,
+        marketplaces=("us",),
+        clock=lambda: 0.0,
+        wall_clock=lambda: 1_700_000_000.0,
+        sleep=lambda _value: None,
+        jitter=lambda: 0.0,
+    )
+    try:
+        return m.observe_provider("audnexus", "audnexus", provider, plan).observation
+    finally:
+        provider._client.close()
+
+
+_EMBER = "Ember Tide Protocol"
+_CORIN = "Corin Halloway"
+_ILSA = "Ilsa Brandt"
+_NEXUS_ASIN = "B0SYNE7P1K"
+
+
+def _kept(observation: d.ProviderObservation) -> bool:
+    """Whether the lane kept its product as the corroborated recording."""
+    return any(
+        any(
+            value.kind is ProviderEvidenceKind.ASIN_MARKETPLACE
+            for value in candidate.evidence
+        )
+        for candidate in observation.candidates
+    )
+
+
+# -- T1: the table, the split and the compared authors -----------------------
+
+
+def test_the_translator_table_holds_the_seen_words_only() -> None:
+    assert set(TRANSLATOR_CREDIT_SUFFIXES) == {
+        "translator",
+        "traducteur",
+        "übersetzer",
+        "tradução",
+    }
+    assert not set(TRANSLATOR_CREDIT_SUFFIXES) & set(PRODUCER_CREDIT_SUFFIXES)
+
+
+@pytest.mark.parametrize(
+    "credit",
+    (
+        "Trans T — Translator",
+        "Trans T - translator",
+        "Trans T – TRANSLATOR",
+        "Trans T - traducteur",
+        "Trans T - Übersetzer",
+        "Trans T - U\u0308bersetzer",
+        "Trans T - Tradução",
+        "Trans T -  translator ",
+    ),
+)
+def test_a_translator_suffix_splits_off_a_credit(credit: str) -> None:
+    assert split_credit_suffix(credit, TRANSLATOR_CREDIT_SUFFIXES) == (
+        _TRANSLATOR,
+        "translator",
+    )
+
+
+@pytest.mark.parametrize(
+    "credit",
+    (
+        "Trans T",
+        "Trans T - tarducteur",
+        "Trans T - illustrator",
+        "Trans T - introduction",
+        "Trans T - foreword",
+        "Trans T-translator",
+        " - translator",
+        "Trans T - translator - narrator",
+    ),
+)
+def test_a_credit_without_a_seen_translator_word_is_an_author(credit: str) -> None:
+    assert split_credit_suffix(credit, TRANSLATOR_CREDIT_SUFFIXES) is None
+
+
+def test_the_compared_authors_leave_a_translator_out_on_an_audiobook_only() -> None:
+    stored = (_AUTHOR, _CREDIT)
+    assert comparison_authors(stored, audiobook=True) == (_AUTHOR,)
+    assert comparison_authors(stored, audiobook=False) == stored
+    # A producer suffix is still read for every medium (#1880).
+    produced = ("Author A - Graphic Audio", _CREDIT)
+    assert comparison_authors(produced, audiobook=True) == (_AUTHOR,)
+    assert comparison_authors(produced, audiobook=False) == (_AUTHOR, _CREDIT)
+    # The one-credit reading is the producer reading alone.
+    assert comparison_author(_CREDIT) == _CREDIT
+    assert comparison_authors((_CREDIT,), audiobook=True) == ()
+
+
+# -- T2: Audible's projection, its round trip and a sole translator ----------
+
+
+def test_audible_projects_a_listed_translator_as_a_translator_claim() -> None:
+    candidate = _audible_candidate(_product())
+
+    assert (_AUTHOR,) == tuple(
+        claim.value for claim in _claims_of(candidate, ClaimKind.CREATOR)
+    )
+    (translator,) = _claims_of(candidate, ClaimKind.CONTRIBUTOR, "translator")
+    assert (
+        translator.value,
+        translator.listed_credit,
+        translator.state,
+        translator.scope,
+    ) == (_TRANSLATOR, _CREDIT, FieldState.VALID, ClaimScope.WORK)
+    data = translator.to_data()
+    assert data["listed_credit"] == _CREDIT
+    assert d._provider_claim_from_data(data) == translator
+    # No other claim says anything about a listed credit.
+    assert all(
+        "listed_credit" not in claim.to_data()
+        for claim in candidate.claims
+        if claim is not translator
+    )
+    narrators = _claims_of(candidate, ClaimKind.CONTRIBUTOR, "narrator")
+    assert (_NARRATOR,) == tuple(claim.value for claim in narrators)
+
+
+def test_a_listed_credit_is_read_back_only_on_its_own_translator() -> None:
+    candidate = _audible_candidate(_product())
+    (translator,) = _claims_of(candidate, ClaimKind.CONTRIBUTOR, "translator")
+    (narrator,) = _claims_of(candidate, ClaimKind.CONTRIBUTOR, "narrator")
+    data = translator.to_data()
+
+    for changed in (
+        {**data, "listed_credit": None},
+        {**data, "listed_credit": "Other O — Translator"},
+        {**data, "listed_credit": "Trans T — Illustrator"},
+        {**data, "listed_credit": 7},
+        {**narrator.to_data(), "listed_credit": "Nell Reader — Translator"},
+    ):
+        with pytest.raises(ReportValueError):
+            d._provider_claim_from_data(changed)
+    with pytest.raises(ReportValueError):
+        replace(narrator, listed_credit="Nell Reader — Translator")
+
+
+def test_a_listing_whose_only_author_is_a_translator_has_no_author() -> None:
+    candidate = _audible_candidate(_product(authors=(_CREDIT,)))
+
+    (creator,) = _claims_of(candidate, ClaimKind.CREATOR)
+    assert (creator.state, creator.value, creator.role) == (
+        FieldState.ABSENT,
+        None,
+        "author",
+    )
+    assert not d.provider_candidate_exact_work_identity_admission(
+        candidate, _TITLE, (_TRANSLATOR,), audiobook=True
+    ).admitted
+    assert not listed_translation_admissible(
+        candidate, _TITLE, (_TRANSLATOR,), _claims(), ()
+    )
+
+
+# -- T3: Audnexus's projection and the fed ASIN lane -------------------------
+
+
+def _fed_claims(
+    asin: str = _NEXUS_ASIN, *, narrator: str | None = _ILSA
+) -> tuple[LocalClaim, ...]:
+    return (
+        *_claims(title=_EMBER, narrator=narrator),
+        _local(
+            ClaimKind.ASIN, asin, 0, basis="target_metadata", scope=ClaimScope.EDITION
+        ),
+    )
+
+
+def _fed_plan(
+    claims: tuple[LocalClaim, ...], authors: tuple[str, ...] = (_CORIN,)
+) -> m.MetadataDiscoveryPlan:
+    snapshot = _snapshot(authors, title=_EMBER, asin=_NEXUS_ASIN)
+    feed = m.audiobook_asin_feed_plan(
+        snapshot,
+        m.audiobook_discovery_plan(
+            snapshot, claims, audio=single_track_audio_facts(_DIGEST)
+        ),
+        (),
+    )
+    assert feed is not None
+    return feed
+
+
+def test_audnexus_projects_a_listed_translator_as_a_translator_claim() -> None:
+    candidate = audnexus_candidate(
+        "audnexus",
+        _book(),
+        (),
+        marketplace="us",
+        chapters=None,
+        schema_rejections=lambda _count: None,
+    )
+
+    assert (_CORIN,) == tuple(
+        claim.value for claim in _claims_of(candidate, ClaimKind.CREATOR)
+    )
+    (translator,) = _claims_of(candidate, ClaimKind.CONTRIBUTOR, "translator")
+    assert (translator.value, translator.listed_credit) == (
+        _TRANSLATOR,
+        "Trans T — Translator",
+    )
+
+
+def test_a_fed_asin_lane_keeps_a_listed_translation_and_replays_it() -> None:
+    plan = _fed_plan(_fed_claims())
+    observation = _audnexus_observation(plan, _book())
+
+    assert _kept(observation)
+    report = _report(plan, observation, (_CORIN,), title=_EMBER, asin=_NEXUS_ASIN)
+    (provider,) = report.providers
+    (candidate,) = provider.candidates
+    assert p.provider_candidate_represents_target_work(report, provider, candidate)
+
+
+def test_a_fed_asin_lane_still_demotes_an_unagreeing_translation() -> None:
+    # The recording credits no narrator, so the narrators cannot agree.
+    plan = _fed_plan(_fed_claims(narrator=None))
+
+    assert not _kept(_audnexus_observation(plan, _book()))
+
+
+# -- T4: band admission, readback and the proposal set -----------------------
+
+
+def test_a_tight_listed_translation_admits_on_the_band_and_replays() -> None:
+    plan = _plan(_claims())
+    observation = _searched(plan, _product())
+
+    (lane,) = observation.lanes
+    assert ProviderStatus.CANDIDATES is lane.status
+    report = _report(plan, observation)
+    (provider,) = report.providers
+    (candidate,) = provider.candidates
+    assert _claims_of(candidate, ClaimKind.CONTRIBUTOR, "translator")
+    assert p.provider_candidate_represents_target_work(report, provider, candidate)
+
+
+def test_a_held_catalogue_answer_is_read_again_with_this_projection(
+    tmp_path: Path,
+) -> None:
+    # The response store keeps a provider's body bytes alone (ADR-0101), and a
+    # held body is handed to the adapter's current reader in place of the
+    # network: a preparation after a derived regeneration projects a body kept
+    # by an earlier build with this build's translator reading (#1878, 9).
+    plan = _plan(_claims())
+    store = SQLiteProviderResponseStore.open(tmp_path / "provider-responses.sqlite")
+    try:
+
+        def observe(
+            handle: Callable[[httpx.Request], httpx.Response],
+        ) -> d.ProviderObservation:
+            reuse = ProviderResponseReuse(store, "audible_catalog", False)
+            provider = _audible(handle, reuse)
+            try:
+                return m.observe_provider(
+                    "audible",
+                    "audible_catalog",
+                    RetainingProvider(provider, reuse),
+                    plan,
+                ).observation
+            finally:
+                provider._client.close()
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            return _json({"total_results": 1, "products": [_product()]})
+
+        def never(request: httpx.Request) -> httpx.Response:
+            raise AssertionError("a held answer was asked for again")
+
+        live = observe(answer)
+        (kept,) = store._connection.execute(
+            "SELECT count(*) FROM provider_responses"
+        ).fetchone()
+        assert kept >= 1
+        held = observe(never)
+    finally:
+        store.close()
+
+    assert held == live
+    (candidate,) = held.candidates
+    (translator,) = _claims_of(candidate, ClaimKind.CONTRIBUTOR, "translator")
+    assert (translator.value, translator.listed_credit) == (_TRANSLATOR, _CREDIT)
+
+
+def test_the_listed_translation_rule_reads_the_band_alone() -> None:
+    lifted = _audible_candidate(_product(), _claims())
+    admission = d.provider_candidate_set_work_identity_admission(
+        (lifted,),
+        _TITLE,
+        (_AUTHOR,),
+        d.WorkDispatchLineage.from_query(
+            d.work_query_ladder(_TITLE, (_AUTHOR,), audiobook=True)[0]
+        ),
+        audiobook=True,
+        band_claims=_claims(),
+    )
+    assert admission.admitted
+    # Without band claims the veto stands, as for every unwidened set.
+    assert not d.provider_candidate_set_work_identity_admission(
+        (lifted,),
+        _TITLE,
+        (_AUTHOR,),
+        d.WorkDispatchLineage.from_query(
+            d.work_query_ladder(_TITLE, (_AUTHOR,), audiobook=True)[0]
+        ),
+        audiobook=True,
+    ).admitted
+
+
+# -- T5: what still refuses --------------------------------------------------
+
+
+def _adapter_claim(candidate: ProviderCandidate, role: str) -> ProviderCandidate:
+    return replace(
+        candidate,
+        claims=(
+            *candidate.claims,
+            ProviderClaim.create(
+                provider="audible",
+                candidate=candidate.identity,
+                kind=ClaimKind.CONTRIBUTOR,
+                value="Other O",
+                state=FieldState.VALID,
+                scope=ClaimScope.WORK,
+                applicability="not_applicable",
+                role=role,
+                raw_order=len(candidate.claims),
+            ),
+        ),
+    )
+
+
+def _abridged(
+    candidate: ProviderCandidate, statement: str = "abridged"
+) -> ProviderCandidate:
+    return replace(
+        candidate,
+        evidence=d.canonical_provider_evidence(
+            [
+                *candidate.evidence,
+                ProviderEvidence(
+                    ProviderEvidenceKind.EDITION_STATEMENT,
+                    statement,
+                    ClaimScope.EDITION,
+                ),
+            ]
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("candidate", "authors", "claims", "title"),
+    (
+        (_audible_candidate(_product(authors=(_CREDIT,))), (_TRANSLATOR,), None, None),
+        (
+            _audible_candidate(_product(language="german")),
+            (_AUTHOR,),
+            _claims(language="english"),
+            None,
+        ),
+        (
+            _abridged(_audible_candidate(_product())),
+            (_AUTHOR,),
+            _claims(title="Plain Work (Unabridged)"),
+            "Plain Work (Unabridged)",
+        ),
+        (
+            _abridged(_audible_candidate(_product()), "dramatized"),
+            (_AUTHOR,),
+            _claims(title="Plain Work (Unabridged)"),
+            "Plain Work (Unabridged)",
+        ),
+        (
+            _adapter_claim(_audible_candidate(_product()), "adapter"),
+            (_AUTHOR,),
+            None,
+            None,
+        ),
+        (
+            _adapter_claim(_audible_candidate(_product()), "abridger"),
+            (_AUTHOR,),
+            None,
+            None,
+        ),
+        (
+            _audible_candidate(_product(subtitle="A Translated Edition")),
+            (_AUTHOR,),
+            None,
+            None,
+        ),
+        (_audible_candidate(_product(minutes=900)), (_AUTHOR,), None, None),
+        (
+            _audible_candidate(_product(narrators=("Otto Voice",))),
+            (_AUTHOR,),
+            None,
+            None,
+        ),
+        (_audible_candidate(_product(narrators=())), (_AUTHOR,), None, None),
+        (_audible_candidate(_product()), (_AUTHOR,), _claims(narrator=None), None),
+        (_audible_candidate(_product()), (_AUTHOR, "Author B"), None, None),
+        (_audible_candidate(_product()), ("Author B",), None, None),
+        (
+            _audible_candidate(_product(authors=(_AUTHOR, "Author B", _CREDIT))),
+            (_AUTHOR,),
+            None,
+            None,
+        ),
+        (_audible_candidate(_product(authors=(_AUTHOR,))), (_AUTHOR,), None, None),
+    ),
+    ids=(
+        "sole_author_translator",
+        "languages_differ",
+        "abridged_against_unabridged",
+        "dramatised_against_reading",
+        "adapter",
+        "abridger",
+        "title_variant",
+        "outside_tight_band",
+        "narrators_disjoint",
+        "product_narrators_unknown",
+        "local_narrators_unknown",
+        "local_author_missing_from_listing",
+        "remaining_authors_differ",
+        "listing_adds_an_author",
+        "no_listed_translator",
+    ),
+)
+def test_a_listed_translation_is_refused_outside_the_rule(
+    candidate: ProviderCandidate,
+    authors: tuple[str, ...],
+    claims: tuple[LocalClaim, ...] | None,
+    title: str | None,
+) -> None:
+    local = _claims() if claims is None else claims
+    assert not listed_translation_admissible(
+        candidate, title or _TITLE, authors, local, ()
+    )
+
+
+def test_the_refused_variants_admit_without_their_variant() -> None:
+    # The controls the refusals above vary from: the same unabridged local
+    # title admits the plain product, and the plain local claims admit it.
+    unabridged = "Plain Work (Unabridged)"
+    assert listed_translation_admissible(
+        _audible_candidate(_product()),
+        unabridged,
+        (_AUTHOR,),
+        _claims(title=unabridged),
+        (),
+    )
+    assert listed_translation_admissible(
+        _audible_candidate(_product()), _TITLE, (_AUTHOR,), _claims(), ()
+    )
+
+
+def test_a_listed_translation_is_refused_with_both_languages_stated_apart() -> None:
+    plan = _plan(_claims(language="english"))
+
+    observation = _searched(plan, _product(language="german"))
+
+    assert ProviderStatus.CANDIDATES is not observation.status
+
+
+def test_a_listed_translation_outside_the_tight_band_is_refused() -> None:
+    plan = _plan(_claims())
+
+    assert (
+        ProviderStatus.CANDIDATES is not _searched(plan, _product(minutes=900)).status
+    )
+
+
+def test_the_corroborated_rule_never_lifts_a_listed_translator() -> None:
+    from mechanical_librarian.domain.audiobook_corroboration import (
+        corroborated_recording_candidate,
+    )
+
+    candidate = _audible_candidate(_product(title="Plain Work Retold"), _claims())
+    assert (
+        corroborated_recording_candidate(
+            (candidate,),
+            _TITLE,
+            (_AUTHOR,),
+            _claims(),
+            d.RecordingCorroboration(narrators=(_NARRATOR,)),
+        )
+        is None
+    )
+
+
+# -- T6: a structured translator still vetoes --------------------------------
+
+
+def test_a_structured_translator_still_vetoes() -> None:
+    structured = _adapter_claim(
+        _audible_candidate(_product(authors=(_AUTHOR,))), "translator"
+    )
+
+    assert d._provider_candidate_has_work_identity_veto(structured, lifted=True)
+    assert not listed_translation_admissible(structured, _TITLE, (_AUTHOR,), _claims())
+    listed = _audible_candidate(_product())
+    assert d._provider_candidate_has_work_identity_veto(listed)
+    assert not d._provider_candidate_has_work_identity_veto(listed, lifted=True)
+
+
+# -- T7 and T8: ebooks, and the local drop -----------------------------------
+
+
+def test_an_ebook_never_lifts_a_listed_translator() -> None:
+    candidate = _audible_candidate(_product())
+
+    assert not d.provider_candidate_exact_work_identity_admission(
+        candidate, _TITLE, (_AUTHOR,)
+    ).admitted
+    assert not d.provider_candidate_set_work_identity_admission(
+        (candidate,),
+        _TITLE,
+        (_AUTHOR,),
+        d.WorkDispatchLineage.from_query(d.work_query_ladder(_TITLE, (_AUTHOR,))[0]),
+    ).admitted
+
+
+def test_a_local_translator_credit_is_left_out_on_an_audiobook_only() -> None:
+    stored = (_AUTHOR, _CREDIT)
+    plan = _plan(_claims(), stored)
+    (lane,) = (value for value in plan.lanes if value.kind is ProviderQueryKind.WORK)
+    assert (_AUTHOR,) == lane.authors
+
+    ebook = m.metadata_lookup(_snapshot(stored, media="ebook"), ())
+    assert (_AUTHOR, _CREDIT) == ebook.authors
+    audiobook = m.metadata_lookup(_snapshot(stored), ())
+    assert (_AUTHOR,) == audiobook.authors
+
+    observation = _searched(plan, _product())
+    report = _report(plan, observation, stored)
+    (provider,) = report.providers
+    assert p.provider_candidate_represents_target_work(
+        report, provider, provider.candidates[0]
+    )
+    # The record keeps its credit: the listing's authors preserve it.
+    result = next(
+        value
+        for value in evaluate_report(report).results
+        if value.destination is TargetDestination.AUTHORS
+    )
+    assert [(alt.assessment, alt.value.value) for alt in result.alternatives] == [
+        (ProposalAssessment.PRESERVES_TARGET, stored)
+    ]
+
+
+# -- T9 and T13: the keep rule and the recording its own ASIN names -----------
+
+
+def _own_asin_claims() -> tuple[LocalClaim, ...]:
+    return (
+        _local(ClaimKind.ASIN, _NEXUS_ASIN, 1),
+        _local(ClaimKind.TITLE, _EMBER, 2),
+        _local(ClaimKind.CONTRIBUTOR, _ILSA, 3, role="narrator"),
+        _local(ClaimKind.DURATION, _RUNTIME, 4),
+    )
+
+
+def _own_asin_report(authors: tuple[str, ...]) -> MetadataReport:
+    plan = m.audiobook_discovery_plan(
+        _snapshot(authors, title=_EMBER),
+        _own_asin_claims(),
+        audio=single_track_audio_facts(_DIGEST),
+    )
+    plan = replace(
+        plan, lanes=tuple(v for v in plan.lanes if v.kind is ProviderQueryKind.ASIN)
+    )
+    observation = _audnexus_observation(plan, _book())
+    assert _kept(observation)
+    return _report(plan, observation, authors, title=_EMBER)
+
+
+def _alternatives(
+    report: MetadataReport, destination: TargetDestination
+) -> list[tuple[ProposalAssessment, object]]:
+    result = next(
+        value
+        for value in evaluate_report(report).results
+        if value.destination is destination
+    )
+    return [(alt.assessment, alt.value.value) for alt in result.alternatives]
+
+
+def test_a_recording_its_own_asin_names_loses_nothing_to_a_listed_translator() -> None:
+    report = _own_asin_report((_CORIN, _TRANSLATOR))
+    (provider,) = report.providers
+    (candidate,) = provider.candidates
+
+    assert p.provider_candidate_represents_target_recording(report, provider, candidate)
+    references = d.recording_association_references(
+        report.local_claims,
+        report.providers,
+        report.target,
+        report.audio,
+        provider.provider,
+        candidate,
+    )
+    embedded = next(
+        claim.reference for claim in report.local_claims if claim.kind is ClaimKind.ASIN
+    )
+    assert embedded in references
+    narrators = _alternatives(report, TargetDestination.NARRATORS)
+    assert narrators
+    assert all(_TRANSLATOR not in cast_value(value) for _, value in narrators)
+
+
+def cast_value(value: object) -> tuple[str, ...]:
+    assert type(value) is tuple
+    return value
+
+
+def test_a_stored_author_the_listing_credits_as_translator_is_kept() -> None:
+    assert _alternatives(
+        _own_asin_report((_CORIN, _TRANSLATOR)), TargetDestination.AUTHORS
+    ) == [(ProposalAssessment.PRESERVES_TARGET, (_CORIN, _TRANSLATOR))]
+    # A stored translator alone is never offered for removal either.
+    assert _alternatives(
+        _own_asin_report((_TRANSLATOR,)), TargetDestination.AUTHORS
+    ) == [(ProposalAssessment.REPLACES_TARGET, (_CORIN, _TRANSLATOR))]
+    # A stored author the listing does not credit is still replaced.
+    assert _alternatives(
+        _own_asin_report(("Someone Else",)), TargetDestination.AUTHORS
+    ) == [(ProposalAssessment.REPLACES_TARGET, (_CORIN,))]
+
+
+# -- T10: a carried ASIN ------------------------------------------------------
+
+
+def test_a_carried_asin_reverifies_a_listed_translation() -> None:
+    claims = (
+        *_claims(title=_EMBER, narrator=_ILSA),
+        _local(
+            ClaimKind.ASIN,
+            _NEXUS_ASIN,
+            0,
+            basis="prior_admission",
+            scope=ClaimScope.EDITION,
+        ),
+    )
+    plan = _fed_plan(claims)
+    assert any(
+        lane.kind is ProviderQueryKind.ASIN and lane.canonical_asin == _NEXUS_ASIN
+        for lane in plan.lanes
+    )
+    observation = _audnexus_observation(plan, _book())
+
+    assert _kept(observation)
+    report = _report(plan, observation, (_CORIN,), title=_EMBER, asin=_NEXUS_ASIN)
+    (provider,) = report.providers
+    assert p.provider_candidate_represents_target_work(
+        report, provider, provider.candidates[0]
+    )
+
+
+# -- T11: a retry successor ---------------------------------------------------
+
+
+def test_a_retry_successor_admits_a_listed_translation_the_same_way() -> None:
+    plan = _plan(_claims())
+    (asserted,) = plan.lanes
+    original = m.provider_observation(
+        "audible",
+        (m.ProviderLaneResult(asserted, ProviderStatus.UNAVAILABLE),),
+        authority="audible_catalog",
+    )
+    retry = _retry_plan(plan, (asserted,), original)
+
+    first = _searched(plan, _product())
+    again = _searched(retry, _product())
+
+    assert ProviderStatus.CANDIDATES is again.lanes[0].status
+    assert first.candidates == again.candidates
+    assert first.lanes == again.lanes

@@ -18,6 +18,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     asin_lane_admission_basis_replays,
     candidate_edition_asin,
     carried_asin_precedence,
+    listed_translation_admissible,
     owner_band_recordings,
     recording_runtime_refused,
     target_current_asin,
@@ -129,7 +130,7 @@ from mechanical_librarian.domain.provider_value_language import (
 from mechanical_librarian.domain.work_identity import (
     WorkTitleElectionMatch,
     WorkTitleTransformationFamily,
-    comparison_author,
+    comparison_authors,
     direct_work_title_election_matches,
     initials_folded_name,
     series_label_name,
@@ -152,7 +153,7 @@ PROPOSAL_SCHEMA = "proposal-set-v8"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v52"
+POLICY_VERSION = "fixed-conservative-v53"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
@@ -3255,10 +3256,12 @@ def _provider_consensus_contributor_display_election(
 def provider_candidate_supports_complete_narrators(
     candidate: ProviderCandidate, evidence_references: tuple[str, ...]
 ) -> bool:
-    """Bind the selected ensemble to every retained, correctly attributed credit."""
-    credits = tuple(
-        claim for claim in candidate.claims if claim.kind is ClaimKind.CONTRIBUTOR
-    )
+    """Bind the selected ensemble to every retained, correctly attributed credit.
+
+    A translator the source listed inside its authors is no credit of the
+    cast (#1878).
+    """
+    credits = _cast_credits(candidate)
     return bool(credits) and all(
         claim.state is FieldState.VALID
         and claim.role == "narrator"
@@ -3267,6 +3270,15 @@ def provider_candidate_supports_complete_narrators(
         not in {"full cast", "full-cast", "various narrators"}
         and claim.reference in evidence_references
         for claim in credits
+    )
+
+
+def _cast_credits(candidate: ProviderCandidate) -> tuple[ProviderClaim, ...]:
+    """Every contributor credit but a translator listed among the authors."""
+    return tuple(
+        claim
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.CONTRIBUTOR and claim.listed_credit is None
     )
 
 
@@ -3330,11 +3342,7 @@ def narrator_candidate_set_agrees(
     ):
         return False
     casts = [
-        tuple(
-            claim.value
-            for claim in candidate.claims
-            if claim.kind is ClaimKind.CONTRIBUTOR
-        )
+        tuple(claim.value for claim in _cast_credits(candidate))
         for candidate in plausible
     ]
     return all(
@@ -4004,7 +4012,12 @@ def _complete_provider_creator_set(
         or any(
             claim.kind is ClaimKind.CONTRIBUTOR
             and claim.scope is ClaimScope.WORK
-            and not (allow_narrators and claim.role == "narrator")
+            # A recording's narrators, and a translator its source listed
+            # inside its authors (#1878), name no author.
+            and not (
+                allow_narrators
+                and (claim.role == "narrator" or claim.listed_credit is not None)
+            )
             for claim in candidate.claims
         )
         or len({creator_comparison_key(claim.value or "") for claim in creators})
@@ -4056,22 +4069,22 @@ def _target_backed_lookup_contains(
     )
     # The `all(type(value) is str ...)` guard below establishes that this AUTHORS
     # field holds a tuple of strings rather than a tuple of TargetSeries.
-    expected_authors = (
+    compared = (
         tuple(
-            normalize_title(comparison_author(value))
-            for value in cast("tuple[str, ...]", authors.value)
+            normalize_title(value)
+            for value in comparison_authors(
+                cast("tuple[str, ...]", authors.value),
+                audiobook=report.audio is not None,
+            )
         )
         if authors.state is TargetFieldState.VALUE
         and type(authors.value) is tuple
-        and authors.value
         and all(type(value) is str for value in authors.value)
-        and len(
-            {
-                normalize_title(comparison_author(value)).casefold()
-                for value in cast("tuple[str, ...]", authors.value)
-            }
-        )
-        == len(authors.value)
+        else ()
+    )
+    expected_authors = (
+        compared
+        if len({value.casefold() for value in compared}) == len(compared)
         else ()
     )
     target_title_references = tuple(
@@ -4154,6 +4167,7 @@ def _target_backed_lookup_contains(
                     corroboration=_asserted_lane_corroboration(report, provider, lane),
                     library_languages=report.library_languages,
                     echoed_languages=_echoed_languages(report),
+                    narrators=_asserted_lane_narrators(report, provider, lane),
                 )
                 and lane.identity
                 == discovery_lane_identity(
@@ -4215,6 +4229,7 @@ def _candidate_set_replays_work_qualification(
     corroboration: RecordingCorroboration | None = None,
     library_languages: tuple[str, ...] = (),
     echoed_languages: tuple[str, ...] = (),
+    narrators: tuple[str, ...] = (),
 ) -> bool:
     """Replay one unambiguous WORK candidate set before granting authority."""
     candidates_by_identity = {value.identity: value for value in provider.candidates}
@@ -4237,6 +4252,7 @@ def _candidate_set_replays_work_qualification(
         leading_number=corroboration is not None,
         library_languages=library_languages,
         echoed_languages=echoed_languages,
+        narrators=narrators,
     )
     return (
         admission.admitted
@@ -4288,6 +4304,23 @@ def _asserted_lane_corroboration(
         if provider.authority == CORROBORATED_RULE_AUTHORITY
         and _asserted_lane_band_claims(report, provider, lane) is not None
         else None
+    )
+
+
+def _asserted_lane_narrators(
+    report: MetadataReport,
+    provider: ProviderObservation,
+    lane: ProviderLaneObservation,
+) -> tuple[str, ...]:
+    """Read the target narrators a listed translation replays against (#1878).
+
+    Beside the band claims alone, exactly as report construction and report
+    validation pass them.
+    """
+    return (
+        recording_corroboration(report.target.fields).narrators
+        if _asserted_lane_band_claims(report, provider, lane) is not None
+        else ()
     )
 
 
@@ -4373,7 +4406,18 @@ def provider_candidate_represents_target_work(
                 for lane in provider.lanes
             )
             and provider_candidate_exact_work_identity_admission(
-                candidate, *work, audiobook=True
+                candidate,
+                *work,
+                audiobook=True,
+                # The lane's own work check, read as the lane read it (#1878).
+                translation_lifted=listed_translation_admissible(
+                    candidate,
+                    *work,
+                    report.local_claims,
+                    recording_corroboration(report.target.fields).narrators,
+                    report.library_languages,
+                    _echoed_languages(report),
+                ),
             ).admitted
         ):
             return True
@@ -4447,6 +4491,7 @@ def provider_candidate_represents_target_work(
                 leading_number=corroboration is not None,
                 library_languages=report.library_languages,
                 echoed_languages=_echoed_languages(report),
+                narrators=_asserted_lane_narrators(report, provider, lane),
             )
             lineage_matches = admission.transformation == lane.transformation_lineage
         else:
@@ -4571,14 +4616,14 @@ def provider_candidate_bound_identifiers(
 
 def _target_stored_authors(report: MetadataReport) -> tuple[str, ...]:
     """The target's AUTHORS value as stored, in order, each compared without a
-    producer suffix (#1880); empty when not a value."""
+    producer suffix (#1880) and, on an audiobook, without a translator credit
+    (#1878); empty when not a value."""
     for field in report.target.fields:
         if field.destination is TargetDestination.AUTHORS:
             if field.state is TargetFieldState.VALUE and type(field.value) is tuple:
-                return tuple(
-                    comparison_author(value)
-                    for value in field.value
-                    if type(value) is str
+                return comparison_authors(
+                    tuple(value for value in field.value if type(value) is str),
+                    audiobook=report.audio is not None,
                 )
             return ()
     return ()
@@ -5171,9 +5216,9 @@ def provider_candidate_represents_target_series_work(
             and provider_candidate_series_identity_matches(
                 source,
                 title.value,
-                tuple(
-                    comparison_author(value)
-                    for value in cast("tuple[str, ...]", authors.value)
+                comparison_authors(
+                    cast("tuple[str, ...]", authors.value),
+                    audiobook=report.audio is not None,
                 ),
             )
             for source in sources
@@ -6344,6 +6389,12 @@ def _alternatives(
                 ),
             )
         respelled = False
+        kept = _stored_translators_kept(
+            destination, target, proposal_value, values, report
+        )
+        if kept is not None:
+            proposal_value = kept
+            respelled = True
         if (
             destination in {TargetDestination.AUTHORS, TargetDestination.NARRATORS}
             and target.state is TargetFieldState.VALUE
@@ -6393,9 +6444,9 @@ def _alternatives(
             and all(type(value) is str for value in target.value)
             and type(proposal_value.value) is tuple
             and (
-                folded := tuple(
-                    comparison_author(value)
-                    for value in cast("tuple[str, ...]", target.value)
+                folded := comparison_authors(
+                    cast("tuple[str, ...]", target.value),
+                    audiobook=report.audio is not None,
                 )
             )
             != target.value
@@ -6485,6 +6536,64 @@ def _alternatives(
         for proposal_value, assessment, values in combined
     ]
     return tuple(sorted(alternatives, key=lambda value: value.alternative_id))
+
+
+# Whether a stored author whom an audiobook listing credits as translator is
+# kept in that listing's authors alternative rather than offered for removal
+# (#1878, owner card pending: recommended answer). Setting this to `False`
+# offers the listing's authors as they stand.
+LISTED_TRANSLATOR_KEEPS_STORED_AUTHOR = True
+
+
+def _stored_translators_kept(
+    destination: TargetDestination,
+    target: TargetField,
+    proposal_value: ProposalValue,
+    values: list[_Observed],
+    report: MetadataReport,
+) -> ProposalValue | None:
+    """The authors alternative with every stored listed translator kept (#1878).
+
+    Audible and Audnexus list a translator inside a product's authors, and
+    that credit is a translator claim, not an author. A stored author whom
+    the products behind one alternative credit that way, and whom the
+    alternative does not name, is added back after its authors in stored
+    order, so the alternative never removes them; `None` when none is.
+    """
+    if (
+        not LISTED_TRANSLATOR_KEEPS_STORED_AUTHOR
+        or destination is not TargetDestination.AUTHORS
+        or report.audio is None
+        or target.state is not TargetFieldState.VALUE
+        or type(target.value) is not tuple
+        or not all(type(value) is str for value in target.value)
+        or type(proposal_value.value) is not tuple
+    ):
+        return None
+    references = {reference for value in values for reference in value.references}
+    translators = {
+        creator_comparison_key(claim.value)
+        for provider in report.providers
+        for candidate in provider.candidates
+        if any(claim.reference in references for claim in candidate.claims)
+        for claim in candidate.claims
+        if claim.listed_credit is not None and claim.value is not None
+    }
+    named = {
+        creator_comparison_key(value)
+        for value in cast("tuple[str, ...]", proposal_value.value)
+    }
+    missing = tuple(
+        value
+        for value in cast("tuple[str, ...]", target.value)
+        if creator_comparison_key(value) in translators
+        and creator_comparison_key(value) not in named
+    )
+    if not missing:
+        return None
+    return _value(
+        destination, (*cast("tuple[str, ...]", proposal_value.value), *missing)
+    )
 
 
 def _entry_key(value: ProposalValue, values: list[_Observed]) -> tuple[object, ...]:
@@ -8098,7 +8207,9 @@ def owner_link_reached(
     facts = report.owner_link
     if facts is None or not facts.stands or facts.anchor is None:
         return None
-    target = target_work_identity_context(report.target)
+    target = target_work_identity_context(
+        report.target, audiobook=report.audio is not None
+    )
     if target == facts.anchor:
         return None
     if _asin_admission_needs_anchor(report, provider, candidate, target):

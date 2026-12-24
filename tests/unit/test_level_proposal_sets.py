@@ -437,7 +437,9 @@ def test_level_genre_evidence_keeps_a_nested_record_only_at_the_wide_level() -> 
         _refused(_synopsis(), genre), authors=(retained.AUTHOR, _SECOND_AUTHOR)
     )
     record = report.providers[0].identity_refused_candidates[0]
-    context = target_work_identity_context(report.target)
+    context = target_work_identity_context(
+        report.target, audiobook=report.audio is not None
+    )
     assert context is not None
     expected = {
         WorkIdentityLevel.TITLE_AND_CREATOR_EXACT: (

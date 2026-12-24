@@ -64,7 +64,7 @@ from mechanical_librarian.domain.metadata_report import (
     normalize_title,
     recording_variant_conflict,
 )
-from mechanical_librarian.domain.work_identity import comparison_author
+from mechanical_librarian.domain.work_identity import comparison_authors
 
 
 class OwnerLinkError(ValueError):
@@ -675,7 +675,7 @@ def owner_search_medium(file_format: str) -> str:
 
 
 def _target_title_and_authors(
-    target: TargetFacts,
+    target: TargetFacts, *, audiobook: bool
 ) -> tuple[str | None, tuple[str, ...]]:
     """The target's normalized title and authors, each read on its own.
 
@@ -699,8 +699,10 @@ def _target_title_and_authors(
         and all(type(value) is str for value in authors_field.value)
     ):
         normalized = tuple(
-            normalize_title(comparison_author(value))
-            for value in cast("tuple[str, ...]", authors_field.value)
+            normalize_title(value)
+            for value in comparison_authors(
+                cast("tuple[str, ...]", authors_field.value), audiobook=audiobook
+            )
         )
         if all(normalized) and len({value.casefold() for value in normalized}) == len(
             normalized
@@ -727,7 +729,9 @@ class OwnerSearchWork:
 
     @classmethod
     def from_report(cls, report: MetadataReport) -> OwnerSearchWork:
-        title, authors = _target_title_and_authors(report.target)
+        title, authors = _target_title_and_authors(
+            report.target, audiobook=report.audio is not None
+        )
         local = tuple(
             claim
             for claim in report.local_claims

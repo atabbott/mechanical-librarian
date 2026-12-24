@@ -60,6 +60,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetFacts,
     TargetFieldState,
+    _provider_candidate_has_work_identity_veto,
     alternative_lane_identity,
     candidate_admission_basis,
     candidate_asins,
@@ -81,7 +82,8 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
-    comparison_author,
+    closed_author_multiset_equal,
+    comparison_authors,
     work_title_extends,
     work_title_related,
 )
@@ -1267,9 +1269,7 @@ def recording_identity_basis(report: MetadataReport) -> dict[str, str] | None:
     fields = {field.destination: field for field in report.target.fields}
     authors_value = fields[TargetDestination.AUTHORS].value
     authors = (
-        tuple(
-            comparison_author(value) for value in cast("tuple[str, ...]", authors_value)
-        )
+        comparison_authors(cast("tuple[str, ...]", authors_value), audiobook=True)
         if type(authors_value) is tuple
         else ()
     )
@@ -1844,6 +1844,64 @@ def band_first_candidate(
     ):
         return None
     return tight[0]
+
+
+def listed_translation_admissible(
+    candidate: ProviderCandidate,
+    local_title: str,
+    local_authors: tuple[str, ...],
+    local_claims: tuple[LocalClaim, ...],
+    narrators: tuple[str, ...] = (),
+    library_languages: tuple[str, ...] = (),
+    echoed_languages: tuple[str, ...] = (),
+) -> bool:
+    """Whether a translator the source listed may stand beside the work (#1878).
+
+    The one predicate that lifts the translation veto (ADR-0018 as amended):
+    only for a translator Audible or Audnexus listed inside a product's
+    authors, and only when every one of these holds. The product lists at
+    least one such translator and carries no other veto; at least one valid
+    author remains, every work creator is an author, and the remaining
+    authors are exactly the complete local set under the closed relation;
+    its stated runtime is inside the tight band; it has no recording
+    conflict, so where both sides state a language they agree; and both
+    sides state narrators that are not disjoint. `narrators` are the target's
+    own, read beside the recording's narrator credits.
+    """
+    if type(candidate) is not ProviderCandidate:
+        raise CorroborationValueError("corroboration input is invalid")
+    creators = tuple(
+        claim
+        for claim in candidate.claims
+        if claim.scope is ClaimScope.WORK and claim.kind is ClaimKind.CREATOR
+    )
+    local = local_claim_runtime_seconds(local_claims)
+    return (
+        any(claim.listed_credit is not None for claim in candidate.claims)
+        and not _provider_candidate_has_work_identity_veto(candidate, lifted=True)
+        and bool(creators)
+        and all(
+            claim.role == "author"
+            and claim.state is FieldState.VALID
+            and claim.value is not None
+            for claim in creators
+        )
+        and bool(local_authors)
+        and closed_author_multiset_equal(
+            local_authors, tuple(cast("str", claim.value) for claim in creators)
+        )
+        and local is not None
+        and stated_runtime_agreement(local, candidate).outcome
+        is CorroborationOutcome.CORROBORATED
+        and recording_variant_conflict(
+            candidate, local_claims, local_title, library_languages, echoed_languages
+        )
+        is None
+        and _narrator_signal(
+            (*narrators, *_recording_narrators(local_claims)), candidate
+        )
+        is _Signal.AGREE
+    )
 
 
 def carried_asin_claim(local_claims: tuple[LocalClaim, ...]) -> LocalClaim | None:
@@ -2535,14 +2593,28 @@ def asin_lane_admission_basis_replays(
         return False
     carried = carried_asin_claim(local_claims)
     carried_lane = carried is not None and carried.canonical == queried
+    echoed_languages = echoed_target_values(
+        audio, target.fields, AudioInspectionField.LANGUAGE
+    )
+    # The lane's work check, a listed translator set aside exactly where the
+    # one predicate admits the product, as the lane read it (#1878).
     work_admitted = (
         work is not None
         and provider_candidate_exact_work_identity_admission(
-            candidate, work[0], work[1], audiobook=True
+            candidate,
+            work[0],
+            work[1],
+            audiobook=True,
+            translation_lifted=listed_translation_admissible(
+                candidate,
+                work[0],
+                work[1],
+                local_claims,
+                recording_corroboration(target.fields).narrators,
+                library_languages,
+                echoed_languages,
+            ),
         ).admitted
-    )
-    echoed_languages = echoed_target_values(
-        audio, target.fields, AudioInspectionField.LANGUAGE
     )
     if value == TARGET_ADMISSION_BASIS:
         corroboration = recording_corroboration(target.fields)

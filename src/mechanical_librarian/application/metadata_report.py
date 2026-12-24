@@ -60,6 +60,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     companion_linked_asins,
     corroborated_recording_candidate,
     hardcover_edition_leads,
+    listed_translation_admissible,
     local_claim_runtime_seconds,
     recording_lookup_hints,
     recording_unmatched,
@@ -201,7 +202,7 @@ from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkQuery,
     WorkTitleTransformationLineage,
-    comparison_author,
+    comparison_authors,
     replay_provider_work_identity_admission,
     work_query_ladder,
 )
@@ -3453,24 +3454,20 @@ def metadata_lookup(
         or type(authors.value) is not tuple
         or not authors.value
         or any(type(value) is not str for value in authors.value)
-        or len(
-            {
-                # Reached only once every author entry is a ``str``.
-                normalize_title(comparison_author(cast("str", value))).casefold()
-                for value in authors.value
-            }
-        )
-        != len(authors.value)
     ):
         return MetadataLookup(ProviderQueryKind.NONE, local_claims)
+    # Reached only once every author entry is a ``str``.
+    compared = tuple(
+        normalize_title(value)
+        for value in comparison_authors(
+            cast("tuple[str, ...]", authors.value),
+            audiobook=target.media_kind == "audiobook",
+        )
+    )
+    if not compared or len({value.casefold() for value in compared}) != len(compared):
+        return MetadataLookup(ProviderQueryKind.NONE, local_claims)
     return MetadataLookup(
-        ProviderQueryKind.WORK,
-        local_claims,
-        normalize_title(title.value),
-        tuple(
-            normalize_title(comparison_author(cast("str", value)))
-            for value in authors.value
-        ),
+        ProviderQueryKind.WORK, local_claims, normalize_title(title.value), compared
     )
 
 
@@ -3489,6 +3486,36 @@ def _identifier_lane_independent(lookup: MetadataLookup) -> bool:
         and link.kind is ClaimKind.ASIN
         and lookup.requested_asin == link.canonical
     )
+
+
+def _lane_work_admitted(candidate: ProviderCandidate, lookup: MetadataLookup) -> bool:
+    """Whether an ASIN lane's product names the target's work (#1878).
+
+    Exact admission against the target's title and compared authors. A
+    translator the source listed inside its authors is set aside only where
+    `listed_translation_admissible` admits the product.
+    """
+    if lookup.work_title is None or not lookup.work_authors:
+        return False
+    audiobook = lookup.audio is not None
+    return provider_candidate_exact_work_identity_admission(
+        candidate,
+        lookup.work_title,
+        lookup.work_authors,
+        audiobook=audiobook,
+        translation_lifted=audiobook
+        and listed_translation_admissible(
+            candidate,
+            lookup.work_title,
+            lookup.work_authors,
+            lookup.local_claims,
+            ()
+            if lookup.recording_corroboration is None
+            else lookup.recording_corroboration.narrators,
+            lookup.library_languages,
+            lookup.echoed_languages,
+        ),
+    ).admitted
 
 
 def _identifier_lane_candidates(
@@ -3538,16 +3565,7 @@ def _identifier_lane_candidates(
     }
     # A requested identifier and equal duration are not evidence of the work.
     work_admitted = {
-        c.identity
-        for c in observation.candidates
-        if lookup.work_title is not None
-        and lookup.work_authors
-        and provider_candidate_exact_work_identity_admission(
-            c,
-            lookup.work_title,
-            lookup.work_authors,
-            audiobook=lookup.audio is not None,
-        ).admitted
+        c.identity for c in observation.candidates if _lane_work_admitted(c, lookup)
     }
     # The alternative work this lookup may admit against, through the one
     # helper the report's replay also reads (#1723). With no target work, the
@@ -4067,6 +4085,11 @@ def qualify_provider_observation(
         and observation.authority == CORROBORATED_RULE_AUTHORITY,
         library_languages=lookup.library_languages,
         echoed_languages=lookup.echoed_languages,
+        narrators=(
+            ()
+            if lookup.recording_corroboration is None
+            else lookup.recording_corroboration.narrators
+        ),
     )
     if not set_admission.admitted:
         return _refused_work_answer(
@@ -5099,7 +5122,8 @@ class GenerateMetadataReport:
             record_context=target_work_identity_context(
                 TargetFacts(
                     self._connection.name, self._library.name, item, initial.fields
-                )
+                ),
+                audiobook=False,
             ),
         )
         observations = phase.merged((plan,), observations)
@@ -5464,7 +5488,8 @@ class GenerateMetadataReport:
             record_context=target_work_identity_context(
                 TargetFacts(
                     self._connection.name, self._library.name, item, initial.fields
-                )
+                ),
+                audiobook=True,
             ),
         )
         # Hardcover's audio editions of the book a work link names are leads

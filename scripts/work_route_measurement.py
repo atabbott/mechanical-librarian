@@ -110,7 +110,7 @@ from mechanical_librarian.domain.proposal_set import (
     work_route_cover_sources,
 )
 from mechanical_librarian.domain.reviewer_decision_summary import correlation_identity
-from mechanical_librarian.domain.work_identity import comparison_author
+from mechanical_librarian.domain.work_identity import comparison_authors
 
 WORK_ROUTE_MEASUREMENT_SCHEMA = "work-route-measurement-v1"
 PROVENANCE_SECTION = "current_audiobook_work_route_measurement"
@@ -543,13 +543,17 @@ def _measure_recording(
     authors = canonical_target_fields(report.target.fields)[
         TargetDestination.AUTHORS
     ].value
-    if type(title) is str and type(authors) is tuple:
-        # Compared without a producer suffix, as the lanes ask (#1880).
+    if (
+        type(title) is str
+        and type(authors) is tuple
+        and all(type(value) is str for value in authors)
+    ):
+        # Compared without a producer suffix and, on an audiobook, without a
+        # translator credit, as the lanes ask (#1880, #1878).
         context = (
             title,
-            tuple(
-                comparison_author(value) if type(value) is str else value
-                for value in cast("tuple[str, ...]", authors)
+            comparison_authors(
+                cast("tuple[str, ...]", authors), audiobook=report.audio is not None
             ),
         )
     recordings = _admitted_recordings(report)
