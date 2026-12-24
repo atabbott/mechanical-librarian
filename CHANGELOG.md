@@ -1030,6 +1030,11 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Policy and Settings use plainer names. Sixteen Policy options are renamed,
+  for example `Main series` and `Keep names as written`, and Activity shows
+  the same names. You check an API key and test a model. Messages say
+  `Restart Mechanical Librarian`, and when Automatic stops itself, that is a
+  hold you release (#2426).
 - Activity says what it does in plainer words. Writes are on or off, and you
   give write permission. A change is written, not applied, and ends `Written
   and checked`. The list is headed `Events`, a write plan has steps, and what
