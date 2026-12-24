@@ -7481,6 +7481,7 @@ class MetadataReport:
         # Imported here: the corroboration module imports this one.
         from mechanical_librarian.domain.audiobook_corroboration import (
             asin_lane_admission_basis_replays,
+            asin_lane_lifts,
         )
 
         is_audio = self.audio is not None
@@ -7547,6 +7548,7 @@ class MetadataReport:
                             and link_claim.reference in lane.input_references
                             else None
                         ),
+                        lifts=asin_lane_lifts(provider, self),
                     ):
                         raise ReportValueError(
                             "provider admission basis does not replay"

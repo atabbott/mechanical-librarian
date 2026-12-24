@@ -38,6 +38,7 @@ from mechanical_librarian.domain.metadata_report import (
     AUDIOBOOK_PROVIDER_AUTHORITIES,
     COMPANION_ISBN_WORK_BASIS,
     COMPANION_WORK_BASIS,
+    CORROBORATED_RULE_AUTHORITY,
     COVER_ONLY_AUDIOBOOK_AUTHORITIES,
     TARGET_ADMISSION_BASIS,
     AudioFacts,
@@ -59,6 +60,7 @@ from mechanical_librarian.domain.metadata_report import (
     RecordingLookupHint,
     TargetDestination,
     TargetFacts,
+    TargetField,
     TargetFieldState,
     _provider_candidate_has_work_identity_veto,
     alternative_lane_identity,
@@ -78,8 +80,11 @@ from mechanical_librarian.domain.metadata_report import (
     plan_alternative_discovery_title,
     provider_candidate_exact_work_identity_admission,
     provider_candidate_identity_title_claims,
+    provider_candidate_set_work_identity_admission,
     recording_corroboration,
     recording_variant_conflict,
+    report_work_identity_context,
+    work_discovery_lane_payloads,
 )
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
@@ -1066,6 +1071,8 @@ __all__ = [
     "AdmissionSearched",
     "RecordingAdmissionBasis",
     "asin_lane_admission_basis_replays",
+    "asin_lane_lift_permitted",
+    "asin_lane_lifts",
     "lane_queried_asin",
     "recording_admission_basis",
 ]
@@ -2563,6 +2570,165 @@ def lane_queried_asin(
     return _queried_asin(lane, asins)
 
 
+def _phase_one_observation(
+    observation: ProviderObservation, local_claims: tuple[LocalClaim, ...]
+) -> bool:
+    """Whether a preparation's first dispatch made `observation` (#1878).
+
+    It holds a WORK lane, or it is the Audible catalogue's with the carried
+    product lane its first dispatch adds (`audiobook_carried_plan`). The
+    second dispatch's ASIN feed holds neither.
+    """
+    if any(lane.kind is ProviderQueryKind.WORK for lane in observation.lanes):
+        return True
+    carried = carried_asin_claim(local_claims)
+    return (
+        observation.authority == "audible_catalog"
+        and carried is not None
+        and carried.canonical is not None
+        and any(
+            lane.identity
+            == discovery_lane_identity(
+                {
+                    "canonical_asin": carried.canonical,
+                    "input_references": [carried.reference],
+                    "kind": ProviderQueryKind.ASIN.value,
+                }
+            )
+            for lane in observation.lanes
+        )
+    )
+
+
+def asin_lane_lift_permitted(
+    providers: tuple[ProviderObservation, ...],
+    fields: tuple[TargetField, ...],
+    local_claims: tuple[LocalClaim, ...],
+    audio: AudioFacts | None,
+    companion: CompanionEbook | None,
+    library_languages: tuple[str, ...],
+) -> bool:
+    """Whether a fed ASIN lane may set a listed translator aside (#1878).
+
+    Only where no audiobook source of the first dispatch matched a recording
+    as main read it, so the lift never keeps a second recording beside one
+    main matched. A WORK lane that ended `no_match` or is disabled admitted
+    nothing; the asserted lane's products are read again without the lift;
+    any other WORK lane that answered, failed or overflowed counts as a
+    match, so a retry can only withdraw a refusal, never the lift. An ASIN
+    lane of that dispatch never lifts, so any recording it kept counts.
+    """
+    if audio is None:
+        return False
+    asserted = {
+        payload.identity: payload
+        for payload in work_discovery_lane_payloads(
+            fields, local_claims, audio.discovery_titles, companion
+        )
+        if payload.title_basis is None
+    }
+    corroboration = recording_corroboration(fields)
+    echoed = echoed_target_values(audio, fields, AudioInspectionField.LANGUAGE)
+    for observation in providers:
+        if (
+            observation.authority not in AUDIOBOOK_PROVIDER_AUTHORITIES
+            or not _phase_one_observation(observation, local_claims)
+        ):
+            continue
+        candidates = {value.identity: value for value in observation.candidates}
+        for lane in observation.lanes:
+            if lane.kind is ProviderQueryKind.ASIN:
+                if any(value.admission_basis is not None for value in lane.candidates):
+                    return False
+                continue
+            if lane.kind is not ProviderQueryKind.WORK or lane.status in {
+                ProviderStatus.NO_MATCH,
+                ProviderStatus.DISABLED,
+            }:
+                continue
+            payload = asserted.get(lane.identity)
+            if (
+                lane.status is not ProviderStatus.CANDIDATES
+                or payload is None
+                or any(
+                    value.edition_identity not in candidates
+                    for value in lane.candidates
+                )
+            ):
+                return False
+            rule = observation.authority == CORROBORATED_RULE_AUTHORITY
+            if provider_candidate_set_work_identity_admission(
+                tuple(candidates[value.edition_identity] for value in lane.candidates),
+                payload.title,
+                payload.authors,
+                lane.dispatch_lineage,
+                audiobook=True,
+                band_claims=local_claims,
+                corroboration=corroboration if rule else None,
+                leading_number=rule,
+                library_languages=library_languages,
+                echoed_languages=echoed,
+                narrators=corroboration.narrators,
+                lift=False,
+            ).admitted:
+                return False
+    return True
+
+
+def asin_lane_lifts(observation: ProviderObservation, report: MetadataReport) -> bool:
+    """Whether the ASIN lanes of `observation` read a listed translator aside.
+
+    The walk lifts only on the second dispatch's feed, at a source other
+    than the Audible catalogue, where `asin_lane_lift_permitted` holds over
+    the report's providers and no lane of the observation kept a recording
+    as main read it (`qualify_asin_lanes`, #1878). A recording such a lane
+    kept is read by its stated route without the lift. A lane the item's
+    own identifier names is passed through unchanged and never reads this.
+    """
+    if (
+        observation.authority == "audible_catalog"
+        or _phase_one_observation(observation, report.local_claims)
+        or not asin_lane_lift_permitted(
+            report.providers,
+            report.target.fields,
+            report.local_claims,
+            report.audio,
+            report.companion,
+            report.library_languages,
+        )
+    ):
+        return False
+    candidates = {value.identity: value for value in observation.candidates}
+    link = None if report.owner_link is None else report.owner_link.lookup.claim
+    return not any(
+        member.admission_basis is not None
+        and member.edition_identity in candidates
+        and asin_lane_admission_basis_replays(
+            member.admission_basis,
+            lane,
+            candidates[member.edition_identity],
+            target=report.target,
+            local_claims=report.local_claims,
+            audio=report.audio,
+            providers=report.providers,
+            companion=report.companion,
+            library_languages=report.library_languages,
+            work=report_work_identity_context(report),
+            owner_link_asin=(
+                link.canonical
+                if link is not None
+                and link.kind is ClaimKind.ASIN
+                and link.reference in lane.input_references
+                else None
+            ),
+            lifts=False,
+        )
+        for lane in observation.lanes
+        if lane.kind is ProviderQueryKind.ASIN
+        for member in lane.candidates
+    )
+
+
 def asin_lane_admission_basis_replays(
     value: str,
     lane: ProviderLaneObservation,
@@ -2576,6 +2742,7 @@ def asin_lane_admission_basis_replays(
     library_languages: tuple[str, ...],
     work: tuple[str, tuple[str, ...]] | None,
     owner_link_asin: str | None = None,
+    lifts: bool = False,
 ) -> bool:
     """Whether one ASIN lane's stated route replays from the report (#1723).
 
@@ -2591,7 +2758,9 @@ def asin_lane_admission_basis_replays(
     the corroborated rule on the carried lane, read ignoring the retry flag
     the report does not keep. An alternative value must be the first of the
     five alternative routes that replays, on a product the target's own
-    title and authors do not admit.
+    title and authors do not admit. `lifts` says whether the lane read a
+    listed translator aside (`asin_lane_lifts`, #1878); without it the
+    lane is read as main read it.
     """
     asins = tuple(
         sorted(
@@ -2613,7 +2782,8 @@ def asin_lane_admission_basis_replays(
         audio, target.fields, AudioInspectionField.LANGUAGE
     )
     # The lane's work check, a listed translator set aside exactly where the
-    # one predicate admits the product, as the lane read it (#1878).
+    # lane lifted (`lifts`, from `asin_lane_lifts`) and the one predicate
+    # admits the product, as the lane read it (#1878).
     work_admitted = (
         work is not None
         and provider_candidate_exact_work_identity_admission(
@@ -2621,7 +2791,8 @@ def asin_lane_admission_basis_replays(
             work[0],
             work[1],
             audiobook=True,
-            translation_lifted=listed_translation_admissible(
+            translation_lifted=lifts
+            and listed_translation_admissible(
                 candidate,
                 work[0],
                 work[1],

@@ -53,6 +53,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     RecordingAdmissionBasis,
     _chapter_candidate_support,
     admitted_recording_asin,
+    asin_lane_lift_permitted,
     candidate_narrator_disjoint,
     candidate_recording_runtime_veto,
     carried_asin_claim,
@@ -487,6 +488,11 @@ class MetadataLookup:
     # The record a `record` lane reads by its key (#1353, ADR-0111); set on
     # that lane's lookup alone.
     carried_record: CarriedRecord | None = None
+    # Whether an ASIN lane the item's own identifier does not name may set a
+    # listed translator aside (#1878): only on a fed plan whose lanes cannot
+    # sit beside a recording main matched (`asin_lane_lift_permitted`), read
+    # by `qualify_asin_lanes` and never by the Audible catalogue.
+    asin_lift: bool = False
 
     @property
     def query_claims(self) -> tuple[LocalClaim, ...]:
@@ -747,10 +753,12 @@ class MetadataDiscoveryPlan:
     # See `MetadataLookup`: the record one binding's `record` lane reads, on
     # that binding's plan alone (`record_lookup_plan`, #1353).
     carried_record: CarriedRecord | None = None
+    # See `MetadataLookup`: set by the ASIN feed alone.
+    asin_lift: bool = False
 
     def __post_init__(self) -> None:
         _validate_recording_context(self.audio, self.work_title, self.work_authors)
-        if type(self.owner_link_stands) is not bool:
+        if type(self.owner_link_stands) is not bool or type(self.asin_lift) is not bool:
             raise MetadataReportError("provider discovery plan is invalid")
         records = tuple(
             lane for lane in self.lanes if lane.kind is ProviderQueryKind.RECORD
@@ -2024,6 +2032,15 @@ def audiobook_asin_feed_plan(
         owner_link_stands=plan.owner_link_stands,
         companion_linked_asins=companion_linked_asins(
             plan.local_claims, plan.audio, observations, plan.companion
+        ),
+        # Read from phase one's WORK lanes, as the report's replays read it.
+        asin_lift=asin_lane_lift_permitted(
+            observations,
+            target.fields,
+            plan.local_claims,
+            plan.audio,
+            plan.companion,
+            plan.library_languages,
         ),
     )
 
@@ -3496,7 +3513,8 @@ def _lane_work_admitted(candidate: ProviderCandidate, lookup: MetadataLookup) ->
     """Whether an ASIN lane's product names the target's work (#1878).
 
     Exact admission against the target's title and compared authors. A
-    translator the source listed inside its authors is set aside only where
+    translator the source listed inside its authors is set aside only on a
+    plan that permits it (`asin_lift`) and where
     `listed_translation_admissible` admits the product.
     """
     if lookup.work_title is None or not lookup.work_authors:
@@ -3508,6 +3526,7 @@ def _lane_work_admitted(candidate: ProviderCandidate, lookup: MetadataLookup) ->
         lookup.work_authors,
         audiobook=audiobook,
         translation_lifted=audiobook
+        and lookup.asin_lift
         and listed_translation_admissible(
             candidate,
             lookup.work_title,
@@ -3858,6 +3877,29 @@ def _candidate_valid_asins(candidate: ProviderCandidate) -> frozenset[str]:
         if claim.kind is ClaimKind.ASIN
         and claim.state is FieldState.VALID
         and (value := canonical_asin(claim.value)) is not None
+    )
+
+
+def qualify_asin_lanes(
+    answered: tuple[tuple[MetadataLookup, ProviderObservation], ...],
+) -> tuple[QualifiedLaneObservation, ...]:
+    """Qualify one fed observation's ASIN lanes, each with its lookup (#1878).
+
+    Every lane is read first as main read it, a listed translator one more
+    author. Only where no lane kept a recording so, and the plan permits the
+    lift, is every lane read again with it, so a lifted product never sits
+    beside a recording main kept. Nothing is asked again.
+    """
+    unlifted = tuple(
+        qualify_provider_lane(physical, replace(lookup, asin_lift=False))
+        for lookup, physical in answered
+    )
+    if any(value.admission_bases for value in unlifted) or not any(
+        lookup.asin_lift for lookup, _physical in answered
+    ):
+        return unlifted
+    return tuple(
+        qualify_provider_lane(physical, lookup) for lookup, physical in answered
     )
 
 

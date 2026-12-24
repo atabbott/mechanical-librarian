@@ -1640,6 +1640,191 @@ def test_a_carried_asin_reverifies_a_listed_translation() -> None:
     )
 
 
+# -- T14: an ASIN lane fed beside the search's match --------------------------
+
+_X = "B000000011"
+_Y = "B000000012"
+
+
+def _nexus_book(asin: str, authors: tuple[str, ...]) -> dict[str, Any]:
+    book = copy.deepcopy(payload("audnexus_book"))
+    book.update(
+        asin=asin,
+        title=_TITLE,
+        authors=[{"name": value} for value in authors],
+        narrators=[{"name": _NARRATOR}],
+        runtimeLengthMin=970,
+    )
+    return book
+
+
+def _audnexus_books(
+    plan: m.MetadataDiscoveryPlan, books: dict[str, dict[str, Any]]
+) -> d.ProviderObservation:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/chapters"):
+            return _json(payload("audnexus_chapters"))
+        asin = request.url.path.rstrip("/").rsplit("/", 1)[-1]
+        if asin not in books:
+            return httpx.Response(404, json={})
+        return _json(books[asin])
+
+    provider = AudnexusMetadataProvider(
+        "audnexus",
+        httpx.Client(transport=httpx.MockTransport(handle)),
+        262_144,
+        5.0,
+        marketplaces=("us",),
+        clock=lambda: 0.0,
+        wall_clock=lambda: 1_700_000_000.0,
+        sleep=lambda _value: None,
+        jitter=lambda: 0.0,
+    )
+    try:
+        return m.observe_provider("audnexus", "audnexus", provider, plan).observation
+    finally:
+        provider._client.close()
+
+
+def _searched_then_fed(
+    page: tuple[dict[str, Any], ...], *, asserted: str | None = None
+) -> MetadataReport:
+    """Audible's search, then the Audnexus lanes it feeds, as one report.
+
+    X lists the author alone; Y is the same recording relisted with its
+    translator inside its authors. Audnexus answers both. The report is
+    created (validation replays every lane) and read back from JSON.
+    """
+    claims = (
+        *_claims(),
+        *(
+            ()
+            if asserted is None
+            else (
+                _local(
+                    ClaimKind.ASIN,
+                    asserted,
+                    9,
+                    basis="target_metadata",
+                    scope=ClaimScope.EDITION,
+                ),
+            )
+        ),
+    )
+    plan = _plan(claims, asin=asserted)
+    audible = _paged(plan, (page,))
+    feed = m.audiobook_asin_feed_plan(_snapshot(asin=asserted), plan, (audible,))
+    assert feed is not None
+    nexus = _audnexus_books(
+        feed,
+        {_X: _nexus_book(_X, (_AUTHOR,)), _Y: _nexus_book(_Y, (_AUTHOR, _CREDIT))},
+    )
+    report = MetadataReport.create(
+        target=d.TargetFacts("primary", "audio", "item-1", _fields(asin=asserted)),
+        file=d.FileFacts(0, "a" * 64, _DIGEST, "m4b"),
+        local_claims=plan.local_claims,
+        local_reasons=("embedded_tag_duration",),
+        providers=(audible, nexus),
+        audio=plan.audio,
+    )
+    back = MetadataReport.from_json(report.to_json())
+    assert back == report
+    return back
+
+
+def _fed_outcome(
+    report: MetadataReport,
+) -> tuple[tuple[str, ...], tuple[tuple[str, str | None], ...], object]:
+    """What Audnexus represents, its lanes' recorded bases, and the ASIN result."""
+    nexus = next(value for value in report.providers if value.provider == "audnexus")
+    represents = tuple(
+        candidate.identity[-3:]
+        for candidate in nexus.candidates
+        if p.provider_candidate_represents_target_work(report, nexus, candidate)
+    )
+    bases = tuple(
+        sorted(
+            (member.edition_identity[-3:], member.admission_basis)
+            for lane in nexus.lanes
+            for member in lane.candidates
+        )
+    )
+    result = next(
+        value
+        for value in evaluate_report(report).results
+        if value.destination is TargetDestination.ASIN
+    )
+    selected = tuple(
+        alternative.value.value
+        for alternative in result.alternatives
+        if alternative.alternative_id == result.selected_alternative_id
+    )
+    return represents, bases, (result.outcome.value, selected)
+
+
+@pytest.mark.parametrize(
+    "page",
+    (("x", "y"), ("y", "x")),
+    ids=("x_then_y", "y_then_x"),
+)
+def test_a_fed_asin_lane_never_lifts_beside_the_search_match(
+    page: tuple[str, ...],
+) -> None:
+    # Review at 82f24dd, finding 1 (probe f2). Main's search admits X, and
+    # the band-first hint feeds Y to Audnexus beside X. Main keeps X alone
+    # there and proposes its ASIN; at 82f24dd the fed lane lifted Y too and
+    # the ASIN became unresolved_choice (competing_evidence). The recorded
+    # bases are main's: X `target`, Y a stub with none.
+    products = {
+        "x": _product(asin=_X, authors=(_AUTHOR,)),
+        "y": _product(asin=_Y, authors=(_AUTHOR, _CREDIT)),
+    }
+    report = _searched_then_fed(tuple(products[key] for key in page))
+
+    assert _fed_outcome(report) == (
+        ("011",),
+        (("011", "target"), ("012", None)),
+        ("propose_change", (_X,)),
+    )
+
+
+def test_an_asserted_asin_lane_never_lifts_beside_the_search_match() -> None:
+    # Review at 82f24dd, finding 1 (probe f3): the target asserts Y and the
+    # search finds X alone. Main proposes X's ASIN; at 82f24dd the asserted
+    # lane lifted Y and the ASIN became unresolved_choice.
+    report = _searched_then_fed((_product(asin=_X, authors=(_AUTHOR,)),), asserted=_Y)
+
+    assert _fed_outcome(report) == (
+        ("011",),
+        (("011", "target"), ("012", None)),
+        ("propose_change", (_X,)),
+    )
+
+
+def test_a_fed_asin_lane_never_lifts_beside_a_recording_another_lane_kept() -> None:
+    # Found in fix round 5 (probe f7): the target asserts X, and the search
+    # refuses Y under another title, so Y is fed beside X as a hint. Main
+    # keeps X on its lane and keeps the ASIN; read alone, Y's lane lifted
+    # its translator aside and the ASIN became unresolved_choice. Every lane
+    # of the feed is read as main read it first, so X stands alone.
+    retold = _product(asin=_Y, authors=(_AUTHOR, _CREDIT), title="Plain Work Retold")
+    report = _searched_then_fed((retold,), asserted=_X)
+
+    assert _fed_outcome(report) == (
+        ("011",),
+        (("011", "target"), ("012", None)),
+        ("keep", ()),
+    )
+
+
+def test_an_asserted_asin_lane_still_lifts_where_the_search_matched_nothing() -> None:
+    # The gain kept: the search answers nothing, so the asserted lane reads
+    # Y with its listed translator set aside, and the report replays it.
+    report = _searched_then_fed((), asserted=_Y)
+
+    assert _fed_outcome(report)[:2] == (("012",), (("012", "target"),))
+
+
 # -- T11: a retry successor ---------------------------------------------------
 
 

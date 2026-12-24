@@ -16,6 +16,7 @@ from mechanical_librarian.domain.audio_inspection import AudioInspectionField
 from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_audiobook_identity,
     asin_lane_admission_basis_replays,
+    asin_lane_lifts,
     candidate_edition_asin,
     carried_asin_precedence,
     listed_translation_admissible,
@@ -4412,7 +4413,8 @@ def provider_candidate_represents_target_work(
                 *work,
                 audiobook=True,
                 # The lane's own work check, read as the lane read it (#1878).
-                translation_lifted=listed_translation_admissible(
+                translation_lifted=asin_lane_lifts(provider, report)
+                and listed_translation_admissible(
                     candidate,
                     *work,
                     report.local_claims,
@@ -8288,6 +8290,7 @@ def _asin_admission_needs_anchor(
                 and link_claim.reference in lane.input_references
                 else None
             ),
+            lifts=asin_lane_lifts(provider, report),
         )
         for lane, member in holders
     )
