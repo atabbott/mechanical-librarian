@@ -478,7 +478,9 @@ def test_a_candidate_off_the_release_branch_cannot_qualify_a_final(
     repository: Path,
 ) -> None:
     _run(repository, "git", "checkout", "--quiet", "-b", "elsewhere")
-    _commit(repository, "CHANGELOG.md", "elsewhere\n")
+    _commit(
+        repository, "src/mechanical_librarian/_version.py", '__version__ = "1.0.0rc2"\n'
+    )
     _run(repository, "git", "tag", "-a", "-m", "rc2", "v1.0.0-rc.2")
     _run(repository, "git", "checkout", "--quiet", "main")
     final = _commit(
@@ -488,6 +490,37 @@ def test_a_candidate_off_the_release_branch_cannot_qualify_a_final(
     facts = git_facts(repository, Release(1, 0, 0, None), final)
     assert facts.line_candidates == ("v1.0.0-rc.1", "v1.0.0-rc.2")
     assert facts.candidate_problems == {"v1.0.0-rc.2": ("is not on release/1.0",)}
+
+
+def test_a_candidate_with_the_wrong_version_cannot_qualify_a_final(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "wrong-version"
+    root.mkdir()
+    _run(root, "git", "init", "--quiet", "--initial-branch=main")
+    _run(root, "git", "config", "user.email", "release@example.invalid")
+    _run(root, "git", "config", "user.name", "Release Test")
+    _run(root, "git", "config", "tag.gpgSign", "false")
+    _run(root, "git", "config", "commit.gpgSign", "false")
+    _commit(
+        root, "src/mechanical_librarian/_version.py", '__version__ = "1.0.0.dev0"\n'
+    )
+    _run(root, "git", "tag", "-a", "-m", "rc1", "v1.0.0-rc.1")
+    _commit(root, "src/mechanical_librarian/_version.py", '__version__ = "1.0.0"\n')
+    final = _commit(root, "CHANGELOG.md", "## 1.0.0\n")
+    _run(root, "git", "tag", "-a", "-m", "final", "v1.0.0")
+    _run(root, "git", "update-ref", "refs/remotes/origin/release/1.0", "HEAD")
+    facts = git_facts(root, Release(1, 0, 0, None), final)
+    assert facts.annotated
+    assert facts.on_release_branch
+    assert facts.changed_since == {"v1.0.0-rc.1": PROMOTED}
+    assert facts.candidate_problems == {
+        "v1.0.0-rc.1": ("has __version__ '1.0.0.dev0', not '1.0.0rc1'",)
+    }
+    assert refusals(_facts(git=facts)) == (
+        "v1.0.0-rc.1, the candidate it promotes, has __version__ '1.0.0.dev0',"
+        " not '1.0.0rc1'",
+    )
 
 
 def test_candidates_sort_by_patch_then_number_not_text(repository: Path) -> None:

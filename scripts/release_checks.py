@@ -193,8 +193,9 @@ class GitFacts:
     changed_since: Mapping[str, tuple[str, ...] | None]
     commit_time: int
     # Why each candidate it could promote would itself be refused: a
-    # candidate must be an annotated tag on the release branch, as the one
-    # being built must, or it cannot stand for the final.
+    # candidate must be an annotated tag on the release branch whose
+    # `__version__` is its own, as the one being built must, or it cannot
+    # stand for the final.
     candidate_problems: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
@@ -236,6 +237,16 @@ def promoted_candidates(
 
     own = [tag for tag in line_candidates if tag.startswith(f"v{release.base}-rc.")]
     return (line_candidates[-1] if line_candidates else "", own[-1] if own else None)
+
+
+def _version_at(root: Path, revision: str) -> str | None:
+    """`__version__` as `revision` spells it, or None if it cannot be read."""
+
+    shown = _git(root, "show", f"{revision}:{VERSION_FILE.as_posix()}")
+    if shown.returncode != 0:
+        return None
+    match = _VERSION_ASSIGNMENT.search(shown.stdout)
+    return None if match is None else match[1]
 
 
 def _annotated(root: Path, tag: str) -> bool:
@@ -282,6 +293,15 @@ def git_facts(root: Path, release: Release, commit: str) -> GitFacts:
                 unfit.append("is not an annotated tag")
             if not _on_branch(root, f"refs/tags/{candidate}^{{commit}}", release):
                 unfit.append(f"is not on {release.branch}")
+            expected = parse_tag(candidate)
+            assert expected is not None
+            spelled = _version_at(root, f"refs/tags/{candidate}")
+            if spelled != expected.python:
+                unfit.append(
+                    f"has __version__ {spelled!r}, not {expected.python!r}"
+                    if spelled is not None
+                    else "has no readable __version__"
+                )
             problems[candidate] = tuple(unfit)
     shown = _git(root, "show", "-s", "--format=%ct", commit)
     if shown.returncode != 0:

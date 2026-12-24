@@ -44,7 +44,8 @@ and the rules for persisted state are in
   no tag, sign it and `SHA256SUMS` keylessly, attest the image's provenance
   and SBOM, and open a draft Release whose notes are the version's
   `CHANGELOG.md` section. A final promotes a candidate only if that candidate
-  is itself an annotated tag on the release branch, and nothing is signed or
+  is itself an annotated tag on the release branch whose `__version__` is its
+  own, and nothing is signed or
   drafted without the install bundle. Scan findings do not stop it; the report is attached
   to the draft for the maintainer to judge before publishing.
 - **Publishing the draft.** The image the Release's `image.txt` names is
