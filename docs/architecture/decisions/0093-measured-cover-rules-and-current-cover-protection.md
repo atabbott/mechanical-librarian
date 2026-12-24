@@ -302,7 +302,7 @@ decisions.
 
 ## Amendment: room for kept originals (#1418)
 
-- Status: accepted (2026-12-24, the owner's own answer), as drafted.
+- Status: accepted (2026-12-24, the owner's own answer), as drafted; decision 4's added sentence accepted separately the same day.
 
 It replaces, in "Retained replaced covers and revert", the 2,000-entry and
 2 GiB bound as the measure of a full store, and the sentence that switching
