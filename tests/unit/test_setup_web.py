@@ -2035,7 +2035,7 @@ def test_first_run_states_its_rules_transport_and_recoveries_without_raw_codes()
         "${names.length>1?'folders':'folder'} for "
         "${names.length>1?`${names.slice(0,-1).join(', ')} and "
         "${names.at(-1)}`:names[0]}. In compose.yaml, add "
-        "${names.length>1?'each':'it'} as a read-only volume with a `,"
+        "${names.length>1?'each':'it'} as a read-only volume with an `,"
         "' variable, then run this command and check again.'];" in SETUP_JS
     )
     assert "const mountCommand='docker compose up -d';" in SETUP_JS

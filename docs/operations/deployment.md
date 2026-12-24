@@ -23,14 +23,13 @@ the threat model is in [security](../architecture/security.md).
 
 From a clone of the repository:
 
-1. In `compose.yaml`, set `ML_ORIGIN` to the exact address
-   your browser will use. The supplied value, `http://localhost:8080`, is
-   right for a browser on the Docker host. For another machine or HTTPS, see
+1. In `compose.yaml`, set `ML_ORIGIN` to the exact address your browser will
+   use. The supplied value, `http://localhost:8080`, is right for a browser on
+   the Docker host. For another machine or HTTPS, see
    [network access](#network-access).
 
-2. Add your media folders: a read-only volume and a
-   `ML_MOUNT_` variable for each. See
-   [media mounts](#media-mounts).
+2. Add your media folders: a read-only volume and an `ML_MOUNT_` variable for
+   each. See [media mounts](#media-mounts).
 
 3. Build and start:
 
@@ -132,10 +131,10 @@ has one keeps its file. The fields are listed in
          - ./review-bootstrap.json:/run/secrets/review-bootstrap.json:ro
    ```
 
-Mechanical Librarian does not start while the file is mounted and a
-`ML_` variable is set, which is why the override clears
-them. `!reset` needs Docker Compose 2.24.4 or later. The file is read at start: restart after an edit. It may still carry a
-reviewer profile path from an earlier build, which
+Mechanical Librarian does not start while the file is mounted and an `ML_`
+variable is set, which is why the override clears them. `!reset` needs Docker
+Compose 2.24.4 or later. The file is read at start: restart after an edit. It
+may still carry a reviewer profile path from an earlier build, which
 [has no effect](../reference/configuration.md#retired-reviewer-profile).
 
 ## Network access
@@ -166,15 +165,15 @@ bypass.
 ### Direct HTTPS
 
 Set `ML_ORIGIN` to an `https://` address, and set both
-`ML_TLS_CERTIFICATE_FILE` and
-`ML_TLS_PRIVATE_KEY_FILE`. Mount those files read-only at
-the paths you name, and publish the host port you want. Use a certificate the browser already trusts.
-The key must be an unencrypted PEM; passphrases are not supported.
+`ML_TLS_CERTIFICATE_FILE` and `ML_TLS_PRIVATE_KEY_FILE`. Mount those files
+read-only at the paths you name, and publish the host port you want. Use a
+certificate the browser already trusts. The key must be an unencrypted PEM;
+passphrases are not supported.
 
 ### HTTPS through a reverse proxy
 
-Set `ML_ORIGIN` to an `https://` address, leave both TLS
-variables out, and list the proxy's exact address as seen by the container in
+Set `ML_ORIGIN` to an `https://` address, leave both TLS variables out, and
+list the proxy's exact address as seen by the container in
 `ML_TRUSTED_PROXIES`. The proxy must:
 
 - terminate browser-trusted TLS;
@@ -209,10 +208,9 @@ if the service ran at `nas.local:8080` beside Audiobookshelf at
 Sign-in allows five attempts per client address in any five minutes. The
 address is the one the container sees. If Docker's port publishing hands every
 connection the same gateway address, as its userland proxy and rootless Docker
-can, all browsers share one allowance, and someone guessing passwords locks you
-out for up to five minutes at a time. A reverse proxy listed in
-`ML_TRUSTED_PROXIES` keeps clients apart through
-`X-Forwarded-For`.
+can, all browsers share one allowance, and someone guessing passwords locks
+you out for up to five minutes at a time. A reverse proxy listed in
+`ML_TRUSTED_PROXIES` keeps clients apart through `X-Forwarded-For`.
 
 ## First-run setup
 

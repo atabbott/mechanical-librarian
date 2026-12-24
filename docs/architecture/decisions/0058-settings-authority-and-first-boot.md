@@ -163,12 +163,11 @@ before the first start. It was the one part of a store-mode install that
 TLS file paths and media mount mappings come from exactly one source. When a
 file is mounted at `/run/secrets/review-bootstrap.json`, it is the source and
 every rule above applies to it. When no file is there, the same values are
-read from the container's `ML_` environment variables, which
-`compose.yaml` sets. They pass the same validation and become the same
-`review-bootstrap-v2` document. The two sources are never combined: a mounted
-file beside any such variable stops startup, and so does a variable under that
-prefix that the application does not read. File-managed mode is unchanged and
-reads neither.
+read from the container's `ML_` environment variables, which `compose.yaml`
+sets. They pass the same validation and become the same `review-bootstrap-v2`
+document. The two sources are never combined: a mounted file beside any such
+variable stops startup, and so does a variable under that prefix that the
+application does not read. File-managed mode is unchanged and reads neither.
 
 The variables carry no secret and no owner credential. They are deploy-side
 material, as the file is: the settings API neither accepts nor returns them,

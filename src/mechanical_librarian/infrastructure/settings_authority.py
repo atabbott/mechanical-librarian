@@ -141,7 +141,7 @@ UNCHECKED_PATH: Final = (
 )
 # Fixed, because a name that cannot be printed is not echoed.
 UNPRINTABLE_VARIABLE: Final = (
-    f"A {VARIABLE_PREFIX} variable name has a character other than A to Z, "
+    f"An {VARIABLE_PREFIX} variable name has a character other than A to Z, "
     "0 to 9 or an underscore. Correct the name or remove the variable."
 )
 

@@ -1860,11 +1860,11 @@ describe('shipped first-run setup script', () => {
   it.each([
     [
       ['missing', 'missing'],
-      'Mechanical Librarian cannot see the folders for Books and History. In compose.yaml, add each as a read-only volume with a ML_MOUNT_ variable, then run this command and check again.',
+      'Mechanical Librarian cannot see the folders for Books and History. In compose.yaml, add each as a read-only volume with an ML_MOUNT_ variable, then run this command and check again.',
     ],
     [
       ['missing', 'missing', 'missing'],
-      'Mechanical Librarian cannot see the folders for Books, History and Essays. In compose.yaml, add each as a read-only volume with a ML_MOUNT_ variable, then run this command and check again.',
+      'Mechanical Librarian cannot see the folders for Books, History and Essays. In compose.yaml, add each as a read-only volume with an ML_MOUNT_ variable, then run this command and check again.',
     ],
     [['ambiguous', 'unavailable'], null],
   ] as const)(
@@ -1978,7 +1978,7 @@ describe('shipped first-run setup script', () => {
     const [remedy] = shared
     if (!remedy) throw new Error('shared remedy missing')
     expect(remedy.textContent).toBe(
-      'Mechanical Librarian cannot see the folder for History. In compose.yaml, add it as a read-only volume with a ML_MOUNT_ variable, then run this command and check again.docker compose up -dMedia mounts in the deployment guide',
+      'Mechanical Librarian cannot see the folder for History. In compose.yaml, add it as a read-only volume with an ML_MOUNT_ variable, then run this command and check again.docker compose up -dMedia mounts in the deployment guide',
     )
     expect(remedy.previousElementSibling).toContainElement(
       screen.getByLabelText('Archive folder in Audiobookshelf'),

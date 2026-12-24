@@ -61,23 +61,25 @@ the media mounts. They come from one of two sources, never both:
 A mount variable's value is the path Audiobookshelf reports for the folder, a
 colon, then the folder's path in this container, such as
 `/library/books:/media/books`. When the two are the same, write the path once.
-The value is split at its last colon, and both paths start with `/`. `<NAME>` starts with a capital letter and
-holds up to 64 capital letters, digits and underscores. The mount's name is
-`<NAME>` in lower case: `ML_MOUNT_BOOKS` is the mount
-`books`. Every mount is read-only, as in [`mounts`](#mounts).
+The value is split at its last colon, and both paths start with `/`. `<NAME>`
+starts with a capital letter and holds up to 64 capital letters, digits and
+underscores. The mount's name is `<NAME>` in lower case: `ML_MOUNT_BOOKS` is
+the mount `books`. Every mount is read-only, as in [`mounts`](#mounts).
 
-- Names are case-exact. A name that starts with `ML_` and is
-  not in the table stops startup, and so does a value that breaks its rule.
-  The message names the variable and never its value.
-- A `ML_` name holds only the letters A to Z, the digits 0
-  to 9 and underscores. Any other character stops startup, and the message
-  does not repeat the name.
-- A name that does not start with exactly `ML_`, such as one
-  in lower case, is not read.
-- When the bootstrap file is mounted, any `ML_` variable
-  beside it stops startup, an empty one included. So does a variable set
-  while Mechanical Librarian cannot tell whether the file is mounted, such as
-  when `/run/secrets` is itself a file.
+- Names are case-exact. A name that starts with `ML_` and is not in the table
+  stops startup, and so does a value that breaks its rule. The message names
+  the variable and never its value. The repository's own
+  [build and test names](../development/testing-strategy.md#running-the-tiers)
+  are the exception, and are not read.
+- An `ML_` name holds only the letters A to Z, the digits 0 to 9 and
+  underscores. Any other character stops startup, and the message does not
+  repeat the name.
+- A name that does not start with exactly `ML_`, such as one in lower case, is
+  not read.
+- When the bootstrap file is mounted, any `ML_` variable beside it stops
+  startup, an empty one included. So does a variable set while Mechanical
+  Librarian cannot tell whether the file is mounted, such as when
+  `/run/secrets` is itself a file.
 - No variable holds a secret or an owner credential.
 - [File mode](#file-mode) reads none of them.
 
@@ -108,8 +110,8 @@ It holds no owner credential.
 While `/data/config.json` exists, every covered Settings write returns
 `409 settings_managed_by_file`, and the browser shows those settings
 read-only. The file alone supplies the TLS identity, canonical origin and
-trusted proxy IPs; neither the bootstrap file nor any `ML_`
-variable is read. The file is read once at start: restart after an edit.
+trusted proxy IPs; neither the bootstrap file nor any `ML_` variable is read.
+The file is read once at start: restart after an edit.
 
 The document:
 

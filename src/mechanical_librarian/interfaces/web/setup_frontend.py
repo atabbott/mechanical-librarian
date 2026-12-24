@@ -151,7 +151,7 @@ const mountState={matched:'Found',missing:'Not found',ambiguous:'Not found',unav
 // The folders that are not mounted share one remedy, said once under the
 // folder fields with the libraries it is for. The variable's name sits
 // between its two halves.
-const mountMissing=names=>[`Mechanical Librarian cannot see the ${names.length>1?'folders':'folder'} for ${names.length>1?`${names.slice(0,-1).join(', ')} and ${names.at(-1)}`:names[0]}. In compose.yaml, add ${names.length>1?'each':'it'} as a read-only volume with a `,' variable, then run this command and check again.'];
+const mountMissing=names=>[`Mechanical Librarian cannot see the ${names.length>1?'folders':'folder'} for ${names.length>1?`${names.slice(0,-1).join(', ')} and ${names.at(-1)}`:names[0]}. In compose.yaml, add ${names.length>1?'each':'it'} as a read-only volume with an `,' variable, then run this command and check again.'];
 const mountCommand='docker compose up -d';
 const mountRemedy={ambiguous:'More than one read-only volume matches this library’s folders. Keep one, then check again.',unavailable:'Audiobookshelf reported no folder for this library. Enter its folder, then check again.'};
 const mountGuide='https://github.com/atabbott/mechanical-librarian/blob/main/docs/operations/deployment.md#media-mounts';

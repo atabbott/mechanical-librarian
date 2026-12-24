@@ -901,7 +901,7 @@ def test_a_name_that_cannot_be_printed_is_refused_without_it(
             resolve()
         assert str(refusal.value) == UNPRINTABLE_VARIABLE
         assert str(refusal.value) == (
-            "A ML_ variable name has a character other than "
+            "An ML_ variable name has a character other than "
             "A to Z, 0 to 9 or an underscore. Correct the name or remove the "
             "variable."
         )
