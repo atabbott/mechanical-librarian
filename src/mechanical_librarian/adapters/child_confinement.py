@@ -63,6 +63,9 @@ _RET_ERRNO = 0x00050000
 _RET_ALLOW = 0x7FFF0000
 _X32_BIT = 0x40000000
 _CLONE_THREAD = 0x00010000
+# O_WRONLY, O_RDWR, O_CREAT and O_TRUNC (the same on x86_64 and aarch64).
+_WRITE_OPEN_FLAGS = 0o1 | 0o2 | 0o100 | 0o1000
+_OPENAT2 = 437
 _PR_SET_DUMPABLE = 4
 _PR_SET_NO_NEW_PRIVS = 38
 _SECCOMP_SET_MODE_FILTER = 1
@@ -70,8 +73,8 @@ _SECCOMP_FILTER_FLAG_TSYNC = 1
 
 
 # Per machine: audit architecture, the syscall numbers this module calls, and
-# the refused calls. `clone`, `clone3` and `tgkill` are handled apart; `fork`
-# and `vfork` exist on x86_64 only.
+# the refused calls. `clone`, `clone3`, `tgkill` and the opens are handled
+# apart; `fork`, `vfork`, `open` and `creat` exist on x86_64 only.
 class _Machine(NamedTuple):
     arch: int
     x32: bool
@@ -81,6 +84,8 @@ class _Machine(NamedTuple):
     clone3: int
     exec: tuple[int, int]
     tgkill: int
+    # (number, index of the flags argument) for each open call.
+    opens: tuple[tuple[int, int], ...]
     refused: tuple[int, ...]
 
 
@@ -94,6 +99,7 @@ _MACHINES = {
         clone3=435,
         exec=(59, 322),
         tgkill=234,
+        opens=((257, 2), (2, 1)),
         # socket, socketpair, io_uring_setup/enter/register, ptrace,
         # process_vm_readv/writev, pidfd_open, pidfd_getfd, unshare, setns,
         # fork, vfork, bpf, perf_event_open, userfaultfd, keyctl, add_key,
@@ -109,7 +115,9 @@ _MACHINES = {
         # Signals to another process: kill, tkill, rt_sigqueueinfo,
         # rt_tgsigqueueinfo, pidfd_send_signal. `tgkill` is allowed only to
         # this process, which is how the C library raises a signal.
-        + (62, 200, 129, 297, 424),
+        + (62, 200, 129, 297, 424)
+        # creat, which always opens for writing.
+        + (85,),
     ),
     "aarch64": _Machine(
         arch=0xC00000B7,
@@ -120,6 +128,7 @@ _MACHINES = {
         clone3=435,
         exec=(221, 281),
         tgkill=131,
+        opens=((56, 2),),
         # The same calls in the same order, without the ones aarch64 lacks
         # (fork, vfork, chmod, chown, lchown, utime, utimes, futimesat).
         refused=(198, 199, 425, 426, 427, 117, 270, 271, 434, 438, 97, 268)
@@ -165,8 +174,24 @@ def filter_program(machine_name: str, *, allow_exec: bool, own_pid: int) -> byte
                 (_RET_K, 0, 0, _RET_ERRNO | errno.EPERM),
             )
         )
+    # An open that could write, create or truncate is refused, so a helper
+    # writes nothing by path even where Landlock is missing; `openat2` answers
+    # "not implemented" so the C library uses `openat`.
+    for number, flags in machine.opens:
+        instructions.extend(
+            (
+                (_JEQ_K, 0, 5, number),
+                (_LD_W_ABS, 0, 0, _ARGUMENT_0_OFFSET + 8 * flags),
+                (_AND_K, 0, 0, _WRITE_OPEN_FLAGS),
+                (_JEQ_K, 0, 1, 0),
+                (_RET_K, 0, 0, _RET_ALLOW),
+                (_RET_K, 0, 0, _RET_ERRNO | errno.EPERM),
+            )
+        )
     instructions.extend(
         (
+            (_JEQ_K, 0, 1, _OPENAT2),
+            (_RET_K, 0, 0, _RET_ERRNO | errno.ENOSYS),
             (_JEQ_K, 0, 4, machine.tgkill),
             (_LD_W_ABS, 0, 0, _ARGUMENT_0_OFFSET),
             (_JEQ_K, 0, 1, own_pid),
@@ -339,7 +364,8 @@ def protect_spawning_process() -> None:
     Call it before starting a parser child. A process that is not dumpable
     has its `/proc` entries owned by root, so a child running as the same
     user cannot open them even where Landlock is missing. The flag stays set
-    for the life of the process; the children's own exec clears it for them.
+    for the life of the process. A child's exec makes the child dumpable
+    again, so each helper clears its own flag as it confines itself.
     """
     if not sys.platform.startswith("linux"):
         return

@@ -45,7 +45,17 @@ linux_only = pytest.mark.skipif(not _LINUX, reason="Linux parser confinement")
 _SOURCE = str(Path(child_confinement.__file__).parents[2])
 
 
-def _evaluate(program: bytes, *, arch: int, syscall: int, argument_0: int = 0) -> int:
+def _evaluate(
+    program: bytes,
+    *,
+    arch: int,
+    syscall: int,
+    argument_0: int = 0,
+    arguments: tuple[int, ...] = (),
+) -> int:
+    words = {
+        16 + 8 * index: value for index, value in enumerate(arguments or (argument_0,))
+    }
     instructions = tuple(
         _INSTRUCTION.unpack_from(program, offset)
         for offset in range(0, len(program), _INSTRUCTION.size)
@@ -55,7 +65,7 @@ def _evaluate(program: bytes, *, arch: int, syscall: int, argument_0: int = 0) -
     while position < len(instructions):
         code, jump_true, jump_false, value = instructions[position]
         if code == 0x20:
-            accumulator = {0: syscall, 4: arch, 16: argument_0}[value]
+            accumulator = {0: syscall, 4: arch, **words}.get(value, 0)
             position += 1
         elif code == 0x15:
             position += 1 + (jump_true if accumulator == value else jump_false)
@@ -141,6 +151,43 @@ def test_the_filter_refuses_signals_to_any_other_process(machine: str) -> None:
                 == _EPERM
             )
         assert _evaluate(program, arch=arch, syscall=tgkill, argument_0=_PID) == _ALLOW
+
+
+# machine: ((number, flags argument index) per open call, creat or None)
+_OPENS = {"x86_64": (((257, 2), (2, 1)), 85), "aarch64": (((56, 2),), None)}
+
+
+@pytest.mark.parametrize("machine", tuple(_MACHINES))
+def test_the_filter_refuses_every_open_that_could_write(machine: str) -> None:
+    arch = _MACHINES[machine][0]
+    opens, creat = _OPENS[machine]
+    o_rdonly, o_wronly, o_rdwr, o_creat, o_trunc = 0, 0o1, 0o2, 0o100, 0o1000
+    o_cloexec, o_directory, o_nofollow = 0o2000000, 0o200000, 0o400000
+    for allow_exec in (False, True):
+        program = child_confinement.filter_program(
+            machine, allow_exec=allow_exec, own_pid=_PID
+        )
+        for number, flags_index in opens:
+            for flags, outcome in (
+                (o_rdonly, _ALLOW),
+                (o_rdonly | o_cloexec | o_directory | o_nofollow, _ALLOW),
+                (o_wronly, _EPERM),
+                (o_rdwr, _EPERM),
+                (o_rdonly | o_creat, _EPERM),
+                (o_rdonly | o_trunc, _EPERM),
+                (o_wronly | o_creat | o_trunc | o_cloexec, _EPERM),
+            ):
+                arguments = [0, 0, 0]
+                arguments[flags_index] = flags
+                assert (
+                    _evaluate(
+                        program, arch=arch, syscall=number, arguments=tuple(arguments)
+                    )
+                    == outcome
+                ), (number, oct(flags))
+        assert _evaluate(program, arch=arch, syscall=437) == _ENOSYS  # openat2
+        if creat is not None:
+            assert _evaluate(program, arch=arch, syscall=creat) == _EPERM
 
 
 def test_an_unknown_machine_is_refused_rather_than_left_open() -> None:
@@ -330,8 +377,9 @@ def test_a_confined_interpreter_reads_only_its_descriptor_and_code(
 def test_without_landlock_the_filter_and_limits_still_hold(
     secret: Path, listener: tuple[int, list[bytes]]
 ) -> None:
-    """The stated degraded state: sockets, processes and exec stay refused;
-    reading and writing by path is then down to file permissions."""
+    """The stated degraded state: sockets, processes, exec, signals and every
+    open that could write stay refused; reading by path is then down to file
+    permissions."""
     port, received = listener
     code, result = _run(
         """
@@ -354,19 +402,17 @@ def test_without_landlock_the_filter_and_limits_still_hold(
         **expected,
         "abi": 0,
         "read_other": "allowed",
-        "append_other": "allowed",
-        "create": "allowed",
     }
     assert received == []
 
 
-_PROTECTED_PARENT = """
+_PARENT = """
 import os, subprocess, sys
 from mechanical_librarian.adapters import child_confinement
-child_confinement.protect_spawning_process()
+if sys.argv[1] == "protected":
+    child_confinement.protect_spawning_process()
 completed = subprocess.run(
     [sys.executable, "-I", "-B", "-c", sys.stdin.read()],
-    env={"PYTHONPATH": os.environ["PYTHONPATH"], "LC_ALL": "C.UTF-8"},
     capture_output=True,
     check=False,
 )
@@ -378,9 +424,14 @@ from mechanical_librarian.adapters import child_confinement
 child_confinement.landlock_abi = lambda: 0
 child_confinement.confine_interpreter()
 result = {}
-for name, flags in (("mem", os.O_RDWR), ("environ", os.O_RDONLY), ("fd", os.O_RDONLY)):
+for name, flags in (
+    ("mem", os.O_RDONLY),
+    ("mem_write", os.O_RDWR),
+    ("environ", os.O_RDONLY),
+    ("fd", os.O_RDONLY),
+):
     try:
-        os.close(os.open(f"/proc/{os.getppid()}/{name}", flags))
+        os.close(os.open(f"/proc/{os.getppid()}/{name.removesuffix('_write')}", flags))
         result[name] = "allowed"
     except OSError as error:
         result[name] = error.__class__.__name__
@@ -389,12 +440,16 @@ os.write(2, json.dumps(result).encode() + b"\\n")
 
 
 @linux_only
-def test_without_landlock_a_child_cannot_reach_a_protected_parent() -> None:
+@pytest.mark.parametrize("parent", ("protected", "unprotected"))
+def test_without_landlock_a_child_cannot_reach_a_protected_parent(parent: str) -> None:
     """Without Landlock, file permissions alone guard `/proc`. The server is
     not dumpable before it starts a child, so a child running as the same
-    user cannot write the server's memory or read its environment."""
+    user cannot read the server's memory, environment or descriptors; the
+    filter refuses any open of another process's memory for writing."""
+    if os.geteuid() == 0:
+        pytest.skip("root opens any /proc entry; the container runs as 65532")
     completed = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", _PROTECTED_PARENT],
+        [sys.executable, "-I", "-B", "-c", _PARENT, parent],
         input=_READ_PARENT.encode(),
         capture_output=True,
         cwd="/",
@@ -402,14 +457,19 @@ def test_without_landlock_a_child_cannot_reach_a_protected_parent() -> None:
         timeout=30,
         check=False,
     )
-    if os.geteuid() == 0:
-        pytest.skip("root opens any /proc entry; the container runs as 65532")
-    lines = completed.stderr.decode().strip().splitlines()
-    assert json.loads(lines[-1]) == {
-        "mem": "PermissionError",
-        "environ": "PermissionError",
-        "fd": "PermissionError",
-    }
+    result = json.loads(completed.stderr.decode().strip().splitlines()[-1])
+    assert result.pop("mem_write") == "PermissionError"
+    if parent == "protected":
+        assert result == {
+            "mem": "PermissionError",
+            "environ": "PermissionError",
+            "fd": "PermissionError",
+        }
+    else:
+        # The baseline: same-user `/proc` entries are open to the child. A
+        # kernel with Yama's ptrace scope refuses the memory read anyway.
+        result.pop("mem")
+        assert result == {"environ": "allowed", "fd": "allowed"}
 
 
 def test_every_parser_spawn_protects_the_spawning_process() -> None:
