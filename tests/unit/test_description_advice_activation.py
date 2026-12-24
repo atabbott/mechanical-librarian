@@ -1247,35 +1247,41 @@ def test_an_automatic_description_plan_from_before_leaving_automatic_is_stale(
     repository.close()
 
 
-@pytest.mark.parametrize("ask_only_policy", [False, True])
+@pytest.mark.parametrize("kept", [True, False], ids=["kept", "dropped"])
 def test_leaving_automatic_reconciles_a_store_whose_only_automatic_record_is_a_description(
-    tmp_path: Path,
-    ask_only_policy: bool,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, kept: bool
 ) -> None:
     """An automatic description alone reactivates the unchanged policy on
     leaving Automatic, even under a policy with no automatic destination,
     since one admitted while an earlier policy set Description to Automatic
-    can outlive that policy (#1574; the #2354 amendment of ADR-0115)."""
-    from tests.support.description_advice import description_set_to_automatic
+    stays current under the later one (#1574; the #2354 amendment of
+    ADR-0115). The control drops that current description first: nothing is
+    then left to reconcile."""
+    from tests.support.automatic_no_change import _automatic_no_change_inputs
+    from tests.support.description_advice import _activate_ask_only_policy
 
-    description_set_to_automatic(monkeypatch)
-    repository, store, binding, candidate, _ = _prepared(
-        tmp_path,
-        automatic_policy=("cover_order", "fixed_source_order"),
-        ask_only_policy=ask_only_policy,
-    )
+    repository, store, binding, candidate, _ = _prepared(tmp_path)
     decision = store.admit(
         candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
     )
     connection = repository._connection
-    assert connection.execute(
-        "SELECT count(*) FROM automatic_decisions"
-    ).fetchone() == (0,)
-    assert connection.execute(
-        "SELECT count(*) FROM " + ALL_COVER_POINTERS
-    ).fetchone() == (0,)
     assert decision.to_json() in repository.pending_field_effect_decision_documents(100)
+    report = _automatic_no_change_inputs("description_preserved")[0]
+    _activate_ask_only_policy(repository, report)
+    # The later policy sets no automatic destination, so only the description
+    # can count, and its binding names the earlier generation.
+    assert decision.to_json() not in repository.pending_field_effect_decision_documents(
+        100
+    )
+    assert connection.execute(
+        "SELECT count(*) FROM current_description_decisions current "
+        "JOIN automatic_description_decisions automatic "
+        "ON automatic.decision_id=current.decision_id"
+    ).fetchone() == (1,)
+    if not kept:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("DELETE FROM current_description_decisions")
+        connection.execute("PRAGMA foreign_keys=ON")
     policy_id, generation, posture = connection.execute(
         "SELECT active_policy_id,generation,posture FROM metadata_policy_state"
     ).fetchone()
@@ -1283,22 +1289,15 @@ def test_leaving_automatic_reconciles_a_store_whose_only_automatic_record_is_a_d
     assert repository.enter_shadow_preview(20, ("ebooks",)) == "preview"
     assert connection.execute(
         "SELECT active_policy_id,generation FROM metadata_policy_state"
-    ).fetchone() == (policy_id, generation + 1)
-    assert connection.execute(
-        "SELECT count(*) FROM current_review_case_lineages "
-        "WHERE review_case_id IS NOT NULL"
-    ).fetchone() == (0,)
+    ).fetchone() == (policy_id, generation + kept)
     transition = repository.metadata_policy_transition()
-    assert transition is not None
-    assert (
-        transition.from_policy_id,
-        transition.to_policy_id,
-        transition.generation,
-    ) == (policy_id, policy_id, generation + 1)
-    # Its binding names the earlier generation, so it no longer authorizes.
-    assert decision.to_json() not in repository.pending_field_effect_decision_documents(
-        100
-    )
+    if kept:
+        assert transition is not None
+        assert (
+            transition.from_policy_id,
+            transition.to_policy_id,
+            transition.generation,
+        ) == (policy_id, policy_id, generation + 1)
     repository.close()
 
 
@@ -3248,7 +3247,9 @@ def test_confirming_automatic_decides_a_description_again_in_the_new_generation(
     from tests.support.automatic_no_change import _automatic_no_change_inputs
     from tests.support.description_advice import description_set_to_automatic
 
-    description_set_to_automatic(monkeypatch)
+    if descriptions_only:
+        # The policy keeps Description on Ask me (the #2354 amendment).
+        description_set_to_automatic(monkeypatch)
     captured = {}
 
     def probe(repository, report, deterministic, access, calls):

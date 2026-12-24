@@ -157,9 +157,8 @@ def description_set_to_automatic(monkeypatch: pytest.MonkeyPatch) -> None:
 
     Automatic's advised description needs it (the #2354 amendment of
     ADR-0115). This is for tests whose policy keeps Description on Ask me so
-    that Automatic records no field decision for it: their automatic
-    description stands for one admitted while an earlier policy set
-    Description to Automatic, which can outlive that policy.
+    that Automatic records no field decision for it: admission, the write and
+    the Resume offer then read the field as Automatic.
     """
     from mechanical_librarian.adapters.persistence import description_advice, schema
 

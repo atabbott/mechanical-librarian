@@ -580,10 +580,12 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
 
     def _description_field_automatic(self, case_id: str) -> bool:
         """Whether Description is Automatic for the case's library, so Ask me
-        and Ignore hold against the advice switch (the #2354 amendment of ADR-0115)."""
-        return self._connection.execute(
+        and Ignore hold against the advice switch (the #2354 amendment of
+        ADR-0115)."""
+        row = self._connection.execute(
             "SELECT " + _description_field_automatic_sql("?"), (case_id,)
-        ).fetchone() == (1,)
+        ).fetchone()
+        return bool(row is not None and row[0] == 1)
 
     def _description_choosable(self, case_id: str) -> bool:
         """Whether the description offers the owner a choice with its advice.

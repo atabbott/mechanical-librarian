@@ -644,7 +644,9 @@ def test_automatic_description_waits_for_resume_under_either_owner_source(
     authoritative until Resume completes; then it is pending."""
     from tests.support.description_advice import description_set_to_automatic
 
-    description_set_to_automatic(monkeypatch)
+    if source == "human":
+        # The policy keeps Description on Ask me (the #2354 amendment).
+        description_set_to_automatic(monkeypatch)
     from mechanical_librarian.adapters.field_effect_authority import (
         PersistedFieldEffectAuthority,
     )
@@ -1868,7 +1870,9 @@ def test_a_later_description_case_asks_and_a_failed_resume_keeps_asking(
     holding the answer and the field asked."""
     from tests.support.description_advice import description_set_to_automatic
 
-    description_set_to_automatic(monkeypatch)
+    if source == "human":
+        # The policy keeps Description on Ask me (the #2354 amendment).
+        description_set_to_automatic(monkeypatch)
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceService,
     )
