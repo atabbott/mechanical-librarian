@@ -181,7 +181,9 @@ def read_declared_cover(descriptor: int, expected_digest: str) -> DeclaredEpubCo
         OSError,
         ValueError,
         KeyError,
-        json.JSONDecodeError,
+        # An answer of the wrong shape, or nested past the parser's depth.
+        TypeError,
+        RecursionError,
     ):
         return DeclaredEpubCover(
             cover_source_id(CoverSourceKind.EPUB, "invalid"),
