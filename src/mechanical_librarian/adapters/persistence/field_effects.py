@@ -1051,7 +1051,9 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             make_failed_preparation_work_due(self._connection, *item)
             # A scan that already completed with the book still failed, as
             # when its discovery ran before this mark, runs again so the
-            # Resume is tried or fails on it (#2198).
+            # Resume is tried or fails on it (#2198). Its time moves past the
+            # close, as any reopen's does, so the finished cycle is history
+            # even within the second the scan closed.
             if scan[0] == "completed_with_failures" or (
                 scan[0] == "completed"
                 and self._connection.execute(
@@ -1063,7 +1065,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             ):
                 requeued = self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',discovery_failure=NULL,"
-                    "requested_at=?,updated_at=MAX(?,?,updated_at),"
+                    "requested_at=?,updated_at=MAX(?,?,updated_at+(updated_at<9223372036854775807)),"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
                     "qualification_epoch=NULL,refresh_count=0,rescan_requested=0 WHERE scan_id=? "
                     "AND state=?",
