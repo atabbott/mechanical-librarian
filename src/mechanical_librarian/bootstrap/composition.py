@@ -1519,10 +1519,11 @@ def _provider_recovery_wiring(
         observers=retry_observers,
         provider_resolver=retry_resolver,
         pipeline=lambda: pipeline_holder.get("pipeline"),
-        enqueue=lambda jobs, enqueued_at, outcomes: runner_holder["runner"].enqueue(
-            jobs, enqueued_at=enqueued_at, outcomes=outcomes
-        ),
+        enqueue=lambda jobs, enqueued_at, outcomes, holds: runner_holder[
+            "runner"
+        ].enqueue(jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=holds),
         clock=lambda: int(time.time()),
+        retry_after_remaining=pacer_retry_after(pacers),
     )
 
     recovery_cancel = threading.Event()

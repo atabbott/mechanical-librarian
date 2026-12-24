@@ -149,8 +149,9 @@ CEILING = {
     # since #2225 moved the description identity to application. 3391 since
     # #2289 passes the cover observer's readiness to the stages: one keyword.
     # 3393 since #2432 passes each source's Retry-After hold to the stages:
-    # one import and one keyword, no decision added.
-    "composition.py": 3393,
+    # one import and one keyword, no decision added, and 3394 since it passes
+    # the same hold to the recovery activation: one keyword.
+    "composition.py": 3394,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -219,8 +220,9 @@ RESIDUAL: dict[str, int | None] = {
     # #2432 passes each source's Retry-After hold to the stages: one keyword.
     _C + "create_review_pipeline": 273,
     # Wires recovery to the built pipeline; catches an adapter error type.
-    # 96 since #1064 passes the response store to the retry constructor.
-    _C + "_provider_recovery_wiring": 96,
+    # 96 since #1064 passes the response store to the retry constructor. 97
+    # since #2432 passes each source's Retry-After hold to the activation.
+    _C + "_provider_recovery_wiring": 97,
     # CLI entries: each opens its own stores and adapters for one command and
     # shapes the result for the CLI (the CLI projections A-U4 kept).
     # run_batch also checks its manifest against configuration and catalogue.

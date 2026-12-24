@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import cast
@@ -1782,6 +1782,7 @@ class SQLiteProviderRecoveryStore:
         *,
         enqueued_at: int,
         outcomes: dict[ProviderRecoveryJob, str] | None = None,
+        retry_after: Mapping[str, int] | None = None,
     ) -> int:
         """Durably register exact-current failed lanes before any canary runs.
 
@@ -1790,11 +1791,22 @@ class SQLiteProviderRecoveryStore:
         A newly registered job with a non-terminal ``outcomes`` entry appends
         one event copying its scope's current-generation health unchanged with
         that outcome, so the episode names its reason (#1367).  A dormant
-        credential scope keeps its own outcome and remedy.
+        credential scope keeps its own outcome and remedy.  ``retry_after``
+        names, by adapter, the seconds a source asked to be left alone, up to
+        a day; a scope this call enrols first waits that long instead of the
+        two-hour fallback (#2432).
         """
         outcomes = {} if outcomes is None else outcomes
+        retry_after = {} if retry_after is None else retry_after
         if (
             not jobs
+            or not isinstance(retry_after, Mapping)
+            or any(
+                type(adapter) is not str
+                or type(seconds) is not int
+                or not 1 <= seconds <= 86_400
+                for adapter, seconds in retry_after.items()
+            )
             or type(outcomes) is not dict
             or not outcomes.keys() <= set(jobs)
             or any(
@@ -1804,7 +1816,7 @@ class SQLiteProviderRecoveryStore:
                 for outcome in outcomes.values()
             )
             or type(enqueued_at) is not int
-            or not 0 <= enqueued_at <= MAX_TIMESTAMP - 7_200
+            or not 0 <= enqueued_at <= MAX_TIMESTAMP - 86_400
             or tuple(
                 sorted(
                     jobs,
@@ -1829,8 +1841,10 @@ class SQLiteProviderRecoveryStore:
                     # report publication has already recorded the exact health
                     # observation, but enqueue must not depend on that order:
                     # a replayed package can arrive first. The fallback starts
-                    # at F24's two-hour transient cooldown. A current
-                    # observation always wins unchanged.
+                    # at F24's two-hour transient cooldown, or at the wait the
+                    # source itself asked for (#2432). A current observation
+                    # always wins unchanged.
+                    due = enqueued_at + retry_after.get(job.adapter, 7_200)
                     self._connection.execute(
                         "INSERT INTO provider_recovery_members(connection,adapter,scope) VALUES(?,?,?) ON CONFLICT DO NOTHING",
                         (job.connection, job.adapter, job.scope),
@@ -1844,7 +1858,7 @@ class SQLiteProviderRecoveryStore:
                             job.generation,
                             "waiting",
                             1,
-                            enqueued_at + 7_200,
+                            due,
                         ),
                     )
                     if enrolled.rowcount == 1:
@@ -1857,7 +1871,7 @@ class SQLiteProviderRecoveryStore:
                                 job.generation,
                                 "waiting",
                                 1,
-                                enqueued_at + 7_200,
+                                due,
                                 enqueued_at,
                             ),
                         )

@@ -9,7 +9,7 @@ caller and the background caller cannot fan out concurrently.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Protocol, cast
 from uuid import uuid4
@@ -36,6 +36,7 @@ class ProviderRecoveryStore(Protocol):
         *,
         enqueued_at: int,
         outcomes: dict[ProviderRecoveryJob, str] | None = None,
+        retry_after: Mapping[str, int] | None = None,
     ) -> int: ...
     def claim_one(
         self, *, generation: int, now: int, token: str, blocked_targets: frozenset[str]
@@ -224,10 +225,11 @@ class ScopedProviderRecoveryRunner:
         *,
         enqueued_at: int,
         outcomes: dict[ProviderRecoveryJob, str] | None = None,
+        retry_after: Mapping[str, int] | None = None,
     ) -> int:
         """Persist the complete eligible set before it becomes claimable."""
         return self._store.enqueue_jobs(
-            jobs, enqueued_at=enqueued_at, outcomes=outcomes
+            jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=retry_after
         )
 
     def run_one(self, *, now: int, token: str | None = None) -> RecoveryRun:

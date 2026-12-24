@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from unittest.mock import patch
 
 import pytest
@@ -729,7 +729,7 @@ def test_cover_fetching_is_exact_and_treats_retry_wait_as_quiescent() -> None:
         store.close()
 
 
-@pytest.mark.parametrize("enqueued_at", (True, -1, MAX_TIMESTAMP - 7_199))
+@pytest.mark.parametrize("enqueued_at", (True, -1, MAX_TIMESTAMP - 86_399))
 def test_enqueue_rejects_noncanonical_or_overflowing_admission_timestamps(
     enqueued_at: object,
 ) -> None:
@@ -737,6 +737,90 @@ def test_enqueue_rejects_noncanonical_or_overflowing_admission_timestamps(
         store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
         with pytest.raises(ProviderRecoveryStoreError, match="jobs are invalid"):
             store.enqueue_jobs((_job("invalid-time"),), enqueued_at=enqueued_at)
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "due"),
+    (
+        (None, 7_210),
+        ({}, 7_210),
+        ({"open_library": 3_600}, 7_210),
+        ({"google_books": 3_600}, 3_610),
+        ({"google_books": 86_400}, 86_410),
+    ),
+)
+def test_enqueue_enrols_a_new_scope_at_the_wait_its_source_asked(
+    retry_after: dict[str, int] | None, due: int
+) -> None:
+    """Only the enrolled scope's own adapter replaces the fallback (#2432)."""
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        assert 1 == store.enqueue_jobs(
+            (_job("held"),), enqueued_at=10, retry_after=retry_after
+        )
+        assert [("waiting", 1, due)] == store._connection.execute(
+            "SELECT state,attempt,next_eligible_at FROM provider_recovery_health"
+        ).fetchall()
+        assert [("waiting", 1, due, 10)] == store._connection.execute(
+            "SELECT state,attempt,next_eligible_at,occurred_at "
+            "FROM provider_recovery_events"
+        ).fetchall()
+        store.close()
+
+
+@pytest.mark.parametrize(
+    "retry_after",
+    (
+        {"google_books": 0},
+        {"google_books": 86_401},
+        {"google_books": True},
+        {"google_books": 3_600.0},
+        {1: 3_600},
+        [("google_books", 3_600)],
+    ),
+)
+def test_enqueue_refuses_a_wait_outside_one_second_to_a_day(
+    retry_after: object,
+) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        with pytest.raises(ProviderRecoveryStoreError, match="jobs are invalid"):
+            store.enqueue_jobs(
+                (_job("invalid-wait"),),
+                enqueued_at=10,
+                retry_after=cast(Any, retry_after),
+            )
+        assert (
+            []
+            == store._connection.execute(
+                "SELECT * FROM provider_recovery_health"
+            ).fetchall()
+        )
+        store.close()
+
+
+def test_enqueue_wait_never_moves_a_current_observation() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
+        store.record(
+            ProviderRecovery.failed(
+                connection="google",
+                adapter="google_books",
+                scope="books",
+                generation=1,
+                failure="transient",
+                now=7,
+                retry_after=19,
+            ),
+            occurred_at=7,
+        )
+        assert 1 == store.enqueue_jobs(
+            (_job("current"),), enqueued_at=10, retry_after={"google_books": 3_600}
+        )
+        assert [("waiting", 1, 26)] == store._connection.execute(
+            "SELECT state,attempt,next_eligible_at FROM provider_recovery_health"
+        ).fetchall()
         store.close()
 
 
@@ -861,7 +945,7 @@ def test_drain_retains_a_failing_row_and_delivers_a_younger_row() -> None:
         observers=cast(object, lambda *_args: None),
         provider_resolver=cast(object, lambda *_args: None),
         pipeline=lambda: None,
-        enqueue=lambda _jobs, _enqueued_at, _outcomes: 0,
+        enqueue=lambda _jobs, _enqueued_at, _outcomes, _holds: 0,
         clock=lambda: 2,
     )
 
@@ -934,8 +1018,8 @@ def test_activation_replay_after_ack_failure_keeps_recovery_state_idempotent() -
             observers=cast(object, lambda *_args: None),
             provider_resolver=cast(object, lambda *_args: None),
             pipeline=lambda: None,
-            enqueue=lambda jobs, enqueued_at, outcomes: store.enqueue_jobs(
-                jobs, enqueued_at=enqueued_at, outcomes=outcomes
+            enqueue=lambda jobs, enqueued_at, outcomes, holds: store.enqueue_jobs(
+                jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=holds
             ),
             clock=lambda: 7,
         )
@@ -7220,7 +7304,9 @@ def test_drain_names_only_an_ebook_non_terminal_provider_failure(
 
     recorded: list[list[str]] = []
 
-    def enqueue(_jobs: object, _at: int, outcomes: dict[object, str]) -> int:
+    def enqueue(
+        _jobs: object, _at: int, outcomes: dict[object, str], _holds: object
+    ) -> int:
         recorded.append(list(outcomes.values()))
         return 1
 

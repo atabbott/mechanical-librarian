@@ -483,8 +483,8 @@ def test_fixed_budget_replay_counts_actual_decided_fields_not_reason_labels() ->
             observers=lambda *_: (_ for _ in ()).throw(AssertionError("unused")),
             provider_resolver=lambda *_: None,
             pipeline=lambda: None,
-            enqueue=lambda jobs, enqueued_at, outcomes: store.enqueue_jobs(
-                jobs, enqueued_at=enqueued_at, outcomes=outcomes
+            enqueue=lambda jobs, enqueued_at, outcomes, holds: store.enqueue_jobs(
+                jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=holds
             ),
             clock=lambda: 1,
         )
@@ -887,8 +887,8 @@ def test_enrollment_keys_every_job_by_its_package_report() -> None:
             observers=lambda *_: (_ for _ in ()).throw(AssertionError("unused")),
             provider_resolver=lambda *_: None,
             pipeline=lambda: None,
-            enqueue=lambda jobs, enqueued_at, outcomes: store.enqueue_jobs(
-                jobs, enqueued_at=enqueued_at, outcomes=outcomes
+            enqueue=lambda jobs, enqueued_at, outcomes, holds: store.enqueue_jobs(
+                jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=holds
             ),
             clock=lambda: 1,
         )

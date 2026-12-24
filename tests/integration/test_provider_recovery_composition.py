@@ -2453,6 +2453,151 @@ def test_a_real_first_throttle_names_its_reason_and_remedy(
     assert [expected["reason"]] == activity[0]["failure_reasons"]
 
 
+def test_a_first_ebook_rate_limit_waits_as_long_as_its_source_asked() -> None:
+    """A fresh ebook meets an Inventaire 429 asking for an hour (#2432).
+
+    The outbox drain is the only place recovery hears of an ebook's lane
+    failure, so its enrolment reads the source's hold from the shared pacer
+    and schedules the scope an hour out instead of the two-hour fallback.
+    """
+    isbn = LocalClaim.create(
+        kind=ClaimKind.ISBN,
+        observed="9780306406157",
+        canonical="9780306406157",
+        excerpt="9780306406157",
+        applicability="ebook",
+        checksum="valid_isbn_13",
+        applicability_basis="ebook",
+    )
+    snapshot = TargetSnapshot(
+        "ebook", "Title 0", (TargetFile(f"{10:064x}", "item-1.epub", "epub"),)
+    )
+
+    class Catalogue:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def probe_connection(self, *_args) -> None:
+            return None
+
+        def read_library(self, *_args) -> tuple[CatalogueEntry, ...]:
+            return (
+                CatalogueEntry(
+                    "primary",
+                    "ebooks",
+                    "library-1",
+                    "item-1",
+                    1,
+                    "Title 0",
+                    (),
+                    True,
+                    False,
+                    "singular-supported",
+                    f"{10:064x}",
+                    "/item-1.epub",
+                    "epub",
+                    "books",
+                ),
+            )
+
+    class Reader:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def read(self, _item: str) -> TargetSnapshot:
+            return snapshot
+
+    class Inspector(_Inspector):
+        def inspect(self, *_args) -> InspectionResult:
+            return InspectionResult("c" * 64, (isbn,))
+
+    statuses: list[int] = []
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        statuses.append(429)
+        return httpx.Response(429, headers={"Retry-After": "3600"})
+
+    def inventaire(name, _client, maximum_bytes, timeout_seconds, **kwargs):
+        return InventaireMetadataProvider(
+            name,
+            httpx.Client(transport=httpx.MockTransport(answer)),
+            maximum_bytes,
+            timeout_seconds,
+            **kwargs,
+            sleep=lambda _: None,
+        )
+
+    base = _recovery_configuration()
+    configuration = replace(
+        base,
+        libraries=(
+            LibraryConfiguration(
+                "ebooks", "primary", "library-1", "ebook", "books", ("inventaire",)
+            ),
+        ),
+        providers=(
+            ProviderConnectionConfiguration(
+                "inventaire", True, False, None, "inventaire"
+            ),
+        ),
+    )
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        database = root / "reports.sqlite"
+        recovery = SQLiteProviderRecoveryStore.open(root / "recovery.sqlite")
+        held = open_repository(database)
+        composition.CoverArtifactStore(root / "artifacts", create=True)
+        with (
+            patch.object(composition.time, "time", return_value=10_000),
+            patch.object(composition, "AudiobookshelfCatalogueReader", Catalogue),
+            patch.object(composition, "AudiobookshelfItemReader", Reader),
+            patch.object(composition, "IsolatedEpubInspector", Inspector),
+            patch.object(
+                composition,
+                "InventairePacer",
+                return_value=InventairePacer(0.001, sleep=lambda _: None),
+            ),
+            patch.object(
+                composition, "InventaireMetadataProvider", side_effect=inventaire
+            ),
+        ):
+            supervisor = composition.create_review_pipeline(
+                configuration,
+                database,
+                root / "catalogue.sqlite",
+                root / "artifacts",
+                _reviewer_access(database, configuration),
+                database_authority=held.authority,
+                provider_recovery=recovery,
+            )
+            pipeline = supervisor._pipeline
+            pipeline.request("primary", "ebooks")
+            for _ in range(64):
+                if not pipeline.run_next(1):
+                    break
+        work = held._connection.execute(
+            "SELECT stage,state,failure_code FROM review_preparation_work"
+        ).fetchall()
+        events = recovery._connection.execute(
+            "SELECT state,attempt,next_eligible_at,occurred_at,outcome "
+            "FROM provider_recovery_events ORDER BY sequence"
+        ).fetchall()
+        health = recovery._connection.execute(
+            "SELECT adapter,state,attempt,next_eligible_at "
+            "FROM provider_recovery_health"
+        ).fetchall()
+        supervisor.stop()
+        held.close()
+    assert [("complete", "complete", None)] == work
+    # One send: a wait longer than a minute is never asked again at once.
+    assert [429] == statuses
+    assert [
+        ("waiting", 1, 13_600, 10_000, None),
+        ("waiting", 1, 13_600, 10_000, "rate_limited"),
+    ] == events
+    assert [("inventaire", "waiting", 1, 13_600)] == health
+
+
 def test_the_first_throttle_names_its_reason_and_remedy_through_its_retry() -> None:
     """The reason and the key link hold after the throttle's own retry (#1367)."""
     with (

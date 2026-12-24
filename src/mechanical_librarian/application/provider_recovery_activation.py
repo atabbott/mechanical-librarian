@@ -123,10 +123,16 @@ class ProviderRecoveryActivation:
         ],
         pipeline: Callable[[], ReviewPreparationPipeline | None],
         enqueue: Callable[
-            [tuple[ProviderRecoveryJob, ...], int, dict[ProviderRecoveryJob, str]],
+            [
+                tuple[ProviderRecoveryJob, ...],
+                int,
+                dict[ProviderRecoveryJob, str],
+                dict[str, int],
+            ],
             int,
         ],
         clock: Callable[[], int],
+        retry_after_remaining: Callable[[str], int | None] | None = None,
     ) -> None:
         self._configuration = configuration
         self._repository_factory = repository_factory
@@ -135,6 +141,7 @@ class ProviderRecoveryActivation:
         self._pipeline = pipeline
         self._enqueue = enqueue
         self._clock = clock
+        self._retry_after_remaining = retry_after_remaining
 
     def retry_member(
         self,
@@ -419,9 +426,21 @@ class ProviderRecoveryActivation:
                 for job in jobs
                 if job.connection in failures
             }
+            # A scope these jobs enrol first waits as long as its source last
+            # asked, read from the same pacer that recorded it (#2432).
+            holds = (
+                {}
+                if self._retry_after_remaining is None
+                else {
+                    adapter: seconds
+                    for adapter in sorted({job.adapter for job in jobs})
+                    if type(seconds := self._retry_after_remaining(adapter)) is int
+                    and 1 <= seconds <= 86_400
+                }
+            )
             if jobs:
                 try:
-                    self._enqueue(jobs, created_at, outcomes)
+                    self._enqueue(jobs, created_at, outcomes, holds)
                 except Exception as error:
                     raise ReviewPipelineError("persistence") from error
         repository.complete_provider_recovery_outbox(
