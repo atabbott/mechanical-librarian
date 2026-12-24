@@ -49,7 +49,11 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderObservation,
     ProviderQueryKind,
     ProviderStatus,
+    TargetDestination,
     TargetFacts,
+    TargetField,
+    TargetFieldState,
+    TargetSeries,
     default_target_fields,
     provider_lane_candidate_reference,
 )
@@ -3318,7 +3322,7 @@ def _omnibus_source(
 
 
 def _omnibus_stage(
-    title: str, sequence: str | None
+    title: str, sequence: str | None, library: str | None = None
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
     """Adjudicate a real ebook report with an empty cover and five candidates.
 
@@ -3349,8 +3353,18 @@ def _omnibus_stage(
         )
         for value in (() if sequence is None else (sequence,))
     )
+    fields = tuple(
+        TargetField(
+            TargetDestination.SERIES,
+            TargetFieldState.VALUE,
+            (TargetSeries("Example", library),),
+        )
+        if library is not None and field.destination is TargetDestination.SERIES
+        else field
+        for field in default_target_fields(title)
+    )
     report = MetadataReport.create(
-        target=TargetFacts("synthetic", "books", "item", default_target_fields(title)),
+        target=TargetFacts("synthetic", "books", "item", fields),
         file=FileFacts(0, "a" * 64, "b" * 64),
         local_claims=local,
         local_reasons=("no_opening_claims",),
@@ -3380,28 +3394,39 @@ def _omnibus_stage(
 
 
 @pytest.mark.parametrize(
-    ("title", "sequence", "omnibus", "outcome"),
+    ("title", "sequence", "library", "omnibus", "outcome"),
     (
-        # The library title names a collection and no one volume, and the file
-        # states no single position: the book is an omnibus.
-        (_TRILOGY, None, True, "fill"),
+        # The library title names a collection and no one volume, and neither
+        # the file nor the library states a single position: an omnibus.
+        (_TRILOGY, None, None, True, "fill"),
         # A range position is no single volume's.
-        (_TRILOGY, "1-3", True, "fill"),
+        (_TRILOGY, "1-3", "1-3", True, "fill"),
         # A single local series position makes the file one volume.
-        (_TRILOGY, "2", False, "fill"),
-        (_TRILOGY, "2.5", False, "fill"),
+        (_TRILOGY, "2", None, False, "fill"),
+        (_TRILOGY, "2.5", None, False, "fill"),
+        # So does a single position in the library's own series.
+        (_TRILOGY, None, "2", False, "fill"),
         # A collection-marked title that names one volume is that volume. No
         # record carries this title, so the title result holds the stage.
-        ("The Example Trilogy, Book 2", None, False, "hold"),
+        ("The Example Trilogy, Book 2", None, None, False, "hold"),
         # A title with no collection mark is never an omnibus.
-        ("The Example Bridge", None, False, "hold"),
+        ("The Example Bridge", None, None, False, "hold"),
+    ),
+    ids=(
+        "omnibus",
+        "range_positions",
+        "local_position",
+        "local_decimal_position",
+        "library_position",
+        "volume_cue",
+        "unmarked_title",
     ),
 )
 def test_the_omnibus_rule_reads_the_library_title_and_the_bound_records(
-    title: str, sequence: str | None, omnibus: bool, outcome: str
+    title: str, sequence: str | None, library: str | None, omnibus: bool, outcome: str
 ) -> None:
     """#2385: an omnibus never takes one member volume's cover (ADR-0093 rule 5)."""
-    stage, (whole, volume, *_others) = _omnibus_stage(title, sequence)
+    stage, (whole, volume, *_others) = _omnibus_stage(title, sequence, library)
     assert stage["outcome"] == outcome
     if omnibus:
         # Only (b) is a volume's cover: (c)'s edition title is read first, and

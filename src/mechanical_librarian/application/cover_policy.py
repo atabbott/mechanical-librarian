@@ -55,6 +55,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderCandidate,
     TargetDestination,
     TargetFieldState,
+    TargetSeries,
 )
 from mechanical_librarian.domain.proposal_set import ProposalOutcome, evaluate_report
 from mechanical_librarian.domain.work_identity_levels import (
@@ -635,19 +636,30 @@ def _omnibus(report: MetadataReport, target_title: str | None) -> bool:
     """Whether the book is an omnibus, for ADR-0093's rule 5 (#2385).
 
     Its library title names a collection of volumes and no single one of them,
-    and no local claim, whatever its basis, states one series position: a file
-    that does is one volume whose title names its set.
+    and neither the library's series nor any local claim, whatever its basis,
+    states one series position: a book that does is one volume whose title
+    names its set.
     """
+
+    def single(value: str | None) -> bool:
+        return value is not None and _SINGLE_POSITION.fullmatch(value) is not None
+
+    library_positions = (
+        series.sequence
+        for field in report.target.fields
+        if field.destination is TargetDestination.SERIES
+        and field.state is TargetFieldState.VALUE
+        and type(field.value) is tuple
+        for series in cast("tuple[TargetSeries, ...]", field.value)
+    )
     return (
         target_title is not None
         and collection_of_volumes(target_title)
+        and not any(single(position) for position in library_positions)
         and not any(
             claim.kind is ClaimKind.SERIES_SEQUENCE
             and claim.state is FieldState.VALID
-            and any(
-                value is not None and _SINGLE_POSITION.fullmatch(value) is not None
-                for value in (claim.canonical, claim.observed)
-            )
+            and (single(claim.canonical) or single(claim.observed))
             for claim in report.local_claims
         )
     )
