@@ -133,7 +133,7 @@ Not chosen here: a margin is a pass mark and belongs to the owner.
 
 ## Amendment 1 (2026-12-24): a local engine
 
-Status: proposed, until the owner accepts.
+Status: accepted (2026-12-24, the owner's own answer).
 
 The qualifier can score a candidate served by llama.cpp's server on the
 owner's own machine (#2365). Two decisions change for that candidate only.
