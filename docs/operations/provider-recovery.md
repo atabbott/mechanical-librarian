@@ -46,8 +46,9 @@ Provider specifics:
 - **Hardcover.** A depleted burst bucket waits at most 60 seconds; a depleted
   daily bucket waits until the next midnight UTC.
 - **iTunes Search.** The store throttles with an empty 403 that clears within
-  seconds. It is a rate limit, retried after a short backoff and then on the
-  rate-limit schedule above, never a refused key: iTunes sends none.
+  seconds. It is a rate limit, retried after a short backoff and, for an
+  ebook, then on the rate-limit schedule above, never a refused key: iTunes
+  sends none.
 - **Pacing.** Each source has one pacer, shared by normal preparation,
   recovery and owner searches, set inside the source's published limit:
   - iTunes Search starts at most one search every 3 seconds, since Apple

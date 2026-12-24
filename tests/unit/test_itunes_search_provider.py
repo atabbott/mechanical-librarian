@@ -22,6 +22,9 @@ from mechanical_librarian.application.metadata_report import (
     audiobook_discovery_plan,
     observe_provider,
 )
+from mechanical_librarian.application.provider_recovery_policy import (
+    provider_recovery_decision,
+)
 from mechanical_librarian.domain import metadata_report as d
 from mechanical_librarian.domain.cover_evidence import (
     CoverDesignation,
@@ -381,6 +384,10 @@ def test_a_search_that_stays_forbidden_is_rate_limited_not_refused() -> None:
     assert records is not None
     assert {"http_403_throttled"} == {record.category for record in records}
     assert 3 == len(records)
+    # Recovery waits on the rate-limit schedule instead of going dormant.
+    assert ("rate_limited", None) == provider_recovery_decision(
+        result.observation, now=0
+    )
 
 
 def test_searches_start_three_seconds_apart_and_covers_keep_their_own_clock() -> None:
