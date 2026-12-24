@@ -1,0 +1,807 @@
+#!/usr/bin/env python3
+"""Install a release bundle on this Docker host as a stranger would, and check it.
+
+The check knows nothing about any owner's setup. It tags an image this host
+already holds under the release name, assembles the bundle for that digest,
+verifies and unpacks it into an empty folder, and follows `INSTALL.md` there:
+a media mount, the owner-only bootstrap, `docker compose up -d` and the claim
+token. A throwaway Audiobookshelf at the oldest supported version, pinned by
+digest, serves one generated EPUB. Setup is completed through the same JSON
+endpoints the setup pages call, with no metadata source and no reviewer, so
+nothing leaves the host. It then checks that the book was prepared and nothing
+was written to Audiobookshelf, that health answers, that the container runs
+with the hardening Compose gives it, and that the image carries the licences
+the bundle ships. Everything it creates is removed afterwards unless `--keep`.
+
+Run it as root (installing makes the bootstrap owned by UID 65532), with
+`127.0.0.1:8080` free, on a Docker host that uses the containerd image store,
+where an image's ID is its digest.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.cookiejar
+import io
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
+import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Final
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.assemble_release_bundle import assemble
+from scripts.qualify_audiobookshelf_field_effect import IMAGES
+
+CHECK_SCHEMA: Final = "fresh-install-check-v1"
+RELEASE_IMAGE_REF: Final = "ghcr.io/atabbott/mechanical-librarian"
+# The oldest Audiobookshelf the compatibility page supports, at the digest the
+# write qualification pins.
+AUDIOBOOKSHELF_VERSION: Final = "2.26.0"
+AUDIOBOOKSHELF_IMAGE: Final = IMAGES[AUDIOBOOKSHELF_VERSION]
+SERVICE: Final = "mechanical-librarian"
+ORIGIN: Final = "http://localhost:8080"
+CONTAINER_UID: Final = 65532
+LICENCE_EXPRESSION: Final = "AGPL-3.0-or-later AND OFL-1.1"
+# The commands of INSTALL.md this check runs, word for word; the tests hold
+# INSTALL.md to them.
+INSTALL_COMMANDS: Final = (
+    "sha256sum -c SHA256SUMS",
+    "sudo chown 65532:65532 review-bootstrap.json",
+    "sudo chmod 600 review-bootstrap.json",
+    "docker compose up -d",
+    "docker compose exec mechanical-librarian cat /data/private/setup-claim-token",
+)
+MEDIA_MOUNT: Final = {
+    "name": "books",
+    "container_path": "/media/books",
+    "service_path": "/books",
+    "read_only": True,
+}
+BOOK_TITLE: Final = "A Fresh Install"
+BOOK_AUTHOR: Final = "Example Author"
+# Fields of the Audiobookshelf item a write could change. Scan bookkeeping
+# (`lastScan`, `scanVersion`) moves on Audiobookshelf's own rescans.
+WATCHED_ITEM_FIELDS: Final = ("media", "updatedAt", "isMissing", "isInvalid")
+_LICENCE_PROBE: Final = (
+    "import hashlib, importlib.metadata as m, json\n"
+    "d = m.distribution('mechanical-librarian')\n"
+    "files = {str(p).split('/licenses/', 1)[1]: hashlib.sha256(p.locate()"
+    ".read_bytes()).hexdigest() for p in d.files or () if '/licenses/' in str(p)}\n"
+    "print(json.dumps({'expression': d.metadata['License-Expression'],"
+    " 'files': files}))\n"
+)
+
+
+class CheckError(RuntimeError):
+    """A fixed, value-free stop: the named step could not go on."""
+
+
+@dataclass
+class Report:
+    results: list[dict[str, object]] = field(default_factory=list)
+    facts: dict[str, object] = field(default_factory=dict)
+
+    def record(self, name: str, passed: bool, detail: str = "") -> bool:
+        self.results.append({"check": name, "passed": passed, "detail": detail})
+        return passed
+
+    @property
+    def passed(self) -> bool:
+        return bool(self.results) and all(r["passed"] for r in self.results)
+
+    def document(self) -> dict[str, object]:
+        return {
+            "schema": CHECK_SCHEMA,
+            "status": "passed" if self.passed else "failed",
+            "checks": self.results,
+            **self.facts,
+        }
+
+
+# --- the host --------------------------------------------------------------
+
+
+def run(
+    *command: str,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    timeout: int = 300,
+    step: str = "command_failed",
+) -> str:
+    completed = subprocess.run(
+        command,
+        cwd=cwd,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    if completed.returncode != 0:
+        raise CheckError(step)
+    return completed.stdout.strip()
+
+
+def version_at_least(value: str, minimum: tuple[int, ...]) -> bool:
+    match = re.match(r"v?([0-9]+)\.([0-9]+)", value)
+    if match is None:
+        return False
+    return tuple(int(part) for part in match.groups()) >= minimum
+
+
+def port_answers(host: str, port: int) -> bool:
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        return probe.connect_ex((host, port)) == 0
+
+
+def release_digest(image: str) -> str:
+    """Tag `image` under the release name and return the digest it resolves by."""
+    digest = run(
+        "docker", "image", "inspect", image, "--format", "{{.Id}}", step="image_missing"
+    )
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None:
+        raise CheckError("image_missing")
+    run(
+        "docker",
+        "image",
+        "tag",
+        image,
+        f"{RELEASE_IMAGE_REF}:fresh-install-check",
+        step="image_tag_failed",
+    )
+    # On the containerd image store the ID is the manifest digest, so the
+    # bundle's `name@digest` reference resolves to this image without a pull.
+    resolved = subprocess.run(
+        (
+            "docker",
+            "image",
+            "inspect",
+            f"{RELEASE_IMAGE_REF}@{digest}",
+            "--format",
+            "{{.Id}}",
+        ),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if resolved.returncode != 0 or resolved.stdout.strip() != digest:
+        raise CheckError("image_store_not_content_addressed")
+    return digest
+
+
+# --- the install, as INSTALL.md describes it -------------------------------
+
+
+def verify_and_unpack(archive: Path, checksums: Path, target: Path) -> Path:
+    """Check the archive against `SHA256SUMS`, then unpack it into `target`."""
+    expected = checksums.read_text(encoding="utf-8").split()
+    actual = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if expected != [actual, archive.name]:
+        raise CheckError("checksum_mismatch")
+    with tarfile.open(archive, "r:gz") as contents:
+        names = contents.getnames()
+        contents.extractall(target, filter="data")
+    tops = {name.split("/", 1)[0] for name in names}
+    if len(tops) != 1:
+        raise CheckError("bundle_layout_invalid")
+    return target / tops.pop()
+
+
+def epub(title: str, author: str) -> bytes:
+    """A minimal valid EPUB 3, generated so no media is committed."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as book:
+        book.writestr(
+            "mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED
+        )
+        book.writestr(
+            "META-INF/container.xml",
+            "<?xml version='1.0'?><container version='1.0' xmlns='urn:oasis:"
+            "names:tc:opendocument:xmlns:container'><rootfiles><rootfile "
+            "full-path='OEBPS/content.opf' media-type='application/oebps-"
+            "package+xml'/></rootfiles></container>",
+        )
+        book.writestr(
+            "OEBPS/content.opf",
+            "<?xml version='1.0'?><package xmlns='http://www.idpf.org/2007/opf'"
+            " version='3.0' unique-identifier='book'><metadata xmlns:dc='http:"
+            "//purl.org/dc/elements/1.1/'><dc:identifier id='book'>urn:uuid:"
+            "8f4d1c2e-0b7a-4f45-9c1e-5d2a6b3c4e5f</dc:identifier><dc:title>"
+            f"{title}</dc:title><dc:creator>{author}</dc:creator><dc:language>"
+            "en</dc:language><meta property='dcterms:modified'>2026-01-01T00:"
+            "00:00Z</meta></metadata><manifest><item id='nav' href='nav.xhtml'"
+            " media-type='application/xhtml+xml' properties='nav'/><item id="
+            "'text' href='text.xhtml' media-type='application/xhtml+xml'/>"
+            "</manifest><spine><itemref idref='text'/></spine></package>",
+        )
+        book.writestr(
+            "OEBPS/nav.xhtml",
+            "<?xml version='1.0'?><html xmlns='http://www.w3.org/1999/xhtml' "
+            "xmlns:epub='http://www.idpf.org/2007/ops'><head><title>Contents"
+            "</title></head><body><nav epub:type='toc'><ol><li><a href='text."
+            "xhtml'>Text</a></li></ol></nav></body></html>",
+        )
+        book.writestr(
+            "OEBPS/text.xhtml",
+            "<?xml version='1.0'?><html xmlns='http://www.w3.org/1999/xhtml'>"
+            "<head><title>Text</title></head><body><p>Generated for the fresh "
+            "install check.</p></body></html>",
+        )
+    return buffer.getvalue()
+
+
+def write_media(media: Path) -> None:
+    folder = media / BOOK_AUTHOR / BOOK_TITLE
+    folder.mkdir(parents=True)
+    (folder / "book.epub").write_bytes(epub(BOOK_TITLE, BOOK_AUTHOR))
+
+
+def add_media_mount(bootstrap: Path) -> None:
+    """Install step 2: list the media folder in the bootstrap's `mounts`."""
+    document = json.loads(bootstrap.read_text(encoding="utf-8"))
+    document["mounts"] = [MEDIA_MOUNT]
+    bootstrap.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+
+def override(media: Path) -> dict[str, object]:
+    """Install step 2's `compose.override.yaml`, plus the throwaway server.
+
+    Compose reads JSON as YAML, so the file needs no YAML writer.
+    """
+    return {
+        "services": {
+            SERVICE: {
+                "volumes": [f"{media}:{MEDIA_MOUNT['container_path']}:ro"],
+            },
+            "audiobookshelf": {
+                "image": AUDIOBOOKSHELF_IMAGE,
+                "ports": ["127.0.0.1::80"],
+                "volumes": [
+                    f"{media}:{MEDIA_MOUNT['service_path']}:ro",
+                    "audiobookshelf-config:/config",
+                    "audiobookshelf-metadata:/metadata",
+                ],
+            },
+        },
+        "volumes": {"audiobookshelf-config": {}, "audiobookshelf-metadata": {}},
+    }
+
+
+def make_owner_only(bootstrap: Path) -> None:
+    """Install step 4, the two `sudo` commands."""
+    os.chown(bootstrap, CONTAINER_UID, CONTAINER_UID)
+    os.chmod(bootstrap, 0o600)
+
+
+# --- HTTP ------------------------------------------------------------------
+
+
+class Http:
+    """A cookie-keeping client that never goes through a proxy."""
+
+    def __init__(self, base: str) -> None:
+        self.base = base
+        self.cookies = http.cookiejar.CookieJar()
+        self._opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPCookieProcessor(self.cookies),
+        )
+
+    def call(
+        self,
+        method: str,
+        path: str,
+        payload: object | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, object]:
+        body = None if payload is None else json.dumps(payload).encode()
+        request = urllib.request.Request(
+            self.base + path,
+            data=body,
+            method=method,
+            headers={"Accept": "application/json", **(headers or {})},
+        )
+        if body is not None:
+            request.add_header("Content-Type", "application/json")
+        try:
+            with self._opener.open(request, timeout=30) as response:
+                status, raw = response.status, response.read(4_194_304)
+        except urllib.error.HTTPError as error:
+            status, raw = error.code, error.read(65_536)
+        try:
+            return status, json.loads(raw) if raw else None
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return status, raw.decode("utf-8", "replace")
+
+    def cookie(self, name: str) -> str | None:
+        return next((c.value for c in self.cookies if c.name == name), None)
+
+
+def wait_until(
+    probe: Callable[[], object], seconds: float, step: str, interval: float = 2
+) -> object:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            value = probe()
+        except (OSError, urllib.error.URLError, CheckError):
+            value = None
+        if value:
+            return value
+        time.sleep(interval)
+    raise CheckError(step)
+
+
+def mapping(value: object, step: str) -> dict[str, object]:
+    if type(value) is not dict:
+        raise CheckError(step)
+    return value
+
+
+# --- the throwaway Audiobookshelf ------------------------------------------
+
+
+@dataclass(frozen=True)
+class Library:
+    library_id: str
+    item_id: str
+    api_key: str
+
+
+def prepare_audiobookshelf(abs_http: Http) -> Library:
+    """Make a first-run server with one library holding the generated book."""
+
+    def initialised() -> bool:
+        status, body = abs_http.call("GET", "/status")
+        return (
+            status == 200 and mapping(body, "abs_status").get("app") == "audiobookshelf"
+        )
+
+    wait_until(initialised, 120, "audiobookshelf_unready")
+    password = uuid.uuid4().hex
+    status, _ = abs_http.call(
+        "POST", "/init", {"newRoot": {"username": "root", "password": password}}
+    )
+    if status != 200:
+        raise CheckError("audiobookshelf_init_failed")
+    status, body = abs_http.call(
+        "POST",
+        "/login",
+        {"username": "root", "password": password},
+        headers={"x-return-tokens": "true"},
+    )
+    user = mapping(mapping(body, "abs_login").get("user"), "abs_login")
+    token = {"Authorization": f"Bearer {user['accessToken']}"}
+    status, body = abs_http.call(
+        "POST",
+        "/api/libraries",
+        {
+            "name": "Books",
+            "mediaType": "book",
+            "folders": [{"fullPath": MEDIA_MOUNT["service_path"]}],
+        },
+        headers=token,
+    )
+    library_id = str(mapping(body, "abs_library").get("id"))
+    abs_http.call("POST", f"/api/libraries/{library_id}/scan", headers=token)
+
+    def scanned() -> str | None:
+        _, page = abs_http.call(
+            "GET", f"/api/libraries/{library_id}/items", headers=token
+        )
+        items = mapping(page, "abs_items").get("results")
+        return str(items[0]["id"]) if type(items) is list and len(items) == 1 else None
+
+    item_id = str(wait_until(scanned, 120, "audiobookshelf_scan_failed"))
+    status, body = abs_http.call(
+        "POST",
+        "/api/api-keys",
+        {
+            "name": "fresh-install-check",
+            "userId": user["id"],
+            "isActive": True,
+            "expiresIn": 7200,
+        },
+        headers=token,
+    )
+    key = mapping(mapping(body, "abs_api_key").get("apiKey"), "abs_api_key")
+    return Library(library_id, item_id, str(key["apiKey"]))
+
+
+def item_state(abs_http: Http, library: Library) -> str:
+    """A digest of the item fields a write could change."""
+    status, body = abs_http.call(
+        "GET",
+        f"/api/items/{library.item_id}",
+        headers={"Authorization": f"Bearer {library.api_key}"},
+    )
+    item = mapping(body if status == 200 else None, "abs_item_unreadable")
+    watched = {name: item.get(name) for name in WATCHED_ITEM_FIELDS}
+    encoded = json.dumps(watched, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+# --- setup, through the endpoints the setup pages call ---------------------
+
+
+def library_name(display: str) -> str:
+    """The setup page's own name for a library (`escapeName` in its script)."""
+    name = re.sub(r"[^a-z0-9_-]+", "-", display, flags=re.IGNORECASE | re.ASCII)
+    return name.strip("-").lower()[:64] or "library"
+
+
+def complete_setup(ml: Http, claim_token: str, library: Library) -> int:
+    """Claim, connect, choose the library, skip sources and AI, then start.
+
+    Returns the number of steps taken.
+    """
+    origin = {"Origin": ORIGIN}
+    status, body = ml.call("GET", "/api/setup/claim", headers=origin)
+    claim = mapping(body if status == 200 else None, "setup_claim_refused")
+    password = uuid.uuid4().hex
+    status, body = ml.call(
+        "POST",
+        "/api/setup/session",
+        {
+            "password": password,
+            "confirmation": password,
+            "expected_revision": claim["revision"],
+            "claim_token": claim_token,
+        },
+        headers={**origin, "x-setup-nonce": str(claim["nonce"])},
+    )
+    if status != 200:
+        raise CheckError("setup_claim_refused")
+    steps = 0
+    name = ""
+    while True:
+        status, body = ml.call("GET", "/api/setup/state", headers=origin)
+        state = mapping(body if status == 200 else None, "setup_state_unreadable")
+        revision, step = state["revision"], state["next_step"]
+        write = {**origin, "x-csrf-token": str(state["csrf_token"])}
+        steps += 1
+        if steps > 10:
+            raise CheckError("setup_did_not_finish")
+        if step == "connect":
+            payload: dict[str, object] = {
+                "name": "audiobookshelf",
+                "endpoint": "http://audiobookshelf",
+                "key": library.api_key,
+            }
+        elif step == "libraries":
+            _, found = ml.call(
+                "GET",
+                f"/api/setup/libraries?expected_revision={revision}",
+                headers=origin,
+            )
+            candidates = mapping(found, "setup_libraries_unreadable")["libraries"]
+            match = [c for c in candidates if c["library_id"] == library.library_id]
+            if len(match) != 1:
+                raise CheckError("setup_library_missing")
+            name = library_name(str(match[0]["name"]))
+            payload = {
+                "libraries": [
+                    {
+                        "name": name,
+                        "library_id": library.library_id,
+                        "media_kind": "book",
+                    }
+                ]
+            }
+        elif step == "mounts":
+            payload = {"service_paths": {name: MEDIA_MOUNT["service_path"]}}
+        elif step == "providers":
+            # No metadata source: the check sends nothing off this host.
+            payload = {"providers": []}
+        elif step == "reviewer":
+            payload = {"outcome": "skipped"}
+        elif step == "kick_off":
+            status, _ = ml.call(
+                "POST",
+                "/api/setup/kick-off",
+                {"expected_revision": revision},
+                headers=write,
+            )
+            if status != 202:
+                raise CheckError("setup_start_refused")
+            return steps
+        else:
+            raise CheckError("setup_step_unknown")
+        path = {
+            "connect": "connect",
+            "libraries": "libraries",
+            "mounts": "mounts",
+            "providers": "providers",
+            "reviewer": "reviewer",
+        }[str(step)]
+        status, _ = ml.call(
+            "POST",
+            f"/api/setup/{path}",
+            {"expected_revision": revision, **payload},
+            headers=write,
+        )
+        if status != 200:
+            raise CheckError(f"setup_{path}_refused")
+
+
+# --- the checks after setup ------------------------------------------------
+
+
+def check_prepared(ml: Http, report: Report) -> None:
+    def prepared() -> dict[str, object] | None:
+        status, body = ml.call("GET", "/api/v1/library/progress")
+        if status != 200:
+            return None
+        totals = mapping(mapping(body, "progress").get("totals"), "progress")
+        _, preparation = ml.call("GET", "/api/v1/review-preparation")
+        active = mapping(preparation, "preparation").get("active")
+        return totals if totals.get("all") == 1 and active is False else None
+
+    totals = mapping(wait_until(prepared, 300, "book_not_prepared", 5), "progress")
+    report.facts["library_counts"] = totals
+    report.record("book_prepared", True, "one work, preparation idle")
+
+
+def check_report_only(ml: Http, report: Report, before: str, after: str) -> None:
+    report.record(
+        "audiobookshelf_item_unchanged",
+        before == after,
+        "item digest before setup and after preparation",
+    )
+    _, activity = ml.call("GET", "/api/v1/activity")
+    consented = mapping(activity, "activity").get("consented_libraries")
+    report.record(
+        "no_library_consented",
+        consented == [],
+        "Activity lists no library with writes turned on",
+    )
+    _, consent = ml.call("GET", "/api/v1/activity/consent-state")
+    destinations = [
+        destination.get("consented")
+        for capability in mapping(consent, "consent").get("capabilities") or []
+        for destination in capability.get("destinations") or []
+    ]
+    report.record(
+        "no_field_consented",
+        not any(destinations),
+        f"{len(destinations)} destinations, none consented",
+    )
+
+
+def check_health(ml: Http, container: str, report: Report) -> None:
+    # Ready, and `ok` from the owner signal while nothing waits on the owner.
+    for path, word in (("/health/ready", "ready"), ("/health/owner", "ok")):
+        status, body = ml.call("GET", path)
+        answer = body.strip() if type(body) is str else ""
+        report.record(
+            "health_" + path.rsplit("/", 1)[1],
+            (status, answer) == (200, word),
+            f"{path} {status} {answer}",
+        )
+
+    def healthy() -> bool:
+        return (
+            run("docker", "inspect", container, "--format", "{{.State.Health.Status}}")
+            == "healthy"
+        )
+
+    try:
+        wait_until(healthy, 180, "container_unhealthy", 5)
+        report.record("container_healthy", True, "Docker health check")
+    except CheckError:
+        report.record("container_healthy", False, "Docker health check")
+
+
+def check_hardening(container: str, digest: str, report: Report) -> None:
+    raw = run("docker", "inspect", container, step="container_missing")
+    inspected = json.loads(raw)[0]
+    config, host = inspected["Config"], inspected["HostConfig"]
+    report.record(
+        "runs_release_digest", inspected["Image"] == digest, inspected["Image"]
+    )
+    report.record(
+        "non_root_user", config.get("User") == "65532:65532", str(config.get("User"))
+    )
+    report.record("read_only_root", host.get("ReadonlyRootfs") is True)
+    report.record("capabilities_dropped", host.get("CapDrop") == ["ALL"])
+    report.record(
+        "no_new_privileges", "no-new-privileges:true" in (host.get("SecurityOpt") or [])
+    )
+    bindings = (host.get("PortBindings") or {}).get("8443/tcp") or []
+    report.record(
+        "loopback_port_only",
+        [(b.get("HostIp"), b.get("HostPort")) for b in bindings]
+        == [("127.0.0.1", "8080")],
+    )
+
+
+def check_licences(compose: list[str], install: Path, report: Report) -> None:
+    probe = run(
+        *compose,
+        "exec",
+        "-T",
+        SERVICE,
+        "/opt/mechanical-librarian/bin/python",
+        "-c",
+        _LICENCE_PROBE,
+        cwd=install,
+        step="licence_probe_failed",
+    )
+    found = json.loads(probe)
+    report.record(
+        "licence_expression",
+        found["expression"] == LICENCE_EXPRESSION,
+        str(found["expression"]),
+    )
+    shipped = {
+        name: hashlib.sha256((install / name).read_bytes()).hexdigest()
+        for name in ("LICENSE", "LICENSES/Inter-OFL-1.1.txt")
+    }
+    report.record(
+        "image_carries_bundle_licences",
+        found["files"] == shipped,
+        ", ".join(sorted(found["files"])),
+    )
+
+
+# --- the run ---------------------------------------------------------------
+
+
+def preflight(report: Report) -> None:
+    if os.geteuid() != 0:
+        raise CheckError("root_required")
+    engine = run(
+        "docker",
+        "version",
+        "--format",
+        "{{.Server.Version}}",
+        step="docker_unavailable",
+    )
+    compose = run("docker", "compose", "version", "--short", step="compose_unavailable")
+    report.facts["docker_engine"] = engine
+    report.facts["docker_compose"] = compose
+    report.record("docker_engine_supported", version_at_least(engine, (25, 0)), engine)
+    report.record(
+        "docker_compose_supported", version_at_least(compose, (2, 20)), compose
+    )
+    if port_answers("127.0.0.1", 8080):
+        raise CheckError("port_8080_in_use")
+
+
+def install_and_check(
+    image: str, version: str, work: Path, report: Report, keep: bool
+) -> None:
+    digest = release_digest(image)
+    report.facts["image"] = f"{RELEASE_IMAGE_REF}@{digest}"
+    bundle = assemble(
+        version=version,
+        image_ref=RELEASE_IMAGE_REF,
+        image_digest=digest,
+        output=work / "download",
+    )
+    report.facts["bundle_sha256"] = bundle.sha256
+    install = verify_and_unpack(bundle.archive, bundle.checksums, work / "install")
+    report.record("bundle_verified_and_unpacked", True, install.name)
+    media = work / "media"
+    write_media(media)
+    add_media_mount(install / "review-bootstrap.json")
+    (install / "compose.override.yaml").write_text(
+        json.dumps(override(media), indent=2) + "\n", encoding="utf-8"
+    )
+    make_owner_only(install / "review-bootstrap.json")
+    project = f"ml-fresh-install-{uuid.uuid4().hex[:8]}"
+    compose = ["docker", "compose", "--project-name", project]
+    try:
+        run(*compose, "up", "-d", cwd=install, timeout=600, step="compose_up_failed")
+        report.record("compose_up", True, "docker compose up -d")
+        abs_port = run(
+            *compose,
+            "port",
+            "audiobookshelf",
+            "80",
+            cwd=install,
+            step="audiobookshelf_port_missing",
+        ).rsplit(":", 1)[1]
+        abs_http = Http(f"http://127.0.0.1:{abs_port}")
+        library = prepare_audiobookshelf(abs_http)
+        before = item_state(abs_http, library)
+        report.facts["audiobookshelf"] = AUDIOBOOKSHELF_IMAGE
+        ml = Http(ORIGIN)
+        wait_until(
+            lambda: ml.call("GET", "/health/ready")[0] == 200, 180, "setup_unready"
+        )
+        claim_token = run(
+            *compose,
+            "exec",
+            "-T",
+            SERVICE,
+            "cat",
+            "/data/private/setup-claim-token",
+            cwd=install,
+            step="claim_token_unreadable",
+        )
+        report.record("claim_token_readable", bool(claim_token))
+        steps = complete_setup(ml, claim_token, library)
+        report.record("setup_completed", True, f"{steps} setup steps")
+        check_prepared(ml, report)
+        check_report_only(ml, report, before, item_state(abs_http, library))
+        container = run(
+            *compose, "ps", "-q", SERVICE, cwd=install, step="container_missing"
+        )
+        check_health(ml, container, report)
+        check_hardening(container, digest, report)
+        check_licences(compose, install, report)
+    finally:
+        if not keep:
+            subprocess.run(
+                [*compose, "down", "-v", "--remove-orphans"],
+                cwd=install,
+                check=False,
+                capture_output=True,
+                timeout=900,
+            )
+            subprocess.run(
+                ("docker", "image", "rm", f"{RELEASE_IMAGE_REF}:fresh-install-check"),
+                check=False,
+                capture_output=True,
+            )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--image", required=True, help="an image this host holds, such as a local build"
+    )
+    parser.add_argument(
+        "--version", default="0.0.0-rc.1", help="the version to assemble the bundle as"
+    )
+    parser.add_argument("--output", type=Path, help="also write the verdict here")
+    parser.add_argument(
+        "--keep",
+        action="store_true",
+        help="leave the containers, volumes and files in place",
+    )
+    arguments = parser.parse_args(argv)
+    report = Report()
+    work = Path(tempfile.mkdtemp(prefix="ml-fresh-install-"))
+    started = time.monotonic()
+    try:
+        preflight(report)
+        install_and_check(
+            arguments.image, arguments.version, work, report, arguments.keep
+        )
+    except CheckError as error:
+        report.record("stopped", False, str(error))
+    finally:
+        report.facts["seconds"] = round(time.monotonic() - started)
+        if not arguments.keep:
+            shutil.rmtree(work, ignore_errors=True)
+        else:
+            report.facts["kept"] = str(work)
+    document = json.dumps(report.document(), sort_keys=True, indent=2)
+    if arguments.output is not None:
+        arguments.output.write_text(document + "\n", encoding="utf-8")
+    print(document)
+    return 0 if report.passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

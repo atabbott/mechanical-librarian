@@ -1,0 +1,362 @@
+"""The release bundle and the fresh-install check that installs it."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+import shutil
+import tarfile
+import zipfile
+from pathlib import Path
+
+import pytest
+import scripts.assemble_release_bundle as bundle
+import scripts.check_fresh_install as check
+
+ROOT = Path(__file__).parents[2]
+DIGEST = "sha256:" + "ab" * 32
+REF = "ghcr.io/atabbott/mechanical-librarian"
+
+
+def _assemble(output: Path, *, version: str = "1.0.0-rc.1", root: Path = ROOT):
+    return bundle.assemble(
+        version=version,
+        image_ref=REF,
+        image_digest=DIGEST,
+        output=output,
+        root=root,
+    )
+
+
+def _members(archive: Path) -> dict[str, tarfile.TarInfo]:
+    with tarfile.open(archive, "r:gz") as contents:
+        return {entry.name: entry for entry in contents.getmembers()}
+
+
+def _read(archive: Path, name: str) -> str:
+    with tarfile.open(archive, "r:gz") as contents:
+        member = contents.extractfile(name)
+        assert member is not None
+        return member.read().decode("utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _fixed_epoch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1798000000")
+
+
+def test_bundle_is_reproducible_and_its_checksum_line_is_sha256sum_format(
+    tmp_path: Path,
+) -> None:
+    first = _assemble(tmp_path / "first")
+    second = _assemble(tmp_path / "second")
+    assert first.archive.read_bytes() == second.archive.read_bytes()
+    digest = hashlib.sha256(first.archive.read_bytes()).hexdigest()
+    assert first.sha256 == digest
+    assert first.archive.name == "mechanical-librarian-1.0.0-rc.1-bundle.tar.gz"
+    assert first.checksums.read_text(encoding="utf-8") == (
+        f"{digest}  mechanical-librarian-1.0.0-rc.1-bundle.tar.gz\n"
+    )
+
+
+def test_bundle_holds_one_folder_of_root_owned_plain_files(tmp_path: Path) -> None:
+    built = _assemble(tmp_path)
+    members = _members(built.archive)
+    top = "mechanical-librarian-1.0.0-rc.1"
+    assert set(members) == {
+        top,
+        f"{top}/LICENSES",
+        f"{top}/INSTALL.md",
+        f"{top}/LICENSE",
+        f"{top}/LICENSES/Inter-OFL-1.1.txt",
+        f"{top}/compose.yaml",
+        f"{top}/review-bootstrap.json",
+    }
+    assert built.members == (
+        "INSTALL.md",
+        "LICENSE",
+        "LICENSES/Inter-OFL-1.1.txt",
+        "compose.yaml",
+        "review-bootstrap.json",
+    )
+    for entry in members.values():
+        assert (entry.uid, entry.gid, entry.uname, entry.gname) == (0, 0, "", "")
+        assert entry.mtime == 1798000000
+        assert entry.mode == (0o755 if entry.isdir() else 0o644)
+        assert entry.isdir() or entry.isfile()
+    for name in ("LICENSE", "LICENSES/Inter-OFL-1.1.txt"):
+        assert _read(built.archive, f"{top}/{name}") == (ROOT / name).read_text(
+            encoding="utf-8"
+        )
+    assert _read(built.archive, f"{top}/review-bootstrap.json") == (
+        ROOT / "docs/examples/review-bootstrap.json"
+    ).read_text(encoding="utf-8")
+
+
+def test_bundle_compose_is_the_repository_compose_running_the_digest(
+    tmp_path: Path,
+) -> None:
+    built = _assemble(tmp_path)
+    shipped = _read(built.archive, "mechanical-librarian-1.0.0-rc.1/compose.yaml")
+    header, body = shipped.split("\n", 1)
+    assert header.startswith("# Mechanical Librarian 1.0.0-rc.1.")
+    assert f"    image: {REF}@{DIGEST}\n" in body
+    assert "build:" not in body
+    # Every other line, the hardening included, is the repository's own.
+    restored = body.replace(f"    image: {REF}@{DIGEST}\n", bundle.COMPOSE_BUILD_BLOCK)
+    assert restored == (ROOT / "compose.yaml").read_text(encoding="utf-8")
+
+
+def test_install_notes_are_rendered_for_the_release(tmp_path: Path) -> None:
+    built = _assemble(tmp_path)
+    notes = _read(built.archive, "mechanical-librarian-1.0.0-rc.1/INSTALL.md")
+    assert "{{" not in notes
+    assert notes.startswith("# Install Mechanical Librarian 1.0.0-rc.1\n")
+    assert f"`{REF}@{DIGEST}`" in notes
+    assert "tar -xzf mechanical-librarian-1.0.0-rc.1-bundle.tar.gz" in notes
+    for link in re.findall(r"https://github\.com/[^)\s]+", notes):
+        assert "/blob/v1.0.0-rc.1/docs/" in link
+        path = link.split("/blob/v1.0.0-rc.1/", 1)[1].split("#", 1)[0]
+        assert (ROOT / path).is_file(), path
+
+
+def test_install_notes_hold_every_command_the_check_runs() -> None:
+    notes = (ROOT / bundle.INSTALL_SOURCE).read_text(encoding="utf-8")
+    for command in check.INSTALL_COMMANDS:
+        assert command in notes, command
+    assert f"Audiobookshelf server, {check.AUDIOBOOKSHELF_VERSION} or later" in notes
+
+
+@pytest.mark.parametrize(
+    "version",
+    ["1.0", "v1.0.0", "01.0.0", "1.0.0-rc.0", "1.0.0-beta.1", "1.0.0-rc.1 "],
+    ids=["two_parts", "prefixed", "leading_zero", "rc_zero", "beta", "space"],
+)
+def test_a_malformed_version_is_refused(tmp_path: Path, version: str) -> None:
+    with pytest.raises(bundle.BundleError, match="version_invalid"):
+        _assemble(tmp_path, version=version)
+    assert not tmp_path.joinpath("SHA256SUMS").exists()
+
+
+@pytest.mark.parametrize(
+    ("image_ref", "image_digest", "refusal"),
+    [
+        (REF + ":1.0.0", DIGEST, "image_ref_invalid"),
+        ("GHCR.io/Atabbott/ML", DIGEST, "image_ref_invalid"),
+        (REF, "sha256:" + "AB" * 32, "image_digest_invalid"),
+        (REF, "sha512:" + "ab" * 64, "image_digest_invalid"),
+        (REF, "sha256:" + "ab" * 31, "image_digest_invalid"),
+    ],
+    ids=["tagged", "upper_case_path", "upper_hex", "sha512", "short"],
+)
+def test_a_malformed_image_is_refused(
+    tmp_path: Path, image_ref: str, image_digest: str, refusal: str
+) -> None:
+    with pytest.raises(bundle.BundleError, match=refusal):
+        bundle.assemble(
+            version="1.0.0",
+            image_ref=image_ref,
+            image_digest=image_digest,
+            output=tmp_path,
+        )
+
+
+def test_a_local_registry_reference_is_accepted() -> None:
+    assert bundle.image_reference("localhost:5000/atabbott/ml", DIGEST) == (
+        f"localhost:5000/atabbott/ml@{DIGEST}"
+    )
+
+
+def test_an_existing_output_is_never_overwritten(tmp_path: Path) -> None:
+    _assemble(tmp_path)
+    archive = tmp_path / "mechanical-librarian-1.0.0-rc.1-bundle.tar.gz"
+    before = archive.read_bytes()
+    with pytest.raises(bundle.BundleError, match="output_exists"):
+        _assemble(tmp_path)
+    assert archive.read_bytes() == before
+
+
+def test_a_changed_compose_build_block_stops_assembly(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    for name in (
+        "compose.yaml",
+        "LICENSE",
+        "LICENSES/Inter-OFL-1.1.txt",
+        "release/INSTALL.md",
+        "docs/examples/review-bootstrap.json",
+    ):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / name, root / name)
+    compose = root / "compose.yaml"
+    compose.write_text(
+        compose.read_text(encoding="utf-8").replace("context: .", "context: ./x"),
+        encoding="utf-8",
+    )
+    with pytest.raises(bundle.BundleError, match="compose_source_changed"):
+        _assemble(tmp_path / "out", root=root)
+
+
+def test_the_command_prints_one_summary_line_or_a_fixed_refusal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arguments = ["--image-ref", REF, "--image-digest", DIGEST, "--output"]
+    assert bundle.main(["--version", "1.0.0", *arguments, str(tmp_path)]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["schema"] == "release-bundle-v1"
+    assert summary["image"] == f"{REF}@{DIGEST}"
+    assert (
+        summary["archive_sha256"]
+        == hashlib.sha256(Path(summary["archive"]).read_bytes()).hexdigest()
+    )
+    assert bundle.main(["--version", "1.0.0", *arguments, str(tmp_path)]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "release bundle refused: output_exists\n"
+
+
+# --- the fresh-install check ------------------------------------------------
+
+
+def test_the_check_uses_the_oldest_supported_audiobookshelf_by_digest() -> None:
+    compatibility = (ROOT / "docs/reference/compatibility.md").read_text(
+        encoding="utf-8"
+    )
+    assert f"| Audiobookshelf | {check.AUDIOBOOKSHELF_VERSION} or later" in (
+        compatibility
+    )
+    assert re.fullmatch(
+        rf"ghcr\.io/advplyr/audiobookshelf:{re.escape(check.AUDIOBOOKSHELF_VERSION)}"
+        r"@sha256:[0-9a-f]{64}",
+        check.AUDIOBOOKSHELF_IMAGE,
+    )
+
+
+def test_unpacking_refuses_an_archive_its_checksum_does_not_name(
+    tmp_path: Path,
+) -> None:
+    built = _assemble(tmp_path / "download")
+    install = check.verify_and_unpack(built.archive, built.checksums, tmp_path / "a")
+    assert install.name == "mechanical-librarian-1.0.0-rc.1"
+    assert (install / "compose.yaml").is_file()
+    built.checksums.write_text("0" * 64 + f"  {built.archive.name}\n")
+    with pytest.raises(check.CheckError, match="checksum_mismatch"):
+        check.verify_and_unpack(built.archive, built.checksums, tmp_path / "b")
+    assert not (tmp_path / "b").exists()
+
+
+def test_the_generated_book_is_an_epub_with_its_title_and_author(
+    tmp_path: Path,
+) -> None:
+    check.write_media(tmp_path)
+    (path,) = tmp_path.rglob("*.epub")
+    assert path.relative_to(tmp_path).parts[:2] == (
+        check.BOOK_AUTHOR,
+        check.BOOK_TITLE,
+    )
+    with zipfile.ZipFile(io.BytesIO(path.read_bytes())) as book:
+        first = book.infolist()[0]
+        assert (first.filename, first.compress_type) == ("mimetype", zipfile.ZIP_STORED)
+        assert book.read("mimetype") == b"application/epub+zip"
+        package = book.read("OEBPS/content.opf").decode()
+    assert f"<dc:title>{check.BOOK_TITLE}</dc:title>" in package
+    assert f"<dc:creator>{check.BOOK_AUTHOR}</dc:creator>" in package
+
+
+def test_the_media_is_mounted_read_only_in_both_containers(tmp_path: Path) -> None:
+    services = check.override(tmp_path / "media")["services"]
+    assert isinstance(services, dict)
+    assert services[check.SERVICE]["volumes"] == [f"{tmp_path}/media:/media/books:ro"]
+    assert f"{tmp_path}/media:/books:ro" in services["audiobookshelf"]["volumes"]
+    assert services["audiobookshelf"]["image"] == check.AUDIOBOOKSHELF_IMAGE
+    # The test server is reached only from this host.
+    assert services["audiobookshelf"]["ports"] == ["127.0.0.1::80"]
+
+
+def test_the_bootstrap_gains_only_the_media_mount(tmp_path: Path) -> None:
+    bootstrap = tmp_path / "review-bootstrap.json"
+    shutil.copy(ROOT / "docs/examples/review-bootstrap.json", bootstrap)
+    original = json.loads(bootstrap.read_text(encoding="utf-8"))
+    check.add_media_mount(bootstrap)
+    edited = json.loads(bootstrap.read_text(encoding="utf-8"))
+    assert edited == {**original, "mounts": [check.MEDIA_MOUNT]}
+    assert edited["canonical_origin"] == check.ORIGIN
+
+
+@pytest.mark.parametrize(
+    ("display", "name"),
+    [
+        ("Books", "books"),
+        ("My Audio Books!", "my-audio-books"),
+        ("--Ünïcode--", "n-code"),
+        ("!!!", "library"),
+    ],
+    ids=["plain", "spaces", "non_ascii", "nothing_left"],
+)
+def test_library_names_follow_the_setup_page(display: str, name: str) -> None:
+    assert check.library_name(display) == name
+
+
+def test_the_setup_page_names_libraries_the_same_way() -> None:
+    page = (
+        ROOT / "src/mechanical_librarian/interfaces/web/setup_frontend.py"
+    ).read_text(encoding="utf-8")
+    assert (
+        "const escapeName=value=>String(value).replace(/[^a-z0-9_-]+/gi,'-')"
+        ".replace(/^-+|-+$/g,'').toLowerCase().slice(0,64)||'library';"
+    ) in page
+
+
+class _FakeAudiobookshelf:
+    def __init__(self, item: dict[str, object]) -> None:
+        self.item = item
+
+    def call(self, method: str, path: str, *_: object, **__: object):
+        assert (method, path) == ("GET", "/api/items/item-1")
+        return 200, json.loads(json.dumps(self.item))
+
+
+def test_the_item_digest_moves_with_any_field_a_write_could_change() -> None:
+    item: dict[str, object] = {
+        "media": {"metadata": {"title": check.BOOK_TITLE}, "coverPath": None},
+        "updatedAt": 1,
+        "isMissing": False,
+        "isInvalid": False,
+        "lastScan": 1,
+    }
+    server = _FakeAudiobookshelf(item)
+    library = check.Library("library-1", "item-1", "key")
+    before = check.item_state(server, library)  # type: ignore[arg-type]
+    item["lastScan"] = 2
+    assert check.item_state(server, library) == before  # type: ignore[arg-type]
+    item["media"] = {"metadata": {"title": "Changed"}, "coverPath": None}
+    assert check.item_state(server, library) != before  # type: ignore[arg-type]
+
+
+def test_a_report_passes_only_when_every_check_ran_and_passed() -> None:
+    report = check.Report()
+    assert not report.passed
+    report.record("one", True)
+    assert report.passed
+    report.record("two", False, "why")
+    assert not report.passed
+    assert report.document()["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("value", "minimum", "supported"),
+    [
+        ("29.10.2", (25, 0), True),
+        ("25.0.0", (25, 0), True),
+        ("24.9.9", (25, 0), False),
+        ("v2.20.0", (2, 20), True),
+        ("2.19.9-desktop.1", (2, 20), False),
+        ("unknown", (2, 20), False),
+    ],
+    ids=["new", "exact", "old", "prefixed", "old_desktop", "unreadable"],
+)
+def test_engine_and_compose_versions_are_compared_by_number(
+    value: str, minimum: tuple[int, ...], supported: bool
+) -> None:
+    assert check.version_at_least(value, minimum) is supported
