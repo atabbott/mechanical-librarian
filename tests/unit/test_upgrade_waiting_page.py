@@ -8,7 +8,10 @@ page (#2156) also takes the owner's confirmation, checked in a fixed order.
 
 from __future__ import annotations
 
+import asyncio
 import html
+import json
+import logging
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -18,6 +21,7 @@ from urllib.parse import urlencode
 import pytest
 from argon2 import PasswordHasher
 from starlette.testclient import TestClient
+from starlette.types import Message
 
 from mechanical_librarian.application.metadata_report import LedgerFromNewerBuild
 from mechanical_librarian.interfaces.web import review_frontend, upgrade_waiting
@@ -440,6 +444,62 @@ def test_a_body_over_four_kibibytes_is_refused() -> None:
     assert answer.status_code == 413
     assert answer.json()["error"] == {"code": "body_too_large"}
     assert finish.confirmed is None
+
+
+def test_a_client_that_leaves_mid_body_is_answered_without_an_exception(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Part of the body, then `http.disconnect`: the route answers 400
+    itself, so no exception reaches the server and its log has no
+    traceback; nothing is counted or confirmed."""
+    finish, stopped = _finish()
+    application = create_upgrade_waiting_app(
+        finish,
+        canonical_origin=_ORIGIN,
+        trusted_proxy_ips=(),
+        require_forwarding=False,
+    )
+    messages: list[Message] = [
+        {"type": "http.request", "body": b"password=corr", "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+    sent: list[Message] = []
+
+    async def receive() -> Message:
+        if messages:
+            return messages.pop(0)
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "https",
+        "path": "/finish-update",
+        "raw_path": b"/finish-update",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"library.example"),
+            (b"origin", _ORIGIN.encode()),
+            (b"content-type", b"application/x-www-form-urlencoded"),
+        ],
+        "client": ("192.0.2.1", 50000),
+        "server": ("library.example", 443),
+    }
+    with caplog.at_level(logging.DEBUG):
+        asyncio.run(application(scope, receive, send))
+    assert [message["type"] for message in sent][0] == "http.response.start"
+    assert sent[0]["status"] == 400
+    body = b"".join(message.get("body", b"") for message in sent[1:])
+    assert json.loads(body)["error"] == {"code": "request"}
+    assert [record for record in caplog.records if record.exc_info] == []
+    assert (finish.confirmed, stopped, len(finish._attempts)) == (None, [], 0)
 
 
 @pytest.mark.parametrize(

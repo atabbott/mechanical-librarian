@@ -33,7 +33,7 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 from starlette.routing import Route
 
@@ -318,10 +318,15 @@ def _finish_route(
         if request.headers.get("origin") != canonical_origin:
             return _secured_error(403, "origin", hsts=hsts)
         body = b""
-        async for chunk in request.stream():
-            body += chunk
-            if len(body) > _BODY_BYTES:
-                return _secured_error(413, "body_too_large", hsts=hsts)
+        try:
+            async for chunk in request.stream():
+                body += chunk
+                if len(body) > _BODY_BYTES:
+                    return _secured_error(413, "body_too_large", hsts=hsts)
+        except ClientDisconnect:
+            # The client left mid-body: nothing was checked, and the answer
+            # reaches no one.
+            return _secured_error(400, "request", hsts=hsts)
         try:
             fields = parse_qsl(
                 body.decode("ascii"),
