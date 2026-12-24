@@ -14,6 +14,7 @@ ledger's fold.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import re
 import sqlite3
@@ -60,7 +61,11 @@ from mechanical_librarian.application.review_web import (
 )
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain import cover_qualification_policy
-from mechanical_librarian.domain.cover_evidence import CoverArtifact, CoverSourceKind
+from mechanical_librarian.domain.cover_evidence import (
+    CoverArtifact,
+    CoverSourceKind,
+    CoverSourceState,
+)
 from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     FieldEffectOperation,
@@ -539,6 +544,59 @@ def test_a_chosen_cover_is_asked_again_when_the_current_cover_changed(
         )
         assert cover["asked_again"] is not None
         assert cover["asked_again"]["earlier"]["outcome"] == "accept"
+        with pytest.raises(FieldEffectError, match="authority"):
+            PersistedFieldEffectAuthority(repository).resolve(decision)
+        assert_record_recomputes(repository._connection)
+
+
+def test_a_chosen_cover_is_asked_again_when_an_unread_cover_changed(
+    tmp_path: Path,
+) -> None:
+    """The cover Audiobookshelf holds does not decode, so no comparison
+    reads a picture for it. The owner chooses another cover over it, then
+    other bytes that do not decode either are saved under the same file.
+    The bytes it serves still differ, so the check asks again
+    (`target_changed`) and the earlier choice writes nothing.
+
+    Negative control (the branch before this test): with no picture read on
+    either side and the same file, the choice was carried."""
+    with _cover_prepared(
+        tmp_path,
+        duplicate_size=(1200, 1800),
+        readable_current=False,
+        abs_state=CoverSourceState.DECODE_FAILED,
+        abs_digest=hashlib.sha256(b"first undecodable cover").hexdigest(),
+    ) as prepared:
+        repository = prepared.repository
+        _service(prepared)
+        decision, _chosen = _choose(prepared)
+        report = MetadataReport.create(
+            target=prepared.report.target,
+            file=prepared.report.file,
+            local_claims=prepared.report.local_claims,
+            local_reasons=prepared.report.local_reasons,
+            providers=prepared.report.providers,
+            cover_sources=tuple(
+                dataclasses.replace(
+                    source,
+                    original_digest=hashlib.sha256(
+                        b"second undecodable cover"
+                    ).hexdigest(),
+                )
+                if source.kind is CoverSourceKind.ABS
+                else source
+                for source in prepared.report.cover_sources
+            ),
+        )
+        later, _ = _read_again(prepared.root, repository, report, prepared.report)
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome, carried) == (
+            decision.decision_id,
+            later.review_case_id,
+            "target_changed",
+            None,
+        )
+        assert "cover" in [item["destination"] for item in _attention(repository)]
         with pytest.raises(FieldEffectError, match="authority"):
             PersistedFieldEffectAuthority(repository).resolve(decision)
         assert_record_recomputes(repository._connection)

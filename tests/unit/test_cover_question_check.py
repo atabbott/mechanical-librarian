@@ -31,12 +31,6 @@ _ANSWER = CheckedCover(
     chosen_over=(_CURRENT,),
     cover_file_same=True,
 )
-_INCUMBENT: dict[str, Any] = {
-    "candidate_kind": "candidate",
-    "transport_sha256": "d" * 64,
-    "original_sha256": _CURRENT,
-    "incumbent": True,
-}
 
 
 def _candidate(**changes: Any) -> dict[str, Any]:
@@ -52,58 +46,49 @@ def _candidate(**changes: Any) -> dict[str, Any]:
 
 
 def test_the_same_picture_offered_again_is_carried() -> None:
-    assert check_cover_question(_ANSWER, [_INCUMBENT, _candidate()]) == (
+    assert check_cover_question(_ANSWER, [_candidate()], _CURRENT) == (
         QuestionStep("carried")
     )
 
 
 @pytest.mark.parametrize(
-    ("answer", "candidates", "outcome"),
+    ("answer", "served", "outcome"),
     [
-        (
-            _ANSWER,
-            [{**_INCUMBENT, "original_sha256": "e" * 64}, _candidate()],
-            "target_changed",
-        ),
-        (_ANSWER, [_candidate()], "target_changed"),
-        (dataclasses.replace(_ANSWER, chosen_over=(None,)), [_candidate()], "carried"),
-        (
-            dataclasses.replace(_ANSWER, chosen_over=(None,)),
-            [_INCUMBENT, _candidate()],
-            "target_changed",
-        ),
-        (
-            dataclasses.replace(_ANSWER, cover_file_same=False),
-            [_INCUMBENT, _candidate()],
-            "carried",
-        ),
-        (dataclasses.replace(_ANSWER, chosen_over=None), [_candidate()], "carried"),
+        (_ANSWER, "e" * 64, "target_changed"),
+        (_ANSWER, None, "target_changed"),
+        (dataclasses.replace(_ANSWER, chosen_over=(None,)), None, "carried"),
+        (dataclasses.replace(_ANSWER, chosen_over=(None,)), _CURRENT, "target_changed"),
+        (dataclasses.replace(_ANSWER, cover_file_same=False), _CURRENT, "carried"),
+        (dataclasses.replace(_ANSWER, chosen_over=None), "e" * 64, "carried"),
         (
             dataclasses.replace(_ANSWER, chosen_over=None, cover_file_same=False),
-            [_INCUMBENT, _candidate()],
+            _CURRENT,
             "target_changed",
         ),
         (
             dataclasses.replace(_ANSWER, chosen_over=(None,), cover_file_same=False),
-            [_candidate()],
+            None,
             "target_changed",
         ),
     ],
     ids=[
-        "another_current_cover",
-        "the_current_cover_no_longer_reads",
-        "still_no_current_cover",
-        "a_current_cover_where_there_was_none",
-        "same_picture_in_another_file",
-        "comparison_gone_same_file",
-        "comparison_gone_another_file",
-        "an_unread_cover_in_another_file",
+        "other_bytes_served",
+        "no_cover_served_now",
+        "still_no_cover_served",
+        "a_cover_served_where_there_was_none",
+        "same_bytes_in_another_file",
+        "reading_gone_same_file",
+        "reading_gone_another_file",
+        "nothing_served_and_another_file",
     ],
 )
 def test_the_choice_stands_only_over_the_cover_it_was_chosen_over(
-    answer: CheckedCover, candidates: list[dict[str, Any]], outcome: str
+    answer: CheckedCover, served: str | None, outcome: str
 ) -> None:
-    step = check_cover_question(answer, candidates)
+    """The bytes Audiobookshelf served are compared whether or not they
+    decoded, so a picture that does not decode, replaced by another that
+    does not either, is told apart by its bytes (#2332)."""
+    step = check_cover_question(answer, [_candidate()], served)
     assert step == QuestionStep(outcome)  # type: ignore[arg-type]  # reason: a parametrized outcome literal.
 
 
@@ -156,7 +141,7 @@ def test_the_choice_stands_only_over_the_cover_it_was_chosen_over(
 def test_anything_but_the_same_eligible_picture_is_asked_again(
     answer: CheckedCover, candidates: list[dict[str, Any]], outcome: str
 ) -> None:
-    step = check_cover_question(answer, candidates)
+    step = check_cover_question(answer, candidates, _CURRENT)
     assert step == QuestionStep(outcome)  # type: ignore[arg-type]  # reason: a parametrized outcome literal.
     assert step.outcome not in PROVISIONAL_CARRY_OUTCOMES
 
@@ -166,7 +151,7 @@ def test_an_unconfirmed_match_the_owner_confirmed_is_carried() -> None:
         identity={"outcome": "plausible_match"}, match_state="match_not_confirmed"
     )
     answer = dataclasses.replace(_ANSWER, confirmed_unverified=True)
-    assert check_cover_question(answer, [_INCUMBENT, candidate]) == (
+    assert check_cover_question(answer, [candidate], _CURRENT) == (
         QuestionStep("carried")
     )
 
@@ -184,7 +169,7 @@ def test_resume_and_plan_steps_come_first(
     changes: dict[str, Any], step: QuestionStep
 ) -> None:
     answer = dataclasses.replace(_ANSWER, **changes)
-    assert check_cover_question(answer, [_candidate()]) == step
+    assert check_cover_question(answer, [_candidate()], _CURRENT) == step
 
 
 def test_the_first_offered_candidate_with_the_digest_is_the_match() -> None:

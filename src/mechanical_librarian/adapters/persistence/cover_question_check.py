@@ -8,8 +8,9 @@ change for one (#2289).
 `check_cover_answer` runs inside the comparison's own transaction, before
 Automatic's admission, and writes the answer's `carry_outcomes` row: `carried`
 where the comparison offers the same picture, by its transport digest, over
-the cover the owner chose it over (as the comparison they chose on read it,
-or by its file once that comparison is gone), and the carried decision, formed by the decision store's recorder, moves the
+the cover the owner chose it over (by the bytes Audiobookshelf served, as
+the reading they chose on recorded them, or by its file once that reading is
+gone), and the carried decision, formed by the decision store's recorder, moves the
 pointer to its own owner selection; otherwise the cover is asked again on the
 case, with the pointer kept and settling nothing there. While a write of the
 answer is under way or a Resume over it is open, or after a published case's
@@ -45,7 +46,9 @@ from mechanical_librarian.adapters.persistence.question_check_runner import (
     _chain_plan,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.domain.cover_evidence import CoverSourceKind
 from mechanical_librarian.domain.human_decision import HumanDecisionError
+from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.owner_field_answer import ItemKey
 from mechanical_librarian.domain.question_check import (
     PROVISIONAL_CARRY_OUTCOMES,
@@ -203,14 +206,17 @@ def check_cover_answer(
             plan=plan,
             transport_sha256=cast("str | None", row[6]),
             confirmed_unverified=bool(row[8]),
-            chosen_over=_chosen_over(connection, str(row[10])),
+            chosen_over=_served_cover(connection, str(row[10])),
             cover_file_same=_cover_file(json.loads(str(row[11])))
             == _cover_file(case.target),
         )
         candidates = cast(
             "list[Mapping[str, object]]", consideration.get("candidates") or []
         )
-        step = check_cover_question(answer, candidates)
+        served = _served_cover(connection, str(consideration["consideration_id"]))
+        if served is None:
+            raise MetadataReportError("cover comparison report is unavailable")
+        step = check_cover_question(answer, candidates, served[0])
         outcome: CarryOutcome | None = step.outcome
         if outcome is None or outcome == row[9]:
             connection.execute("RELEASE cover_question_check")
@@ -245,19 +251,34 @@ def check_cover_answer(
         put_off_refused_check(connection, case_id, at)
 
 
-def _chosen_over(
+def _served_cover(
     connection: sqlite3.Connection, consideration_id: str
 ) -> tuple[str | None] | None:
-    """What comparison ``consideration_id``, the one an owner chose a cover
-    on, read of the cover Audiobookshelf held then: ``(digest,)``, None in it
-    where none read; None where the comparison is no longer stored, as after
-    `regenerate-derived`, which keeps the choice and not its comparison."""
+    """What Audiobookshelf served as the work's cover for the reading that
+    comparison ``consideration_id`` compared: ``(digest,)``, the SHA-256 of
+    the bytes, decoded or refused, as a cover write binds them
+    (`cover_pre_value`), None in it where none were served; None where the
+    comparison is no longer stored, as after `regenerate-derived`, which
+    keeps an owner's choice and not the comparison it was made on."""
     row = connection.execute(
-        "SELECT json_extract(document,'$.incumbent_digest') "
-        "FROM cover_considerations WHERE consideration_id=?",
+        "SELECT report.document FROM cover_considerations consideration "
+        "JOIN metadata_reports report ON report.report_id=consideration.report_id "
+        "WHERE consideration.consideration_id=?",
         (consideration_id,),
     ).fetchone()
-    return None if row is None else (cast("str | None", row[0]),)
+    if row is None:
+        return None
+    report = MetadataReport.from_json(str(row[0]))
+    return (
+        next(
+            (
+                source.bytes_digest
+                for source in report.cover_sources
+                if source.kind is CoverSourceKind.ABS
+            ),
+            None,
+        ),
+    )
 
 
 def _cover_file(target: object) -> object:

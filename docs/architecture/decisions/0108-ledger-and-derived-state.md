@@ -293,9 +293,9 @@ before the latest regeneration and not written is checked on each new case,
 at its first complete comparison, and skipped once that case has an outcome
 row for it (#2154): when that
 comparison offers a candidate with the same transport digest, over the cover
-Audiobookshelf held when the owner chose (by its picture in the comparison
-they chose on, or by its cover file once a regeneration has dropped that
-comparison), the server
+Audiobookshelf held when the owner chose (by the bytes it served for the
+reading they chose on, decoded or not, and by its cover file where neither
+reading was served any or a regeneration has dropped that reading), the server
 records a carried owner decision for it on the new case, with its own
 selection, and moves the pointer there; otherwise the cover is asked again,
 the pointer stays and settles nothing on that case, and the outcome is a
