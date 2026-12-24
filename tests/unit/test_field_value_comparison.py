@@ -315,13 +315,19 @@ _FORMAT_CHARACTERS = {
     "word_joiner": "a\u2060b",
     "byte_order_mark": "a\ufeffb",
     "only_format": "\u200b",
+    "broken_pattern": "C\u200b:\\x",
 }
 
 
 @pytest.mark.parametrize(
     "destination",
-    (TargetDestination.TAGS, TargetDestination.GENRES, TargetDestination.AUTHORS),
-    ids=("tags", "genres", "authors"),
+    (
+        TargetDestination.TAGS,
+        TargetDestination.GENRES,
+        TargetDestination.NARRATORS,
+        TargetDestination.AUTHORS,
+    ),
+    ids=("tags", "genres", "narrators", "authors"),
 )
 @pytest.mark.parametrize(
     "current", _FORMAT_CHARACTERS.values(), ids=_FORMAT_CHARACTERS.keys()

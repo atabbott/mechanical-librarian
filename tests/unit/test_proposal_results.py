@@ -814,8 +814,20 @@ def test_actual_predecessor_producer_is_rejected(version, source_sha):
 
 @pytest.mark.parametrize(
     "current",
-    ("\U0001f469\u200d\U0001f4bb", "soft\u00adhyphen", "a\u2060b", "a\ufeffb"),
-    ids=("zero_width_joiner", "soft_hyphen", "word_joiner", "byte_order_mark"),
+    (
+        "\U0001f469\u200d\U0001f4bb",
+        "soft\u00adhyphen",
+        "a\u2060b",
+        "a\ufeffb",
+        "C\u200b:\\x",
+    ),
+    ids=(
+        "zero_width_joiner",
+        "soft_hyphen",
+        "word_joiner",
+        "byte_order_mark",
+        "broken_pattern",
+    ),
 )
 def test_a_current_tag_or_genre_with_format_characters_gets_a_proposal(
     current: str,
