@@ -95,8 +95,12 @@ def _prepared(client: httpx.Client) -> str:
 
 def test_demo_library_prepares_into_what_the_readme_shows(tmp_path: Path) -> None:
     with running_demo(tmp_path) as demo:
+        # The demo is on loopback, so no proxy from the environment applies.
         client = httpx.Client(
-            base_url=demo.origin, headers={"origin": demo.origin}, timeout=30
+            base_url=demo.origin,
+            headers={"origin": demo.origin},
+            timeout=30,
+            trust_env=False,
         )
         with client:
             _set_up(client, demo)
