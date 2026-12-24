@@ -301,6 +301,7 @@ def test_the_checksum_command_passes_on_the_release_manifest_with_only_the_bundl
     assert check.run(*command, cwd=built.archive.parent) == (
         f"{built.archive.name}: OK"
     )
+    check.verify_download(built.archive, "p")
     install = check.unpack(built.archive, tmp_path / "install")
     assert install.name == "mechanical-librarian-1.0.0-rc.1"
     assert (install / "compose.yaml").is_file()
@@ -308,10 +309,9 @@ def test_the_checksum_command_passes_on_the_release_manifest_with_only_the_bundl
 
 def test_the_checksum_command_refuses_a_changed_archive(tmp_path: Path) -> None:
     built = _release_download(tmp_path)
-    command = check.install_command(check.INSTALL_COMMANDS[0], "p")
     built.archive.write_bytes(built.archive.read_bytes() + b"\0")
     with pytest.raises(check.CheckError, match="checksum_mismatch"):
-        check.run(*command, cwd=built.archive.parent, step="checksum_mismatch")
+        check.verify_download(built.archive, "p")
 
 
 def test_the_checksum_command_refuses_a_manifest_without_the_bundle(
@@ -319,9 +319,25 @@ def test_the_checksum_command_refuses_a_manifest_without_the_bundle(
 ) -> None:
     built = _assemble(tmp_path / "download")
     built.checksums.write_text(check.release_manifest(""), encoding="utf-8")
-    command = check.install_command(check.INSTALL_COMMANDS[0], "p")
     with pytest.raises(check.CheckError, match="checksum_mismatch"):
-        check.run(*command, cwd=built.archive.parent, step="checksum_mismatch")
+        check.verify_download(built.archive, "p")
+
+
+@pytest.mark.parametrize(
+    "output",
+    ["", "image.txt: OK", "other-bundle.tar.gz: OK", "{name}: OK\n{name}: OK"],
+    ids=["silent_success", "sibling_only", "other_name", "twice"],
+)
+def test_a_download_passes_only_on_one_ok_line_for_its_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    # macOS's sha256sum exits 0 with no output when nothing listed is present.
+    built = _release_download(tmp_path)
+    monkeypatch.setattr(
+        check, "run", lambda *command, **options: output.format(name=built.archive.name)
+    )
+    with pytest.raises(check.CheckError, match="checksum_mismatch"):
+        check.verify_download(built.archive, "p")
 
 
 def test_the_checksum_command_refuses_a_second_bundle_line_that_differs(
@@ -330,9 +346,8 @@ def test_the_checksum_command_refuses_a_second_bundle_line_that_differs(
     built = _release_download(tmp_path)
     with built.checksums.open("a", encoding="utf-8") as manifest:
         manifest.write(f"{'0' * 64}  {built.archive.name}\n")
-    command = check.install_command(check.INSTALL_COMMANDS[0], "p")
     with pytest.raises(check.CheckError, match="checksum_mismatch"):
-        check.run(*command, cwd=built.archive.parent, step="checksum_mismatch")
+        check.verify_download(built.archive, "p")
 
 
 def test_a_run_that_stops_before_tagging_removes_no_tag(

@@ -214,6 +214,21 @@ def release_manifest(bundle_line: str) -> str:
     return "".join(siblings) + bundle_line
 
 
+def verify_download(archive: Path, project: str) -> None:
+    """Run the notes' checksum command and require its `OK` line for `archive`.
+
+    The exit status alone is not enough: macOS's `sha256sum` succeeds silently
+    when no listed file is present, and a sibling alone can pass.
+    """
+    output = run(
+        *install_command(INSTALL_COMMANDS[0], project),
+        cwd=archive.parent,
+        step="checksum_mismatch",
+    )
+    if output.splitlines().count(f"{archive.name}: OK") != 1:
+        raise CheckError("checksum_mismatch")
+
+
 def install_command(command: str, project: str) -> list[str]:
     """One command of INSTALL.md as this check runs it.
 
@@ -791,11 +806,7 @@ def install_and_check(
             release_manifest(bundle.checksums.read_text(encoding="utf-8")),
             encoding="utf-8",
         )
-        run(
-            *install_command(checksum, project),
-            cwd=bundle.archive.parent,
-            step="checksum_mismatch",
-        )
+        verify_download(bundle.archive, project)
         install = unpack(bundle.archive, work / "install")
         report.record("bundle_checked_and_unpacked", True, install.name)
         check_port_override(install, project, report)

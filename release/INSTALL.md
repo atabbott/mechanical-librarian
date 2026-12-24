@@ -30,7 +30,9 @@ files again.
 
 `FAILED` means the bundle does not match the release. `no file was
 verified` means `SHA256SUMS` has no line for the bundle under its current
-name. You likely downloaded the wrong `SHA256SUMS` or renamed the bundle.
+name. On macOS, the built-in `sha256sum` prints nothing in that case and
+reports success, so treat no output the same way. You likely downloaded
+the wrong `SHA256SUMS` or renamed the bundle.
 
 ## Install
 
