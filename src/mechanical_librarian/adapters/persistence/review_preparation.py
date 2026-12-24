@@ -52,6 +52,7 @@ aggregate moves, as long as its delegating stub stays on the repository.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sqlite3
 import sys
@@ -451,18 +452,50 @@ _ANSWER_HOLD_SQL = (
     "WHERE hold.engine=json_extract(consideration.document,'$.reviewer_engine') "
     "AND hold.access_revision=:ready)"
 )
-# Whether `consideration` is its service's oldest current failed answer the
-# owner has not decided: the one a paused service's check asks (#2279).
-_OLDEST_FAILED_ANSWER_SQL = (
-    "consideration.consideration_id=(SELECT oldest.consideration_id "
-    "FROM current_cover_considerations oldest_pointer "
-    "JOIN cover_considerations oldest "
-    "ON oldest.consideration_id=oldest_pointer.consideration_id WHERE "
-    + _FAILED_ANSWER_SQL.replace("consideration.", "oldest.")
-    + " AND json_extract(oldest.document,'$.reviewer_engine') "
-    "IS json_extract(consideration.document,'$.reviewer_engine') "
-    "ORDER BY oldest.occurred_at,oldest.consideration_id LIMIT 1)"
+# Whether `consideration` is its paused service's check, one of the
+# answers `paused_answer_checks` names in the JSON array `:checks` (#2279).
+_CHECKED_ANSWER_SQL = (
+    "consideration.consideration_id IN (SELECT value FROM json_each(:checks))"
 )
+# The current failed answers the owner has not decided, on a service paused
+# at the live access revision `:ready`, oldest first (#2279).
+_PAUSED_ANSWERS_SQL = (
+    "SELECT json_extract(consideration.document,'$.reviewer_engine'),"
+    "consideration.consideration_id FROM current_cover_considerations pointer "
+    "JOIN cover_considerations consideration "
+    "ON consideration.consideration_id=pointer.consideration_id "
+    "JOIN reviewer_service_holds hold "
+    "ON hold.engine=json_extract(consideration.document,'$.reviewer_engine') "
+    "AND hold.access_revision=:ready WHERE "
+    + _FAILED_ANSWER_SQL
+    + " ORDER BY consideration.occurred_at,consideration.consideration_id"
+)
+
+
+def paused_answer_checks(
+    connection: sqlite3.Connection, ready_revision: int | None
+) -> str:
+    """The failed answer each paused service's check asks (#2279): its
+    oldest current one the owner has not decided, as the JSON array
+    `_FAILED_ANSWER_DUE_SQL` reads as `:checks`. Read once for a discovery
+    pass, a reviewer save or a projection, not once per comparison."""
+    if (
+        ready_revision is None
+        or connection.execute(
+            "SELECT 1 FROM reviewer_service_holds WHERE access_revision=?",
+            (ready_revision,),
+        ).fetchone()
+        is None
+    ):
+        return "[]"
+    checks: dict[str, str] = {}
+    for engine, consideration_id in connection.execute(
+        _PAUSED_ANSWERS_SQL, {"ready": ready_revision}
+    ):
+        checks.setdefault(engine, consideration_id)
+    return json.dumps(sorted(checks.values()))
+
+
 # Whether a current case's cover comparison `consideration` is due to be
 # compared again (#2289): it was made under another replay reference than the
 # live `:replay` (another cover policy, observer, contract or Book matching
@@ -470,9 +503,9 @@ _OLDEST_FAILED_ANSWER_SQL = (
 # answer failed and either was given at another recorded revision, was
 # refused for credit, or is due by its pace. A failure that recorded no
 # revision is due by its pace alone, so it cannot be asked again at every
-# discovery. While the answer's service is paused (#2279), only its oldest
-# failed answer is due, once its check is. With no live reference or no ready
-# reviewer that half is false.
+# discovery. While the answer's service is paused (#2279), only its check
+# (`:checks`) is due, once the pause lets one question through. With no live
+# reference or no ready reviewer that half is false.
 _FAILED_ANSWER_DUE_SQL = (
     "(:ready IS NOT NULL AND "
     + _FAILED_ANSWER_SQL
@@ -481,7 +514,7 @@ _FAILED_ANSWER_DUE_SQL = (
     + " IS NOT NULL THEN ("
     + _ANSWER_HOLD_SQL
     + "<=:now AND "
-    + _OLDEST_FAILED_ANSWER_SQL
+    + _CHECKED_ANSWER_SQL
     + ") ELSE (json_extract(consideration.document,'$.reviewer_access_revision') "
     "!= :ready OR " + _CREDIT_FAILURE_SQL + " OR " + _FAILED_ANSWER_PACE_SQL + ") END)"
 )
@@ -578,7 +611,12 @@ def request_cover_comparison(
     return _requeue_cover_comparisons(
         connection,
         _COVER_DUE_SQL,
-        {"replay": replay_reference, "ready": ready_revision, "now": updated_at},
+        {
+            "replay": replay_reference,
+            "ready": ready_revision,
+            "now": updated_at,
+            "checks": paused_answer_checks(connection, ready_revision),
+        },
         updated_at,
         PreparationTrigger.REVIEWER_CHANGED,
     )
@@ -645,6 +683,7 @@ def cover_answer_due(
             "replay": replay_reference,
             "ready": ready_revision,
             "now": now,
+            "checks": paused_answer_checks(connection, ready_revision),
         },
     ).fetchone()
     return row is not None and bool(row[0])
@@ -1592,6 +1631,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                             "WHERE scan_id=? AND item_id=?",
                             (action.scan_id, candidate[0]),
                         )
+            checks = paused_answer_checks(self._connection, cover_ready_revision)
             for ordinal, entry in enumerate(
                 sorted(eligible, key=lambda value: value.item_id)
             ):
@@ -1606,6 +1646,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                         cover_policy_reference,
                         cover_replay_reference,
                         cover_ready_revision,
+                        checks,
                     ),
                 )
             # This scan takes over every work of its library (#2023): each
@@ -1776,7 +1817,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         ordinal: int,
         entry: CatalogueEntry,
         completed_at: int,
-        cover_authority: tuple[str | None, str | None, int | None],
+        cover_authority: tuple[str | None, str | None, int | None, str],
     ) -> None:
         """Carry one eligible item's work forward, or queue it afresh.
 
@@ -1786,7 +1827,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         cover policy (#1363), or is due to be compared again under the live
         replay reference and ready reviewer (#2289), goes back to projection,
         which compares it again. ``cover_authority`` is that policy
-        reference, replay reference and ready revision.
+        reference, replay reference and ready revision, and the paused
+        services' checks (`paused_answer_checks`).
         An unchanged failed work keeps its failure until it is due (#2198).
         Runs inside `complete_review_discovery`'s transaction.
         """
@@ -1946,7 +1988,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         action: PipelineAction,
         item_id: str,
         prepared: tuple[str | None, str | None, str | None],
-        cover_authority: tuple[str | None, str | None, int | None],
+        cover_authority: tuple[str | None, str | None, int | None, str],
         completed_at: int,
     ) -> tuple[str, str, str | None, str | None]:
         """Where an unchanged work prepared to the end resumes.
@@ -2000,10 +2042,10 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 (review_case_id,),
             )
             pending_description = False
-        policy, replay, ready = cover_authority
+        policy, replay, ready, checks = cover_authority
         stale_cover = (
             review_case_id is not None
-            and cover_authority != (None, None, None)
+            and (policy, replay, ready) != (None, None, None)
             and self._connection.execute(
                 "SELECT 1 FROM current_cover_considerations pointer "
                 "JOIN cover_considerations consideration "
@@ -2026,6 +2068,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     "replay": replay,
                     "ready": ready,
                     "now": completed_at,
+                    "checks": checks,
                 },
             ).fetchone()
             is not None

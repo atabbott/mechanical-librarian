@@ -20,6 +20,7 @@ from mechanical_librarian.adapters.persistence.cover_considerations import (
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
     _COVER_DUE_SQL,
+    paused_answer_checks,
 )
 
 _REPLAY = "cover_replay_" + "a" * 64
@@ -97,7 +98,13 @@ def _due(connection: sqlite3.Connection, consideration_id: str, now: int) -> boo
     (due,) = connection.execute(
         "SELECT " + _COVER_DUE_SQL + " FROM cover_considerations consideration "
         "WHERE consideration_id=:id",
-        {"id": consideration_id, "replay": _REPLAY, "ready": 7, "now": now},
+        {
+            "id": consideration_id,
+            "replay": _REPLAY,
+            "ready": 7,
+            "now": now,
+            "checks": paused_answer_checks(connection, 7),
+        },
     ).fetchone()
     return bool(due)
 
