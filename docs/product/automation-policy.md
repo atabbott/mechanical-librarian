@@ -490,6 +490,14 @@ qualification never measured. Beside a different language, a value that only
 respells the current one is not offered. Region is not written, and base or
 script disagreements stay your choice. No language is inferred.
 
+A current value of `und`, in any letter case, says the language is not known.
+It counts as an empty field and is never offered as a choice. An empty
+language is filled with the language the work's own file states. When the file
+states none, or states `und`, the field is filled when at least two
+independent sources name one language and nothing names another. With one
+source alone, or two sources that repeat one record, the field still needs
+your choice. An audiobook is also filled from its matched recording.
+
 ## Description
 
 Ebook `safe_plain_text` fills an empty description from one source record tied

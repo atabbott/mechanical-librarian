@@ -1766,6 +1766,14 @@ brackets are GitHub issues.
   field showed only its current value, and a cover said no value was chosen
   for you. Nothing was lost, and both were written once writes resumed
   (#2264).
+- **Derived regeneration required.** A language of `und`, in any letter case,
+  means the language is not known, and counts as an empty field. When a work's
+  file states no language, the field is now filled once at least two
+  independent sources name one language and nothing names another. An ebook
+  marked `UND` whose sources say English is written as "English" without
+  asking you. One source alone still asks, and so does any disagreement, such
+  as a Dutch tag against English sources. An audiobook's regional tag such as
+  `en-GB` still asks (#2251).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,

@@ -43,7 +43,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v37"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v38"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -288,6 +288,7 @@ _RULE_TABLE = {
     "candidate": {
         "compiler_admission_required": True,
         "local_evidence_required_except": ["authors"],
+        "language_fill_without_local_evidence": "sole_candidate_and_two_independent_providers",
         "proposal_evidence_sufficiency_required_for": ["authors", "title"],
         "same_candidate_provider_correlation_required_for": ["title"],
         "source_evidence_report_only_destinations": sorted(
@@ -1034,6 +1035,16 @@ def _candidate_is_eligible(
     minimum_provider_correlations = (
         2 if provider_consensus_title and not field_support else 1
     )
+    # An empty or undetermined language has no value in the file to agree
+    # with, so two independent sources naming the only language offered fill
+    # it (#2251). A second language is a conflict and never reaches here.
+    source_language_fill = (
+        destination == "language"
+        and candidate["assessment"] == "fills_empty"
+        and len(cast("list[object]", proposal["candidates"])) == 1
+        and support["local_evidence"] == 0
+        and support["independent_provider_correlations"] >= 2
+    )
     if (
         (
             not source_evidence_report_only
@@ -1054,6 +1065,7 @@ def _candidate_is_eligible(
             and not field_support
             and not decoration_tidy_title
             and not independent_title
+            and not source_language_fill
             and support["local_evidence"] != (0 if provider_consensus_title else 1)
         )
         or (

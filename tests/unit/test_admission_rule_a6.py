@@ -224,17 +224,43 @@ def test_candidate_and_field_states_are_not_checks() -> None:
     ]
 
 
-def test_the_checkout_engine_is_mirrored_by_the_v23_table() -> None:
+def test_the_checkout_engine_is_mirrored_by_the_v30_table() -> None:
     # A policy-version bump on main must revisit the mirror (and the
     # relaxations, which run under it).
-    assert a6.table_for(shadow_decision.DECISION_POLICY_VERSION) == "v23"
+    assert a6.table_for(shadow_decision.DECISION_POLICY_VERSION) == "v30"
+    assert a6.table_for("deterministic-shadow-decision-policy-v29") == "v23"
     assert a6.table_for("deterministic-shadow-decision-policy-v22") == "v22"
     assert a6.table_for("deterministic-shadow-decision-policy-v23") == "v23"
     assert a6.table_for("deterministic-shadow-decision-policy-v9") == "v9"
     assert a6.table_for("deterministic-shadow-decision-policy-v12") is None
     # Outside the mirrored range: a later engine is never read as v22.
     assert a6.table_for("deterministic-shadow-decision-policy-v21") is None
-    assert a6.table_for("deterministic-shadow-decision-policy-v38") is None
+    assert a6.table_for("deterministic-shadow-decision-policy-v39") is None
+
+
+def test_the_v38_table_passes_a_two_source_fill_of_an_empty_language() -> None:
+    """Main fills an empty language on two sources alone (#2251), so that is
+    no longer a relaxation; replacing a language on sources alone still is."""
+    text = Sentinels()
+    fill = _candidate(text, assessment="fills_empty", local=0, correlations=2)
+    proposal = _proposal(text, "language", [fill])
+    assert a6.failing_checks(proposal, fill, "v23", report_only=True) == (
+        "support_local",
+    )
+    assert a6.failing_checks(proposal, fill, "v38", report_only=True) == ()
+    assert a6.relax(proposal) == ("main_passes", None)
+    one = dataclasses.replace(fill, correlations=1)
+    rival = _candidate(text, assessment="fills_empty", local=0, correlations=1)
+    replace = dataclasses.replace(fill, assessment="replaces_target")
+    for candidates in ([one], [fill, rival], [replace]):
+        refused = _proposal(text, "language", candidates)
+        assert a6.failing_checks(refused, candidates[0], "v38", report_only=True) == (
+            "support_local",
+        )
+    publisher = _proposal(text, "publisher", [fill])
+    assert a6.failing_checks(publisher, fill, "v38", report_only=True) == (
+        "support_local",
+    )
 
 
 def test_a_degraded_candidate_fails_its_own_check_from_v23() -> None:

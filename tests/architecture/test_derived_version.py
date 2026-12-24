@@ -209,6 +209,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # An owner's chosen description not yet written is checked on its own
     # case, and is asked again once it can no longer write (#2175).
     65: ("8eb4056d8a6be02cee0919c22d7ef4d8cdf042a786c0f79c76c7b2a3acc2f3fd", 2175),
+    # An empty or undetermined language is filled on two independent sources
+    # with no local evidence (#2251; shadow decision policy v38).
+    66: ("f01d4178efe57a17f41c3ccad50612b40e51b13c582b5b30a08bd6a5047d793b", 2251),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

@@ -167,6 +167,29 @@ languages books are most often sold in, in `domain/language_names.py`. It names
 The value written is still the display name, so "Deutsch" becomes "German" as
 `de` does. A tag is still read before a name.
 
+## Amendment: two sources fill a language that names none (#2251)
+
+Status: accepted (accepted by the owner on 2026-12-16) (#2251)
+
+`und` in any letter case already gave no authority: a current `und` is read as
+an empty field, and `und` evidence is never an alternative. The decision step
+still asked, because a language candidate needed the file's own language
+beside it, and a file that says `und` or nothing has none. On one full
+library seven ebooks asked for this reason.
+
+An empty or undetermined language is now filled without the file's own
+language when the candidate fills an empty field, it is the only candidate,
+and at least two independent source correlations support it. Several sources
+repeating one upstream record remain one correlation. A second language, from
+a source or the file, is still a `field_policy_conflict` and stays the
+owner's, and so does a current value that names another language (#2256).
+Respelling, the audiobook regional tag and the library's own language list
+(`library_languages_valid`) are unchanged. This switches on a narrowed form
+of `language_two_correlations_without_local`
+([ADR-0092](0092-keep-the-automatic-decision-abstention-gate.md)). Decision
+policy `deterministic-shadow-decision-policy-v38` and derived version 66
+carry the change; the proposal policy does not move.
+
 ## Alternatives considered
 
 ### Preserve one alternative per representation

@@ -236,6 +236,38 @@ def test_report_only_source_evidence_still_requires_local_support(destination) -
     assert "insufficient_support" == decision.reason_code
 
 
+@pytest.mark.parametrize(
+    "destination, assessment, sources, candidate_count, recommendation",
+    (
+        ("language", "fills_empty", 2, 1, "recommend_candidate"),
+        ("language", "fills_empty", 3, 1, "recommend_candidate"),
+        ("language", "fills_empty", 1, 1, "manual"),
+        # A current language is never replaced on sources alone (#2256).
+        ("language", "replaces_target", 2, 1, "manual"),
+        # A second language beside it is the owner's choice.
+        ("language", "fills_empty", 2, 2, "manual"),
+        ("publisher", "fills_empty", 2, 1, "manual"),
+    ),
+)
+def test_only_an_empty_language_is_filled_by_two_sources_without_file_evidence(
+    destination, assessment, sources, candidate_count, recommendation
+) -> None:
+    data = json.loads(
+        _packet(
+            destination,
+            provider_support=sources,
+            local_support=0,
+            candidate_count=candidate_count,
+        ).to_json()
+    )
+    for candidate in data["proposals"][0]["candidates"]:
+        candidate["assessment"] = assessment
+    decision = decide_shadow_packet(_rebuild(data)).decisions[0]
+    assert decision.recommendation == recommendation
+    if recommendation == "manual":
+        assert decision.reason_code == "insufficient_support"
+
+
 def test_ambiguous_report_only_source_candidates_abstain() -> None:
     decision = decide_shadow_packet(
         _packet("publisher", provider_support=0, candidate_count=2)
