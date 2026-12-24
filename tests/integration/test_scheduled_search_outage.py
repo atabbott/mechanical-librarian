@@ -26,6 +26,7 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     _newly_failed,
 )
 from mechanical_librarian.domain.metadata_report import (
+    PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
     MetadataReport,
     ProviderObservation,
     ProviderStatus,
@@ -169,9 +170,15 @@ def test_a_scheduled_search_with_a_source_down_keeps_the_owners_waiting_choice(
 _TWO_ISBNS = (("9780306406157", "ebook"), ("9781861972712", "ebook"))
 
 
-def _lanes(*down: tuple[str, int]) -> MetadataReport:
+def _lanes(
+    *down: tuple[str, int], empty: tuple[tuple[str, int], ...] = ()
+) -> MetadataReport:
+    """Both sources over two ISBNs, the lanes in `down` unreachable and those
+    in `empty` answering that they found nothing."""
+    statuses = dict.fromkeys(down, ProviderStatus.UNAVAILABLE)
+    statuses.update(dict.fromkeys(empty, ProviderStatus.NO_MATCH))
     return isbn_title_report(
-        titles=(FIRST, SECOND), isbns=_TWO_ISBNS, unavailable_lanes=frozenset(down)
+        titles=(FIRST, SECOND), isbns=_TWO_ISBNS, lane_statuses=statuses
     )
 
 
@@ -206,6 +213,18 @@ def test_sources_are_compared_lane_by_lane(
     anew: bool,
 ) -> None:
     assert _newly_failed(_lanes(*now), _lanes(*prior)) is anew
+
+
+def test_a_lane_is_compared_by_its_own_status_not_the_sources() -> None:
+    """A source whose answering lane found nothing beside a lane that could
+    not be reached takes the failure as its own status. It still answered on
+    that lane, so only a lane that had not failed is a failure anew."""
+    one_empty = _lanes(("open_library", 1), empty=(("open_library", 0),))
+    assert one_empty.providers[1].status in PROVIDER_RECOVERY_ELIGIBLE_STATUSES
+    # Answered on lane 0 before, still down on lane 1 only: nothing new.
+    assert not _newly_failed(one_empty, _lanes(("open_library", 1)))
+    # Down on lane 1 before while lane 0 found nothing; now lane 0 is down.
+    assert _newly_failed(_lanes(("open_library", 0), ("open_library", 1)), one_empty)
 
 
 def test_a_source_down_as_a_whole_before_holds_nothing_back() -> None:

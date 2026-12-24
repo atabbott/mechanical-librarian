@@ -737,20 +737,29 @@ def _newly_failed(report: MetadataReport, prior: MetadataReport) -> bool:
     The two reports are compared source by source (ADR-0102 decision 5, as
     amended by #2357). A failure is a status provider recovery retries,
     because a later ask may answer differently; any other status is an
-    answer. A source fails anew when the whole source fails now and had not
-    failed in `prior`, or when one of its lanes fails now and that lane, by
-    identity, had not failed there while the source answered. A source absent
-    from `prior`, or one that had failed there as a whole, supported no value
-    in it, so its failure now changes nothing.
+    answer. A source that asked lanes is compared lane by lane, by lane
+    identity, because its own status is an aggregate in which one failing
+    lane can outrank another's `no_match`; a source that asked none is
+    compared by its status. A source fails anew when it answered in `prior`
+    and now fails where it had not failed there: on a lane that was not a
+    failing lane in `prior`, or, without lanes, as a whole. A source absent
+    from `prior`, or one that answered nothing there, supported no value in
+    it, so its failure now changes nothing.
     """
     failing = PROVIDER_RECOVERY_ELIGIBLE_STATUSES
     before = {provider.provider: provider for provider in prior.providers}
     for provider in report.providers:
         earlier = before.get(provider.provider)
-        if earlier is None or earlier.status in failing:
+        if earlier is None or (
+            all(lane.status in failing for lane in earlier.lanes)
+            if earlier.lanes
+            else earlier.status in failing
+        ):
             continue
-        if provider.status in failing:
-            return True
+        if not provider.lanes:
+            if provider.status in failing:
+                return True
+            continue
         failed_lanes = {
             lane.identity for lane in earlier.lanes if lane.status in failing
         }

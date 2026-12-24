@@ -201,19 +201,23 @@ its fields as they were.
 
 The rule now reads as follows. A failure is still a status in
 `PROVIDER_RECOVERY_ELIGIBLE_STATUSES`, and any other status is an answer. A
-source fails anew when either holds:
+source that answered in the prior report, on at least one lane or, if it asked
+none, by its status, fails anew when either holds:
 
-- the whole source fails in the new report and had not failed as a whole in
-  the prior report;
-- one of its lanes fails in the new report, and in the prior report the source
-  answered and that lane had not failed. A lane is one query, and it is the
-  same lane when its identity is the same.
+- it asked no lanes and its status fails in the new report;
+- one of its lanes fails in the new report, and that lane had not failed in
+  the prior report. A lane is one query, and it is the same lane when its
+  identity is the same.
+
+A source that asked lanes is compared lane by lane and never by its own
+status, which is an aggregate: one lane that could not answer can outrank
+another lane's `no_match`.
 
 When any source fails anew, everything stays and the mark is a week on
 (decision 3), as under the old rule. A source that the prior report did not
-have, or that had failed there as a whole or on the same lane, supported no
-value there. Its failure now changes nothing, and the other rules of decision
-5 decide.
+have, or that answered nothing there, supported no value there, and neither
+did a lane that had already failed there. Their failure now changes nothing,
+and the other rules of decision 5 decide.
 
 One case changes the other way: a failing source that the prior report did not
 have used to keep everything, and no longer holds the other sources back. The

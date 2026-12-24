@@ -641,9 +641,9 @@ and its report; one whose proposals differ is prepared again.
 A search in which a provider that answered in the current report could not
 answer, as [provider recovery](provider-recovery.md) counts it, replaces
 neither that report nor its case, and is tried again within the week. So does
-one in which a lane of such a provider could not answer and had answered
-there. A provider or lane that had already failed in the current report, or a
-provider that report does not have, holds nothing back.
+one in which a lane of such a provider could not answer and had not failed
+there. A lane that had already failed there, or a provider that answered
+nothing in the current report or is not in it, holds nothing back.
 A search that now identifies nothing never takes a case away.
 Hardcover, Open Library and Inventaire read a matched record their search
 dropped on a `record` lane, kept only if it still matches exactly
