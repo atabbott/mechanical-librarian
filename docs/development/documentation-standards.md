@@ -81,6 +81,38 @@ comes out twice, and the check below reads only open sections.
   production identifiers.
 - Write every link inline, as `[text](path.md)`.
 
+## README screenshots
+
+One command, run from the repository root, takes the README's screenshots:
+
+```text
+uv run python scripts/readme_screenshots.py OUTPUT_DIR
+```
+
+It needs Playwright's Chromium (`uv run playwright install chromium`, as
+[the testing strategy](testing-strategy.md) describes). It builds the frontend
+with `scripts/build_frontend.py`, which needs the Node and npm versions
+[`frontend/package.json`](../../frontend/package.json) pins. `--assets DIR`
+uses an existing build. It then runs the real service against a synthetic
+library of six public-domain books, kept in `tests/support/readme_demo.py`.
+Audiobookshelf, Open Library and Google Books are fakes on the same machine
+and the covers are drawn as it runs, so nothing reaches a real library, source
+or service. It completes setup through the real pages, gives write permission
+for the demo library and makes four owner choices: two title choices, a cover
+switch, and a title choice for a work that is edited in the fake
+Audiobookshelf first. Activity shows that last choice as asked again instead
+of written.
+
+It writes ten PNG files to `OUTPUT_DIR` and overwrites files with the same
+names: Library, Covers, Policy and Activity at 1280 × 860, and a sheet of
+three phone screens at 390 × 844, each at twice that resolution, in light and
+dark. A run with the frontend build took about three to four minutes.
+`tests/integration/test_readme_demo.py` (fast tier) pins what the demo library
+prepares into, and `tests/browser/test_readme_screenshots_browser.py` (browser
+tier) takes the light screens, so a product change that would change the
+pictures fails there first. Retake the screenshots when a screen they show
+changes, and commit only the files the README uses.
+
 ## What CI checks
 
 `scripts/verify_documentation_integrity.py` runs in the `fast-source` gate job.
