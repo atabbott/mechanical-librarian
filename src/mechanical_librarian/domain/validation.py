@@ -26,10 +26,10 @@ This module imports nothing from the project, so any layer may depend on it.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from ipaddress import ip_address
 from re import Pattern, fullmatch, search
-from typing import cast
+from typing import Literal, cast
 from unicodedata import category, normalize
 from urllib.parse import urlsplit
 
@@ -138,6 +138,26 @@ def literal(expected: object) -> FieldCheck:
     compares equal — the one hole the module exists to close.
     """
     return lambda value: type(value) is type(expected) and value == expected
+
+
+_BOOLEAN_CONSTANTS: tuple[object, ...] = (Literal[True], Literal[False])
+
+
+def boolean_constants_hold_booleans(
+    annotations: Mapping[str, object], value: object
+) -> bool:
+    """Whether each field annotated ``Literal[True]`` or ``Literal[False]``
+    that a decoded mapping carries holds a ``bool``.
+
+    Pydantic compares a boolean ``Literal`` by equality even in strict mode,
+    so 1, 0 and 0.0 pass it; a schema's ``const`` admits the boolean alone.
+    Anything but a mapping is left to the model's own checks.
+    """
+    return not isinstance(value, Mapping) or all(
+        type(value[name]) is bool
+        for name, annotation in annotations.items()
+        if annotation in _BOOLEAN_CONSTANTS and name in value
+    )
 
 
 def one_of(*values: str) -> FieldCheck:
