@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import http.server
 import json
+import socket
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, cast
@@ -12,6 +16,7 @@ import pytest
 
 from mechanical_librarian.adapters.reviewers import openrouter as module
 from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterReviewer
+from mechanical_librarian.adapters.reviewers.transport import BoundedTransport
 from mechanical_librarian.application.reviewer_contracts import (
     OpenRouterAccountStatus,
     OpenRouterReviewerError,
@@ -1394,3 +1399,420 @@ def test_taste_judge_refuses_another_profile_or_an_unadmitted_request() -> None:
             )
     finally:
         reviewer.close()
+
+
+# --- A question counted once it is sent (#2189) -------------------------------
+
+
+def _bounded(
+    handler: Callable[[httpx.Request], httpx.Response],
+    *,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> BoundedTransport:
+    return BoundedTransport(
+        "https://openrouter.ai",
+        {},
+        transport=httpx.MockTransport(handler),
+        timeout_seconds=30.0,
+        monotonic=monotonic,
+    )
+
+
+def _ask(transport: BoundedTransport, sent: list[int]) -> dict[str, object]:
+    return transport.json_request(
+        "POST",
+        "/api/v1/chat/completions",
+        1024,
+        transport.deadline(),
+        json_body={"question": 1},
+        on_sent=lambda: sent.append(1),
+    )
+
+
+@pytest.mark.parametrize("status", (200, 401, 429, 402, 404, 500, 302))
+def test_any_response_means_the_question_was_sent_once(status: int) -> None:
+    sent: list[int] = []
+    transport = _bounded(lambda _request: httpx.Response(status, json={}))
+    try:
+        if status == 200:
+            assert _ask(transport, sent) == {}
+        else:
+            with pytest.raises(OpenRouterReviewerError):
+                _ask(transport, sent)
+    finally:
+        transport.close()
+    assert sent == [1]
+
+
+@pytest.mark.parametrize(
+    ("error", "counted"),
+    (
+        (httpx.ReadTimeout, 1),
+        (httpx.ReadError, 1),
+        (httpx.RemoteProtocolError, 1),
+        (httpx.ConnectError, 0),
+        (httpx.ConnectTimeout, 0),
+        (httpx.WriteTimeout, 0),
+        (httpx.PoolTimeout, 0),
+        (httpx.LocalProtocolError, 0),
+    ),
+    ids=(
+        "read_timeout",
+        "read_error",
+        "remote_protocol",
+        "connect_error",
+        "connect_timeout",
+        "write_timeout",
+        "pool_timeout",
+        "local_protocol",
+    ),
+)
+def test_a_transport_failure_counts_only_a_read_after_the_question_left(
+    error: type[httpx.TransportError], counted: int
+) -> None:
+    """A transport that reports no trace events (MockTransport) shows a sent
+    question only by a failed read; a failure to connect or to write it, or
+    to get a connection at all, sent nothing."""
+    sent: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise error("synthetic", request=request)
+
+    transport = _bounded(handler)
+    try:
+        with pytest.raises(OpenRouterReviewerError):
+            _ask(transport, sent)
+    finally:
+        transport.close()
+    assert sent == [1] * counted
+
+
+def test_a_question_past_its_deadline_is_never_sent() -> None:
+    sent: list[int] = []
+    asked: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200, json={})
+
+    transport = _bounded(handler)
+    try:
+        with pytest.raises(OpenRouterReviewerError, match="^timed_out$"):
+            transport.json_request(
+                "POST",
+                "/api/v1/chat/completions",
+                1024,
+                time.monotonic() - 1,
+                json_body={},
+                on_sent=lambda: sent.append(1),
+            )
+    finally:
+        transport.close()
+    assert (sent, asked) == ([], [])
+
+
+class _FailingBody(httpx.SyncByteStream):
+    def __iter__(self) -> Iterator[bytes]:
+        yield b'{"partial":'
+        raise httpx.ReadError("synthetic")
+
+
+@pytest.mark.parametrize(
+    "failure", ("read_error", "deadline"), ids=("read_error", "deadline")
+)
+def test_a_body_that_fails_after_its_headers_is_counted_once(failure: str) -> None:
+    """The response's headers count the question; a body that then fails or
+    runs past the deadline does not count it again."""
+    sent: list[int] = []
+    if failure == "read_error":
+        transport = _bounded(
+            lambda _request: httpx.Response(200, stream=_FailingBody())
+        )
+        code = "unreachable"
+    else:
+        # The call starts at 0 and its body arrives after the 30-second budget.
+        moments = [0.0, 0.0, 0.0]
+        transport = _bounded(
+            lambda _request: httpx.Response(200, json={}),
+            monotonic=lambda: moments.pop(0) if moments else 31.0,
+        )
+        code = "timed_out"
+    try:
+        with pytest.raises(OpenRouterReviewerError, match=f"^{code}$"):
+            _ask(transport, sent)
+    finally:
+        transport.close()
+    assert sent == [1]
+
+
+@pytest.mark.parametrize(
+    ("answer", "outcome", "counted"),
+    (
+        ("valid", "answer", 1),
+        ("unreadable", "unknown_charge", 1),
+        ("refused", "rate_limited", 1),
+        ("timeout", "unknown_charge", 1),
+        ("unsent", "unreachable", 0),
+    ),
+    ids=("valid", "unreadable", "refused", "timeout", "unsent"),
+)
+def test_a_charged_requests_outcome_is_the_same_with_or_without_a_count(
+    answer: str, outcome: str, counted: int
+) -> None:
+    """Counting a sent completion changes nothing `charged_request` decides
+    about its charge (#2279)."""
+    from mechanical_librarian.application.cover_taste_contract import (
+        TasteChargeUnknownError,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if answer == "timeout":
+            raise httpx.ReadTimeout("synthetic", request=request)
+        if answer == "unsent":
+            raise httpx.ConnectError("synthetic", request=request)
+        if answer == "refused":
+            return httpx.Response(429)
+        if answer == "unreadable":
+            return httpx.Response(200, content=b"{not json")
+        return httpx.Response(200, json={"usage": {}})
+
+    def charged(on_sent: Callable[[], object] | None) -> str:
+        transport = _bounded(handler)
+        try:
+            transport.charged_request(
+                "/api/v1/chat/completions",
+                1024,
+                transport.deadline(),
+                {"question": 1},
+                30.0,
+                on_sent=on_sent,
+            )
+            return "answer"
+        except TasteChargeUnknownError:
+            return "unknown_charge"
+        except OpenRouterReviewerError as error:
+            return error.code
+        finally:
+            transport.close()
+
+    sent: list[int] = []
+    assert charged(None) == outcome
+    assert charged(lambda: sent.append(1)) == outcome
+    assert sent == [1] * counted
+
+
+# A real socket: httpcore reports the written body by its trace event.
+
+
+class _Held(http.server.BaseHTTPRequestHandler):
+    """Reads the whole request, then answers 200 only once the client has
+    counted it as sent, 503 if that never comes; or, `close`, answers
+    nothing."""
+
+    sent: threading.Event
+    close = False
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers["Content-Length"]))
+        if self.close:
+            self.close_connection = True
+            return
+        counted = self.sent.wait(2.0)
+        self.send_response(200 if counted else 503)
+        body = b"{}"
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args: object) -> None:
+        return None
+
+
+@contextmanager
+def _server(close: bool = False) -> Iterator[tuple[str, threading.Event]]:
+    event = threading.Event()
+    handler = type("Handler", (_Held,), {"sent": event, "close": close})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", event
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def _real(origin: str) -> BoundedTransport:
+    return BoundedTransport(origin, {}, transport=None, timeout_seconds=5.0)
+
+
+def test_a_question_is_counted_once_its_body_is_written() -> None:
+    """The server answers only after the count, so the count came when the
+    body was written, before any response: counting at the response alone
+    would leave it waiting, and the answer would be refused."""
+    sent: list[int] = []
+    with _server() as (origin, event):
+
+        def count() -> None:
+            sent.append(1)
+            event.set()
+
+        transport = _real(origin)
+        try:
+            response = transport.json_request(
+                "POST",
+                "/question",
+                1024,
+                transport.deadline(),
+                json_body={"question": 1},
+                on_sent=count,
+            )
+        finally:
+            transport.close()
+    assert (response, sent) == ({}, [1])
+
+
+def test_a_question_read_and_then_dropped_is_counted_once() -> None:
+    sent: list[int] = []
+    with _server(close=True) as (origin, _event):
+        transport = _real(origin)
+        try:
+            with pytest.raises(
+                OpenRouterReviewerError, match="^unreachable$"
+            ) as caught:
+                _ask(transport, sent)
+        finally:
+            transport.close()
+    assert isinstance(caught.value.__cause__, httpx.RemoteProtocolError)
+    assert sent == [1]
+
+
+def test_a_question_to_a_closed_port_is_not_counted() -> None:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    sent: list[int] = []
+    transport = _real(f"http://127.0.0.1:{port}")
+    try:
+        with pytest.raises(OpenRouterReviewerError, match="^unreachable$") as caught:
+            _ask(transport, sent)
+    finally:
+        transport.close()
+    assert isinstance(caught.value.__cause__, httpx.ConnectError)
+    assert sent == []
+
+
+# Each runner counts only its question, never the lookups before it.
+
+
+def _priced(model: str) -> dict[str, object]:
+    catalogue = _models(model)
+    entry = cast("list[dict[str, object]]", catalogue["data"])[0]
+    entry["pricing"] = {"prompt": "0.000001", "completion": "0.000002"}
+    return catalogue
+
+
+def _call(reviewer: OpenRouterReviewer, task: str, sent: Callable[[], object]) -> None:
+    from mechanical_librarian.application.reviewer_contracts import (
+        openrouter_taste_judge_profile,
+    )
+    from mechanical_librarian.domain.description_advice import (
+        DESCRIPTION_INSTRUCTION,
+        DESCRIPTION_OUTPUT_SCHEMA,
+    )
+    from tests.support import lab_reviewers
+    from tests.support.cover_taste import judge_request
+
+    if task == "cover":
+        reviewer.run(
+            openrouter_cover_profile("example/vision"),
+            b"instruction",
+            b"{}",
+            b"{}",
+            (),
+            sent=sent,
+        )
+    elif task == "description":
+        reviewer.run_description(
+            openrouter_profile("example/vision"),
+            DESCRIPTION_INSTRUCTION.encode(),
+            lab_reviewers.description_packet().encode(),
+            DESCRIPTION_OUTPUT_SCHEMA.encode(),
+            sent=sent,
+        )
+    else:
+        reviewer.run_taste_judge(
+            openrouter_taste_judge_profile("example/vision"),
+            judge_request(),
+            sent=sent,
+        )
+
+
+@pytest.mark.parametrize(
+    "task",
+    ("cover", "description", "taste_judge"),
+    ids=("cover", "description", "taste_judge"),
+)
+@pytest.mark.parametrize(
+    "lookup",
+    ("answered", "invalid_key", "other_model"),
+    ids=("answered", "invalid_key", "other_model"),
+)
+def test_each_runner_counts_its_question_after_the_lookups(
+    monkeypatch: pytest.MonkeyPatch, task: str, lookup: str
+) -> None:
+    """The question is counted once, after the key and catalogue lookups,
+    when its completion is posted; a lookup that refuses sends no question
+    and counts nothing."""
+    events: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        events.append(request.url.path)
+        if request.url.path == "/api/v1/key":
+            if lookup == "invalid_key":
+                return httpx.Response(401)
+            return httpx.Response(200, json=_key())
+        if request.url.path == "/api/v1/models":
+            model = "example/other" if lookup == "other_model" else "example/vision"
+            return httpx.Response(200, json=_priced(model))
+        content = (
+            '{"description":"Rewritten text.","disposition":"ready"}'
+            if task == "description"
+            else '{"result":"ok"}'
+        )
+        return httpx.Response(
+            200,
+            json={
+                "model": "example/vision",
+                "choices": [{"message": {"content": content}}],
+                "usage": {"total_tokens": 9},
+            },
+        )
+
+    monkeypatch.setattr(module, "admit_cover_review_request", lambda *_args: _Request())
+    reviewer = OpenRouterReviewer(
+        "synthetic-secret", "example/vision", transport=httpx.MockTransport(handler)
+    )
+    try:
+        if lookup == "answered":
+            _call(reviewer, task, lambda: events.append("sent"))
+        else:
+            with pytest.raises(OpenRouterReviewerError):
+                _call(reviewer, task, lambda: events.append("sent"))
+    finally:
+        reviewer.close()
+    assert (
+        events
+        == {
+            "answered": [
+                "/api/v1/key",
+                "/api/v1/models",
+                "/api/v1/chat/completions",
+                "sent",
+            ],
+            "invalid_key": ["/api/v1/key"],
+            "other_model": ["/api/v1/key", "/api/v1/models"],
+        }[lookup]
+    )

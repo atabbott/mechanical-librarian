@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,6 +39,7 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionPreferences,
     description_document,
 )
+from mechanical_librarian.domain.reviewer_access import ReviewerTask
 
 KEY = "synthetic-lab-key"
 # A reply whose kind is not "valid" is unusable in the named way.
@@ -535,6 +537,69 @@ def test_taste_judge_sends_thirteen_pngs_and_returns_the_text(
         assert real not in http.content.decode()
 
 
+@pytest.mark.parametrize(
+    "task", ("description", "taste_judge"), ids=("description", "taste_judge")
+)
+@pytest.mark.parametrize(
+    "outcome",
+    ("reply", "unsent", "other_profile"),
+    ids=("reply", "unsent", "other_profile"),
+)
+def test_a_question_is_counted_once_when_it_is_sent(
+    lab: LabCase, task: str, outcome: str
+) -> None:
+    """A question the lab received is counted once (#2189); one that could
+    not connect, or that the adapter refused for its profile before any
+    request, is not."""
+    from tests.support.cover_taste import judge_request
+
+    posted: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posted.append(request)
+        if outcome == "unsent":
+            raise httpx.ConnectError("synthetic", request=request)
+        text = (
+            _DESCRIPTION
+            if task == "description"
+            else '{"candidate":null,"confidence":70,"decision":"abstain","rules":[2]}'
+        )
+        return httpx.Response(200, json=lab.reply(text, lab.model, "valid", True))
+
+    sent: list[int] = []
+    reviewer = build(lab, handler)
+    own: ReviewerTask = (
+        "description_rewrite" if task == "description" else "cover_taste_judge"
+    )
+    profile = lab_profile(
+        reviewer.engine,
+        lab.model,
+        "cover_observation" if outcome == "other_profile" else own,
+    )
+    try:
+        with (
+            pytest.raises(OpenRouterReviewerError)
+            if outcome != "reply"
+            else nullcontext()
+        ):
+            if task == "description":
+                reviewer.run_description(
+                    profile,
+                    DESCRIPTION_INSTRUCTION.encode(),
+                    description_packet().encode(),
+                    DESCRIPTION_OUTPUT_SCHEMA.encode(),
+                    sent=lambda: sent.append(1),
+                )
+            else:
+                reviewer.run_taste_judge(
+                    profile, judge_request(), sent=lambda: sent.append(1)
+                )
+    finally:
+        reviewer.close()
+    assert len(posted) == (0 if outcome == "other_profile" else 1)
+    assert sent == ([1] if outcome == "reply" else [])
+
+
 SHARED = (
     "test_the_key_check_is_one_model_lookup_on_the_fixed_origin",
     "test_each_status_has_one_value_free_identity_and_one_attempt",
@@ -550,4 +615,5 @@ SHARED = (
     "test_cover_observation_sends_the_sealed_packet_and_its_pngs",
     "test_taste_build_keeps_openrouters_charge_semantics",
     "test_taste_judge_sends_thirteen_pngs_and_returns_the_text",
+    "test_a_question_is_counted_once_when_it_is_sent",
 )

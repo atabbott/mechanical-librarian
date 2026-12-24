@@ -269,7 +269,9 @@ class _CoverOpenRouter:
             observed_at=1,
         )
 
-    def run(self, profile, instruction, packet, schema, images) -> str:
+    def run(self, profile, instruction, packet, schema, images, *, sent=None) -> str:
+        if sent is not None:
+            sent()
         return self._runner(profile, instruction, packet, schema, images)
 
     def close(self) -> None:

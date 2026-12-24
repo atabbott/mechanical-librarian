@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -70,7 +70,8 @@ TASKS = ("description_rewrite", "cover_observation", "cover_taste_judge")
 
 @dataclass
 class _Reviewer:
-    """One OpenRouter client for all three tasks, counting each request."""
+    """One OpenRouter client for all three tasks, counting each request;
+    each question is sent before it is answered."""
 
     model: str
     counts: Counter[str]
@@ -94,8 +95,16 @@ class _Reviewer:
         return self.probe()
 
     def run_description(
-        self, _profile: bytes, instruction: bytes, packet: bytes, schema: bytes
+        self,
+        _profile: bytes,
+        instruction: bytes,
+        packet: bytes,
+        schema: bytes,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> str:
+        if sent is not None:
+            sent()
         self.counts["description_rewrite"] += 1
         request = ContainedReviewRequest(
             instruction.decode(), packet.decode(), schema.decode()
@@ -110,13 +119,21 @@ class _Reviewer:
             }
         )
 
-    def run(self, *args: Any) -> str:
+    def run(self, *args: Any, sent: Callable[[], object] | None = None) -> str:
+        if sent is not None:
+            sent()
         self.counts["cover_observation"] += 1
         return _observer_result(*args)
 
     def run_taste_judge(
-        self, _profile: bytes, request: AdmittedTasteJudgeRequest
+        self,
+        _profile: bytes,
+        request: AdmittedTasteJudgeRequest,
+        *,
+        sent: Callable[[], object] | None = None,
     ) -> TasteJudgeReply:
+        if sent is not None:
+            sent()
         self.counts["cover_taste_judge"] += 1
         return TasteJudgeReply(_taste_answer(request), True)
 

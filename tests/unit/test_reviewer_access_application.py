@@ -52,10 +52,12 @@ class _OpenRouter:
             observed_at=1,
         )
 
-    def run(self, *_args):
+    def run(self, *_args, sent=None):
         self.calls.append(("run", self.model))
         if self.fail:
             raise RuntimeError("typed provider failure")
+        if sent is not None:
+            sent()
         return "{}"
 
     def probe_description(self):
@@ -69,14 +71,14 @@ class _OpenRouter:
             request_price="0",
         )
 
-    def run_description(self, *args):
-        return self.run(*args)
+    def run_description(self, profile, instruction, packet, schema, *, sent=None):
+        return self.run(profile, instruction, packet, schema, (), sent=sent)
 
     def run_taste_build(self, *_args):
         self.calls.append(("taste", self.model))
         raise RuntimeError("typed provider failure")
 
-    def run_taste_judge(self, *_args):
+    def run_taste_judge(self, *_args, sent=None):
         self.calls.append(("judge", self.model))
         raise RuntimeError("typed provider failure")
 
@@ -212,18 +214,32 @@ class _Lab:
         if self.fail is not None:
             raise OpenRouterReviewerError(self.fail)
 
-    def run(self, profile: bytes, *_args: object) -> str:
+    def run(
+        self,
+        profile: bytes,
+        *_args: object,
+        sent: Callable[[], object] | None = None,
+    ) -> str:
         self.calls.append(("run", self.engine, profile.decode()))
+        if sent is not None:
+            sent()
         return "{}"
 
-    def run_description(self, profile: bytes, *_args: object) -> str:
+    def run_description(
+        self,
+        profile: bytes,
+        *_args: object,
+        sent: Callable[[], object] | None = None,
+    ) -> str:
         self.calls.append(("describe", self.engine, profile.decode()))
+        if sent is not None:
+            sent()
         return "{}"
 
     def run_taste_build(self, *_args: object) -> object:
         raise AssertionError("opening a taste client runs nothing")
 
-    def run_taste_judge(self, *_args: object) -> object:
+    def run_taste_judge(self, *_args: object, sent: object = None) -> object:
         raise AssertionError("opening a taste client runs nothing")
 
     def close(self) -> None:
@@ -1687,3 +1703,82 @@ def test_the_labs_view_recommends_only_measured_families() -> None:
         "cover_taste_build": "claude_sonnet",
         "cover_taste_judge": "gpt_luna",
     }
+
+
+def _requests(operations: ReviewerAccessOperations) -> list[tuple[str, int]]:
+    return (
+        cast(Any, operations._repository)
+        ._connection.execute(
+            "SELECT task,requests FROM reviewer_requests ORDER BY task"
+        )
+        .fetchall()
+    )
+
+
+@pytest.mark.parametrize("route", ("openrouter", "lab"), ids=("openrouter", "lab"))
+@pytest.mark.parametrize(
+    "task",
+    ("cover_observation", "description_rewrite"),
+    ids=("cover_observation", "description_rewrite"),
+)
+def test_a_dispatch_forwards_sent_to_its_question_and_counts_it(
+    route: str, task: Literal["cover_observation", "description_rewrite"]
+) -> None:
+    """A dispatch hands the runner's `sent` to the question call alone, and
+    its `count` is the upgrade notice's count for the task (#2189)."""
+    calls: list[tuple[str, ...]]
+    if route == "openrouter":
+        operations, openrouter_calls = _operations()
+        operations.configure_openrouter(
+            expected_revision=1, api_key="secret-key", model="example/vision", task=task
+        )
+        calls = cast("list[tuple[str, ...]]", openrouter_calls)
+        # The fake answers a description through its cover call.
+        asked = "run"
+    else:
+        operations, lab_calls, _keys = _lab_operations()
+        operations.configure_lab("openai", 1, "lab-key", "gpt_luna", task)
+        calls = cast("list[tuple[str, ...]]", lab_calls)
+        asked = "describe" if task == "description_rewrite" else "run"
+    calls.clear()
+    dispatch = (
+        operations.dispatch_cover_observation()
+        if task == "cover_observation"
+        else operations.dispatch_description_rewrite()
+    )
+    # Building the dispatch asks nothing.
+    assert calls == []
+    sent: list[int] = []
+    dispatch.runner(dispatch.profile, b"i", b"p", b"s", (), sent=lambda: sent.append(1))
+    assert sent == [1]
+    assert [call[0] for call in calls] == [asked, "close"]
+    assert _requests(operations) == []
+    dispatch.count()
+    assert _requests(operations) == [(task, 1)]
+
+
+def test_counting_a_taste_judgement_is_the_same_count() -> None:
+    operations, _calls = _operations()
+    count = operations.counting("cover_taste_judge")
+    assert _requests(operations) == []
+    count()
+    count()
+    assert _requests(operations) == [("cover_taste_judge", 2)]
+
+
+def test_a_count_the_store_cannot_make_never_fails_the_answer() -> None:
+    """The count is advisory: a store that cannot write it leaves the
+    question's answer as it was."""
+    operations, _calls = _operations()
+    operations.configure_openrouter(
+        expected_revision=1, api_key="secret-key", model="example/vision"
+    )
+    cast(Any, operations._repository)._connection.execute(
+        "DROP TABLE reviewer_requests"
+    )
+    dispatch = operations.dispatch_cover_observation()
+    assert (
+        dispatch.runner(dispatch.profile, b"i", b"p", b"s", (), sent=dispatch.count)
+        == "{}"
+    )
+    operations.counting("cover_taste_judge")()
