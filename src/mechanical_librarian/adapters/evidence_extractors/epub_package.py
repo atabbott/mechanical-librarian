@@ -268,11 +268,13 @@ def _valid_member_name(raw: bytes, flags: int, limits: EpubPackageLimits) -> str
         raise _Rejected(EpubInspectionOutcome.MALFORMED) from None
     if unicodedata.normalize("NFC", name) != name:
         raise _Rejected(EpubInspectionOutcome.MALFORMED)
-    try:
-        # The text rule every member's resource identity applies later.
-        validate_text(name, "member name", 1_024)
-    except EvidenceValueError:
-        raise _Rejected(EpubInspectionOutcome.MALFORMED) from None
+    if not name.endswith("/"):
+        try:
+            # The text rule each file member's resource identity applies
+            # later; folders get no identity.
+            validate_text(name, "member name", 1_024)
+        except EvidenceValueError:
+            raise _Rejected(EpubInspectionOutcome.MALFORMED) from None
     parts = name[:-1].split("/") if name.endswith("/") else name.split("/")
     if (
         not name
