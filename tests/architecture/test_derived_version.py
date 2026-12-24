@@ -70,6 +70,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # through Find this book supports is left to the owner, so an earlier
     # build's planned tag write is decided again (#2331).
     21: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2331),
+    # A manual revision: an omnibus never takes one member volume's cover
+    # (#2385).
+    22: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2385),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
