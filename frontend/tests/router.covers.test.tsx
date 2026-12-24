@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, UncertainMutationError } from '../src/api/http'
-import { picksNotReadyCopy } from '../src/coverPicks'
+import { picksNotReady } from '../src/coverPicks'
 import { formatClock } from '../src/dates'
 import type { TasteSection } from '../src/tasteSections'
 import { savedDocument, view as settingsView } from './settingsFixtures'
@@ -2416,7 +2416,7 @@ describe('Covers → Taste profile (#1372)', () => {
         expect(within(empty).getByText(`${String(chosen)} of 25 picks saved.`)).toBeVisible()
       else expect(within(empty).queryByText(/picks saved/u)).toBeNull()
       expect(screen.queryByText(/You have chosen/u)).toBeNull()
-      expect(within(empty).queryByText(picksNotReadyCopy)).toBeNull()
+      expect(within(empty).queryByText(/You can start when/u)).toBeNull()
       await user.click(await within(empty).findByRole('button', { name: 'Start 25 picks' }))
       expect(router.state.location.search).toEqual({ lens: 'all', view: 'covers', tab: 'picks' })
       expect(await screen.findByRole('heading', { name: 'Pick the cover you like' })).toHaveFocus()
@@ -2444,11 +2444,12 @@ describe('Covers → Taste profile (#1372)', () => {
   )
 
   it.each([
-    [0, 24],
-    [10, 14],
+    [0, 24, 'You can start when 25 works have two different covers to pick from.'],
+    [10, 14, 'You can start when 15 works have two different covers to pick from.'],
+    [24, 0, 'You can start when 1 work has two different covers to pick from.'],
   ])(
     'says Start appears later in its place while %i picks are saved and %i works are ready',
-    async (chosen, count) => {
+    async (chosen, count, line) => {
       const http = {
         ...tasteHttp(tasteView({ chosen })),
         getCoverCalibration: vi.fn(readySet(count)),
@@ -2458,7 +2459,8 @@ describe('Covers → Taste profile (#1372)', () => {
         'section',
       )
       if (!empty) throw new Error('the empty state is required')
-      expect(await within(empty).findByText(picksNotReadyCopy)).toBeVisible()
+      expect(await within(empty).findByText(line)).toBeVisible()
+      expect(picksNotReady(25 - chosen)).toBe(line)
       expect(within(empty).queryByRole('button', { name: 'Start 25 picks' })).toBeNull()
       if (chosen > 0)
         expect(within(empty).getByText(`${String(chosen)} of 25 picks saved.`)).toBeVisible()
@@ -2484,7 +2486,7 @@ describe('Covers → Taste profile (#1372)', () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
     })
     expect(within(empty).queryByRole('button', { name: 'Start 25 picks' })).toBeNull()
-    expect(within(empty).queryByText(picksNotReadyCopy)).toBeNull()
+    expect(within(empty).queryByText(/You can start when/u)).toBeNull()
   })
 
   it('says nothing of the count after an upgrade until a new pick is saved', async () => {

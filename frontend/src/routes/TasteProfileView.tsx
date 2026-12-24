@@ -22,7 +22,7 @@ import { StatusPill } from '../components/StatusPill'
 import { formatClock, formatDay } from '../dates'
 import {
   calibrationQuery,
-  picksNotReadyCopy,
+  picksNotReady,
   picksOffered,
   picksSaved,
   tasteQuery,
@@ -119,7 +119,7 @@ function EmptyLine({ view, onStart }: { view: TasteProfile; onStart: () => void 
           Start 25 picks
         </button>
       ) : ready.data ? (
-        <p>{picksNotReadyCopy}</p>
+        <p>{picksNotReady(view.required - view.chosen)}</p>
       ) : null}
     </>
   )

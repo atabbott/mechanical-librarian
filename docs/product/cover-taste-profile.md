@@ -12,9 +12,9 @@ boundary](../architecture/ai-boundary.md#taste-profile-builder).
 Before the first profile, it reads "No taste profile yet" and says what is
 missing: "Set up the taste profile model in Settings.", linking to Settings →
 Reviewer (no model is chosen, or its service's key is not ready), or "{n} of 25 picks saved." once any count, then Start 25 picks, which
-opens Covers' [picks](#picks). While too few works are ready for Start, the
-line "Start 25 picks appears once 25 works have different covers to pick
-from." stands in its place. A
+opens Covers' [picks](#picks). While too few works are ready to finish the
+picks, "You can start when {n} works have two different covers to pick
+from." stands in its place, {n} being the picks still to make. A
 first profile needs 25 recorded choices and a later one 10 more; at most 4
 are scheduled a day. After an upgrade a profile can be built only from choices
 made since, so the count starts again and, while it leaves earlier picks out,

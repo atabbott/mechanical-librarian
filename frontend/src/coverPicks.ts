@@ -53,9 +53,12 @@ export const picksOffered = (
   ready !== undefined &&
   ready.items.length >= taste.required - taste.chosen
 
-// Taste profile's line in Start's place while too few works are ready (#2384).
-export const picksNotReadyCopy =
-  'Start 25 picks appears once 25 works have different covers to pick from.'
+// Taste profile's line in Start's place while too few works are ready (#2384):
+// it names the works the picks still need, never how many are ready.
+export const picksNotReady = (owed: number) =>
+  owed === 1
+    ? 'You can start when 1 work has two different covers to pick from.'
+    : `You can start when ${String(owed)} works have two different covers to pick from.`
 
 // After an upgrade that left earlier picks out of the count (ADR-0108), the
 // line above Start says the count started again (#2039).
