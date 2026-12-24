@@ -1331,8 +1331,14 @@ describe('owner settings route', () => {
     [
       'OpenAI',
       new ApiError(429, 'quota_exhausted'),
-      'OpenAI credits are used up. Add credits, then check the key again.',
+      'OpenAI is out of credit. Add credit, then check the key again.',
     ],
+    [
+      'Anthropic',
+      new ApiError(422, 'spend_limit_reached'),
+      'Anthropic reached the spending limit set on your account. Raise the limit, or wait for it to reset, then check the key again.',
+    ],
+    ['OpenAI', new ApiError(422, 'request_refused'), 'OpenAI refused the request. Retry later.'],
     [
       'OpenAI',
       new ApiError(503, 'unreachable'),

@@ -396,6 +396,7 @@ export const preparation = (overrides: Overrides = {}) => ({
   presentation: null,
   provider_throttling: null,
   recovery_required: false,
+  reviewer_pauses: [],
   schema_version: 'review-preparation-v3',
   ...overrides,
 })

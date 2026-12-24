@@ -890,6 +890,8 @@ describe('ReviewApiClient', () => {
       'response_too_large',
       'data_policy_refused',
       'image_limit_exceeded',
+      'spend_limit_reached',
+      'request_refused',
     ] as const)
       expect((await retryCover(payload('failed', code))).reviewerFailureCode).toBe(code)
     expect(await retryCover(payload('failed', null))).not.toHaveProperty('reviewerFailureCode')
@@ -900,6 +902,12 @@ describe('ReviewApiClient', () => {
       uncertain('enum@/reviewer_failure_code'),
     )
     await expect(retryCover(payload('completed', 'timed_out'))).rejects.toMatchObject(
+      uncertain('invariant@invalid_cover_reviewer_failure_code'),
+    )
+    // A question not sent while its service was out of credit says why (#2279).
+    for (const code of ['quota_exhausted', 'spend_limit_reached'] as const)
+      expect((await retryCover(payload('unavailable', code))).reviewerFailureCode).toBe(code)
+    await expect(retryCover(payload('unavailable', 'request_refused'))).rejects.toMatchObject(
       uncertain('invariant@invalid_cover_reviewer_failure_code'),
     )
   })

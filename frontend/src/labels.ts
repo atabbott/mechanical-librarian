@@ -725,7 +725,7 @@ export const reviewerStateLabels = {
   usable: 'ready to use',
   unconfigured: 'not configured',
   invalid_key: 'API key refused',
-  quota_exhausted: 'quota used up',
+  quota_exhausted: 'out of credit',
   rate_limited: 'rate limited',
   model_unavailable: 'model unavailable',
   model_text_only: 'model reads text only',
@@ -735,12 +735,15 @@ export const reviewerStateLabels = {
   timed_out: 'timed out',
   data_policy_refused: 'refused by data policy',
   image_limit_exceeded: 'too many images',
+  spend_limit_reached: 'spending limit reached',
+  request_refused: 'request refused',
 } satisfies Record<ReviewerState | 'validating', string>
 // What a configured reviewer's failure asks the owner to change, wherever the
 // failure is shown: reviewer access in Settings and a failed cover review.
 export const reviewerFailureCopy = {
   invalid_key: 'The reviewer’s API key was refused. Replace it in Settings → Reviewer, then retry.',
-  quota_exhausted: 'The reviewer has no quota left. Add quota, then retry.',
+  quota_exhausted:
+    'The reviewer’s service is out of credit. This cover is compared again once it has credit.',
   rate_limited: 'The reviewer is rate limited. Wait, then retry.',
   model_unavailable:
     'The reviewer model is unavailable. Choose another model in Settings → Reviewer.',
@@ -756,4 +759,8 @@ export const reviewerFailureCopy = {
     'No provider for this model accepts your OpenRouter data policy. Change your privacy settings on OpenRouter, or choose another model in Settings → Reviewer.',
   image_limit_exceeded:
     'The reviewer model accepts fewer images than this review sends. Choose another vision model in Settings → Reviewer.',
+  spend_limit_reached:
+    'The reviewer’s service reached the spending limit set on its account. This cover is compared again once the limit allows it.',
+  request_refused:
+    'The reviewer refused this request. Retry later, or choose another model in Settings → Reviewer.',
 } satisfies Record<ReviewerFailureCode, string>

@@ -7089,6 +7089,10 @@ describe('Library route', () => {
     ['data policy refusal', null, 'failed', 'data_policy_refused'],
     ['image limit refusal', null, 'failed', 'image_limit_exceeded'],
     ['reviewer timeout', null, 'failed', 'timed_out'],
+    ['reviewer refusal', null, 'failed', 'request_refused'],
+    // Not sent while its service was out of credit (#2279).
+    ['reviewer out of credit', null, 'unavailable', 'quota_exhausted'],
+    ['reviewer at its spending limit', null, 'unavailable', 'spend_limit_reached'],
   ] as const)(
     'keeps manual cover decisions usable for a %s',
     async (_state, reviewerUnavailableReason, reviewerStatus, reviewerFailureCode?) => {
@@ -7210,16 +7214,29 @@ describe('Library route', () => {
             /Change your privacy settings on OpenRouter, or choose another model in Settings → Reviewer\./u,
           image_limit_exceeded: /Choose another vision model in Settings → Reviewer\./u,
           timed_out: /Retry, or choose a faster model in Settings → Reviewer\./u,
+          request_refused:
+            /^The reviewer refused this request\. Retry later, or choose another model in Settings → Reviewer\.$/u,
+          quota_exhausted:
+            /^The reviewer’s service is out of credit\. This cover is compared again once it has credit\.$/u,
+          spend_limit_reached:
+            /^The reviewer’s service reached the spending limit set on its account\. This cover is compared again once the limit allows it\.$/u,
         } as const
         if (reviewerFailureCode) {
           // The remedy sits directly under the unavailable line it explains.
           const detail = screen.getByText('Visual review is unavailable.').nextElementSibling
           expect(detail).toHaveClass('reviewer-unavailable-detail')
           expect(detail).toHaveTextContent(failureCopy[reviewerFailureCode])
-          // Its Settings → Reviewer path links to that section (#1765).
-          expect(
-            within(detail as HTMLElement).getByRole('link', { name: 'Settings → Reviewer' }),
-          ).toHaveAttribute('href', '/settings?group=reviewer')
+          // Its Settings → Reviewer path links to that section (#1765);
+          // a pause for credit names none, as it retries by itself.
+          if (
+            reviewerFailureCode === 'quota_exhausted' ||
+            reviewerFailureCode === 'spend_limit_reached'
+          )
+            expect(within(detail as HTMLElement).queryByRole('link')).toBeNull()
+          else
+            expect(
+              within(detail as HTMLElement).getByRole('link', { name: 'Settings → Reviewer' }),
+            ).toHaveAttribute('href', '/settings?group=reviewer')
         } else expect(screen.queryByText(/The reviewer|No provider for this model/u)).toBeNull()
       } else {
         expect(
