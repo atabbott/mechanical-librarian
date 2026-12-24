@@ -902,8 +902,14 @@ def _adopt_enrollment_states(connection: sqlite3.Connection, updated_at: int) ->
         }:
             _reconcile_terminal_preparation_recovery(connection, scan_id, cycle_id)
             _clear_preparation_recovery(connection, scan_id, cycle_id)
+            # An enrollment accepted while its scan was active but with no
+            # cycle in this run (the run had replaced a terminal one) has only
+            # the pending cycle. A scan that ends without being queued again
+            # absorbed that request, so the pending cycle ends with it rather
+            # than leave the enrollment with no cycle at all.
             connection.execute(
-                "UPDATE review_preparation_presentation SET pending_cycle_id=NULL,"
+                "UPDATE review_preparation_presentation SET "
+                "cycle_id=COALESCE(cycle_id,pending_cycle_id),pending_cycle_id=NULL,"
                 "cycle_state=?,updated_at=? WHERE row_id=?",
                 (scan_state, updated_at, row_id),
             )

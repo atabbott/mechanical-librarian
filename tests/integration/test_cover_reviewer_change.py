@@ -380,6 +380,39 @@ def test_a_failed_cover_answer_is_asked_again_after_a_save_or_scan_now(
     assert library.asked() == 0
 
 
+def test_each_scan_now_scans_a_library_whose_cover_answer_keeps_failing(
+    library: _Library,
+) -> None:
+    """Scan now on a library at rest is a fresh scan, however often a failed
+    cover answer it asks again fails again. Making that answer due opens the
+    closed scan to project the work, and the request once read the scan as
+    running: each press added a rediscovery to the earlier run's three, and
+    the third ended the scan with a Preparation enrollment the table refuses,
+    which stopped preparation for good, a restart included.
+
+    Negative control: with the scan read after `make_failed_cover_answers_due`
+    in `_request_review_scan_unpaused`, the first press leaves the scan queued
+    for a rediscovery counted on the earlier run's, and without the
+    `_adopt_enrollment_states` fix a later press stops preparation."""
+    _failed_twice(library)
+    for _press in range(5):
+        library.read(scan_now=True)
+        assert library.asked() == 2
+        with sqlite3.connect(library.database) as connection:
+            assert connection.execute(
+                "SELECT state,rescan_requested,refresh_count "
+                "FROM review_preparation_scans"
+            ).fetchall() == [("completed", 0, 1)]
+            assert connection.execute(
+                "SELECT state,total FROM review_preparation_presentation "
+                "WHERE row_id='run'"
+            ).fetchone() == ("completed_clean", 2)
+    assert [row[3:] for row in library.comparisons()] == [
+        ("failed", 7),
+        ("failed", 7),
+    ]
+
+
 def _queue(library: _Library) -> None:
     """Queue each current case's projection again with no trigger, as
     Resume's request does (`requeue_case_projection`)."""

@@ -1026,6 +1026,10 @@ brackets are GitHub issues.
   reviewer save, at Scan now, or by itself 1, 2, 4, 8 and 16 hours on. Kept
   or left covers stay decided; an unwritten choice stays if its picture is
   offered again, but a larger copy or Put back is asked again (#2289).
+- Scan now or Retry pressed again and again on a library with a cover whose
+  reviewer answer failed no longer stops preparation on every library, a
+  restart included. Each press scans the library afresh, and an install
+  that had stopped prepares again once it runs this build (#2350).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
