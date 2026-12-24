@@ -72,18 +72,6 @@ def test_a_costly_start_still_refuses_a_deadline_it_would_pass() -> None:
     assert [3.0] == sleeps
 
 
-def test_a_charge_holds_the_next_start_after_a_wait() -> None:
-    pacer, now, sleeps = _clocked_pacer()
-    assert pacer.wait()
-    pacer.charge(2)
-    assert pacer.wait()
-    assert [3.0] == sleeps
-    now[0] += 10.0
-    pacer.charge(1)
-    assert pacer.wait()
-    assert [3.0, 1.0] == sleeps
-
-
 @pytest.mark.parametrize(
     "cost",
     (0, -1, 11, True, 1.0, "2"),
@@ -93,8 +81,6 @@ def test_a_pacing_cost_outside_one_to_ten_is_refused(cost: object) -> None:
     pacer, _now, _sleeps = _clocked_pacer()
     with pytest.raises(ValueError, match="pacing cost"):
         pacer.wait(cost=cost)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="pacing cost"):
-        pacer.charge(cost)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("interval", (0, -1, True, float("inf")))

@@ -452,7 +452,8 @@ _THROTTLES = frozenset(
         FailureCategory.DAILY_QUOTA_EXHAUSTED,
     }
 )
-_HTTP_STATUS = re.compile(r"http_([1-5][0-9]{2})")
+# An iTunes 403 is a throttle (#2300) and keeps its status in events.
+_HTTP_STATUS = re.compile(r"http_([1-5][0-9]{2})(?:_throttled)?")
 # A provider's ordinary "not found", which its adapter answers as no match. A
 # tuple compares by equality, so an unhashable category cannot raise here.
 # `not_found` is an adapter's own statement that the status was a miss (#1308),

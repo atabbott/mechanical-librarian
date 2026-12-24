@@ -216,8 +216,8 @@ limit, and a request the source counts as several costs that many intervals.
 Hardcover counts each top-level field of a request against its 60 a minute, so
 its one-second pacer holds the next start for one second per field of the
 request just started: three for the ISBN document, two for the title and
-linked-book documents, one for an edition page. An owner search, which waits
-once before its adapter picks the document, charges the rest before sending.
+linked-book documents, one for an edition page. An owner search reserves its
+document's whole price in its one wait.
 Hardcover covers keep their own one-second clock. Google Books and Open Library
 keep one request a second. The pacer stays in memory, so no store, report or
 derived version moves and no rebuild follows.

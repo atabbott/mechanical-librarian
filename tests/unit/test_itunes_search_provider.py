@@ -358,22 +358,36 @@ def test_a_throttled_search_retries_on_the_stated_delay() -> None:
     assert [4.0] == delays
 
 
+def _paced() -> tuple[ITunesSearchPacer, list[float]]:
+    now = [0.0]
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    return ITunesSearchPacer(clock=lambda: now[0], sleep=sleep), slept
+
+
 def test_a_forbidden_answer_is_a_throttle_retried_after_backoff() -> None:
     # The store throttles with an empty 403 that clears within seconds
     # (probe of 24 Dec 2026); it sends no credential, so nothing is refused.
+    pacer, slept = _paced()
     delays: list[float] = []
     answers = [
         httpx.Response(403, content=b""),
         _store(payload("itunes_search")),
     ]
     observation = (
-        _provider(lambda _: answers.pop(0), delays=delays)
+        _provider(lambda _: answers.pop(0), delays=delays, pacer=pacer)
         .observe(work_plan())
         .observation
     )
 
     assert ProviderStatus.CANDIDATES is observation.status
     assert [1.0] == delays
+    # The retry starts on the search pacer too, three seconds after the first.
+    assert [3.0] == slept
 
 
 def test_a_search_that_stays_forbidden_is_rate_limited_not_refused() -> None:
@@ -391,24 +405,18 @@ def test_a_search_that_stays_forbidden_is_rate_limited_not_refused() -> None:
 
 
 def test_searches_start_three_seconds_apart_and_covers_keep_their_own_clock() -> None:
-    now = [0.0]
-    slept: list[float] = []
+    pacer, slept = _paced()
+    _seen, handle = _recorder()
+    result = _provider(handle, pacer=pacer).observe(work_plan())
+    descriptor = result.cover_descriptors[0]
+    assert descriptor.wait is not None
 
-    def sleep(seconds: float) -> None:
-        slept.append(seconds)
-        now[0] += seconds
-
-    pacer = ITunesSearchPacer(clock=lambda: now[0], sleep=sleep)
-
+    # The search started the three-second clock; covers wait on their own.
+    assert descriptor.wait(None)
+    assert descriptor.wait(None)
+    assert [1.0] == slept
     assert pacer.wait()
-    assert pacer.asset_wait()
-    assert [] == slept
-    assert pacer.wait()
-    assert [3.0] == slept
-    assert pacer.asset_wait()
-    assert [3.0] == slept
-    assert pacer.asset_wait()
-    assert [3.0, 1.0] == slept
+    assert [1.0, 2.0] == slept
 
 
 def test_too_many_results_exceed_the_candidate_limit() -> None:

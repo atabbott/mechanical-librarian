@@ -331,6 +331,10 @@ class HardcoverPacer(ProviderRequestPacer):
     def asset_wait(self, deadline: float | None = None) -> bool:
         return self._assets.wait(deadline)
 
+    def owner_search_cost(self, lane: str) -> int:
+        """The price of the one document an owner search in `lane` sends."""
+        return _PACING_COST[_BOOKS_QUERY if lane == "title_authors" else _ISBN_QUERY]
+
 
 class HardcoverMetadataProvider(SchemaRejections):
     def __init__(
@@ -376,7 +380,6 @@ class HardcoverMetadataProvider(SchemaRejections):
         self._optional_rejections = _OptionalRejections()
         self._cover_descriptors: tuple[ProviderCoverDescriptor, ...] = ()
         self._compilation_books: frozenset[int] = frozenset()
-        self._pacer = pacer
         self._asset_wait = None if pacer is None else pacer.asset_wait
 
     # The response budget is the session's own state.  It stays readable and
@@ -1197,11 +1200,8 @@ class HardcoverMetadataProvider(SchemaRejections):
                 }
             if len(canonical_json(body).encode()) > _MAX_REQUEST_BODY_BYTES:
                 return owner_search_failure("query_limit_exceeded", "")
-            # The search service waited once at cost one; the document's
-            # other fields are charged before it is sent.
-            extra = _PACING_COST[cast(str, body["query"])] - 1
-            if self._pacer is not None and extra:
-                self._pacer.charge(extra)
+            # The search service's one wait reserved the document's price
+            # (HardcoverPacer.owner_search_cost).
             payload = self._request(body, deadline=deadline, session=session)
             if _has_graphql_errors(payload):
                 raise ProviderFailure(ProviderStatus.UNAVAILABLE)

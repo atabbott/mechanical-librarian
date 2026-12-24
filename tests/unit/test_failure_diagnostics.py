@@ -814,6 +814,41 @@ def test_an_unbounded_duration_names_no_milliseconds_and_keeps_the_event(
     assert (None, 86_400_000) == (event["elapsed_ms"], event["deadline_ms"])
 
 
+def test_a_throttled_403_is_a_throttle_event_that_keeps_its_status() -> None:
+    """An iTunes 403 is a throttle (#2300); its event still says 403."""
+    from mechanical_librarian.application.failure_diagnostics import (
+        provider_dispatch_events,
+    )
+    from mechanical_librarian.application.provider_evidence import (
+        ProviderAttemptRecord,
+    )
+
+    (event,) = provider_dispatch_events(
+        adapter="itunes_search",
+        provider="store",
+        item_ref="item-" + "0" * 16,
+        phase="discovery",
+        lanes=(),
+        observation=None,
+        evidence=ProviderOperationalEvidence(
+            attempt_records=(
+                ProviderAttemptRecord(
+                    "store", 1, "http_403_throttled", 1.0, 0.1, "retry"
+                ),
+            )
+        ),
+        audio=False,
+        elapsed_seconds=1.0,
+        deadline_seconds=20.0,
+        deadline_kind="provider_share",
+    )
+    assert ("provider_throttled", "quota_rate_limit", 403) == (
+        event["event"],
+        event["outcome_class"],
+        event["http_status"],
+    )
+
+
 def test_retained_refused_answers_leave_failure_diagnostics_unchanged() -> None:
     """Diagnostics carry counts only (#1355): a kept refused answer adds none."""
     plain = _no_match_observation(0, 3)

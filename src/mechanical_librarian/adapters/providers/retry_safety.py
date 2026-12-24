@@ -89,18 +89,6 @@ class ProviderRequestPacer:
                 else max(0, math.ceil(self._burst_until - self._clock()))
             )
 
-    def charge(self, cost: int) -> None:
-        """Hold the next start for `cost` more intervals.
-
-        For a request sent after a wait made elsewhere (an owner search waits
-        once at cost one before its adapter knows the document it sends).
-        """
-        cost = _pacing_cost(cost)
-        with self._lock:
-            now = self._clock()
-            start = now if self._next_start is None else max(now, self._next_start)
-            self._next_start = start + self._minimum_interval_seconds * cost
-
     def wait(self, deadline: float | None = None, *, cost: int = 1) -> bool:
         cost = _pacing_cost(cost)
         with self._lock:
