@@ -233,12 +233,20 @@ def test_retry_after_rejects_other_final_outcomes(category, outcome):
     )
 
 
-def test_retry_after_names_a_final_503_wait_as_transient():
-    # A 503's own wait is kept for a transient decision (#2432).
-    record = ProviderAttemptRecord("p", 1, "http_503", 37.0, 0.0, "exhausted")
-    assert GenerateProviderRetrySuccessor._retry_after(
-        ProviderOperationalEvidence(attempt_records=(record,))
-    ) == ("transient", 37)
+@pytest.mark.parametrize(
+    "delay,expected",
+    ((37.0, None), (60, None), (60.5, ("transient", 61)), (120, ("transient", 120))),
+)
+def test_retry_after_names_a_final_503_wait_past_a_minute_as_transient(delay, expected):
+    # A 503's own wait past the in-request minute is kept for a transient
+    # decision; a shorter one was retried within the request (#2432).
+    record = ProviderAttemptRecord("p", 1, "http_503", delay, 0.0, "exhausted")
+    assert (
+        GenerateProviderRetrySuccessor._retry_after(
+            ProviderOperationalEvidence(attempt_records=(record,))
+        )
+        == expected
+    )
 
 
 @pytest.mark.parametrize(
