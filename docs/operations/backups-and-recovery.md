@@ -41,10 +41,10 @@ Where each store's schema and recovery rules are defined is in
 3. Verify the copy:
    - run `PRAGMA integrity_check` and `PRAGMA foreign_key_check` on the copied
      application database;
-   - list every cover digest the copied database references, and check that
-     each one is present in the copied `artifacts/` as a regular file, not a
-     symlink, whose SHA-256 equals its name. Do not print or log the files'
-     contents.
+   - list the cover digests the copied database's reports reference, and
+     check that each one is present in the copied `artifacts/` as a regular
+     file, not a symlink, whose SHA-256 equals its name. Do not print or log
+     the files' contents.
 
    ```sql
    SELECT substr(artifact_id, 7) FROM metadata_report_cover_references
@@ -54,7 +54,10 @@ Where each store's schema and recovery rules are defined is in
     WHERE preview_digest IS NOT NULL;
    ```
 
-   A missing or mismatched file means the backup is incomplete. Checking only
+   A missing or mismatched file means the backup is incomplete. The database
+   also references the covers that your own cover choices still in use and
+   waiting cover writes need. This query does not list those, so a copy that
+   passes can still lack one of them. Checking only
    the files that happen to be present proves nothing, because an empty
    directory passes. Do not discard the original volume on the strength of an
    incomplete backup.
@@ -175,10 +178,11 @@ response, for a while. Suspensions survive restart.
   library or item access, or a timeout, dropped connection, `5xx`, `408` or
   `429` answer during a guarded read or write. A later successful capability
   check clears it, and retried plans proceed.
-- **Destination suspension.** A permission failure, an incompatible field
-  shape, or an unexpected write response. Other destinations stay eligible. A
-  fresh successful capability check clears it if it disproves the cause, and
-  the writes that stopped on it are tried again on the next pass.
+- **Destination suspension.** A permission failure or an incompatible field
+  shape. Other destinations stay eligible. A fresh successful capability check
+  clears it if it disproves the cause. After a restored permission, the writes
+  that stopped on it are tried again on the next pass; after a field shape
+  that works again, they keep the wait they already had.
 - **`unexpected_effect_behavior`.** Any other non-success response, or an HTTP
   protocol error. A capability check never clears it. It lifts an hour after
   the last such response, and each later hold on the same field lasts twice as
@@ -188,8 +192,8 @@ response, for a while. Suspensions survive restart.
   stops after its retries, and is then tried again like any stopped write. A `413` to the read of the item or cover before
   it is an unexpected response like any other and holds the field.
 
-A write that stops for any of these reasons, after its retries or after its
-third lost connection, is tried again an hour later, then twice as long after
+A write that stops for any of these reasons, after its retries or on its
+fourth lost connection, is tried again an hour later, then twice as long after
 each further stop, up to once a day. After 12 tries it waits for you: Activity
 offers Try again and `/health/owner` answers `needs_owner`. Covers and
 descriptions whose formatting can't be written are not tried again; a failed
@@ -202,7 +206,11 @@ and excluded destination, and the server refuses the consent if a fresh probe
 no longer matches what you saw.
 
 Problems that block the runtime itself (permissions, disk space, a read-only
-filesystem) show as degraded status in [observability](observability.md). Fix
+filesystem) have no status of their own. Depending on what they stop, the
+[operational status](observability.md#operational-status) answers `503`
+`operations_unavailable`, preparation shows
+[Preparation stopped](observability.md#preparation-stopped), or a start shows
+the [waiting page](upgrades.md#the-waiting-page) or is refused. Fix
 the cause and restart. A cleanup that has failed three times shows in neither
 status nor `/health/owner`, and a restart does not try it again. Do not edit
 the database or recovery files to get past either.

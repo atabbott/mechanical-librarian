@@ -83,7 +83,10 @@ The command exits 0 when it regenerated, updated in place or found nothing to
 do, 1 when it
 refused, stopped at its report or could not continue, and 2 when given anything but
 `regenerate-derived` with or without `--retire-pending`. Whenever it exits 1
-or 2, nothing was changed. A run that is interrupted rolls back; run it again.
+or 2, the database is as it was. A run that exits 1 may already have taken the
+[restore point](#the-restore-point), replacing a copy of the same database, or
+removed that copy to make room for it; an exit 2 changes nothing at all. A run
+that is interrupted rolls back; run it again.
 If it saved its change but could not finish closing the database, it says so
 and still exits 0. Starting the server finishes closing it.
 
