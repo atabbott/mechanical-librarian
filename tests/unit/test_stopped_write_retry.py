@@ -1285,6 +1285,21 @@ def test_no_stored_write_is_read_for_a_probe_while_no_connection_is_lost(
             "primary", "books", None, now
         ),
     ) == ((plan_id, "book-1", "title"), 0, 1)
+    # A suspension that is not a lost connection makes no write a probe either.
+    for scope, reason in (
+        ("connection", "insufficient_permission"),
+        ("destination", "connection_unavailable"),
+    ):
+        effects.repository.suspend_field_effect_capability(
+            scope=scope,
+            connection="primary",
+            destination="title",
+            reason=reason,
+            changed_at=now,
+        )
+    assert _probe_reads(
+        effects, lambda: effects.repository.field_effect_exhausted_waiting(now)
+    ) == (frozenset(), 0, 1)
 
 
 def test_another_lost_connection_reads_no_stored_write_for_this_one(
@@ -1344,7 +1359,9 @@ def test_a_lost_connections_exhausted_write_is_still_named_as_its_probe(
 def test_a_stored_write_cannot_hold_a_malformed_document(
     effects: _EffectEnvironment,
 ) -> None:
-    """So skipping the read of every stored write hides no damaged one."""
+    """So skipping the read of every stored write hides no damaged one: the
+    index `field_effects_companion_decision` reads each document as it is
+    stored, and a start refuses a database without that index."""
     operation = _plan(effects, suffix="3")
     with pytest.raises(sqlite3.OperationalError, match="malformed JSON"):
         effects.repository._connection.execute(
