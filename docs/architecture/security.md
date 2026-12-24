@@ -254,8 +254,8 @@ different request under it is refused `idempotency_conflict`. Choose then
 refuses a card that names no record, a scope the card lacks, a work
 whose catalogue identity changed, and a link that changed since the search.
 Withdraw is refused unless the row it names is current. A fault after the
-link commits answers `503 unavailable`, and the browser asks the owner to check the
-link before choosing again.
+link and the work's fresh mark commit together answers `503 unavailable`, and
+the browser asks the owner to check the link before choosing again.
 
 An [identifiers file](../reference/identifiers-file.md) is sent as its own
 `text/plain` bytes and refused above 1 MiB before it is read, then

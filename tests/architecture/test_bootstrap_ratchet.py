@@ -163,13 +163,12 @@ CEILING = {
     # confirmed digest or None as the return. It also adds one closure, the
     # lambda that stops the server through the dispatcher. Each picks or
     # passes a value already decided elsewhere, so we count them as wiring.
-    # Then, for #2108 (bundled): 3396 since #2108 names the Activity facts file beside the private stores
-    # in the activation and both served generations' history readers; 3405
-    # since it also closes that store where it is owned: the activation's
-    # close, one keyword, and the readers' closing callback.
-    # Then, for #2432 (bundled): 3393 since #2432 passes each source's Retry-After hold to the stages:
-    # one import and one keyword, no decision added, and 3394 since it passes
-    # the same hold to the recovery activation: one keyword.
+    # Then +12 since #2108 names the Activity facts file beside the private
+    # stores in the activation and the shared generation builder, and closes
+    # it where it is owned: the activation's close, one keyword, and the
+    # readers' closing callback. Then +3 since #2432 passes each source's
+    # Retry-After hold to the stages and the recovery activation: one import
+    # and two keywords, no decision added.
     "composition.py": 3290,
     **ENTRY_POINTS,
 }
@@ -186,10 +185,8 @@ DEF_COUNT = {
     # _review_listener and serve_upgrade_waiting. 104 since #2225 moved the
     # description identity to application. 103 since #1700 shared one
     # generation builder between the store and file modes.
-    # Then, for #2108 (bundled): description identity to application. 105 since #2108's
-    # _StoreRuntimeActivation.close, which closes the Activity facts file.
-    # 104 with both in one bundle: #1700 shared the builder, #2108 added
-    # _StoreRuntimeActivation.close.
+    # 104 since #2108's _StoreRuntimeActivation.close, which closes the
+    # Activity facts file.
     "composition.py": 104,
 }
 # Set to the measured size only by an owner review; lowered by a refactor
@@ -275,16 +272,14 @@ RESIDUAL: dict[str, int | None] = {
     # status the provider recovery rows: one keyword. 97 since #1700 moved
     # the generation's body to _compose_review_generation, shared with file
     # mode: what stays opens the store and reads its settings.
+    _C + "compose_store_runtime_generation": 97,
     # One generation's pipeline, guarded writes, Activity readers and review
     # application over an open repository, for the store and the configuration
     # file alike; all adapter construction (#1700, owner's instruction,
     # 2026-12-24).
-    # Then, for #2108 (bundled): status the provider recovery rows: one keyword. 283 since #2108 names
-    # the Activity facts file when no activation holds one: one argument. 284
-    # since that generation then owns and closes it: one keyword.
-    _C + "compose_store_runtime_generation": 97,
-    # 230 in bundle 3: #2108 opens the Activity facts file here when no
-    # activation owns it, and tells the readers to close it.
+    # 230 since #2108 opens the Activity facts file here when no activation
+    # owns it and tells the readers to close it: one argument over three lines
+    # and one keyword.
     _C + "_compose_review_generation": 230,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
@@ -305,11 +300,8 @@ RESIDUAL: dict[str, int | None] = {
     # delete the restore point after 30 days: one keyword. 370 since #2208
     # hands status the provider recovery rows: one keyword. 189 since #1700
     # shares the store's generation builder.
-    # Then, for #2108 (bundled): hands status the provider recovery rows: one keyword. 371 since #2108
-    # names file mode's Activity facts file: one argument. 374 since its
-    # generation owns that file, and store mode's activation closes its own
-    # once served: one keyword and one guarded call.
-    # 191 in bundle 3: #2108 closes the activation's Activity facts file.
+    # 191 since #2108 closes store mode's activation, and its Activity facts
+    # file, once served: one guarded call.
     _C + "run_review_server": 191,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
