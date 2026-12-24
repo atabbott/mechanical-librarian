@@ -226,9 +226,14 @@ _CHOOSABLE_SQL = (
 # The selection stays the owner's choice when a later comparison is prepared
 # (a policy change), so it is read from the current selection, not the
 # current comparison. A Put back stays with its switch, which the CASE reads
-# first; once the write verifies, the work reads as kept.
+# first; once the write verifies, the work reads as kept. A case that takes
+# no comparison, as one kept for a recent write (ADR-0105), carries no choice
+# and writes none, so the choice is not shown there: it waits for the next
+# reading that offers covers (ADR-0108, #2268).
 _CHOSEN_SQL = (
-    "EXISTS (SELECT 1 FROM owner_cover_pointers current "
+    "(EXISTS (SELECT 1 FROM current_cover_considerations compared "
+    "WHERE compared.review_case_id=ml.review_case_id) "
+    "AND EXISTS (SELECT 1 FROM owner_cover_pointers current "
     "JOIN owner_cover_selections answered "
     "ON answered.selection_id=current.selection_id "
     "WHERE current.connection_name=ml.connection_name "
@@ -236,7 +241,7 @@ _CHOSEN_SQL = (
     "AND json_extract(answered.document,'$.candidate_kind') IS NOT NULL "
     "AND NOT EXISTS (SELECT 1 FROM field_effects effect "
     "WHERE effect.decision_id=answered.decision_id "
-    "AND effect.destination='cover' AND effect.state='verified'))"
+    "AND effect.destination='cover' AND effect.state='verified')))"
 )
 # The work's current comparison recommends no cover: its stage found none to
 # offer, or its policy abstained, as for an audiobook whose recording is not

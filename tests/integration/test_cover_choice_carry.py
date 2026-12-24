@@ -1703,3 +1703,176 @@ def test_a_cover_resume_under_way_puts_the_check_off(
         assert repository.retry_question_checks(None, 60, provisional_only=True) == 1
         assert [row[3] for row in _outcomes(repository)] == ["asked_again"]
         assert "cover" in {i["destination"] for i in _attention(repository)}
+
+
+def _admitted_again(
+    prepared: _Prepared, report: MetadataReport, replaces: MetadataReport
+) -> _Prepared:
+    """Read the work again as `_read_again` does, but leave its cover
+    uncompared, as preparation leaves a case that takes no comparison: one
+    kept for a recent write or a changed pin asks no advice (ADR-0105,
+    `prepare_advice`)."""
+    repository = prepared.repository
+    repository.publish(report, lambda: True, replaces.report_id)
+    proposal = current_proposal(repository, report)
+    repository.publish_proposal(proposal)
+    admitted = json.loads(repository.admit_review_case(proposal))
+    assert "review_case_id" in admitted, admitted
+    return _Prepared(
+        prepared.root, repository, report, admitted["review_case_id"], proposal
+    )
+
+
+def _other_source(prepared: _Prepared, *besides: str) -> str:
+    """A picture of the work's report that its comparison does not offer,
+    from a source other than Audiobookshelf, and none of `besides`: a later
+    reading without it changes the report and nothing the comparison or the
+    check reads."""
+    document = prepared.repository.current_cover_consideration_document(
+        prepared.review_case_id
+    )
+    offered = {
+        row["artifact_id"]
+        for row in cast(
+            "list[dict[str, Any]]", json.loads(document or "{}").get("candidates", [])
+        )
+    }
+    return next(
+        source.artifact.artifact_id
+        for source in prepared.report.cover_sources
+        if source.artifact is not None
+        and source.kind is not CoverSourceKind.ABS
+        and source.artifact.artifact_id not in offered | set(besides)
+    )
+
+
+def test_a_chosen_cover_on_a_case_that_takes_no_comparison_waits_for_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A case that takes no cover comparison carries no chosen cover and asks
+    nothing: the publish-time check writes no row, and the choice and its
+    pointer stay. Covers does not show it as the owner's choice there, since
+    nothing will be written; the next reading that offers covers carries it
+    and Covers shows it as their choice again (ADR-0108, #2268).
+
+    Negative control: with `_CHOSEN_SQL` reading the pointer alone (main
+    before #2268), Covers lists the work as chosen on the uncompared case."""
+    with _chosen(tmp_path, monkeypatch, link=None) as prepared:
+        repository = prepared.repository
+        decision, chosen = _choose(prepared)
+        assert _cover_group(repository) == "chosen"
+        # The file was rewritten since, as a recent write leaves it.
+        first = prepared.report
+        kept_report = MetadataReport.create(
+            target=first.target,
+            file=dataclasses.replace(first.file, content_digest="d" * 64),
+            local_claims=first.local_claims,
+            local_reasons=first.local_reasons,
+            providers=first.providers,
+            cover_sources=first.cover_sources,
+        )
+        kept = _admitted_again(prepared, kept_report, prepared.report)
+        assert kept.review_case_id != prepared.review_case_id
+        assert (
+            repository.current_cover_consideration_document(kept.review_case_id)
+            is None
+        )
+        assert cover_answer_owed(repository._connection, kept.review_case_id)
+        repository._cover_considerations.check_published_cover_answer(
+            kept.review_case_id, 50
+        )
+        assert _outcomes(repository) == []
+        assert _cover_group(repository) != "chosen"
+        assert "cover" not in {item["destination"] for item in _attention(repository)}
+        (selection,) = _selections(repository)
+        assert selection["decision_id"] == decision.decision_id
+        assert selection["candidate_artifact_id"] == chosen["artifact_id"]
+
+        # The next reading, the first with covers since the choice, differs
+        # only in a picture no comparison offered.
+        later, _ = _read_again(
+            prepared.root,
+            repository,
+            _without(kept_report, _other_source(prepared, chosen["artifact_id"])),
+            kept_report,
+        )
+        assert later.review_case_id not in {
+            prepared.review_case_id,
+            kept.review_case_id,
+        }
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome) == (
+            decision.decision_id,
+            later.review_case_id,
+            "carried",
+        )
+        assert _cover_group(repository) == "chosen"
+        assert _pending(repository) == [carried]
+
+
+def _settled_stage(
+    later: _Prepared, document: str, replay: str | None
+) -> tuple[str, str, str | None, str | None]:
+    """Where discovery leaves the work's finished preparation, unchanged
+    since it was read, under the live `replay` reference: complete, or
+    queued for projection, which compares its cover again."""
+    report = later.report
+    return cast(Any, later.repository)._review_preparation._settled_work_stage(
+        SimpleNamespace(
+            connection=report.target.connection, library=report.target.library
+        ),
+        report.target.item,
+        (later.proposal.proposal_set_id, report.report_id, later.review_case_id),
+        (json.loads(document)["policy_reference"], replay, None),
+        100,
+    )
+
+
+def test_a_chosen_cover_compared_while_a_source_answered_is_compared_once_it_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new case compared while a source was still answering leaves its
+    chosen cover unchecked, and a source that then fails makes no new
+    report. Once no source is answering, discovery projects the work again,
+    whose comparison runs the check, and then leaves it complete: one
+    comparison more, not one at every scan. While the source is still
+    answering, or with no live replay reference, discovery leaves it
+    (#2268).
+
+    Negative control: without `_cover_check_waits` (main before #2268),
+    discovery leaves the work complete, no outcome is recorded and Covers
+    lists the work as chosen with nothing to write."""
+    with _chosen(tmp_path, monkeypatch, link=None) as prepared:
+        repository = prepared.repository
+        decision, chosen = _choose(prepared)
+        report = _without(prepared.report, _other_source(prepared, chosen["artifact_id"]))
+        later = _admitted_again(prepared, report, prepared.report)
+        answering = _service(later, fetching=True)
+        document = _reprepare(answering, later)
+        assert json.loads(document)["provider_fetching"] is True
+        assert _outcomes(repository) == []
+        replay = answering.replay_reference
+        # The source is still answering: the comparison is not due.
+        assert _settled_stage(later, document, replay)[:2] == ("complete", "complete")
+        # The source has ended, by failing: binding the live test again reads
+        # no source answering, as discovery's composition does.
+        ended = _service(later)
+        assert ended.replay_reference == replay
+        assert _settled_stage(later, document, None)[:2] == ("complete", "complete")
+        assert _settled_stage(later, document, replay) == (
+            "projection",
+            "queued",
+            None,
+            later.review_case_id,
+        )
+        again = _reprepare(ended, later)
+        assert json.loads(again)["provider_fetching"] is False
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome) == (
+            decision.decision_id,
+            later.review_case_id,
+            "carried",
+        )
+        assert _settled_stage(later, again, replay)[:2] == ("complete", "complete")
+        assert _cover_group(repository) == "chosen"
+        assert _pending(repository) == [carried]
