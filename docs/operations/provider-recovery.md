@@ -15,15 +15,21 @@ store is described in
 
 ## Retry schedule
 
-The same rule applies to the first report and to every retry:
+A failure sets the next attempt, on the first report and on every retry:
 
 | Failure | Next attempt |
 | --- | --- |
 | Burst throttling, identified from the provider's own response | After the provider's burst window |
 | Daily quota exhausted | After the provider's daily reset |
-| Other rate limiting, or rate-limit evidence that is missing, malformed or unknown | After a valid `Retry-After` (1 second to 24 hours), otherwise 2, 4, 8, 16 and 24 hours, then once a day |
+| Other rate limiting, or rate-limit evidence that is missing, malformed or unknown | 2, 4, 8, 16 and 24 hours, then once a day |
 | Temporary failure | 2, 4, 8, 16 and 24 hours, then once a day |
 | Authentication, authorisation or configuration | Dormant until **Retry now** |
+
+One response can shorten a step. When a retry ends on a rate-limit response
+whose `Retry-After` is 1 to 60 whole seconds, the next attempt comes after
+that wait; it still uses one of the item's tries. A first report always waits
+the two hours, and a `Retry-After` from Google Books or Open Library is not
+read.
 
 Each item has five tries. An item that has used them steps aside so the next
 one is tried. While the source keeps failing, once none has a try left every
@@ -34,8 +40,10 @@ source answers others is given up. A source whose only item never succeeds
 looks the same as an outage and is retried once a day. A scope shows as
 exhausted when a lookup gets an answer that cannot be retried, when an item is
 given up, or when it has no lookups left to retry. Burst, daily-quota and
-pacing waits do not use up an attempt. A later throttle can lengthen a
-scheduled retry but never bring it forward.
+pacing waits do not use up an attempt. A later burst or daily-quota response
+can lengthen a wait that follows a temporary failure or other rate limiting,
+but never shortens it. When the wait is itself only a burst or daily-quota
+wait, the latest response replaces it, sooner or later.
 
 Provider specifics:
 
@@ -43,12 +51,13 @@ Provider specifics:
   process for 100 seconds; later lookups record a rate limit for the remaining
   wait instead of sending a request. A daily-limit response waits until the
   next midnight Pacific time.
-- **Hardcover.** A depleted burst bucket waits at most 60 seconds; a depleted
-  daily bucket waits until the next midnight UTC.
-- **Pacing.** Google Books, Hardcover, Inventaire and Open Library each start
-  at most one request per second, shared by normal preparation and recovery.
-  The pacer and an uncommitted Google hold are in memory and are lost on
-  restart; a recorded wait survives restart.
+- **Hardcover.** A depleted burst bucket waits 60 seconds; a depleted daily
+  bucket waits until the next midnight UTC.
+- **Pacing.** Every source starts at most one request per second, shared by
+  normal preparation, recovery and Find this book. Hardcover's cover downloads
+  keep a separate one-per-second clock. The pacer and an uncommitted Google
+  hold are in memory: a restart loses them, and so does any settings save in
+  the browser, Retry now included. A recorded wait survives both.
 
 Header values themselves are never stored.
 
@@ -92,7 +101,9 @@ fails there later is still retried.
 
 Nothing else wakes dormant recovery: no environment variable, file watcher or
 configuration hash. A dormant authentication or authorisation scope wakes only
-through Retry now, and counts as recovered only once a job proves the fix.
+through Retry now. It shows as recovered once none of its lookups is waiting
+or failed: usually because a retry succeeded, but also when every waiting
+lookup was out of date and no provider was asked.
 
 The same popover offers **Scan now**, and **Retry** after a scan that ended
 with failures. Both start a new preparation cycle for a library, which tries
@@ -101,20 +112,21 @@ schedule.
 
 ## What recovery does
 
-A recovery worker runs inside the server. For each due scope (one connection,
-provider and scope) it:
+A recovery worker runs inside the server. A scope is one connection, provider
+and library. For each provider connection with scopes due it:
 
-1. Claims one item as a canary and retries only the lanes that can be retried.
-2. If the canary succeeds, retries the scope's other items, each under its own
-   lease. Shutdown stops between items; restart resumes without repeating a
-   completed item.
+1. Claims one item as a canary for all of them and retries only the lanes that
+   can be retried.
+2. If the canary succeeds, retries the other due items of those scopes, each
+   under its own lease. Shutdown stops between items; restart resumes without
+   repeating a completed item.
 3. Publishes each result as a new immutable report through the normal proposal,
    admission and review-package steps. The previous package stays visible
    until the new one replaces it.
 
-A failure shared by the whole scope creates no new report and does not retry
-the other items; the scope waits under the schedule above. A no-match is a
-successful result.
+A failure shared by the whole provider creates no new report and does not
+retry the other items; every scope that was due waits under the schedule
+above, or goes dormant on a refused key. A no-match is a successful result.
 
 Before contacting a provider, the isolated EPUB or audio inspector rechecks the
 book's files. If they have changed, recovery for that item is refused. Stale
@@ -132,10 +144,12 @@ preparation stops and asks for a service restart; see
 [observability](observability.md#preparation-stopped). Restart keeps the
 three-attempt preparation limit and does not repeat committed work.
 
-You can also run one recovery claim by hand with
-`mechanical-librarian provider-recovery`, using the server's configuration,
-database, catalogue and artifact paths. It uses the same claims and leases as
-the worker.
+In file mode you can also run one recovery claim by hand with
+`mechanical-librarian provider-recovery`, giving the server's `--config`,
+`--database`, `--catalogue` and `--artifacts` paths. It uses the same claims
+and leases as the worker but, as a separate process, not the server's pacing
+or Google hold. The command reads a complete `config.json`, so it does not
+run in store mode; use Retry now there.
 
 ## Audiobooks and ebooks
 
@@ -152,8 +166,9 @@ other provider closes as `stale` without a request.
   Recovery does not retry it; preparation tries the book again on its own
   schedule ([review case](review-case.md#preparation)). Fix the cause, then
   use **Scan now** to try it at once.
-- Missing ISBNs, malformed evidence, too many candidates and insufficient input
-  are final for that report.
+- Missing ISBNs, malformed evidence, too many candidates, insufficient input,
+  a response over the size limit and a book that needs more lookups than one
+  plan allows are final for that report.
 - A lookup the adapter itself failed is recorded as `adapter_fault` and is not
   retried: it fails the same way each time. A provider that could not be
   reached is still retried.

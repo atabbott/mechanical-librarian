@@ -164,9 +164,9 @@ near the cap. The code covers the pack, the models, their prices and every
 option, so a change to any of them needs a new preflight.
 
 Each reference is read from the app: the recommended cover reviewer, taste
-builder and suggestion judge. No description model is recommended, so
-description advice is compared with the model the app's cost evidence
-measured. The reference judge also judges every taste profile, so profiles
+builder and suggestion judge. Description advice is compared with the model
+the app's cost evidence measured, which is also the one Settings recommends.
+The reference judge also judges every taste profile, so profiles
 from both builders are judged the same way. On taste profiles the candidate
 only builds profiles, so most of that task's requests go to the reference.
 
