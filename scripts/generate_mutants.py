@@ -105,7 +105,7 @@ def collect_stats(root: Path) -> int:
         def pytest_runtest_teardown(self, item, nextitem):
             for function in mutmut_state._stats:
                 mutmut_state.tests_by_mangled_function_name[function].add(
-                    strip_prefix(item._nodeid, prefix="mutants/")
+                    strip_prefix(item.nodeid, prefix="mutants/")
                 )
             mutmut_state._stats.clear()
 

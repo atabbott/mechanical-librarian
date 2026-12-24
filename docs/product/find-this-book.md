@@ -172,7 +172,7 @@ Automatic did, and Activity shows "Waiting for book link". If you put the
 earlier link back, it is written. Once preparation has read the new link,
 Automatic decides again. Your own choice is kept where the same options are
 offered, and asked again where they are not; a cover you chose is kept when
-the same picture is offered.
+the same picture is offered and the cover in Audiobookshelf is unchanged.
 
 Evidence that only the link supports never decides a field automatically.
 Such a value is left to you, with "Only the book you linked supports this

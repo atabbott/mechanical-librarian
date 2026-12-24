@@ -97,6 +97,12 @@ def test_persisted_decision_requires_exact_canonical_document() -> None:
                 '"schema_version":"automatic-decision-v2"',
             )
         )
+    with pytest.raises(AutomaticDecisionError):
+        AutomaticDecision.from_json(
+            value.to_json().replace(
+                '"origin":"automatic_policy"', '"origin":"human_owner"'
+            )
+        )
 
 
 def test_qualified_isbn_decision_binds_the_f20_candidate() -> None:
@@ -291,7 +297,17 @@ def test_decision_carrying_any_noncurrent_digest_is_rejected(
                 AutomaticDecision.from_json(document)
 
 
-def test_ignore_has_no_candidate() -> None:
+@pytest.mark.parametrize(
+    "outcome", ("ignore", "keep_current"), ids=("ignore", "keep-current")
+)
+@pytest.mark.parametrize(
+    "candidate_id",
+    ("alternative_" + "f" * 64, "alternative"),
+    ids=("well-formed", "malformed"),
+)
+def test_only_a_candidate_outcome_carries_a_candidate(
+    outcome: str, candidate_id: str
+) -> None:
     with pytest.raises(AutomaticDecisionError):
         AutomaticDecision.create(
             review_case_id="review_case_" + "a" * 64,
@@ -300,41 +316,91 @@ def test_ignore_has_no_candidate() -> None:
             proposal_id="review_proposal_" + "d" * 64,
             target_fingerprint="e" * 64,
             destination="title",
-            outcome="ignore",
-            candidate_id="alternative_" + "f" * 64,
+            outcome=outcome,
+            candidate_id=candidate_id,
             resolved_policy_id="resolved_policy_" + "0" * 64,
             policy_generation=1,
             rule_id="shadow_rule_" + "1" * 64,
             policy_category="title_layout",
             policy_option="preserve",
-            qualification_manifest_sha256="2" * 64,
+            qualification_manifest_sha256=F19A_QUALIFICATION_MANIFEST_SHA256,
             source_outcome_id="shadow_outcome_" + "3" * 64,
             occurred_at=1,
             bundle_id="automatic_bundle_" + "4" * 64,
         )
 
 
-def test_unqualified_imprint_cannot_create_authority() -> None:
+@pytest.mark.parametrize(
+    ("destination", "category", "option"),
+    (
+        ("publisher", "publisher_preference", "imprint"),
+        ("subtitle", "subtitle", "corroborated_split"),
+        ("explicit", "explicit", "adult_product"),
+    ),
+    ids=("imprint", "subtitle-split", "explicit"),
+)
+def test_unqualified_option_cannot_create_authority_under_any_manifest(
+    destination: str, category: str, option: str
+) -> None:
+    for digest in (
+        F19A_QUALIFICATION_MANIFEST_SHA256,
+        F20_QUALIFICATION_CANDIDATE_SHA256,
+        F38_QUALIFICATION_MANIFEST_SHA256,
+    ):
+        with pytest.raises(AutomaticDecisionError):
+            AutomaticDecision.create(
+                review_case_id="review_case_" + "a" * 64,
+                report_id="report_" + "b" * 64,
+                proposal_set_id="proposal_set_" + "c" * 64,
+                proposal_id="review_proposal_" + "d" * 64,
+                target_fingerprint="e" * 64,
+                destination=destination,
+                outcome="keep_current",
+                candidate_id=None,
+                resolved_policy_id="resolved_policy_" + "0" * 64,
+                policy_generation=1,
+                rule_id="shadow_rule_" + "1" * 64,
+                policy_category=category,
+                policy_option=option,
+                qualification_manifest_sha256=digest,
+                source_outcome_id="shadow_outcome_" + "3" * 64,
+                occurred_at=1,
+                bundle_id=None,
+            )
+
+
+@pytest.mark.parametrize(
+    ("destination", "category", "option"),
+    (
+        ("title", "title_layout", "preserve"),
+        ("publishedDate", "date_precision", "full_date"),
+    ),
+    ids=("title", "date"),
+)
+def test_a_title_or_date_decision_requires_its_bundle(
+    destination: str, category: str, option: str
+) -> None:
+    core = {
+        "review_case_id": "review_case_" + "a" * 64,
+        "report_id": "report_" + "b" * 64,
+        "proposal_set_id": "proposal_set_" + "c" * 64,
+        "proposal_id": "review_proposal_" + "d" * 64,
+        "target_fingerprint": "e" * 64,
+        "destination": destination,
+        "outcome": "candidate",
+        "candidate_id": "alternative_" + "f" * 64,
+        "resolved_policy_id": "resolved_policy_" + "0" * 64,
+        "policy_generation": 1,
+        "rule_id": "shadow_rule_" + "1" * 64,
+        "policy_category": category,
+        "policy_option": option,
+        "qualification_manifest_sha256": F19A_QUALIFICATION_MANIFEST_SHA256,
+        "source_outcome_id": "shadow_outcome_" + "3" * 64,
+        "occurred_at": 1,
+    }
+    AutomaticDecision.create(**core, bundle_id="automatic_bundle_" + "4" * 64)
     with pytest.raises(AutomaticDecisionError):
-        AutomaticDecision.create(
-            review_case_id="review_case_" + "a" * 64,
-            report_id="report_" + "b" * 64,
-            proposal_set_id="proposal_set_" + "c" * 64,
-            proposal_id="review_proposal_" + "d" * 64,
-            target_fingerprint="e" * 64,
-            destination="publisher",
-            outcome="keep_current",
-            candidate_id=None,
-            resolved_policy_id="resolved_policy_" + "0" * 64,
-            policy_generation=1,
-            rule_id="shadow_rule_" + "1" * 64,
-            policy_category="publisher_preference",
-            policy_option="imprint",
-            qualification_manifest_sha256="2" * 64,
-            source_outcome_id="shadow_outcome_" + "3" * 64,
-            occurred_at=1,
-            bundle_id=None,
-        )
+        AutomaticDecision.create(**core, bundle_id=None)
 
 
 def test_safety_state_fails_closed_per_category_and_globally() -> None:
