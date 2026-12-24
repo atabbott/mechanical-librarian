@@ -666,11 +666,24 @@ def _container_facts(
         None,
     )
     return AudioContainerFacts(
-        _clean(names),
-        None if stream is None else _clean(stream.get("codec_name")),
-        None if stream is None else _clean(stream.get("codec_tag_string")),
+        _header_text(names),
+        None if stream is None else _header_text(stream.get("codec_name")),
+        None if stream is None else _header_text(stream.get("codec_tag_string")),
         "duration" in container,
     )
+
+
+def _header_text(value: object) -> str | None:
+    """One header value, or nothing where the container facts could not hold it."""
+    text = _clean(value)
+    if text is None:
+        return None
+    try:
+        return validate_projection_text(
+            text, "audio container fact", MAX_OBSERVED_CHARACTERS
+        )
+    except EvidenceValueError:
+        return None
 
 
 def _tag_surface_for(container: dict[str, object]) -> AudioEvidenceSurface:
