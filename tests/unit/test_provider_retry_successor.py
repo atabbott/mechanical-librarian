@@ -11,6 +11,9 @@ from typing import Any, cast
 import httpx
 import pytest
 
+from mechanical_librarian.adapters.library_services.audiobookshelf_catalogue import (
+    _entry as catalogue_entry,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.providers import hardcover_metadata
 from mechanical_librarian.adapters.providers.audible_catalog_metadata import (
@@ -128,9 +131,11 @@ from tests.support.audiobook_providers import (
     target_title_claim,
 )
 from tests.support.audiobook_reports import recorded_dispatch
+from tests.support.audiobookshelf_targets import synthetic_audio_file
 from tests.support.hardcover_evidence import hardcover_envelope
 from tests.support.metadata_report_doubles import single_track_audio_facts
 from tests.support.metadata_report_schemas import synthetic_latin_work_report
+from tests.unit.test_audiobookshelf_item import _audiobook_snapshot
 
 
 class _Target:
@@ -2052,6 +2057,135 @@ def test_an_audio_source_rebuilds_its_asin_plan_and_redispatches() -> None:
         value.status for value in successor.providers[0].lanes
     )
     assert report.report_id != successor.report_id
+
+
+def test_a_renumbered_single_file_is_reused_by_discovery_and_accepted_by_retry() -> (
+    None
+):
+    """One file states no part numbers, so a rescan that fills one in is no change.
+
+    A tag edit or a title edit can move the track or disc number the service
+    parses for a single M4B without moving its file revision.  Discovery
+    fingerprints only that revision for one file, so it reuses the retained
+    report; the retry's currentness guard must read the same singleton as
+    unchanged, or the reused report is refused as stale on every retry
+    (#1343).  Both read the changed item through the real adapters.
+    """
+
+    def media(**numbers: int) -> dict[str, object]:
+        return {
+            "metadata": {"title": "Recorded title"},
+            "audioFiles": [{**synthetic_audio_file("book.m4b"), **numbers}],
+        }
+
+    def entry(value: dict[str, object]) -> Any:
+        return catalogue_entry(
+            "primary",
+            LibraryConfiguration(
+                "audio", "primary", "library-id", "audiobook", "audiobooks", ()
+            ),
+            MediaMountConfiguration("audiobooks", "/media", "/library", True),
+            {"id": "item-1", "libraryId": "library-id", "updatedAt": 1},
+            {"id": "item-1", "libraryId": "library-id", "updatedAt": 1, "media": value},
+        )
+
+    prepared_media = media()
+    changed_media = media(trackNumFromMeta=3, discNumFromMeta=2, trackNumFromFilename=7)
+    prepared = _audiobook_snapshot(prepared_media)
+    changed = _audiobook_snapshot(changed_media)
+    (file,) = prepared.files
+    asin = LocalClaim.create(
+        kind=ClaimKind.ASIN,
+        observed="B0SYNE7P1K",
+        canonical="B0SYNE7P1K",
+        excerpt="B0SYNE7P1K",
+        applicability="not_applicable",
+        basis="embedded_tag",
+        checksum="not_applicable",
+        applicability_basis="not_applicable",
+        occurrence=1,
+    )
+    (lane,) = audiobook_discovery_plan(prepared, (asin,)).lanes
+    report = MetadataReport.create(
+        target=TargetFacts("primary", "audio", "item-1", prepared.fields),
+        file=FileFacts(0, file.identity, "c" * 64, "m4b"),
+        local_claims=(asin,),
+        local_reasons=("embedded_tag_asin",),
+        providers=(
+            recorded_dispatch(
+                provider_observation(
+                    "enrichment",
+                    (ProviderLaneResult(lane, ProviderStatus.UNAVAILABLE),),
+                    authority="audnexus",
+                )
+            ),
+        ),
+        audio=AudioFacts(
+            tracks=(
+                AudioTrackDigest(
+                    1,
+                    file.identity,
+                    "c" * 64,
+                    file.format,
+                    file.relative_path,
+                    file.sequence,
+                    disc=file.disc,
+                ),
+            )
+        ),
+    )
+
+    # Discovery: the changed singleton keeps the retained report's identity and
+    # fingerprint, so the report is reused rather than prepared again.
+    assert entry(changed_media).file_identity == report.file.identity
+    assert (
+        entry(changed_media).source_fingerprint
+        == entry(prepared_media).source_fingerprint
+    )
+
+    # Retry: the same changed singleton is current for the reused report.
+    provider = _Provider(
+        provider_observation(
+            "enrichment",
+            (
+                ProviderLaneResult(
+                    lane,
+                    ProviderStatus.CANDIDATES,
+                    (ProviderCandidate("audnexus-book-B0SYNE7P1K", "unresolved", ()),),
+                ),
+            ),
+            authority="audnexus",
+        )
+    )
+    successor = MetadataReport.from_json(
+        GenerateProviderRetrySuccessor(
+            target=_Target(changed),
+            inspector=_Inspector(),
+            repository_factory=lambda: cast(ReportRepository, _Repository(report)),
+            audio_inspector=cast("Any", _Inspector()),
+            provider_resolver=cast(
+                "ProviderRetryResolver",
+                lambda *_args: ConfiguredProviderRetry(
+                    ProviderBinding("enrichment", True, lambda: provider, "audnexus"),
+                    "audnexus",
+                    2,
+                ),
+            ),
+            mount=MediaMountConfiguration("audiobooks", "/media", "/library", True),
+            limits=ReportLimits(),
+            after_publication=lambda *_args: None,
+        ).run(
+            report.report_id,
+            (lane.identity,),
+            provider_name="enrichment",
+            adapter="audnexus",
+            generation=2,
+        )
+    )
+
+    assert len(provider.plans) == 1
+    assert successor.report_id != report.report_id
+    assert successor.file == report.file
 
 
 def test_an_excluded_audiobook_retry_closes_stale_before_any_egress() -> None:

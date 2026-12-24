@@ -778,7 +778,15 @@ def declared_part_numbers(
     The order is the service's own list order and this never changes it. The
     item reader projects the numbers onto `TargetFile` and the catalogue
     fingerprints them, so both read the same values through this function.
+
+    A single file states no numbers. It has no order to declare, its numbers
+    decide no observation, and the service can reparse them (from a tag, or
+    from a file name read against an edited title) without moving the file
+    revision its fingerprint holds. Reading none for it keeps the catalogue,
+    the item reader and the report's currentness check in agreement.
     """
+    if len(records) == 1:
+        return ((None, None),)
     discs_from_meta = _parsed_numbers(records, "discNumFromMeta")
     discs_from_filename = _parsed_numbers(records, "discNumFromFilename")
     tracks_from_meta = _parsed_numbers(records, "trackNumFromMeta")

@@ -294,7 +294,7 @@ the rule Audiobookshelf uses for its own sort keys
   number, else the tag number.
 
 A value that is not an integer from 0 to 100,000 is absent before the choice,
-and refuses nothing.
+and refuses nothing. A single file states no part numbers.
 
 Track numbers are compared within each disc, and a set with no disc number is
 one group. A set that states no track number states neither kind.
