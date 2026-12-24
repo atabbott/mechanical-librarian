@@ -1,4 +1,4 @@
-# ADR-0116: Cut releases as immutable tags from main, through a short-lived release branch
+# ADR-0116: Cut releases from main and tag them on a temporary release branch
 
 - Status: proposed
 - Date: 2026-12-24
@@ -53,7 +53,7 @@ from Conventional Commits, and none of the 300 newest commit titles on `main`
 follow that form (they are plain sentences such as "Update npm packages
 (#2293)"). And ADR-0108 already gives every upgrade a verified restore point,
 kept for 30 days, that the previous build can be started on
-(ADR-0108, amendment #2187; `docs/operations/upgrades.md:186-270`).
+(ADR-0108, amendment #2187; `docs/operations/upgrades.md:186-277`).
 
 ## Decision
 
@@ -72,110 +72,145 @@ kept for 30 days, that the previous build can be started on
      ledger on start.
    - A **major** is needed for anything an upgrade within the line cannot do
      unattended: a clean rebuild, a reset step the owner must confirm
-     (ADR-0108 decision 8), dropping a supported platform or Audiobookshelf
-     version, or removing a setting or command.
-   An upgrade within one major line never needs a clean rebuild.
+     (decision 8 of ADR-0108's upgrade-on-start amendment), dropping a
+     supported platform or Audiobookshelf version, or removing a setting or
+     command.
 
-3. **Tags.** A release is an annotated Git tag `vX.Y.Z`; a release candidate
-   is `vX.Y.Z-rc.N`, numbered from 1. Tags are never moved or deleted, and a
-   tag that fails its checks is followed by the next number, not reused.
-   Only the maintainer creates `v*` tags; no agent or workflow does. The
-   tagged commit's `__version__` is the tag's version in its Python form
-   (`v1.0.0-rc.1` is `1.0.0rc1`, `v1.0.0` is `1.0.0`).
+   An upgrade from any earlier release of the same major never needs a clean
+   rebuild, and decision 8 qualifies that.
+
+3. **Tags and versions.** A release is an annotated Git tag `vX.Y.Z`; a
+   release candidate is `vX.Y.Z-rc.N`, numbered from 1. Tags are never moved
+   or deleted, and a tag that fails its checks is followed by the next
+   number, not reused. Only the maintainer creates `v*` tags; no agent or
+   workflow does. The tagged commit's `__version__` is the tag's version in
+   its Python form (`v1.0.0-rc.1` is `1.0.0rc1`, `v1.0.0` is `1.0.0`).
+   `main` carries the next minor's development version (`1.1.0.dev0` once
+   `release/1.0` is cut), so no build from `main` reports a released number.
 
 4. **The release branch.** When a minor or major is ready for its candidate,
-   `release/X.Y` is cut from `main`, and its first commit sets the version
-   for `rc.1`. From then on it takes only fixes for the candidate, each made
-   on `main` first and cherry-picked, unless `main` has changed that code;
-   then the fix is made on the branch and a matching change goes to `main`
-   the same day. Every change reaches the branch by pull request, through the
-   same required checks as `main`. `main` carries on with the next minor.
-   The branch takes patches for its line until the next minor is tagged, and
-   nothing after that. Each new candidate is a new commit and tag; a fix that
-   changes a stored shape (any ledger, derived, report or document version)
-   restarts the candidate's settle.
+   `release/X.Y` is cut from `main`; its first commit sets the version for
+   `rc.1`, and a pull request to `main` sets `main`'s development version.
+   From then on the branch takes only fixes for the candidate, each made on
+   `main` first and cherry-picked, unless `main` has changed that code; then
+   the fix is made on the branch and a matching change goes to `main` the
+   same day. The release's changelog section is written on `main` and
+   cherry-picked the same way, so `main`'s changelog holds every release.
+   Every change reaches the branch by pull request, through the same
+   required checks as `main`, and the public gate also runs on each push to
+   `release/**`. `main` carries on with the next minor. Candidates and
+   patches are tagged on the branch. Each new candidate is a new commit and
+   tag; a fix that changes a stored shape (any ledger, derived, report or
+   document version) restarts the candidate's settle. The branch is
+   temporary: it takes patches until 30 days after the next minor is tagged
+   (decision 10), and nothing after that.
 
-5. **Promotion.** The final tag `vX.Y.0` is a commit whose only differences
-   from the last qualified candidate are `_version.py` and the changelog
-   date, so what settled is what ships. The image is rebuilt from that
-   commit: every base image is pinned by digest (`Dockerfile:14`, `:47`,
-   `:63-64`, `:75`) and every dependency by lockfile, so the rebuild differs
-   from the candidate only in its version metadata.
+5. **Promotion.** A final `vX.Y.0` is refused unless a candidate of the same
+   version exists, and its commit may differ from the newest such candidate
+   only in `_version.py` and `CHANGELOG.md`, so the source that settled is
+   the source that ships. Known issues and migration notes found during the
+   settle go in the changelog section. The image is rebuilt from that commit.
+   Base images are pinned by digest (`Dockerfile:14`, `:47`, `:63-64`, `:75`)
+   and dependencies by lockfile, but the ffprobe build stage installs its
+   compilers from Debian's current packages (`Dockerfile:17-20`), so the
+   rebuild is not byte-identical; decision 8 checks the final image itself.
 
-6. **The release workflow** runs on a pushed `v*` tag and by hand, and does
-   nothing visible outside the run unless the tag is real and a repository
+6. **The release workflow** runs on a pushed `v*` tag and by hand. It
+   changes nothing outside the run unless the tag is real and a repository
    variable set by the maintainer says publish. Before building it refuses a
    tag that is not `vX.Y.Z` or `vX.Y.Z-rc.N`, a commit not on `release/X.Y`,
-   a `__version__` that does not match, a final tag whose commit differs from
-   its last candidate beyond decision 5, a version the registry already
-   holds, and a commit whose required checks are not green. It then:
+   a `__version__` that does not match, a final that breaks decision 5, a
+   version tag the registry already holds, and a commit whose public-gate
+   run is not green. It then:
    - builds linux/amd64 only (arm64 joins once it qualifies there) from the
      tagged commit, with OCI labels for the version, commit, build time,
      licence (`AGPL-3.0-or-later`), source repository and the schema
      versions the build accepts;
    - scans the image with the pinned OSV scanner the public gate uses;
-   - pushes it by digest to `ghcr.io/atabbott/mechanical-librarian`, tagged
-     `X.Y.Z` (or `X.Y.Z-rc.N`), and moves `latest` only for a final release;
-   - signs the image digest with keyless Sigstore signing from the workflow's
-     own OIDC identity, and attaches an SPDX SBOM and SLSA build provenance as
+   - pushes it to `ghcr.io/atabbott/mechanical-librarian` by digest only,
+     with no tag;
+   - signs that digest with keyless Sigstore signing from the workflow's own
+     OIDC identity, and attaches an SPDX SBOM and SLSA build provenance as
      GitHub artifact attestations;
    - builds the release bundle (decision 7) with a `SHA256SUMS` file, signed
      the same way;
    - opens a draft GitHub Release, marked prerelease for a candidate, holding
      the bundle, checksums and signatures, with the version's changelog
-     section, migration notes and known issues as its notes.
-   The maintainer publishing that draft is the release. The repository turns
-   on GitHub's immutable releases, so a published release's tag and assets
-   cannot change. A verifier checks the image against the identity
+     section as its notes.
+
+   The maintainer publishing that draft is the release. Only then does a job
+   of the same workflow tag the signed digest `X.Y.Z` (or `X.Y.Z-rc.N`) and,
+   for a final release, move `latest`. A run that fails before publication
+   has tagged nothing and can be run again on the same tag. The repository
+   turns on GitHub's immutable releases, so a published release's Git tag
+   and assets cannot change; the registry has no such setting, so image tags
+   are held by the refusal above and owners pin digests. A verifier checks
+   the image against the identity
    `https://github.com/atabbott/mechanical-librarian/.github/workflows/release.yml@refs/tags/vX.Y.Z`
-   and the issuer `https://token.actions.githubusercontent.com`; the
-   install docs give the commands.
+   and the issuer `https://token.actions.githubusercontent.com`; the install
+   docs give the commands.
 
 7. **The release bundle** is what an owner downloads to install without the
    source: a compose file that runs the published image by digest with the
    same hardening as `compose.yaml`, every file that compose file names, the
    bootstrap example `docs/examples/review-bootstrap.json`, short install
-   notes from `docs/operations/deployment.md`, and the licence and notices.
-   It is qualified like the image: a fresh install from the bundle on a clean
-   Docker host is part of release qualification. The build copies the
-   project licence and the bundled font's licence into the package
-   (`Dockerfile:66-67`); qualification also checks that the image and the
-   bundle carry the notices of every third-party package compiled into the
-   browser bundle. The tagged source is the corresponding source.
+   notes from `docs/operations/deployment.md`, and the licences and notices.
+   The image and the bundle carry the licence and notice of every
+   third-party component they contain: the Python dependencies, the packages
+   compiled into the browser bundle, the bundled font (`LICENSES/`), and
+   FFmpeg's `ffprobe` (built without GPL parts, so LGPL), with the FFmpeg
+   source release the Dockerfile pins (`Dockerfile:15-16`). Corresponding
+   source is the tagged source plus that FFmpeg release.
 
-8. **Qualification.** A minor or major passes everything
-   `docs/development/release-engineering.md:36-40` lists, the fresh install
-   from the bundle, and a report-only settle of its candidate on the
-   always-on machine until the queue is quiet. For 1.0.0 the settle must also
-   meet the #1238 pass bar the owner sets. A patch passes the CI gates, an
-   upgrade from the previous release in its line and from `X.Y.0`, and the
-   backup and restore drill; it takes a candidate and a settle only when it
-   changes a stored shape.
+8. **Qualification.**
+   - A minor or major passes everything
+     `docs/development/release-engineering.md:36-40` lists, a fresh install
+     from the bundle on a clean Docker host, and a report-only settle of its
+     candidate on the always-on machine until the queue is quiet. For 1.0.0
+     the settle must also meet the #1238 pass bar the owner sets.
+   - "Upgrades from every supported prior release" means from the previous
+     release and from the newest release of each earlier minor of the same
+     major.
+   - A patch passes the CI gates, the same upgrades and the backup and
+     restore drill. It takes a candidate and a settle only when it changes a
+     stored shape, except under decision 12.
+   - Every final image, rebuilt under decision 5, passes the fresh install
+     and an upgrade from the previous release on its own digest before the
+     maintainer publishes its draft.
 
 9. **Changelog.** `CHANGELOG.md` stays hand-written and is the authority for
-   release notes. Each release has its own `## X.Y.Z` section, written in the
-   pull request that sets its version. Release-please is not used for 1.0.
-   It is reconsidered in its own record after 1.0, once merge titles follow a
-   form it can read; this decides #1352 for now.
+   release notes. Each release has its own `## X.Y.Z — Outcome` section,
+   heading in today's form (`CHANGELOG.md:22`); the release date is the
+   GitHub Release's. Release-please is not used for 1.0. It is reconsidered
+   in its own record after 1.0, once merge titles follow a form it can read;
+   this decides #1352 for now.
 
 10. **Support window.** The newest release of the newest 1.x line gets
-    fixes, as `SECURITY.md:33-34` states. An older line gets none once the
-    next minor is tagged; its owners upgrade.
+    fixes, as `SECURITY.md:33-34` states. For 30 days after a new minor is
+    tagged, the previous line still takes security fixes and fixes for
+    defects the new minor introduced, so an owner who rolls back within the
+    restore point's 30 days (decision 11) is not left without fixes. After
+    that the previous line gets none.
 
 11. **Rollback.** A release is rolled back by starting the previous
     release's image by its tag or digest and, when the upgrade converted the
     database, putting back the restore point the upgrade took, as
-    `docs/operations/upgrades.md` says, within its 30 days (ADR-0108,
+    `docs/operations/upgrades.md:186-277` says, within its 30 days (ADR-0108,
     amendment #2187); after that, the owner's own backup. A release found bad
-    after publication is never retagged: its notes and known issues say what
-    is wrong, `latest` goes back to the last good release, and a patch
-    follows.
+    after publication is never retagged: its notes say what is wrong, the
+    maintainer points `latest` back to the last good release by a manual run
+    of the release workflow, and a patch follows.
 
 12. **Emergency patch.** A fix for a vulnerability reported under
-    `SECURITY.md` is prepared privately (a repository security advisory and
-    its temporary private fork), merged to the supported release branch, and
-    tagged as a patch without a candidate, after the patch checks in decision
-    8. The same fix goes to `main` before the advisory is published.
+    `SECURITY.md` is prepared privately, in a repository security advisory's
+    temporary private fork. CI cannot run there, so its merge into the
+    supported release branch is the one exception to decision 4: the
+    maintainer merges it, and the full public gate runs on that push before
+    the tag. It is tagged as a patch without a candidate or settle, even when
+    it changes a stored shape; then the upgrades and the backup and restore
+    drill in decision 8 run on its final image, and its notes say the settle
+    was skipped. The same fix goes to `main` before the advisory is
+    published.
 
 ## Consequences
 
@@ -183,8 +218,9 @@ kept for 30 days, that the previous build can be started on
 
 - Development never pauses: only the release branch is held while a
   candidate settles, and `main` keeps taking work.
-- What the owner settled is what ships, and the workflow refuses anything
-  else before it builds.
+- The source that settled is the source that ships, the workflow refuses
+  anything else before it builds, and nothing is tagged until the maintainer
+  publishes.
 - An owner can verify any image or bundle without trusting a stored key, and
   roll back to the previous release with steps the product already has.
 - Lanes keep titling merges as plain sentences; no commit-message form is
@@ -192,10 +228,12 @@ kept for 30 days, that the previous build can be started on
 
 ### Negative
 
-- Candidate fixes are made twice when `main` has moved on, and a stored-shape
-  fix restarts a settle that takes days.
+- Candidate fixes and changelog sections are made twice, on `main` and the
+  branch, and a stored-shape fix restarts a settle that takes days.
 - Release notes are hand-written for every release.
-- One supported line means an owner who cannot upgrade gets no fixes.
+- For 30 days after each minor, two lines take fixes.
+- An emergency patch that changes a stored shape ships without a settle.
+- Upgrade qualification grows with every minor.
 - The maintainer has GitHub settings to make before the first tag: a tag
   ruleset limiting `v*` creation to the maintainer and forbidding update and
   deletion, the required checks on `release/*`, immutable releases on, the
@@ -208,7 +246,8 @@ kept for 30 days, that the previous build can be started on
   ADR-0013 still governs the stores ADR-0108 did not take over until then.
 - arm64 images, release-please and a version shown inside the app are later
   decisions.
-- Living docs change when this is built, not while it is proposed.
+- Living docs, `SECURITY.md`'s support line and the public gate's triggers
+  change when this is built, not while it is proposed.
 
 ## Alternatives considered
 
