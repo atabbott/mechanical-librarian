@@ -174,9 +174,11 @@ class CoverArtifactStore:
         try:
             directory = self._directory()
             try:
+                # Non-blocking, so a pipe under the name is refused below
+                # rather than waited on for a writer.
                 descriptor = os.open(
                     digest,
-                    os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                    os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0),
                     dir_fd=directory,
                 )
             finally:

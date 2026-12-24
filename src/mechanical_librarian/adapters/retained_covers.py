@@ -123,7 +123,11 @@ class RetainedCoverStore:
         path = self._path(digest)
         require_private_directory(self._root, _ERROR)
         try:
-            descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            # Non-blocking, so a pipe under the name is refused below rather
+            # than waited on for a writer.
+            descriptor = os.open(
+                path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+            )
         except OSError as error:
             raise ValueError(_ERROR) from error
         try:
