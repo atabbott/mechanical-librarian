@@ -29,7 +29,8 @@
   start](#amendment-kept-answers-set-aside-on-start-2244) (#2244, accepted);
   [a chosen cover is checked on every new
   case](#amendment-a-chosen-cover-is-checked-on-every-new-case-2246-2240)
-  (#2246, #2240, accepted)
+  (#2246, #2240, accepted); [the reset step is built before its first
+  use](#amendment-the-reset-step-is-built-before-its-first-use-2156) (#2156, proposed)
 
 ## Owner answers this record rests on
 
@@ -779,9 +780,12 @@ switches no cover by taste.
   row set to not current; a migration never mints authority. A resolution a
   migration rewrites carries that library's consents, as an activation does
   (#2184).
-- A change whose meaning cannot be preserved is not migrated: it declares
-  **Clean rebuild required** with its own decision record. There is no
-  downgrade, generic SQL, configuration-supplied operation or import.
+- A change whose meaning cannot be preserved for some ledger tables ships a
+  migration step that also resets them, which runs only once the owner
+  confirmed it ([amendment](#amendment-the-reset-step-is-built-before-its-first-use-2156)). A change that cannot keep a table no
+  reset may empty is not migrated: it declares **Clean rebuild required**
+  with its own decision record. There is no downgrade, generic SQL,
+  configuration-supplied operation or import.
 - **Guards from C4':** a ledger pin (a digest of the ledger DDL, every ledger
   document's schema version and the closed vocabularies, derived from the
   ledger decoders) that fails when it moves without a new
@@ -800,7 +804,9 @@ switches no cover by taste.
   declares **Derived regeneration required**, and a ledger change declares
   **Clean rebuild required** until C6, then **Ledger migration**. A change to
   plain indexes on derived tables alone declares **Index update**
-  ([amendment](#amendment-plain-indexes-updated-in-place-2149)).
+  ([amendment](#amendment-plain-indexes-updated-in-place-2149)). A ledger
+  change that ships a reset step declares **Ledger migration** and names what
+  it resets ([amendment](#amendment-the-reset-step-is-built-before-its-first-use-2156)).
 - **C6 is built before 1.0**, with the first ledger change after the cutover
   as its first consumer. Every ledger migration runs inside a regeneration,
   so the owner's experience of one is the same as a derived upgrade.
@@ -1104,7 +1110,7 @@ write in both modes.
   (index update on start and the waiting page), #2164 (delete the restore
   point), #2155 (upgrade on start), #2154 (cover choices kept across a
   regeneration), #2153 (authored descriptions carried), #2156 (reset step,
-  deferred).
+  built by [its own amendment](#amendment-the-reset-step-is-built-before-its-first-use-2156)).
 
 ### Owner answers this amendment rests on
 
@@ -1177,10 +1183,13 @@ smallest upgrade also needs it run by hand.
    exit. It serves liveness, readiness (`upgrade_waiting`, not ready) and
    one fixed page that names the reason and the next step, with no title,
    item id, count or value, and no action other than decision 8's reset
-   confirmation, which exists only once a change ships a reset step. The
+   confirmation, which the page offers only while a pending migration
+   resets something ([amendment](#amendment-the-reset-step-is-built-before-its-first-use-2156)). The
    process composes no
    Audiobookshelf, provider or reviewer client, scheduler, preparation or
-   write worker. Each container start makes at most one attempt, and the
+   write worker. Each container start makes at most one attempt, plus one
+   for each reset confirmation the page hands back
+   ([amendment](#amendment-the-reset-step-is-built-before-its-first-use-2156)). The
    lock is awaited for at most the compose file's stop grace period.
 5. **The notice.** After a run on start, the upgrade notice in Activity
    and Attention lists what was set aside until dismissed, each with its
@@ -1208,15 +1217,17 @@ smallest upgrade also needs it run by hand.
    question check."
 8. **Reset steps.** A ledger change whose meaning cannot be kept for some
    ledger tables ships a code-defined step from the exact previous format
-   that empties only the tables it names, after the revocation, and keeps
+   that empties only the tables it names, at its own place in the chain
+   and so before the revocation, and keeps
    `owner_settings`, `owner_setting_secrets`, `reviewer_access`,
    `reviewer_access_secrets` and the owner part of preparation control. It
-   never runs by itself: the waiting page asks the signed-in owner to
-   confirm, with the session, Host, Origin, CSRF token, an idempotency key
-   and the digest of the report shown. It is not an import, a generic
-   migration or a downgrade. **Clean rebuild required** remains only for a
-   database with no `ledger_meta` or an altered object. No reset step is
-   built until a change needs one.
+   never runs by itself: the waiting page asks for the owner password, with
+   the exact Host and Origin, a token made for that process and the digest
+   of the ledger and the steps the page showed. It is not an import, a
+   generic migration or a downgrade. **Clean rebuild required** remains only
+   for a database with no `ledger_meta` or an altered object. The mechanism
+   is built ahead of its first use, and this build's chain has no reset
+   step. The [amendment](#amendment-the-reset-step-is-built-before-its-first-use-2156) gives the rules.
 9. **The command stays**, with its report and flag. Without the flag it
    still stops at its report when a Resume request or policy check would
    be closed. Decisions 7 (#2154) and 10 (#2153) have landed, so a cover
@@ -1272,7 +1283,8 @@ and about state that cannot be made again. A run on start changes nothing
 in the library, keeps the whole ledger, drops only what preparation makes
 again, and leaves a verified restore point, so it is not destructive work
 in that sense. The one step that discards owner state, a reset step,
-never runs without the signed-in owner (decision 8).
+never runs without the owner password, given for that reset on the waiting
+page (decision 8, [amendment](#amendment-the-reset-step-is-built-before-its-first-use-2156)).
 
 ### Stages
 
@@ -1284,7 +1296,9 @@ on start (#2155), last of the four. Decision 7
 lands with its own change (#2154), before or after; decision 10 lands with
 #2153. Decision 7 landed with #2154 (ledger format 4). Decisions 4 and 11
 landed with #2163. Decision 6's Settings control landed with #2164.
-Decisions 1, 3, 5 and 9 landed with #2155 (ledger format 5). Decision 8 is permitted now and built with the first change that needs it.
+Decisions 1, 3, 5 and 9 landed with #2155 (ledger format 5). Decision 8's
+mechanism is built with #2156, before any change needs it; no change ships
+a reset step yet ([amendment](#amendment-the-reset-step-is-built-before-its-first-use-2156)).
 
 ### Consequences
 
@@ -1602,3 +1616,215 @@ No ledger or derived version changes, and no regeneration or clean rebuild
 is needed; the notice's response is `upgrade-notice-v4`. A clock set back
 to the exact second the restored run finished is the one case the identity
 cannot tell apart.
+
+## Amendment: the reset step is built before its first use (#2156)
+
+- Status: proposed (2026-12-24). The owner chose "Build it now" that day,
+  which approves building the mechanism before a change needs it. This text
+  awaits the owner's acceptance.
+- Issues: #2156 (the reset step), #2155 (upgrade on start, whose decisions
+  4 and 8 this amends), #2184 (consent kept across upgrades).
+
+It replaces three parts of decision 8 of the
+[upgrade-on-start amendment](#amendment-upgrade-on-start-2155): "after the
+revocation", "the signed-in owner … with the session, Host, Origin, CSRF
+token, an idempotency key and the digest of the report shown", and "No reset
+step is built until a change needs one". It also replaces decision 4's "which
+exists only once a change ships a reset step" and its one attempt per start
+where a confirmation is given, the Stages sentence on decision 8, and "A
+change whose meaning cannot be preserved is not migrated" under
+[Ledger format and migrations](#ledger-format-and-migrations). It adds to
+decision 5 and moves the notice's response from `upgrade-notice-v4`. Those
+passages now read as this amendment has them, each with a link here.
+
+### Owner answers this amendment rests on
+
+| Question | Answer |
+| --- | --- |
+| When a change cannot keep answers, keep settings and reset only the answers? | Yes, keep settings (as recorded for #2155, 2026-12-09 to 10) |
+| May an upgrade make the owner grant write permission again? | No: no upgrade lapses write consent (the decision the #2184 amendment records, accepted 2026-12-14) |
+| Build the settings-keeping reset (#2156) now, or with its first real use? | Build it now (2026-12-24) |
+
+### Context
+
+Decision 8 permitted a reset step and deferred building it to the first
+change that needed one. That change would then carry two things at once: a
+ledger format that discards owner state, and the first code that empties
+ledger tables, takes a password without a session and runs a second attempt
+in one start. The owner chose to build and review the mechanism by itself,
+while nothing depends on it.
+
+Reading the code against decision 8 showed four places where its text could
+not be built as written:
+
+- "After the revocation." The chain runs first in the transaction and the
+  revocation follows it, so a step empties its tables at its own place in
+  the chain.
+- "The signed-in owner … with the session." The waiting process opens no
+  store, so it has no session to read, and it sets no cookie.
+- "An idempotency key." Once the confirmed run commits, the ledger is at
+  this build's format and a repeated confirmation finds nothing to do.
+- "Keeps `owner_settings` …" named five tables. The write-history rule in
+  `AGENTS.md` ("a durable audit record") and #2184 add more that no reset
+  may empty.
+
+### Decision
+
+1. **Built now, with no step.** The mechanism lands with #2156. This
+   build's migration chain has no reset step, and a test holds the chain to
+   the rules below.
+2. **What a step declares.** A migration step may name the tables of its
+   source format that it empties, each child before its parent, and the
+   words the owner reads for them, one line for each thing reset. The
+   runner refuses a step that gives tables without words or words without
+   tables, names a table twice, or names a table its source format lacks.
+3. **What no reset empties.** The runner refuses a step that names
+   `ledger_meta`; `owner_settings`, `owner_setting_secrets`,
+   `reviewer_access`, `reviewer_access_secrets` or
+   `review_preparation_owner_control`, the tables every reset keeps;
+   `field_effect_consents`, because no upgrade asks for write permission
+   again (#2184); or write history, which is `field_effects`, every table
+   whose foreign keys reach it, `field_effect_authorities` and
+   `field_effect_no_changes`. A test also holds every step to four rules
+   the runner does not check: it names no table a fresh database already
+   holds rows in, none of the run's own record tables
+   (`derived_regenerations`, `regeneration_set_aside`,
+   `regeneration_notice_dismissals`), every referencing table before the
+   table it references, and it does not replace or create a kept table.
+4. **Answers that write history names stay.** Because write history is
+   never emptied, a reset cannot empty the owner's answers once write
+   history names one of them. The case proved is a no-change row whose
+   owner decision is gone: validation refuses that ledger
+   (`_validate_no_changes`), so the start stops with the `stopped` page
+   before any confirmation is offered, with nothing changed and no restore
+   point taken.
+5. **How a reset runs.** The chain runs inside the run's one transaction,
+   after the verified restore point. At a reset step the runner records the
+   kept tables' rows, drops the triggers on the named tables, deletes their
+   rows in the declared order, creates the triggers again from their stored
+   SQL, and then runs the step. After the step each named table must be
+   empty or gone and every kept row unchanged, or the run is refused and
+   rolls back. The chain's own checks of what it keeps (`human_decisions`,
+   `owner_field_answers`, `owner_field_events` and the two authority
+   tables) skip exactly the tables some step resets. The revocation follows
+   the chain, as in every run. Admission's dry run performs the reset on its
+   private copy first and validates the result. A run that resets
+   `owner_field_answers` lists no answer as set aside, since none is left to
+   ask again.
+6. **A pending reset stops every run until it is confirmed.** Admission
+   reports the steps' words in order and one digest: an HMAC-SHA-256 over
+   every ledger table's digest, the source and target formats, and each
+   pending step's source format, tables and words. Its key is 32 random
+   bytes the start's store makes for itself and never shows, so the digest
+   says nothing about the rows to someone who reads it, and one from
+   another process never matches. A run goes ahead only when it is given
+   that digest, compared inside the session that holds the database's lock,
+   the same session that then runs the reset. Without it the run changes
+   nothing and takes no restore point. A different digest does the same and
+   is reported as out of date.
+7. **The page.** While a reset is pending the waiting page lists the words
+   under "Nothing has been changed yet. This upgrade resets what it cannot
+   keep:", then says "Your settings, write permissions, API keys and owner
+   password are kept.", "A copy of the database as it is now is kept as the
+   restore point. Delete it in Settings once you are satisfied." and "To
+   keep everything as it is, start the previous build again." It has one
+   form, the owner password and a Finish upgrade button, sent to
+   `POST /finish-update`. The readiness and owner health words are the
+   waiting page's own, and the log reason is `reset`.
+8. **The password is the authority, for that one request.** The form is
+   answered without a session or a cookie. The route checks, in this order:
+   the exact Host, as on every request but the health words (`400`); the
+   exact Origin (`403`); a body of at most 4 KiB (`413`); exactly one `password`, `token` and `digest` and
+   nothing else (`400`); that the token is the one made for this process
+   and the digest is the page's, both compared in constant time (`409`,
+   with the page and its out-of-date line, not counted as an attempt); the
+   attempt limit, five from one client and 100 in all in 300 seconds,
+   counted in the process's memory (`429`); a password of 1 to 1,024 UTF-8
+   bytes (`400`); and the password against the owner's Argon2 verifier
+   (`401`). The verifier is the hash file's in file mode and the stored
+   one, read at admission, in store mode. Without a usable verifier the
+   page has no form and no such route, and says why. On success the route
+   answers the "Upgrading" page, the waiting server stops and the start
+   gets the digest.
+9. **One more attempt for each confirmation.** A start makes its one
+   attempt. When that attempt ends at a pending reset and the page hands
+   back a confirmed digest, the start makes one more attempt with it. If
+   the ledger changed meanwhile, that attempt ends at the page again,
+   marked out of date. Any other waiting page ends the start as before.
+10. **The command stops.** `regenerate-derived` cannot confirm a reset.
+    With or without `--retire-pending` it stops before its report, prints
+    "Nothing was changed. This upgrade resets what it cannot keep:", the
+    words, the kept sentence and "Start the container, then finish the
+    upgrade on its page with the owner password. To keep everything as it
+    is, start the previous build.", and exits 1.
+11. **The notice.** After a run that reset something, the upgrade notice
+    in Activity lists the words first, under "The upgrade reset:". The
+    Attention rail's one sentence counts them ("The upgrade reset 1 thing.
+    Activity lists it.") unless the new build's newly written fields take
+    its place. The list covers every run since the last dismissed notice,
+    a word two runs name listed once. Nothing new is stored: each run's audit row
+    already names the ledger formats it migrated between, and the steps
+    between them give the words. The notice's response is
+    `upgrade-notice-v5`. This adds to decision 5.
+12. **The changelog marker.** A change that ships a reset step declares
+    **Ledger migration**, and its entry names what it resets. **Clean
+    rebuild required** is not used for it.
+
+### Effect on the product boundary
+
+`PRODUCT.md` keeps destructive work separately authorized and never
+unattended. A reset discards owner state, so it is destructive work in that
+sense. The owner password, given on the page that lists what is reset, is
+its separate authorization, and no start or command runs it without that.
+
+### Effect on `AGENTS.md`
+
+"No helper without a consumer" gains one exception: this mechanism, which
+has no production step. "Change requirements" says a ledger change that
+cannot keep some tables ships a reset step under this amendment.
+
+### Consequences
+
+Positive: the first change that cannot keep a ledger table adds one step and
+its words, with the emptying, the confirmation and the second attempt
+already built and reviewed; the owner keeps settings, keys, password,
+consent and write history across such a change, where a clean rebuild lost
+them.
+
+Negative: production code with no production caller, exercised only by
+steps the tests inject; a listener that needs no sign-in now accepts one
+form and checks a password; 100 attempts in five minutes from anyone who
+can reach the port close the form to the owner until they age out; a
+confirmed start admits the database twice; in store mode a database whose
+setup never set a password cannot finish such an upgrade and must go back
+to the previous build; and a change that cannot keep a table named in decision 3 has no
+reset to ship and needs its own decision record.
+
+### Validation
+
+A reset step run over the frozen format 7 fixture empties its tables
+before the step and leaves their triggers and every other row as they were.
+The runner refuses each table of decision 3, an unknown table, a table
+named twice and a step without both tables and words. A parent emptied
+before its child, a step that changes a kept table and a step that fills
+its table again are each refused. A reset of the owner's decisions passes
+the chain and the start then stops, unchanged and with no restore point.
+The declaration rules pass for this build's chain and for four injected
+resets, and fail one negative control per rule. A pending reset waits and
+changes nothing, runs only for its own digest, and its replay has nothing
+to do; the digest moves with the rows, either format, the tables and the
+words, and one made by another process is out of date. A kill inside a
+confirmed reset, after the deletes and at commit, rolls back, and the rerun
+completes. The form's refusals are each tested in
+order, with the body at 4,096 and 4,097 bytes, both attempt limits and
+their window, a stale token or digest not counted, and the password
+checked off the event loop. A real listener in file and store mode, direct,
+behind a proxy and over `http`, answers the page, refuses a wrong password,
+accepts the right one, stops by itself and returns the digest. The container
+start runs the confirmed reset once and serves; left unconfirmed, it changes
+nothing. The command stops before its report with and without the flag.
+The notice lists what each run since the dismissal reset, in run order,
+through a later run that resets nothing, and lists nothing for a run whose
+audit row names no migration. A browser run covers the page at three
+widths, light and dark, at 200% text, in keyboard order, with the wrong and
+the right password.

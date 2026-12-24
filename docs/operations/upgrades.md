@@ -50,6 +50,11 @@ handling request and a policy change still checking works, as
 ([After a regeneration](#after-a-regeneration)). It contacts neither
 Audiobookshelf nor any provider.
 
+A **Ledger migration** entry that names what it resets cannot keep those
+records. The start changes nothing until you enter the owner password on
+[the waiting page](#the-waiting-page), which lists them. Your settings, write
+permissions, API keys, owner password and write history are always kept.
+
 Startup opens the existing stores, and restart recovery resumes any work that
 was in flight. Reload any browser tab left open: the workspace refuses changes
 from a page built for a different bundle.
@@ -60,7 +65,11 @@ To see an open Resume request or a policy change still checking works before
 a regeneration closes it, run `regenerate-derived` yourself on the stopped
 volume before you start the new build. It stops at its report only when one
 of those is listed; otherwise it regenerates at once and prints the report as
-done. It refuses while a server holds the volume.
+done. It refuses while a server holds the volume. When the upgrade resets
+records it cannot keep, the command changes nothing, takes no restore point,
+lists what the upgrade resets and exits 1, with or without `--retire-pending`.
+Start the container and finish the upgrade on
+[the waiting page](#the-waiting-page).
 
 Each library keeps its write permission, which also covers any field the new
 build writes for the first time. The notice in Activity names those fields.
@@ -81,7 +90,7 @@ build writes for the first time. The notice in Activity names those fields.
 
 The command exits 0 when it regenerated, updated in place or found nothing to
 do, 1 when it
-refused, stopped at its report or could not continue, and 2 when given anything but
+refused, stopped at its report or at a reset, or could not continue, and 2 when given anything but
 `regenerate-derived` with or without `--retire-pending`. Whenever it exits 1
 or 2, nothing was changed. A run that is interrupted rolls back; run it again.
 If it saved its change but could not finish closing the database, it says so
@@ -305,7 +314,8 @@ asked again. Activity keeps your rows, every write and every "no change
 required" row, but loses Automatic's other rows from before the
 regeneration. Provider recovery jobs from before it fail closed.
 
-Activity shows a notice until you dismiss it. It counts the answers the latest
+Activity shows a notice until you dismiss it. When an upgrade reset records,
+the notice lists them first, under "The upgrade reset:". It counts the answers the latest
 run kept and asked again, and lists what every run since you last dismissed it
 set aside: each Resume request it closed,
 with its work and field; a policy change it stopped, which reads as finished
@@ -319,7 +329,8 @@ holds the copy the latest run took, the day it is deleted, with a link to
 delete it in Settings. A listed work that has been
 read again links to the field it asks again in Library, as Attention does.
 The Attention rail shows one sentence, never the writes checked in
-Audiobookshelf: the new fields', when there are any, or else its first.
+Audiobookshelf: the new fields', when there are any, or else its first,
+which counts what the upgrade reset when it reset anything.
 
 ## Clean rebuild
 
@@ -327,6 +338,9 @@ A clean rebuild means starting the application with an absent application
 database and an empty artifact store. It is needed when the changelog says
 **Clean rebuild required**, or when startup refuses the application database
 because it has no ledger record or a ledger format this build cannot convert.
+An upgrade that resets some records is not a clean rebuild: it keeps the
+database and asks for the owner password on
+[the waiting page](#the-waiting-page).
 
 What you lose from Mechanical Librarian: reports, proposals, review cases,
 owner and automatic decisions, consents, cover work, guarded-write history and
@@ -467,7 +481,10 @@ needs no sign-in and shows nothing from your library. `/health/ready` answers
 ([Observability](observability.md)). Each start makes one attempt; if another
 container holds `/data`, it waits up to 10 minutes first, and up to 10 more
 before it moves a store aside; nothing answers at the address until then. After you act, restart the container:
-that is the next attempt.
+that is the next attempt. The page that lists what an upgrade resets is the
+exception: it has a form for the owner password, and Finish upgrade makes
+the next attempt without a restart. It allows five password attempts from
+one device, and 100 in all, in any five minutes.
 
 | The page says | What to do |
 | --- | --- |
@@ -478,6 +495,7 @@ that is the next attempt.
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | As in [What is refused](#what-is-refused). |
 | "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your backup. |
 | "A database was partly moved to /data/set-aside/. Do not restore a backup. Free space on /data or fix its ownership, then restart the container to finish the move." | Free space, or give the runtime user ownership of `/data`, then restart. |
+| "Nothing has been changed yet. This upgrade resets what it cannot keep:" and a list | Read the list, enter the owner password and choose Finish upgrade. The server starts a few minutes later. To keep everything as it is, start the previous build again. If the page says the database has no owner password, do that and finish setup first. |
 
 ## What is refused
 
