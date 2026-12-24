@@ -1077,6 +1077,12 @@ brackets are GitHub issues.
   the Attention toggle, now keeps focus on the control you moved to. Library
   used to move focus to its header when the search was applied, about 150 ms
   later, so your next key went there instead (#2287).
+- Pressing Tab just after typing a Library search now keeps focus on the
+  control you moved to. Library used to move focus to its header when the
+  search was applied, about 150 ms later, so your next key went there
+  instead. The same holds after Clear search, in Library or the Attention
+  queue, and after closing Attention with its toggle. Opening Attention
+  still moves focus to the queue's heading (#2287).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,

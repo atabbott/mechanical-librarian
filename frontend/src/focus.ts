@@ -31,9 +31,26 @@ export const useRouteReadyFocus = (
       held !== requestedFrom &&
       held !== document.body &&
       held.isConnected
+    let keptRemoval: MutationObserver | null = null
     const frame = requestAnimationFrame(() => {
       if (main?.dataset.routeFocusIdentity === focusIdentity) return
-      if (movedDuringSearch && document.activeElement === held) return
+      if (movedDuringSearch && document.activeElement === held) {
+        // The kept control can still go as the search's results replace it.
+        // Focus then drops to the page, so it goes on to the route target as
+        // it would have; once the owner moves on, nothing more is watched.
+        keptRemoval = new MutationObserver(() => {
+          if (document.activeElement === held) return
+          keptRemoval?.disconnect()
+          if (held.isConnected) return
+          const active = document.activeElement
+          if (active !== null && active !== document.body) return
+          document
+            .querySelector<HTMLElement>('#main-content [data-route-focus]')
+            ?.focus({ preventScroll: true })
+        })
+        keptRemoval.observe(main ?? document.body, { childList: true, subtree: true })
+        return
+      }
       const target = document.querySelector<HTMLElement>('#main-content [data-route-focus]')
       if (document.activeElement !== held && document.activeElement !== target) return
       // Library's debounced search updates its URL while the owner is typing.
@@ -44,7 +61,10 @@ export const useRouteReadyFocus = (
       if (document.activeElement !== target) target.focus({ preventScroll: true })
       if (main) main.dataset.routeFocusIdentity = focusIdentity
     })
-    return () => cancelAnimationFrame(frame)
+    return () => {
+      cancelAnimationFrame(frame)
+      keptRemoval?.disconnect()
+    }
   }, [identity, preserveFocusedSearch, searchRequestedFromRef])
 }
 // The open field's heading, the place focus returns to when the control that

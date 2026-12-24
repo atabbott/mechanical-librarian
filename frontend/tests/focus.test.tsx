@@ -191,3 +191,23 @@ it.each([
   runFrames()
   expect(target).toHaveFocus()
 })
+
+// A kept control that the search's results then remove drops focus to the
+// page; it goes on to the route target as it would have (#2287).
+it('hands focus on when a control kept during a search is removed', async () => {
+  const requested = { current: null as Element | null }
+  const view = render(<Route identity="library:q=synthetic" searchRequestedFromRef={requested} />)
+  runFrames()
+  const [other, asker] = document.querySelectorAll<HTMLButtonElement>('button')
+  const target = document.querySelector<HTMLElement>('[data-route-focus]')
+  if (!other || !asker || !target) throw new Error('route fixture required')
+  asker.focus()
+  requested.current = document.activeElement
+  other.focus()
+  view.rerender(<Route identity="library:q=" searchRequestedFromRef={requested} />)
+  runFrames()
+  expect(other).toHaveFocus()
+  other.remove()
+  await Promise.resolve()
+  expect(target).toHaveFocus()
+})

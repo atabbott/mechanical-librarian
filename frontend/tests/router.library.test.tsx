@@ -16586,6 +16586,27 @@ describe('an empty Attention queue', () => {
     expect(next).toHaveFocus()
   })
 
+  // A lens chosen while a typed search waits is a navigation of its own, so
+  // focus goes on to the header, not kept on the lens (#2287).
+  it('moves focus to the header when a lens is chosen while a typed search waits', async () => {
+    const { router } = renderRoute('/library?lens=all')
+    await waitFor(() => expect(document.querySelector('[data-route-focus]')).toHaveFocus())
+    const box = screen.getByLabelText('Search title, author, identifier, library, or format')
+    act(() => box.focus())
+    fireEvent.change(box, { target: { value: 'clock' } })
+    const lens = screen.getByRole('link', { name: 'Needs attention' })
+    act(() => lens.focus())
+    fireEvent.click(lens)
+    await waitFor(() =>
+      expect(router.state.location.search).toMatchObject({ lens: 'needs_attention' }),
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    })
+    expect(router.state.location.search.q).toBeUndefined()
+    await waitFor(() => expect(document.querySelector('[data-route-focus]')).toHaveFocus())
+  })
+
   it('says no work needs a decision, with nothing to clear, without a search', async () => {
     const http = createHttp()
     http.getAttention = vi.fn<ReviewHttp['getAttention']>(async () => ({ total: 0, items: [] }))
