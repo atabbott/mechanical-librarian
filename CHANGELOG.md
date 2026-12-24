@@ -1389,6 +1389,11 @@ brackets are GitHub issues.
   everything they loaded. On amd64 a start fell from about 4.7 s to 1.8 s, a
   health check from 1.3 s to 0.4 s and an ebook reader's start from 0.8 s to
   0.2 s. The image is about 53 MB larger (#2324).
+- The server starts sooner on a large library: its check of the whole database
+  at start no longer reads a work's stored report, case, proposals and outcomes
+  again for each field left unchanged. Every check still runs, and a damaged
+  database is refused as before. On a synthetic library of 10,000 works the
+  server was live in about 145 seconds instead of 207 to 236 (#2368).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

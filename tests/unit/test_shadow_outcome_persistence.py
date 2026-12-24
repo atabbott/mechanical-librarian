@@ -4,6 +4,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -41,7 +42,9 @@ from mechanical_librarian.adapters.persistence.cover_consideration_documents imp
 from mechanical_librarian.adapters.persistence.field_effect_validation import (
     _automatic_decision_value,
     _cover_automatic_decision_value,
+    _Documents,
     _validate_automatic_decision_authority,
+    _validate_field_effect_state,
 )
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     HUMAN_DECISION_INSERT_SQL,
@@ -153,6 +156,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderClaim,
     ProviderObservation,
     ProviderStatus,
+    ReportValueError,
     TargetDestination,
     TargetFacts,
     TargetField,
@@ -164,14 +168,22 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
     ProposalSet,
+    ProposalValueError,
     evaluate_report,
 )
-from mechanical_librarian.domain.review_case import ReviewCase, ReviewTransition
+from mechanical_librarian.domain.review_case import (
+    ReviewCase,
+    ReviewCaseValueError,
+    ReviewTransition,
+)
 from mechanical_librarian.domain.rich_metadata_preview import (
     RichMetadataPreviewError,
     compile_rich_metadata_preview,
 )
-from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
+from mechanical_librarian.domain.shadow_outcome import (
+    ShadowOutcomeError,
+    ShadowOutcomeSet,
+)
 from mechanical_librarian.interfaces.web.app import (
     _HistoryResponse,
     _ReviewField,
@@ -191,6 +203,7 @@ from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
 from tests.support.cover_producers import _qualified_cover_report, held_measured_stage
 from tests.support.cover_selections import ALL_COVER_POINTERS, ALL_COVER_SELECTIONS
+from tests.support.ledger_partition import rewrite
 from tests.support.owner_field_record import (
     hold_context,
     hold_token,
@@ -3020,6 +3033,265 @@ def test_audiobook_isbn_keep_still_reprojects_its_identifier(tmp_path: Path) -> 
                 ),
             ),
         )
+
+
+@pytest.fixture(scope="module")
+def no_change_works(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Path, str, str]:
+    """A store of works with two automatic no-change rows and one cover
+    comparison each, and two of its reports: the first by report id, and the
+    one whose row comes first by decision id. The two orders disagree."""
+    path = tmp_path_factory.mktemp("no-change-works") / "reports.sqlite"
+    base, category, option, _ = _automatic_no_change_inputs("unproposed_isbn")
+    repository = open_repository(path)
+    try:
+        decisions = _automatic_decisions(
+            SimpleNamespace(repository=repository),
+            base,
+            category,
+            option,
+            qualified=True,
+            also=(("genres", "fill_empty"),),
+        )
+        resolved = repository.current_resolved_metadata_policy(base.target.library)
+        assert resolved is not None
+        covers = CoverConsiderationService(
+            repository,
+            read_preview=lambda *_: None,
+            read_preview_digest=lambda *_: None,
+            clock=lambda: 10,
+        )
+        report, by_report, by_decision = base, "", ""
+        # Every id is a digest, so works are added until the orders disagree.
+        for number in range(2, 20):
+            assert {value.destination for value in decisions} == {"isbn", "genres"}
+            for decision in decisions:
+                assert repository.record_current_field_effect_no_change(decision, 5)
+            case_id = decisions[0].review_case_id
+            case = ReviewCase.create_from_data(
+                json.loads(repository.get_review_case(case_id))["case"]
+            )
+            (cover,) = (v for v in case.proposals if v["destination"] == "cover")
+            covers.ensure(case_id, report.to_json(), cover)
+            ((by_report,), (by_decision,)) = (
+                repository._connection.execute(
+                    "SELECT report_id FROM field_effect_no_changes "
+                    f"ORDER BY {order} LIMIT 1"
+                ).fetchone()
+                for order in ("report_id", "decision_id")
+            )
+            if by_report != by_decision:
+                break
+            report = MetadataReport.create(
+                target=replace(base.target, item=f"item-{number}"),
+                file=base.file,
+                local_claims=base.local_claims,
+                local_reasons=base.local_reasons,
+                providers=base.providers,
+            )
+            proposal = evaluate_report(
+                report, resolved.resolved_id, human_review_destinations(resolved)
+            )
+            added = _publish_case(repository, report, proposal)["review_case_id"]
+            repository.persist_shadow_outcome(added, 4)
+            decisions = tuple(
+                AutomaticDecision.from_json(value)
+                for value in repository.get_review_case_decisions(added)
+            )
+        assert by_report != by_decision
+    finally:
+        repository.close()
+    open_repository(path).close()
+    return path, by_report, by_decision
+
+
+def _counted_parses(monkeypatch: pytest.MonkeyPatch) -> Counter[tuple[str, str]]:
+    """Count each stored document's parses by its kind and exact text."""
+    parses: Counter[tuple[str, str]] = Counter()
+    for kind in (ReviewCase, MetadataReport, ProposalSet, ShadowOutcomeSet):
+
+        def counted(
+            document: str, kind: Any = kind, parse: Any = kind.from_json
+        ) -> Any:
+            parses[(kind.__name__, document)] += 1
+            return parse(document)
+
+        monkeypatch.setattr(kind, "from_json", counted)
+    return parses
+
+
+def _open_refusal(
+    source: Path, copy: Path, *edits: tuple[str, tuple[object, ...]]
+) -> tuple[type, str, type, str]:
+    """What opening a copy of the store with those rows rewritten raises: the
+    error and its cause, each by type and text."""
+    copy.mkdir(mode=0o700)
+    path = copy / "reports.sqlite"
+    shutil.copy(source, path)
+    for sql, parameters in edits:
+        assert rewrite(path, sql, parameters) == 1
+    with pytest.raises(Exception) as refused:
+        open_repository(path)
+    error, cause = refused.value, refused.value.__cause__
+    return type(error), str(error), type(cause), str(cause)
+
+
+_REFUSED = "database is unavailable or incompatible"
+
+
+def test_startup_parses_a_works_documents_once_for_all_its_no_change_rows(
+    no_change_works: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A work's two rows share one parse of its case, report, proposal set
+    and outcome set; the set the case holds is not parsed again (#2368)."""
+    repository = open_repository(no_change_works[0])
+    try:
+        connection = repository._connection
+        works = dict(
+            connection.execute(
+                "SELECT report_id,count(*) FROM field_effect_no_changes "
+                "GROUP BY report_id"
+            )
+        )
+        assert set(works.values()) == {2}
+        parses = _counted_parses(monkeypatch)
+        _validate_field_effect_state(connection)
+    finally:
+        repository.close()
+    assert Counter(kind for kind, _ in parses) == {
+        "ReviewCase": len(works),
+        "MetadataReport": len(works),
+        "ProposalSet": len(works),
+        "ShadowOutcomeSet": len(works),
+    }
+    assert set(parses.values()) == {1}
+
+
+def test_the_cover_check_finds_the_reports_the_no_change_rows_parsed(
+    no_change_works: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Given a root's store, one start parses each report once for its
+    no-change rows and its cover comparison; without one, once for each."""
+    repository = open_repository(no_change_works[0])
+    try:
+        connection = repository._connection
+        reports = {
+            document
+            for (document,) in connection.execute(
+                "SELECT r.document FROM metadata_reports r "
+                "JOIN cover_considerations USING(report_id) "
+                "JOIN field_effect_no_changes USING(report_id)"
+            )
+        }
+        assert len(reports) >= 2
+        parses = _counted_parses(monkeypatch)
+        for documents, times in ((ActivityDocuments(), 1), (None, 2)):
+            parses.clear()
+            schema._validate_schema_contents(connection, documents)
+            assert {parses[("MetadataReport", report)] for report in reports} == {times}
+    finally:
+        repository.close()
+
+
+@pytest.mark.parametrize(
+    ("table", "cause", "text"),
+    (
+        ("review_cases", ReviewCaseValueError, "review case is invalid"),
+        ("metadata_reports", ReportValueError, "report object is malformed"),
+        ("proposal_sets", ProposalValueError, "proposal document shape is invalid"),
+        (
+            "shadow_decision_outcomes",
+            ShadowOutcomeError,
+            "shadow outcome document is invalid",
+        ),
+    ),
+)
+def test_startup_refuses_a_no_change_row_over_a_corrupt_document(
+    no_change_works: tuple[Path, str, str],
+    tmp_path: Path,
+    table: str,
+    cause: type[Exception],
+    text: str,
+) -> None:
+    """Whichever work holds it, a document its parser refuses closes the
+    store with that parser's refusal, as before #2368."""
+    source, *reports = no_change_works
+    for report in reports:
+        assert _open_refusal(
+            source,
+            tmp_path / report,
+            (
+                f"UPDATE {table} SET document=json_set(document,'$.extra',1) "
+                "WHERE report_id=?",
+                (report,),
+            ),
+        ) == (MetadataReportError, _REFUSED, cause, text)
+
+
+@pytest.mark.parametrize("nested_first", (True, False))
+def test_startup_reports_the_first_defect_in_decision_order(
+    no_change_works: tuple[Path, str, str], tmp_path: Path, nested_first: bool
+) -> None:
+    """Of two works' defects the store reports the one its first row by
+    decision id meets, though rows are read by report first (#2368). A case
+    nested too deep to decode is not a refusal the parser maps, so the two
+    defects raise different errors."""
+    source, by_report, by_decision = no_change_works
+    nested, renamed = (
+        (by_decision, by_report) if nested_first else (by_report, by_decision)
+    )
+    found = _open_refusal(
+        source,
+        tmp_path / "copy",
+        (
+            "UPDATE review_cases SET document=? WHERE report_id=?",
+            ("[" * 1_000_000, nested),
+        ),
+        (
+            "UPDATE field_effect_no_changes SET event_id='another' "
+            "WHERE decision_id=(SELECT min(decision_id) "
+            "FROM field_effect_no_changes WHERE report_id=?)",
+            (renamed,),
+        ),
+    )
+    if nested_first:
+        assert found[0] is RecursionError
+        # The interpreter's text also counts the stack it used.
+        assert "while decoding a JSON array from a unicode string" in found[1]
+        assert found[2] is type(None)
+    else:
+        assert found == (MetadataReportError, _REFUSED, FieldEffectError, "persistence")
+
+
+def test_a_proposal_set_unlike_its_cases_is_parsed_on_its_own(
+    no_change_works: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the exact text the case holds is answered by the case's own set
+    (#2368)."""
+    source, *reports = no_change_works
+    repository = open_repository(source)
+    try:
+        rows = [
+            repository._connection.execute(
+                "SELECT c.document,p.document FROM review_cases c "
+                "JOIN proposal_sets p USING(proposal_set_id) WHERE c.report_id=?",
+                (report,),
+            ).fetchone()
+            for report in reports
+        ]
+    finally:
+        repository.close()
+    (case_document, held), (_, other) = rows
+    case = ReviewCase.from_json(case_document)
+    parses = _counted_parses(monkeypatch)
+    documents = _Documents()
+    assert documents.proposal_of(case, held) is case.proposal_set
+    assert not parses
+    assert documents.proposal_of(case, other).to_json() == other
+    assert parses == {("ProposalSet", other): 1}
+    with pytest.raises(ProposalValueError):
+        documents.proposal_of(case, held + " ")
 
 
 @pytest.mark.parametrize(
