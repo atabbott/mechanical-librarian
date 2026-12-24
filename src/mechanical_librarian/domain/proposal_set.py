@@ -142,6 +142,10 @@ from mechanical_librarian.domain.work_identity_levels import (
     level_admission,
     omnibus_against_volume,
 )
+from mechanical_librarian.domain.written_form import (
+    GENERIC_SUBTITLES,
+    STRAIGHT_QUOTES,
+)
 
 if TYPE_CHECKING:
     from mechanical_librarian.domain.cover_evidence import CoverArtifact
@@ -170,7 +174,6 @@ _EVIDENCE_REFERENCE = re.compile(
 )
 _CORRELATION = re.compile(r"^correlation_[0-9a-f]{64}$")
 _REASON = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
-_GENERIC_SUBTITLES = frozenset({"a novel", "stories"})
 
 
 class ProposalValueError(ValueError):
@@ -1457,22 +1460,6 @@ def work_route_cover_offered(report: MetadataReport) -> bool:
     return bool(work_route_cover_sources(report))
 
 
-# Typographic quotes and their straight forms; a title differing only in these
-# says nothing new about the work (#1253).
-_STRAIGHT_QUOTES = str.maketrans(
-    {
-        "\u2018": "'",
-        "\u2019": "'",
-        "\u201a": "'",
-        "\u201b": "'",
-        "\u201c": '"',
-        "\u201d": '"',
-        "\u201e": '"',
-        "\u201f": '"',
-    }
-)
-
-
 def _mark_clusters(text: str) -> list[tuple[str, list[str]]]:
     """Each NFD base character with the combining marks that follow it."""
     clusters: list[tuple[str, list[str]]] = []
@@ -1593,8 +1580,8 @@ def _work_title_cleanup(target: TargetField, value: ProposalValue) -> bool:
         return False
     return not values_match(
         TargetDestination.TITLE,
-        current.translate(_STRAIGHT_QUOTES),
-        candidate.translate(_STRAIGHT_QUOTES),
+        current.translate(STRAIGHT_QUOTES),
+        candidate.translate(STRAIGHT_QUOTES),
     )
 
 
@@ -2458,7 +2445,7 @@ def _generic_subtitle(
             for field in report.target.fields
             if field.destination is destination
         )
-        and _comparison(destination, value) in _GENERIC_SUBTITLES
+        and _comparison(destination, value) in GENERIC_SUBTITLES
     )
 
 

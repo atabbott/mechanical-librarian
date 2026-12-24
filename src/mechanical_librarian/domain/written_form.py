@@ -1,0 +1,265 @@
+"""How a title or a name is written, compared once (#2250).
+
+Two values are written alike when they are equal after folding case, Unicode
+normalization, whitespace, Latin accents, straight and curly quotes and
+apostrophes, and `&` against `and`. A name also folds dotted initials, reads a
+personal `Family, Given` name in display order, and may lack one middle
+initial. Tokens must match after folding: nothing here is fuzzy.
+
+The title rules, the author rule and the cover title check read this one
+comparison. The folds that work matching, provider search and `values_match`
+read are deliberately not this one and do not change here.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Final
+
+from mechanical_librarian.domain.field_value_comparison import marketing_copy
+from mechanical_librarian.domain.metadata_report import comma_inverted_name
+from mechanical_librarian.domain.work_identity import (
+    _EDITION,
+    WorkTitleTransformationFamily,
+    _ampersand_fold,
+    _clean,
+    _comparison_text,
+    _contains_tokens,
+    _creator_display_pair_possible,
+    _initials_fold,
+    _latin_combining_marks_fold,
+    apply_work_title_transformation,
+    direct_work_title_election_matches,
+    election_series_prefix,
+    series_label_name,
+    series_label_segment,
+)
+
+# Typographic quotes and their straight forms; a title differing only in these
+# says nothing new about the work (#1253).
+STRAIGHT_QUOTES: Final = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201a": "'",
+        "\u201b": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u201e": '"',
+        "\u201f": '"',
+    }
+)
+# ADR-0067's closed generic lexicon: a segment that only says what kind of
+# book it is.
+GENERIC_SUBTITLES: Final = frozenset({"a novel", "stories"})
+# The words that name an edition beside ADR-0018's edition label.
+_EDITION_WORDS: Final = re.compile(
+    r"\b(?:illustrated|anniversary|deluxe|omnibus|abridged|collector['\u2019]?s)\b",
+    re.IGNORECASE,
+)
+
+
+def title_key(value: str) -> str:
+    """The written-form key of a title: equal keys are titles written alike."""
+    text = _ampersand_fold(
+        unicodedata.normalize("NFC", value).translate(STRAIGHT_QUOTES)
+    )
+    folded = _latin_combining_marks_fold(text)
+    return _comparison_text(text if folded is None else folded)
+
+
+def _name_key(value: str) -> str:
+    return _initials_fold(title_key(comma_inverted_name(value) or value))
+
+
+def names_written_alike(left: str, right: str) -> bool:
+    """Whether two creator names are one person written differently.
+
+    Beside the title folds, dotted initials fold ("R. F." and "R.F."), a
+    personal `Family, Given` name reads in display order, and one side may
+    lack one single-letter middle initial the other carries, with the given
+    and family names equal. Two different initials never match.
+    """
+    left_key, right_key = _name_key(left), _name_key(right)
+    return left_key == right_key or _creator_display_pair_possible(left_key, right_key)
+
+
+def lists_written_alike(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
+    """Whether two ordered creator lists name the same people in order."""
+    return len(left) == len(right) and all(
+        names_written_alike(a, b) for a, b in zip(left, right, strict=True)
+    )
+
+
+def title_appears_whole(inner: str, outer: str) -> bool:
+    """Whether one title's words run whole, in order, inside another's."""
+    return _contains_tokens(
+        tuple(re.findall(r"\w+", title_key(outer))),
+        tuple(re.findall(r"\w+", title_key(inner))),
+    )
+
+
+def edition_named(text: str) -> bool:
+    """Whether text names an edition: illustrated, anniversary, deluxe,
+    omnibus, abridged, collector's, or an edition label. `Unabridged` is not
+    one."""
+    return _EDITION.search(text) is not None or _EDITION_WORDS.search(text) is not None
+
+
+class DecorationFamily(StrEnum):
+    """What one removed decoration was. Shared names are ADR-0067's families."""
+
+    ORDER_INVERTED_SERIES_PREFIX = (
+        WorkTitleTransformationFamily.ORDER_INVERTED_SERIES_PREFIX.value
+    )
+    LEADING_SEQUENCE_TOKEN = WorkTitleTransformationFamily.LEADING_SEQUENCE_TOKEN.value
+    PARENTHESIZED_SERIES_NAME = (
+        WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME.value
+    )
+    PARENTHESIZED_BARE_NUMBER = (
+        WorkTitleTransformationFamily.PARENTHESIZED_BARE_NUMBER.value
+    )
+    SERIES_SEGMENT = "series_segment"
+    SALES_BLURB_SEGMENT = "sales_blurb_segment"
+    GENERIC_TAIL = "generic_tail"
+
+
+@dataclass(frozen=True, slots=True)
+class TitleDecoration:
+    """One decoration removed from a title in one step."""
+
+    family: DecorationFamily
+    clean_title: str
+    removed: str
+    # The series name the removed text carries, when its grammar reads one.
+    series_name: str | None
+
+
+def _segment_decoration(
+    family: DecorationFamily | None,
+    clean_title: str,
+    segment: str,
+    names_series: Callable[[str], bool],
+) -> TitleDecoration | None:
+    if title_key(segment) in GENERIC_SUBTITLES:
+        return TitleDecoration(
+            DecorationFamily.GENERIC_TAIL, clean_title, segment, None
+        )
+    if series_label_segment(segment):
+        name = series_label_name(segment)
+        return TitleDecoration(
+            family or DecorationFamily.SERIES_SEGMENT,
+            clean_title,
+            segment,
+            name or None,
+        )
+    if names_series(segment):
+        return TitleDecoration(
+            family or DecorationFamily.SERIES_SEGMENT, clean_title, segment, segment
+        )
+    if family is None and marketing_copy(segment):
+        return TitleDecoration(
+            DecorationFamily.SALES_BLURB_SEGMENT, clean_title, segment, None
+        )
+    if family is None:
+        return None
+    return TitleDecoration(family, clean_title, segment, None)
+
+
+def title_decorations(
+    title: str, names_series: Callable[[str], bool]
+) -> tuple[TitleDecoration, ...]:
+    """Every one-step decoration of a title, one for each clean title.
+
+    Series text before the title ("Saga 05 - Example Title", "05 - Example
+    Title"), series text after it (a parenthesized name or position, or a
+    colon segment that is a series label or a name `names_series` reads as
+    the book's series), a sales blurb after a colon, or a generic tail.
+    A colon segment that is none of these is a subtitle, not decoration.
+    """
+    found: list[TitleDecoration] = []
+    leading = apply_work_title_transformation(
+        WorkTitleTransformationFamily.LEADING_SEQUENCE_TOKEN, title, ()
+    )
+    if leading != title:
+        found.append(
+            TitleDecoration(
+                DecorationFamily.LEADING_SEQUENCE_TOKEN,
+                leading,
+                _clean(title[: len(title) - len(leading)]),
+                None,
+            )
+        )
+    prefix = election_series_prefix(title)
+    if prefix is not None:
+        series, clean_title = prefix
+        found.append(
+            TitleDecoration(
+                DecorationFamily.ORDER_INVERTED_SERIES_PREFIX,
+                clean_title,
+                _clean(title[: len(title) - len(clean_title)]),
+                series,
+            )
+        )
+    for match in direct_work_title_election_matches(title, ()):
+        if match.preserved_component is None or match.family.value not in {
+            DecorationFamily.PARENTHESIZED_SERIES_NAME,
+            DecorationFamily.PARENTHESIZED_BARE_NUMBER,
+        }:
+            continue
+        decoration = _segment_decoration(
+            DecorationFamily(match.family.value),
+            match.clean_title,
+            match.preserved_component,
+            names_series,
+        )
+        if decoration is not None:
+            found.append(decoration)
+    if title.count(":") == 1:
+        head, segment = (_clean(part) for part in title.split(":", 1))
+        decoration = (
+            _segment_decoration(None, head, segment, names_series)
+            if head and segment
+            else None
+        )
+        if decoration is not None:
+            found.append(decoration)
+    unique: dict[str, TitleDecoration] = {}
+    for decoration in found:
+        unique.setdefault(decoration.clean_title, decoration)
+    return tuple(unique.values())
+
+
+def _no_series(_: str) -> bool:
+    return False
+
+
+def titles_written_alike(left: str, right: str) -> bool:
+    """Whether two titles name one work as written: equal keys, or equal once
+    one side loses one decoration that names no edition."""
+    left_key, right_key = title_key(left), title_key(right)
+    return left_key == right_key or any(
+        title_key(decoration.clean_title) == other
+        and not edition_named(decoration.removed)
+        for value, other in ((left, right_key), (right, left_key))
+        for decoration in title_decorations(value, _no_series)
+    )
+
+
+__all__ = [
+    "GENERIC_SUBTITLES",
+    "STRAIGHT_QUOTES",
+    "DecorationFamily",
+    "TitleDecoration",
+    "edition_named",
+    "lists_written_alike",
+    "names_written_alike",
+    "title_appears_whole",
+    "title_decorations",
+    "title_key",
+    "titles_written_alike",
+]

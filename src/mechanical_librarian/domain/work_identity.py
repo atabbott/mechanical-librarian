@@ -613,6 +613,16 @@ _PAREN_SERIES_POSITION = re.compile(
     rf"(?:(?:{_SERIES_WORD}|#)[\t\n\r\f\v ]*)?(?P<sequence>\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
+# An election-only series prefix, "Saga 05 - Title" or "Saga Book 5 - Title":
+# the order-inverted shape above with its position marker optional. The series
+# name opens with a letter, so a year or a bare track number never reads as one
+# (#2250).
+_ELECTION_SERIES_PREFIX = re.compile(
+    r"(?P<series>[^\W\d_].*?)[\t\n\r\f\v ]+"
+    rf"(?:(?:{_SERIES_WORD}|#)[\t\n\r\f\v ]*)?"
+    r"(?P<sequence>\d{1,3}(?:\.\d+)?)[\t\n\r\f\v ]+[-–—][\t\n\r\f\v ]+(?P<title>.+)",
+    re.IGNORECASE,
+)
 # A leading position token: "3. Title", "Book 2: Title", "#4 - Title".  At
 # most three digits, so a year-shaped or four-digit title ("1984", "2001: A
 # Space Odyssey") never matches, and a colon or stop must be followed by a
@@ -1888,6 +1898,21 @@ def direct_work_title_election_matches(
     return tuple(matches)
 
 
+def election_series_prefix(title: str) -> tuple[str, str] | None:
+    """The series name and the title behind an election-only series prefix.
+
+    "Saga 05 - Example Title" gives ("Saga", "Example Title"), as does
+    "Saga Book 5 - Example Title"; a title without one gives None (#2250).
+    """
+    if type(title) is not str:
+        raise ValueError("work title election input is invalid")
+    match = _ELECTION_SERIES_PREFIX.fullmatch(title)
+    if match is None:
+        return None
+    series, rest = _clean(match.group("series")), _clean(match.group("title"))
+    return (series, rest) if _has_letter(series) and _has_letter(rest) else None
+
+
 def _election_preserved_component(
     family: WorkTitleTransformationFamily, title: str
 ) -> str | None:
@@ -2153,9 +2178,14 @@ def _identity_tokens(value: str) -> tuple[str, ...]:
     )
 
 
-def _punctuation_fold(value: str) -> str:
+def _ampersand_fold(value: str) -> str:
+    """Spell each `&` as `and`, spaced so it stands as its own word."""
     folded = re.sub(r"\b(?:and|&)\b", " and ", value, flags=re.IGNORECASE)
-    folded = folded.replace("&", " and ")
+    return folded.replace("&", " and ")
+
+
+def _punctuation_fold(value: str) -> str:
+    folded = _ampersand_fold(value)
     return _clean(
         _PUNCTUATION.sub(
             lambda match: (
@@ -2512,6 +2542,7 @@ __all__ = [
     "closed_creator_display_possibility",
     "direct_work_title_election_matches",
     "discovery_title_candidate",
+    "election_series_prefix",
     "fold_lone_apostrophes",
     "hardcover_query_spellings",
     "initials_folded_name",
