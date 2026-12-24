@@ -23,6 +23,7 @@ from scripts.release_checks import (
     parse_python_version,
     parse_tag,
     refusals,
+    rehearsal_version,
 )
 
 
@@ -113,6 +114,7 @@ def _git_facts(**changes: object) -> GitFacts:
         "line_candidates": ("v1.0.0-rc.1", "v1.0.0-rc.2"),
         "changed_since": {"v1.0.0-rc.2": PROMOTED},
         "commit_time": 0,
+        "candidate_problems": {"v1.0.0-rc.2": ()},
     }
     values.update(changes)
     return GitFacts(**values)  # type: ignore[arg-type]
@@ -145,6 +147,48 @@ def _facts(tag: str = "v1.0.0", **changes: object) -> Facts:
 
 def test_a_promoted_final_with_every_check_green_is_not_refused() -> None:
     assert refusals(_facts()) == ()
+
+
+@pytest.mark.parametrize(
+    ("problems", "expected"),
+    (
+        (
+            ("is not an annotated tag",),
+            ("v1.0.0-rc.2, the candidate it promotes, is not an annotated tag",),
+        ),
+        (
+            ("is not on release/1.0",),
+            ("v1.0.0-rc.2, the candidate it promotes, is not on release/1.0",),
+        ),
+    ),
+    ids=("lightweight", "off_branch"),
+)
+def test_a_candidate_that_would_be_refused_cannot_stand_for_a_final(
+    problems: tuple[str, ...], expected: tuple[str, ...]
+) -> None:
+    git = _git_facts(candidate_problems={"v1.0.0-rc.2": problems})
+    assert refusals(_facts(git=git)) == expected
+
+
+@pytest.mark.parametrize(
+    ("found", "expected"),
+    (
+        ("1.0.0", "1.0.0"),
+        ("1.0.0rc2", "1.0.0-rc.2"),
+        ("1.1.0.dev0", "1.1.0-rc.1"),
+        ("2.0.0.dev12", "2.0.0-rc.1"),
+        ("1.1.0.dev", None),
+        ("1.1.0a1", None),
+        ("01.1.0.dev0", None),
+    ),
+)
+def test_a_dry_run_rehearses_a_release_version(
+    found: str, expected: str | None
+) -> None:
+    assert rehearsal_version(found) == expected
+    if expected is not None:
+        # The same form a tag and the release bundle take.
+        assert parse_tag(f"v{expected}") is not None
 
 
 def test_a_candidate_needs_no_earlier_candidate() -> None:
@@ -329,14 +373,19 @@ def test_only_a_pushed_tag_with_the_variable_publishes(
 
 
 def test_the_labels_carry_what_release_engineering_requires() -> None:
-    labels = dict(image_labels("1.0.0", "a" * 40, 0, ("first-v3", "second-v2"), 7, 18))
+    labels = dict(
+        image_labels(
+            "1.1.0-rc.1", "1.1.0.dev0", "a" * 40, 0, ("first-v3", "second-v2"), 7, 18
+        )
+    )
     assert labels == {
         "org.opencontainers.image.title": "Mechanical Librarian",
-        "org.opencontainers.image.version": "1.0.0",
+        "org.opencontainers.image.version": "1.1.0-rc.1",
         "org.opencontainers.image.revision": "a" * 40,
         "org.opencontainers.image.created": "1970-01-01T00:00:00Z",
         "org.opencontainers.image.licenses": "AGPL-3.0-or-later",
         "org.opencontainers.image.source": "https://github.com/atabbott/mechanical-librarian",
+        "io.github.atabbott.mechanical-librarian.source-version": "1.1.0.dev0",
         "io.github.atabbott.mechanical-librarian.ledger-format": "7",
         "io.github.atabbott.mechanical-librarian.derived-version": "18",
         "io.github.atabbott.mechanical-librarian.document-versions": "first-v3,second-v2",
@@ -398,6 +447,47 @@ def test_git_facts_see_a_lightweight_tag_off_the_branch(repository: Path) -> Non
     assert facts.changed_since == {
         "v1.0.0-rc.1": ("src/mechanical_librarian/other.py",)
     }
+
+
+def test_a_lightweight_candidate_cannot_qualify_a_final(repository: Path) -> None:
+    lightweight = repository / "lightweight"
+    _run(repository, "git", "clone", "--quiet", str(repository), str(lightweight))
+    for setting in ("user.email", "user.name"):
+        value = _run(repository, "git", "config", setting)
+        _run(lightweight, "git", "config", setting, value)
+    _run(lightweight, "git", "tag", "--delete", "v1.0.0-rc.1")
+    _run(lightweight, "git", "tag", "v1.0.0-rc.1")
+    _run(lightweight, "git", "update-ref", "refs/remotes/origin/release/1.0", "HEAD")
+    final = _commit(
+        lightweight, "src/mechanical_librarian/_version.py", '__version__ = "1.0.0"\n'
+    )
+    _run(lightweight, "git", "tag", "-a", "-m", "final", "v1.0.0")
+    _run(lightweight, "git", "update-ref", "refs/remotes/origin/release/1.0", "HEAD")
+    facts = git_facts(lightweight, Release(1, 0, 0, None), final)
+    assert facts.annotated
+    assert facts.line_candidates == ("v1.0.0-rc.1",)
+    assert facts.changed_since == {
+        "v1.0.0-rc.1": ("src/mechanical_librarian/_version.py",)
+    }
+    assert facts.candidate_problems == {"v1.0.0-rc.1": ("is not an annotated tag",)}
+    found = refusals(_facts(git=facts))
+    assert found == ("v1.0.0-rc.1, the candidate it promotes, is not an annotated tag",)
+
+
+def test_a_candidate_off_the_release_branch_cannot_qualify_a_final(
+    repository: Path,
+) -> None:
+    _run(repository, "git", "checkout", "--quiet", "-b", "elsewhere")
+    _commit(repository, "CHANGELOG.md", "elsewhere\n")
+    _run(repository, "git", "tag", "-a", "-m", "rc2", "v1.0.0-rc.2")
+    _run(repository, "git", "checkout", "--quiet", "main")
+    final = _commit(
+        repository, "src/mechanical_librarian/_version.py", '__version__ = "1.0.0"\n'
+    )
+    _run(repository, "git", "update-ref", "refs/remotes/origin/release/1.0", "HEAD")
+    facts = git_facts(repository, Release(1, 0, 0, None), final)
+    assert facts.line_candidates == ("v1.0.0-rc.1", "v1.0.0-rc.2")
+    assert facts.candidate_problems == {"v1.0.0-rc.2": ("is not on release/1.0",)}
 
 
 def test_candidates_sort_by_patch_then_number_not_text(repository: Path) -> None:
@@ -614,3 +704,64 @@ def test_prepare_stops_a_publishing_run_that_is_refused(
     assert document["mode"] == "publish"
     assert document["publish"] is False
     assert "CHANGELOG.md has no '## 1.0.0' section" in document["refusals"]
+
+
+def _prepare_by_hand(repository: Path, tmp_path: Path) -> list[str]:
+    return [
+        "prepare",
+        "--root",
+        str(repository),
+        "--event",
+        "workflow_dispatch",
+        "--ref",
+        "refs/heads/main",
+        "--commit",
+        "HEAD",
+        "--repository",
+        "atabbott/mechanical-librarian",
+        "--publish-variable",
+        "true",
+        "--github-token",
+        "",
+        "--github-output",
+        str(tmp_path / "github-output"),
+        "--output",
+        str(tmp_path / "checks.json"),
+    ]
+
+
+def test_a_dry_run_of_a_development_checkout_rehearses_its_first_candidate(
+    repository: Path, tmp_path: Path
+) -> None:
+    _commit(
+        repository,
+        "src/mechanical_librarian/_version.py",
+        '__version__ = "1.1.0.dev0"\n',
+    )
+    assert main(_prepare_by_hand(repository, tmp_path)) == 0
+    document = json.loads((tmp_path / "checks.json").read_text(encoding="utf-8"))
+    assert document["mode"] == "dry-run"
+    assert document["publish"] is False
+    assert document["version"] == "1.1.0-rc.1"
+    assert document["source_version"] == "1.1.0.dev0"
+    # The checkout's own version and commit stay on the image.
+    assert document["labels"]["org.opencontainers.image.version"] == "1.1.0-rc.1"
+    assert (
+        document["labels"]["io.github.atabbott.mechanical-librarian.source-version"]
+        == "1.1.0.dev0"
+    )
+    assert document["labels"]["org.opencontainers.image.revision"] == document["commit"]
+    # It is still reported as not releasable.
+    assert document["refusals"] == ["'v1.1.0.dev0' is not vX.Y.Z or vX.Y.Z-rc.N"]
+    written = (tmp_path / "github-output").read_text(encoding="utf-8")
+    assert "version=1.1.0-rc.1\n" in written
+
+
+def test_a_dry_run_of_a_version_with_no_release_form_stops(
+    repository: Path, tmp_path: Path
+) -> None:
+    _commit(
+        repository, "src/mechanical_librarian/_version.py", '__version__ = "1.1.0a1"\n'
+    )
+    with pytest.raises(SystemExit, match="nothing to rehearse"):
+        main(_prepare_by_hand(repository, tmp_path))

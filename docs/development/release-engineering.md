@@ -31,7 +31,8 @@ and the rules for persisted state are in
 - **A pushed `v*` tag.** A read-only job checks the tag against ADR-0116's
   refusals (`scripts/release_checks.py`), builds linux/amd64 once from the
   tagged commit with no Actions cache, labels it (version, commit, build time,
-  licence, source, ledger format, derived version and every document version
+  licence, source, the checkout's own version, ledger format, derived
+  version and every document version
   on the [compatibility page](../reference/compatibility.md)), generates an SPDX
   SBOM and the build's provenance, scans the image with the public gate's OSV
   scanner and register (and checks that OSV answered, since the scanner
@@ -42,14 +43,19 @@ and the rules for persisted state are in
   a second job, in the `release` environment, push the image by digest with
   no tag, sign it and `SHA256SUMS` keylessly, attest the image's provenance
   and SBOM, and open a draft Release whose notes are the version's
-  `CHANGELOG.md` section. Scan findings do not stop it; the report is attached
+  `CHANGELOG.md` section. A final promotes a candidate only if that candidate
+  is itself an annotated tag on the release branch, and nothing is signed or
+  drafted without the install bundle. Scan findings do not stop it; the report is attached
   to the draft for the maintainer to judge before publishing.
 - **Publishing the draft.** The image the Release's `image.txt` names is
   checked against this workflow's signature for that tag, then tagged
-  `X.Y.Z` (or `X.Y.Z-rc.N`). A final moves `latest` only when it is the
+  `X.Y.Z` (or `X.Y.Z-rc.N`). A final then moves `latest` only if it is the
   newest published final, so a patch to the previous line leaves it alone.
+  Every job that moves `latest`, rollbacks included, waits its turn in one
+  concurrency group and checks again inside it.
 - **By hand.** `dry-run` does what a tag does without publishing, for the
-  checkout's own version; `move-latest` points `latest` at an earlier
+  checkout's own version (a development version `X.Y.Z.devN` rehearses as
+  `X.Y.Z-rc.1`); `move-latest` points `latest` at an earlier
   published final after checking its signature. Every job that writes runs
   in the `release` environment.
 

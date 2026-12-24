@@ -96,8 +96,8 @@ def test_no_run_is_ever_cancelled() -> None:
     assert "cancel-in-progress: true" not in SOURCE
 
 
-def test_the_jobs_are_exactly_build_and_the_three_that_publish() -> None:
-    assert list(JOBS) == ["build", "publish", "tag", "move-latest"]
+def test_the_jobs_are_exactly_build_and_the_four_that_publish() -> None:
+    assert list(JOBS) == ["build", "publish", "tag", "latest", "move-latest"]
 
 
 @pytest.mark.parametrize(
@@ -114,9 +114,10 @@ def test_the_jobs_are_exactly_build_and_the_three_that_publish() -> None:
             },
         ),
         ("tag", {"contents": "read", "packages": "write"}),
+        ("latest", {"contents": "read", "packages": "write"}),
         ("move-latest", {"contents": "read", "packages": "write"}),
     ),
-    ids=("build", "publish", "tag", "move_latest"),
+    ids=("build", "publish", "tag", "latest", "move_latest"),
 )
 def test_each_job_holds_exactly_its_own_scopes(
     job: str, expected: dict[str, str]
@@ -125,7 +126,9 @@ def test_each_job_holds_exactly_its_own_scopes(
 
 
 @pytest.mark.parametrize(
-    "job", ("publish", "tag", "move-latest"), ids=("publish", "tag", "move_latest")
+    "job",
+    ("publish", "tag", "latest", "move-latest"),
+    ids=("publish", "tag", "latest", "move_latest"),
 )
 def test_every_job_that_writes_needs_this_repository_and_the_variable(job: str) -> None:
     condition = re.search(r"^    if: >-\n((?:      .*\n)+)", JOBS[job] + "\n", re.M)
@@ -143,6 +146,13 @@ def test_every_job_that_writes_needs_this_repository_and_the_variable(job: str) 
     (
         ("tag", ("github.event_name == 'release'",)),
         (
+            "latest",
+            (
+                "github.event_name == 'release'",
+                "needs.tag.outputs.final == 'true'",
+            ),
+        ),
+        (
             "move-latest",
             (
                 "github.event_name == 'workflow_dispatch'",
@@ -150,7 +160,7 @@ def test_every_job_that_writes_needs_this_repository_and_the_variable(job: str) 
             ),
         ),
     ),
-    ids=("tag", "move_latest"),
+    ids=("tag", "latest", "move_latest"),
 )
 def test_each_registry_job_runs_only_for_its_own_event(
     job: str, clauses: tuple[str, ...]
@@ -246,36 +256,47 @@ def test_publishing_pushes_by_digest_and_tags_only_once_released() -> None:
     assert '--tag "$IMAGE@$DIGEST"' in publish
     assert ":$VERSION" not in publish
     assert ":latest" not in publish
+    # The version job writes the version tag only, so no wait for `latest`
+    # can cost a release its own tag.
     tag = JOBS["tag"]
-    assert 'names=("$VERSION")' in tag
-    assert 'if [ "$LATEST" = "true" ]; then names+=(latest); fi' in tag
-    assert '--tag "$IMAGE:latest" "$IMAGE@$DIGEST"' in JOBS["move-latest"]
+    assert '--tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"' in tag
+    assert ":latest" not in tag
+    assert 'inspect "$IMAGE:$VERSION"' in tag
+    for job in ("latest", "move-latest"):
+        assert '--tag "$IMAGE:latest" "$IMAGE@$DIGEST"' in JOBS[job]
+        assert 'inspect "$IMAGE:latest"' in JOBS[job]
+
+
+@pytest.mark.parametrize(
+    "job", ("latest", "move-latest"), ids=("latest", "move_latest")
+)
+def test_every_move_of_latest_waits_its_turn_in_one_group(job: str) -> None:
+    # One group across refs: two finals, or a final and a rollback, never
+    # write `latest` at once, and none is cancelled to make way.
+    assert (
+        "    concurrency:\n      group: release-latest\n"
+        "      cancel-in-progress: false\n"
+    ) in JOBS[job]
+    assert SOURCE.count("group: release-latest\n") == 2
 
 
 def test_latest_moves_only_to_the_newest_published_final() -> None:
-    # A patch to the previous line (ADR-0116 decision 10) must not move owners
-    # back; only `move-latest` points `latest` at an older final.
-    tag = JOBS["tag"]
-    assert "latest=false\n" in tag
-    assert 'if [[ "$version" != *-rc.* ]]; then' in tag
-    assert "select(.draft == false and .prerelease == false) | .tag_name" in tag
-    assert "| sort -V | tail -n 1" in tag
+    # A patch to the previous line (ADR-0116 decision 10), or an older final
+    # that finishes late, must not move owners back; only `move-latest`
+    # points `latest` at an older final. The check runs inside the group.
+    latest = JOBS["latest"]
+    assert "    needs: tag\n" in latest
+    assert "select(.draft == false and .prerelease == false) | .tag_name" in latest
+    assert "| sort -V | tail -n 1" in latest
     # The list is fetched on its own line, so a failed call stops the step
     # instead of leaving this tag as the only final it knows of.
-    assert 'published="$(\n              gh api --paginate' in tag
-    assert "grep -E '^v[0-9]+\\.[0-9]+\\.[0-9]+$'" in tag
-    assert 'if [ "$newest" = "$TAG" ]; then latest=true; fi' in tag
-    # Every name the job writes is read back and must name the signed digest.
-    assert 'for name in "${names[@]}"; do' in tag
-    assert 'inspect "$IMAGE:$name"' in tag
-
-
-@pytest.mark.parametrize("job", ("tag", "move-latest"), ids=("tag", "move_latest"))
-def test_registry_jobs_verify_the_signature_before_writing_a_tag(job: str) -> None:
-    names = [name for name, _ in workflow_steps(f"jobs:\n  {job}:\n" + JOBS[job])]
-    verify = next(i for i, name in enumerate(names) if name.startswith("Verify"))
-    write = next(i for i, name in enumerate(names) if name.startswith(("Tag", "Point")))
-    assert verify < write
+    assert 'published="$(\n            gh api --paginate' in latest
+    assert "grep -E '^v[0-9]+\\.[0-9]+\\.[0-9]+$'" in latest
+    assert 'if [ "$newest" = "$TAG" ]; then move=true; fi' in latest
+    names = [name for name, _ in workflow_steps("jobs:\n  latest:\n" + latest)]
+    assert names[0] == "Check this is the newest published final"
+    for name, body in workflow_steps("jobs:\n  latest:\n" + latest)[1:]:
+        assert "if: steps.newest.outputs.move == 'true'" in body, name
 
 
 def test_publishing_signs_keylessly_and_tagging_checks_that_signature() -> None:
@@ -373,7 +394,7 @@ def test_every_image_the_workflow_runs_is_pinned_by_digest() -> None:
     assert all(digest for digest in images)
 
 
-def test_the_bundle_step_waits_for_its_script() -> None:
+def test_only_a_dry_run_goes_without_the_bundle() -> None:
     (body,) = [
         body
         for name, body in workflow_steps(SOURCE)
@@ -381,3 +402,30 @@ def test_the_bundle_step_waits_for_its_script() -> None:
     ]
     commands = step_commands(body)
     assert commands[0] == "if [ ! -f scripts/assemble_release_bundle.py ]; then"
+    assert commands[1] == 'if [ "$PUBLISH" = "true" ]; then'
+    assert "PUBLISH: ${{ steps.checks.outputs.publish }}" in body
+    # The versioned archive is checksummed by name, and publishing refuses to
+    # sign or draft without it.
+    (sums,) = [
+        body for name, body in workflow_steps(SOURCE) if name == "Write the checksums"
+    ]
+    assert 'bundle="mechanical-librarian-$VERSION-bundle.tar.gz"' in sums
+    assert "*-bundle" not in SOURCE
+    publish = JOBS["publish"]
+    assert (
+        'grep -Eq "^[0-9a-f]{64}  mechanical-librarian-$VERSION-bundle\\.tar\\.gz\\$"'
+        " SHA256SUMS"
+    ) in publish
+    assert publish.index("mechanical-librarian-$VERSION-bundle") < publish.index(
+        "cosign sign"
+    )
+    assert '"mechanical-librarian-$VERSION-bundle.tar.gz")' in publish
+
+
+def test_the_checksums_keep_the_order_the_install_check_reads() -> None:
+    # scripts/check_fresh_install.py (RELEASE_MANIFEST_SIBLINGS) rebuilds
+    # SHA256SUMS in this shape; renaming or reordering breaks it.
+    assert (
+        "files=(image.txt build-provenance.json sbom.spdx.json image-scan.json)\n"
+        in SOURCE
+    )

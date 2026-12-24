@@ -62,6 +62,9 @@ _PYTHON_VERSION = re.compile(
     r"(?P<major>0|[1-9][0-9]*)\.(?P<minor>0|[1-9][0-9]*)\.(?P<patch>0|[1-9][0-9]*)"
     r"(?:rc(?P<rc>[1-9][0-9]*))?"
 )
+_DEVELOPMENT_VERSION = re.compile(
+    r"(?P<base>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\.dev(?:0|[1-9][0-9]*)"
+)
 _VERSION_ASSIGNMENT = re.compile(r'^__version__ = "([^"]+)"$', re.MULTILINE)
 
 
@@ -129,6 +132,25 @@ def parse_python_version(version: str) -> Release | None:
     )
 
 
+def rehearsal_version(found: str) -> str | None:
+    """The release version a dry run of a checkout rehearses, if it has one.
+
+    A release or candidate rehearses itself. `main` carries the next minor's
+    development version (ADR-0116), `X.Y.Z.devN`, which rehearses as that
+    version's first candidate, `X.Y.Z-rc.1`, so the bundle and every name a
+    release uses stay valid. The image's labels still carry the checkout's own
+    version and commit.
+    """
+
+    release = parse_python_version(found)
+    if release is not None:
+        return release.version
+    development = _DEVELOPMENT_VERSION.fullmatch(found)
+    if development is not None:
+        return f"{development['base']}-rc.1"
+    return None
+
+
 def source_version(root: Path) -> str:
     """`__version__` as the checkout spells it, read without importing the package."""
 
@@ -170,6 +192,10 @@ class GitFacts:
     # the minor's newest, and the newest of its own version.
     changed_since: Mapping[str, tuple[str, ...] | None]
     commit_time: int
+    # Why each candidate it could promote would itself be refused: a
+    # candidate must be an annotated tag on the release branch, as the one
+    # being built must, or it cannot stand for the final.
+    candidate_problems: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -212,8 +238,11 @@ def promoted_candidates(
     return (line_candidates[-1] if line_candidates else "", own[-1] if own else None)
 
 
-def git_facts(root: Path, release: Release, commit: str) -> GitFacts:
-    kind = _git(root, "cat-file", "-t", f"refs/tags/{release.tag}").stdout.strip()
+def _annotated(root: Path, tag: str) -> bool:
+    return _git(root, "cat-file", "-t", f"refs/tags/{tag}").stdout.strip() == "tag"
+
+
+def _on_branch(root: Path, commit: str, release: Release) -> bool:
     ancestor = _git(
         root,
         "merge-base",
@@ -221,6 +250,10 @@ def git_facts(root: Path, release: Release, commit: str) -> GitFacts:
         commit,
         f"refs/remotes/origin/{release.branch}",
     )
+    return ancestor.returncode == 0
+
+
+def git_facts(root: Path, release: Release, commit: str) -> GitFacts:
     listed = _git(root, "tag", "--list", f"v{release.line}.*-rc.*").stdout.split()
     candidates = tuple(
         sorted(
@@ -235,6 +268,7 @@ def git_facts(root: Path, release: Release, commit: str) -> GitFacts:
         )
     )
     changed: dict[str, tuple[str, ...] | None] = {}
+    problems: dict[str, tuple[str, ...]] = {}
     if release.rc is None:
         newest, own = promoted_candidates(release, candidates)
         for candidate in {newest, own} - {"", None}:
@@ -243,15 +277,22 @@ def git_facts(root: Path, release: Release, commit: str) -> GitFacts:
             changed[candidate] = (
                 tuple(sorted(diff.stdout.split())) if diff.returncode == 0 else None
             )
+            unfit: list[str] = []
+            if not _annotated(root, candidate):
+                unfit.append("is not an annotated tag")
+            if not _on_branch(root, f"refs/tags/{candidate}^{{commit}}", release):
+                unfit.append(f"is not on {release.branch}")
+            problems[candidate] = tuple(unfit)
     shown = _git(root, "show", "-s", "--format=%ct", commit)
     if shown.returncode != 0:
         raise SystemExit(f"cannot read commit {commit}: {shown.stderr.strip()}")
     return GitFacts(
-        annotated=kind == "tag",
-        on_release_branch=ancestor.returncode == 0,
+        annotated=_annotated(root, release.tag),
+        on_release_branch=_on_branch(root, commit, release),
         line_candidates=candidates,
         changed_since=changed,
         commit_time=int(shown.stdout.strip()),
+        candidate_problems=problems,
     )
 
 
@@ -429,6 +470,12 @@ def _promotion_refusals(
         return ()
     else:
         promoted = own
+    unfit = tuple(
+        f"{promoted}, the candidate it promotes, {problem}"
+        for problem in git.candidate_problems.get(promoted, ())
+    )
+    if unfit:
+        return unfit
     changed = git.changed_since.get(promoted)
     if changed is None:
         return (f"cannot compare with {promoted}",)
@@ -462,6 +509,7 @@ def stored_versions() -> tuple[int, int]:
 
 def image_labels(
     version: str,
+    source: str,
     commit: str,
     commit_time: int,
     documents: Sequence[str],
@@ -482,6 +530,7 @@ def image_labels(
         ("org.opencontainers.image.created", created),
         ("org.opencontainers.image.licenses", LICENCE),
         ("org.opencontainers.image.source", SOURCE),
+        (f"{LABEL_PREFIX}.source-version", source),
         (f"{LABEL_PREFIX}.ledger-format", str(ledger_format)),
         (f"{LABEL_PREFIX}.derived-version", str(derived_version)),
         (f"{LABEL_PREFIX}.document-versions", ",".join(documents)),
@@ -568,7 +617,16 @@ def prepare(arguments: argparse.Namespace) -> int:
         if git is not None
         else int(_git(root, "show", "-s", "--format=%ct", commit).stdout.strip())
     )
-    version = release.version if release is not None else found_version
+    if release is not None:
+        version = release.version
+    else:
+        rehearsed = rehearsal_version(found_version)
+        if rehearsed is None:
+            raise SystemExit(
+                f"__version__ {found_version!r} is not a release, a candidate or a"
+                " development version, so there is nothing to rehearse"
+            )
+        version = rehearsed
     ledger_format, derived_version = stored_versions()
     plan = Plan(
         mode=mode,
@@ -579,6 +637,7 @@ def prepare(arguments: argparse.Namespace) -> int:
         refusals=found,
         labels=image_labels(
             version,
+            found_version,
             commit,
             commit_time,
             document_versions(),
@@ -597,6 +656,7 @@ def prepare(arguments: argparse.Namespace) -> int:
         "labels": dict(plan.labels),
         "source_date_epoch": plan.source_date_epoch,
         "commit": commit,
+        "source_version": found_version,
     }
     Path(arguments.output).write_text(json.dumps(document, indent=2) + "\n", "utf-8")
     if arguments.github_output:

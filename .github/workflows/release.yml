@@ -203,15 +203,21 @@ jobs:
       - name: Summarise the scan
         run: python3 scripts/release_checks.py scan-summary --scan "$RUNNER_TEMP/release/image-scan.json"
 
-      # The bundle script belongs to the release bundle's own change; until it
-      # exists the run builds no bundle.
+      # The bundle script belongs to the release bundle's own change. Until it
+      # exists a dry run builds no bundle; a publishing run never goes on
+      # without one.
       - name: Build the release bundle
         env:
           VERSION: ${{ steps.checks.outputs.version }}
           DIGEST: ${{ steps.digest.outputs.digest }}
+          PUBLISH: ${{ steps.checks.outputs.publish }}
         run: |
           if [ ! -f scripts/assemble_release_bundle.py ]; then
-            echo "No bundle script in this revision."
+            if [ "$PUBLISH" = "true" ]; then
+              echo "::error::a release needs its bundle, and this revision has no bundle script"
+              exit 1
+            fi
+            echo "No bundle script in this revision: this dry run builds no bundle."
             exit 0
           fi
           uv run --no-sync python scripts/assemble_release_bundle.py \
@@ -221,12 +227,18 @@ jobs:
             --output "$RUNNER_TEMP/bundle"
           cp "$RUNNER_TEMP/bundle/mechanical-librarian-$VERSION-bundle.tar.gz" "$RUNNER_TEMP/release/"
 
+      # The bundle thread's install check reads these names in this order
+      # (RELEASE_MANIFEST_SIBLINGS in scripts/check_fresh_install.py).
       - name: Write the checksums
         working-directory: ${{ runner.temp }}/release
+        env:
+          VERSION: ${{ steps.checks.outputs.version }}
         run: |
-          shopt -s nullglob
           cp "$RUNNER_TEMP/release-checks.json" .
-          sha256sum -- image.txt build-provenance.json sbom.spdx.json image-scan.json *-bundle.tar.gz > SHA256SUMS
+          files=(image.txt build-provenance.json sbom.spdx.json image-scan.json)
+          bundle="mechanical-librarian-$VERSION-bundle.tar.gz"
+          if [ -f "$bundle" ]; then files+=("$bundle"); fi
+          sha256sum -- "${files[@]}" > SHA256SUMS
           cat SHA256SUMS
 
       - name: Install cosign
@@ -321,6 +333,8 @@ jobs:
         run: |
           sha256sum --check --strict SHA256SUMS
           test "$(cat image.txt)" = "$IMAGE@$DIGEST"
+          # Nothing is signed or drafted without the install bundle.
+          grep -Eq "^[0-9a-f]{64}  mechanical-librarian-$VERSION-bundle\.tar\.gz\$" SHA256SUMS
           mkdir "$RUNNER_TEMP/layout"
           tar -xf image.oci.tar -C "$RUNNER_TEMP/layout"
 
@@ -390,16 +404,12 @@ jobs:
           cd "$RUNNER_TEMP/release"
           flags=(--draft --verify-tag --title "Mechanical Librarian $VERSION" --notes-file "$RUNNER_TEMP/notes.md")
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
-          files=(SHA256SUMS SHA256SUMS.sigstore.json image.txt build-provenance.json sbom.spdx.json image-scan.json)
-          for bundle in *-bundle.tar.gz; do
-            if [ -f "$bundle" ]; then files+=("$bundle"); fi
-          done
+          files=(SHA256SUMS SHA256SUMS.sigstore.json image.txt build-provenance.json sbom.spdx.json image-scan.json "mechanical-librarian-$VERSION-bundle.tar.gz")
           gh release create "$TAG" "${flags[@]}" "${files[@]}"
 
-  # The maintainer published the draft: tag the image it names, after checking
-  # that this workflow signed it for this tag. `latest` moves only for a final
-  # that is the newest published final, so a patch to the previous line
-  # (ADR-0116 decision 10) never moves owners back.
+  # The maintainer published the draft: tag the image it names with its
+  # version, after checking that this workflow signed it for this tag. Every
+  # version keeps its own tag whatever happens to `latest`.
   tag:
     if: >-
       github.event_name == 'release'
@@ -413,6 +423,9 @@ jobs:
       packages: write
     env:
       TAG: ${{ github.event.release.tag_name }}
+    outputs:
+      final: ${{ steps.image.outputs.final }}
+      digest: ${{ steps.image.outputs.digest }}
     steps:
       - name: Read the released image
         id: image
@@ -422,26 +435,14 @@ jobs:
         run: |
           [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]
           version="${TAG#v}"
-          latest=false
-          if [[ "$version" != *-rc.* ]]; then
-            # Fetched on its own line so a failed call stops the step rather
-            # than leaving this tag as the only final it knows of.
-            published="$(
-              gh api --paginate "repos/$REPOSITORY/releases?per_page=100" \
-                --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
-            )"
-            newest="$(
-              printf '%s\n' "$TAG" "$published" \
-                | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1
-            )"
-            if [ "$newest" = "$TAG" ]; then latest=true; fi
-          fi
+          final=true
+          if [[ "$version" == *-rc.* ]]; then final=false; fi
           gh release download "$TAG" --repo "$REPOSITORY" --pattern image.txt --dir "$RUNNER_TEMP"
           reference="$(cat "$RUNNER_TEMP/image.txt")"
           [[ "$reference" =~ ^ghcr\.io/atabbott/mechanical-librarian@sha256:[0-9a-f]{64}$ ]]
           {
             echo "version=$version"
-            echo "latest=$latest"
+            echo "final=$final"
             echo "digest=${reference#*@}"
           } >> "$GITHUB_OUTPUT"
 
@@ -471,23 +472,87 @@ jobs:
         with:
           version: v0.39.1
 
-      - name: Tag the image
+      - name: Tag the image with its version
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
           VERSION: ${{ steps.image.outputs.version }}
-          LATEST: ${{ steps.image.outputs.latest }}
         run: |
-          names=("$VERSION")
-          if [ "$LATEST" = "true" ]; then names+=(latest); fi
-          tags=()
-          for name in "${names[@]}"; do tags+=(--tag "$IMAGE:$name"); done
-          docker buildx imagetools create --prefer-index=false "${tags[@]}" "$IMAGE@$DIGEST"
-          for name in "${names[@]}"; do
-            test "$(docker buildx imagetools inspect "$IMAGE:$name" --format '{{json .Manifest.Digest}}')" = "\"$DIGEST\""
-          done
+          docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+          test "$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}')" = "\"$DIGEST\""
+
+  # `latest` is one pointer shared by every release and rollback, so every job
+  # that moves it is in one concurrency group, across refs, and decides inside
+  # that group whether to move it: only for the newest published final, so a
+  # patch to the previous line (ADR-0116 decision 10), or an older final that
+  # finishes late, never moves owners back. GitHub keeps one waiting job per
+  # group; one replaced while waiting shows as cancelled, and re-running it
+  # decides afresh.
+  latest:
+    needs: tag
+    if: >-
+      github.event_name == 'release'
+      && github.repository == 'atabbott/mechanical-librarian'
+      && vars.RELEASE_PUBLISH == 'true'
+      && needs.tag.outputs.final == 'true'
+    runs-on: ubuntu-26.04
+    environment: release
+    timeout-minutes: 10
+    concurrency:
+      group: release-latest
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      DIGEST: ${{ needs.tag.outputs.digest }}
+    steps:
+      - name: Check this is the newest published final
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          # Fetched on its own line so a failed call stops the step rather
+          # than leaving this tag as the only final it knows of.
+          published="$(
+            gh api --paginate "repos/$REPOSITORY/releases?per_page=100" \
+              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
+          )"
+          newest="$(
+            printf '%s\n' "$TAG" "$published" \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1
+          )"
+          move=false
+          if [ "$newest" = "$TAG" ]; then move=true; fi
+          echo "Newest published final: $newest; moving latest: $move"
+          echo "move=$move" >> "$GITHUB_OUTPUT"
+
+      - name: Sign in to the container registry
+        if: steps.newest.outputs.move == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Set up Docker Buildx
+        if: steps.newest.outputs.move == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.39.1
+
+      - name: Point latest at the image
+        if: steps.newest.outputs.move == 'true'
+        run: |
+          docker buildx imagetools create --prefer-index=false --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          test "$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{json .Manifest.Digest}}')" = "\"$DIGEST\""
 
   # Rollback (ADR-0116 decision 11): point `latest` back at an earlier
   # published final, after checking that its own tag's release run signed it.
+  # It shares `latest`'s concurrency group with every release.
   move-latest:
     if: >-
       github.event_name == 'workflow_dispatch'
@@ -497,6 +562,9 @@ jobs:
     runs-on: ubuntu-26.04
     environment: release
     timeout-minutes: 10
+    concurrency:
+      group: release-latest
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
