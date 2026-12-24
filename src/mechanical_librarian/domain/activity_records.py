@@ -44,6 +44,7 @@ from mechanical_librarian.domain.readable_activity import (
     failure_reason,
     field_phrase,
     keep_change,
+    names_automatic_rule,
     plain_text,
     policy_option_label,
     policy_setting_label,
@@ -576,7 +577,9 @@ def _automatic_facts(
     )
     field = destination_label(destination)
     category = cast(str, record.get("policy_category", ""))
-    option = cast(str, record.get("policy_option", "")).partition(":")[0]
+    option = cast(str, record.get("policy_option", ""))
+    if not names_automatic_rule(option, category):
+        option = option.partition(":")[0]
     generation = record.get("policy_generation")
     facts = [
         _value_fact("Previous value", destination, current, current_form),

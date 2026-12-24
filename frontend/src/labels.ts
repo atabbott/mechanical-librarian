@@ -166,14 +166,12 @@ const materialReasonLabels = {
   subtitle_segment_decorated_consensus:
     'The part after the colon reads as part of the title: no source has it, or at least as many sources include it as leave it out',
   provider_consensus_contributor_display: 'Independent sources agree on how the names are written',
-  sources_agree_title:
-    'Independent sources agree on this title and none gives another. It replaces the current title',
+  sources_agree_title: 'Independent sources agree on this title and no source gives another',
   current_title_most_stated:
     'Sources give the current title more often than any other, or other titles only add extra text to it. The current title is kept',
-  title_edition_named:
-    'The extra text names an edition, so removing it would lose that. Choose the title yourself',
+  title_edition_named: 'The extra text names an edition. Choose the title yourself',
   title_is_series_name:
-    'Without the extra text the title would be only the series name. Choose the title yourself',
+    'Without the extra text, the title would be only the series name. Choose the title yourself',
   decoration_tidy_order_inverted_series_prefix:
     'Sources agree once the series text in front of the title is removed. The current title is tidied to match',
   decoration_tidy_leading_sequence_token:
@@ -185,7 +183,7 @@ const materialReasonLabels = {
   decoration_tidy_generic_tail:
     'Sources agree once an ending such as “A Novel” is removed. The current title is tidied to match',
   contributor_names_written_alike:
-    'The sources name the same people and only write the names differently. The current names are kept',
+    'Sources give the current names more often than any others, or write the same names differently. The current names are kept',
   contributor_name_turned_round:
     'A name written surname first is turned round to match how a source writes it',
 }

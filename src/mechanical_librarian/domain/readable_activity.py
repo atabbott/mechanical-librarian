@@ -38,6 +38,7 @@ __all__ = [
     "keep_change",
     "went_back_change",
     "policy_destination_label",
+    "names_automatic_rule",
     "policy_option_label",
     "policy_setting_label",
     "set_change",
@@ -289,6 +290,18 @@ _POLICY_OPTION_LABELS = {
     ("explicit", "unsupported"): "Leave flag unchanged",
     ("explicit", "adult_product"): "Set from adult-product evidence",
 }
+# The title rules that write without a Policy option of their own. The Policy
+# page offers none of them, so they stay out of the table above, which equals
+# that page's names.
+_AUTOMATIC_RULE_OPTION_LABELS = {
+    ("title", "replace_target:provider_consensus_noise"): (
+        "Use the title sources agree on"
+    ),
+    ("title", "replace_target:decoration_tidy"): "Remove extra text",
+    ("title", "replace_target:isbn_creator_supported"): (
+        "Use the title the ISBN and author support"
+    ),
+}
 
 
 def policy_setting_label(category: str) -> str:
@@ -305,9 +318,16 @@ def policy_destination_label(destination: str) -> str:
     return spaced[:1].upper() + spaced[1:]
 
 
+def names_automatic_rule(option: str, category: str) -> bool:
+    """Whether an option is a whole automatic rule's name, colon included."""
+    return (category, option) in _AUTOMATIC_RULE_OPTION_LABELS
+
+
 def policy_option_label(option: str, category: str) -> str:
     """Name a field's option the way the Policy page names it."""
-    named = _POLICY_OPTION_LABELS.get((category, option))
+    named = _POLICY_OPTION_LABELS.get(
+        (category, option)
+    ) or _AUTOMATIC_RULE_OPTION_LABELS.get((category, option))
     if named is not None:
         return named
     spaced = _tidy(option.replace("_", " "), 64)
