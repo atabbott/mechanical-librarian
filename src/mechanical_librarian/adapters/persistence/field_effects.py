@@ -107,6 +107,7 @@ from mechanical_librarian.domain.automatic_decision import (
 from mechanical_librarian.domain.cover_automatic_decision import CoverAutomaticDecision
 from mechanical_librarian.domain.description_advice import AuthoredDescriptionDecision
 from mechanical_librarian.domain.field_effect import (
+    CLEANUP_RETRY_SECONDS,
     FIELD_EFFECT_EVENT_SCHEMA,
     FIELD_EFFECT_FAILURES,
     FIELD_EFFECT_HISTORY_LIMIT,
@@ -2769,15 +2770,24 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         return row == ("pending",)
 
     @local_operation
-    def pending_field_effect_cleanups(self, limit: int) -> tuple[str, ...]:
-        if type(limit) is not int or not 1 <= limit <= 100:
+    def pending_field_effect_cleanups(self, limit: int, now: int) -> tuple[str, ...]:
+        """Each pending cleanup that is due: one with attempts left, or one
+        that ran out of them `CLEANUP_RETRY_SECONDS` after its last failure,
+        so it is tried again once a day for as long as it fails (#2211)."""
+        if (
+            type(limit) is not int
+            or not 1 <= limit <= 100
+            or type(now) is not int
+            or now < 0
+        ):
             raise FieldEffectError("invalid_limit")
         return tuple(
             row[0]
             for row in self._connection.execute(
-                "SELECT plan_id FROM field_effect_cleanups WHERE state='pending' AND attempt<3 "
+                "SELECT plan_id FROM field_effect_cleanups WHERE state='pending' "
+                "AND (attempt<3 OR updated_at<=?) "
                 "ORDER BY updated_at,plan_id LIMIT ?",
-                (limit,),
+                (now - CLEANUP_RETRY_SECONDS, limit),
             ).fetchall()
         )
 

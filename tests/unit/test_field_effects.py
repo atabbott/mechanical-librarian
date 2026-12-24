@@ -80,6 +80,7 @@ from mechanical_librarian.domain.cover_evidence import (
     cover_source_id,
 )
 from mechanical_librarian.domain.field_effect import (
+    CLEANUP_RETRY_SECONDS,
     FIELD_EFFECT_RETRY_ROUNDS,
     FIELD_HOLD_FIRST_SECONDS,
     FIELD_HOLD_LAST_STEP,
@@ -5297,6 +5298,168 @@ def test_supersede_runs_cover_cleanup_and_retains_a_failed_obligation(
     assert effects.recovery.exists(cover.plan.plan_id)
     assert effects.service.recover_pending() == (0, 1)
     assert not effects.recovery.exists(cover.plan.plan_id)
+
+
+def _cleanup_row(effects: _EffectEnvironment, plan_id: str) -> tuple[str, int, int]:
+    row = effects.repository._connection.execute(
+        "SELECT state,attempt,updated_at FROM field_effect_cleanups WHERE plan_id=?",
+        (plan_id,),
+    ).fetchone()
+    return (str(row[0]), int(row[1]), int(row[2]))
+
+
+def _failed_cleanup(
+    effects: _EffectEnvironment, suffix: str, failures: int = 3
+) -> FieldEffectOperation:
+    """A verified cover whose recovery copy's cleanup failed `failures` times."""
+    cover = _plan(effects, "cover", None, "cover_" + suffix * 64, suffix)
+    effects.recovery.fail_remove_next = True
+    assert effects.service.apply(cover.plan.plan_id).state == "verified"
+    for _ in range(failures - 1):
+        effects.recovery.fail_remove_next = True
+        assert effects.service.run_pending_cleanups() == 0
+    assert _cleanup_row(effects, cover.plan.plan_id)[:2] == ("pending", failures)
+    return cover
+
+
+def _just_before(effects: _EffectEnvironment, at: int, earlier: int = 0) -> None:
+    """The clock reads `at` after `earlier` readings: it adds 1 per reading."""
+    effects.clock.value = at - 1 - earlier
+
+
+def test_an_exhausted_cleanup_waits_a_day_after_its_last_failure(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: a cleanup that failed on each of its three attempts is not due
+    again until a day after its last failure; then it is tried, and removes
+    the recovery copy."""
+    cover = _failed_cleanup(effects, "4")
+    effects.recovery.fail_remove_next = False
+    last = _cleanup_row(effects, cover.plan.plan_id)[2]
+    # A second short of the day: nothing is tried, nothing changes.
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS - 1)
+    assert effects.service.run_pending_cleanups() == 0
+    assert _cleanup_row(effects, cover.plan.plan_id) == ("pending", 3, last)
+    assert effects.recovery.exists(cover.plan.plan_id)
+    # At the day it is tried again and succeeds.
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS)
+    assert effects.service.run_pending_cleanups() == 1
+    assert _cleanup_row(effects, cover.plan.plan_id)[:2] == ("completed", 3)
+    assert not effects.recovery.exists(cover.plan.plan_id)
+    assert not effects.repository.field_effect_cleanup_pending(cover.plan.plan_id)
+
+
+def test_an_exhausted_cleanup_is_never_given_up(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: each failed daily try is tried again a day later, once a day,
+    for as long as it fails; the cleanup stays pending at attempt 3."""
+    cover = _failed_cleanup(effects, "5")
+    for _ in range(3):
+        last = _cleanup_row(effects, cover.plan.plan_id)[2]
+        _just_before(effects, last + CLEANUP_RETRY_SECONDS)
+        effects.recovery.fail_remove_next = True
+        assert effects.service.run_pending_cleanups() == 0
+        # It was tried: the fault was used and the failure moved its time.
+        assert not effects.recovery.fail_remove_next
+        state, attempt, failed_at = _cleanup_row(effects, cover.plan.plan_id)
+        assert (state, attempt) == ("pending", 3)
+        assert failed_at > last + CLEANUP_RETRY_SECONDS - 1
+        # Not again the same day, though it would now succeed.
+        assert effects.service.run_pending_cleanups() == 0
+        assert _cleanup_row(effects, cover.plan.plan_id) == ("pending", 3, failed_at)
+        assert effects.recovery.exists(cover.plan.plan_id)
+    last = _cleanup_row(effects, cover.plan.plan_id)[2]
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS)
+    assert effects.service.run_pending_cleanups() == 1
+    assert not effects.recovery.exists(cover.plan.plan_id)
+
+
+def test_a_restart_does_not_try_an_exhausted_cleanup_sooner(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: restart recovery reads the same due cleanups: before the day it
+    tries nothing, after it the cleanup completes."""
+    cover = _failed_cleanup(effects, "6")
+    last = _cleanup_row(effects, cover.plan.plan_id)[2]
+    effects.repository.close()
+    effects.repository = open_repository(
+        Path(effects.temporary.name) / "effects.sqlite", create=False, cross_thread=True
+    )
+    effects.service._repository = effects.repository
+    # Restart recovery reads the clock once to claim an action, then for the
+    # cleanups.
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS - 1, earlier=1)
+    assert effects.service.recover_pending() == (0, 0)
+    assert _cleanup_row(effects, cover.plan.plan_id) == ("pending", 3, last)
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS, earlier=1)
+    assert effects.service.recover_pending() == (0, 1)
+    assert not effects.recovery.exists(cover.plan.plan_id)
+
+
+def test_status_lists_exhausted_cleanups_as_automatic_recovery(
+    effects: _EffectEnvironment,
+) -> None:
+    """#2211: signed-in status counts each cleanup tried again daily in one
+    runtime `cleanup_retry` incident; it is not an owner stop, so the owner
+    word stays ok. A cleanup with attempts left, or one completed, is not
+    listed."""
+    exhausted = [_failed_cleanup(effects, suffix) for suffix in ("1", "2")]
+    _failed_cleanup(effects, "3", failures=2)
+    _failed_cleanup(effects, "4", failures=1)
+    completed = _plan(effects, "cover", None, "cover_" + "5" * 64, "5")
+    assert effects.service.apply(completed.plan.plan_id).state == "verified"
+    assert _cleanup_row(effects, completed.plan.plan_id)[0] == "completed"
+
+    signals = cast(
+        "list[dict[str, object]]",
+        effects.repository.operational_snapshot()["signals"],
+    )
+    listed = [value for value in signals if value["cause"] == "cleanup_retry"]
+    assert listed == [
+        {
+            "category": None,
+            "cause": "cleanup_retry",
+            "connection": None,
+            "field": None,
+            "kind": "automatic_recovery",
+            "library": None,
+            "scope": "runtime",
+            "work_id": None,
+        }
+    ] * len(exhausted)
+    incidents = [
+        value
+        for value in aggregate_incidents(signals)
+        if value.cause == "cleanup_retry"
+    ]
+    assert [(value.kind, value.scope, value.count) for value in incidents] == [
+        ("automatic_recovery", "runtime", 2)
+    ]
+    assert not needs_owner(aggregate_incidents(signals))
+    assert "cleanup_retry" not in {
+        value["cause"] for value in effects.repository.owner_stop_snapshot()["signals"]
+    }
+    status = OperationalStatus(
+        snapshot=effects.repository.operational_snapshot,
+        timings=Mock(**{"list.return_value": ()}),
+        owner_stops=effects.repository.owner_stop_snapshot,
+    )
+    status.start()
+    assert status.owner_word() == "ok"
+    summary = cast("dict[str, object]", status.status()["summary"])
+    assert summary["needs_owner"] is False
+    assert summary["automatic_recovery"] == 1
+    # Once a daily try succeeds, it is no longer listed.
+    effects.recovery.fail_remove_next = False
+    last = max(_cleanup_row(effects, value.plan.plan_id)[2] for value in exhausted)
+    _just_before(effects, last + CLEANUP_RETRY_SECONDS)
+    effects.service.run_pending_cleanups()
+    assert not [
+        value
+        for value in effects.repository.operational_snapshot()["signals"]
+        if value["cause"] == "cleanup_retry"
+    ]
 
 
 def test_exact_current_schema_rejects_drift(effects: _EffectEnvironment) -> None:

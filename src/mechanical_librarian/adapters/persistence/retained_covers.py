@@ -27,6 +27,7 @@ from mechanical_librarian.adapters.retained_covers import (
     MAXIMUM_RETAINED_ENTRIES,
 )
 from mechanical_librarian.domain.field_effect import (
+    CLEANUP_RETRY_SECONDS,
     FieldEffectError,
     FieldEffectOperation,
 )
@@ -258,13 +259,20 @@ class SQLiteRetainedCoverRepository(ConnectionScoped):
 
     @local_operation
     def pending_retained_cover_removals(
-        self, limit: int
+        self, limit: int, now: int
     ) -> tuple[tuple[str, str, bool], ...]:
         """Each pending removal's plan, digest and whether another binding
         shares it, but for the originals a kept restore point's list names,
         and none while a held copy has no readable list, so the copy and the
-        retained originals stay a pair (ADR-0108, #2187)."""
-        if type(limit) is not int or not 1 <= limit <= 100:
+        retained originals stay a pair (ADR-0108, #2187). One that ran out of
+        attempts is due again `CLEANUP_RETRY_SECONDS` after its last
+        failure (#1418, #2211)."""
+        if (
+            type(limit) is not int
+            or not 1 <= limit <= 100
+            or type(now) is not int
+            or now < 0
+        ):
             raise FieldEffectError("invalid_limit")
         kept = self._kept = database_kept_files(
             self._connection, self._binding, self._kept
@@ -280,10 +288,11 @@ class SQLiteRetainedCoverRepository(ConnectionScoped):
                 "SELECT removal.plan_id,binding.original_digest," + _SHARED_SQL + " "
                 "FROM retained_cover_removals removal "
                 "JOIN retained_cover_bindings binding USING(plan_id) "
-                "WHERE removal.state='pending' AND removal.attempt<3 "
+                "WHERE removal.state='pending' AND (removal.attempt<3 "
+                "OR removal.updated_at<=?) "
                 "AND binding.original_digest NOT IN (SELECT value FROM json_each(?)) "
                 "ORDER BY removal.updated_at,removal.plan_id LIMIT ?",
-                (json.dumps(listed), limit),
+                (now - CLEANUP_RETRY_SECONDS, json.dumps(listed), limit),
             ).fetchall()
         )
 

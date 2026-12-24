@@ -3112,7 +3112,11 @@ def _installed_continuous_qualification(
                 suspensions=tuple(lifecycle_activity.json().get("suspensions", [])),
                 pending_cleanup_plan_ids=tuple(
                     continuous._serialize(
-                        partial(repository.pending_field_effect_cleanups, 1)
+                        partial(
+                            repository.pending_field_effect_cleanups,
+                            1,
+                            int(time.time()),
+                        )
                     )
                 ),
                 event_documents=tuple(

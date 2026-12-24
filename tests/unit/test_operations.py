@@ -658,6 +658,8 @@ _NOT_OWNER_STOPS = (
     ("backup_failure", "backup"),
     # A stopped write tried again by itself (#2245).
     ("automatic_recovery", "write_retry"),
+    # A cleanup out of attempts, tried again once a day by itself (#2211).
+    ("automatic_recovery", "cleanup_retry"),
 )
 
 

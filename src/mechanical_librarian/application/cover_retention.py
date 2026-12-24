@@ -31,7 +31,7 @@ class RetainedCoverRecords(Protocol):
         self, plan_id: str, original_digest: str, byte_count: int, retained_at: int
     ) -> None: ...
     def pending_retained_cover_removals(
-        self, limit: int
+        self, limit: int, now: int
     ) -> tuple[tuple[str, str, bool], ...]: ...
     def complete_retained_cover_removal(
         self, plan_id: str, changed_at: int
@@ -96,14 +96,14 @@ class CoverRetention:
                 plan_id,
                 digest,
                 shared,
-            ) in self._records.pending_retained_cover_removals(limit):
+            ) in self._records.pending_retained_cover_removals(limit, self._clock()):
                 try:
                     # Another binding of the same bytes still needs the file.
                     if not shared:
                         self._files.remove(digest)
                 except Exception:
                     # Any removal fault keeps the obligation pending with one
-                    # more attempt, so restart recovery retries it.
+                    # more attempt; after the third it is tried again daily.
                     self._records.fail_retained_cover_removal(plan_id, self._clock())
                     continue
                 self._records.complete_retained_cover_removal(plan_id, self._clock())

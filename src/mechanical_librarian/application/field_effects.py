@@ -198,7 +198,9 @@ class FieldEffectRepository(Protocol):
     def complete_forward_reevaluation(
         self, action_id: str, changed_at: int
     ) -> None: ...
-    def pending_field_effect_cleanups(self, limit: int) -> tuple[str, ...]: ...
+    def pending_field_effect_cleanups(
+        self, limit: int, now: int
+    ) -> tuple[str, ...]: ...
     def pending_field_effect_plan_ids(self, limit: int) -> tuple[str, ...]: ...
     def retire_stale_cover_decision(
         self, decision_id: str, changed_at: int
@@ -1377,9 +1379,9 @@ class GuardedFieldApplication:
             self._cover_recovery.remove(operation.plan.plan_id)
         except Exception:
             # Any removal fault keeps the obligation ``pending`` with an
-            # incremented attempt, so restart recovery retries it. This is the
-            # durable cleanup lane; unlike the claim path it has somewhere to
-            # record the failure and nothing to mask.
+            # incremented attempt; after the third it is tried again daily
+            # (#2211). This is the durable cleanup lane; unlike the claim path
+            # it has somewhere to record the failure and nothing to mask.
             self._repository.fail_field_effect_cleanup(
                 operation.plan.plan_id, self._clock()
             )
@@ -1434,7 +1436,7 @@ class GuardedFieldApplication:
     def run_pending_cleanups(self, *, limit: int = 100) -> int:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise GuardedApplicationError("invalid_limit")
-        plan_ids = self._repository.pending_field_effect_cleanups(limit)
+        plan_ids = self._repository.pending_field_effect_cleanups(limit, self._clock())
         completed = sum(
             self._recover_cleanup(self.status(plan_id)) for plan_id in plan_ids
         )

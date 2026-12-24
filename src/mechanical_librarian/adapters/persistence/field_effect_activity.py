@@ -6923,6 +6923,22 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     )
                 )
             signals.extend(self._owner_stop_signals(configured))
+            # A cleanup that failed on each of its three attempts is tried
+            # again once a day by itself, so it is automatic recovery, never
+            # work that waits on the owner. A retained original's removal a
+            # held restore point keeps waiting is still owed, so it is listed
+            # too (#2211).
+            for _ in self._connection.execute(
+                "SELECT plan_id FROM field_effect_cleanups "
+                "WHERE state='pending' AND attempt>=3 "
+                "UNION ALL SELECT plan_id FROM retained_cover_removals "
+                "WHERE state='pending' AND attempt>=3 LIMIT 64"
+            ).fetchall():
+                signals.append(
+                    _operational_signal(
+                        "automatic_recovery", "cleanup_retry", "runtime"
+                    )
+                )
             # A stopped write is read only while its decision and case are
             # current; one that stopped for the owner is read above (#2245).
             rows = self._connection.execute(

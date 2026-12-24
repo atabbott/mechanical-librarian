@@ -1473,8 +1473,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_cleanup_pending(self, plan_id: str) -> bool:
         return self._field_effects.field_effect_cleanup_pending(plan_id)
 
-    def pending_field_effect_cleanups(self, limit: int) -> tuple[str, ...]:
-        return self._field_effects.pending_field_effect_cleanups(limit)
+    def pending_field_effect_cleanups(self, limit: int, now: int) -> tuple[str, ...]:
+        return self._field_effects.pending_field_effect_cleanups(limit, now)
 
     def pending_field_effect_plan_ids(
         self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
@@ -1495,9 +1495,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         )
 
     def pending_retained_cover_removals(
-        self, limit: int
+        self, limit: int, now: int
     ) -> tuple[tuple[str, str, bool], ...]:
-        return self._retained_covers.pending_retained_cover_removals(limit)
+        return self._retained_covers.pending_retained_cover_removals(limit, now)
 
     def complete_retained_cover_removal(self, plan_id: str, changed_at: int) -> None:
         self._retained_covers.complete_retained_cover_removal(plan_id, changed_at)

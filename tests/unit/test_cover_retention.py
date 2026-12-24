@@ -35,6 +35,7 @@ from mechanical_librarian.application.continuous_field_effects import (
 )
 from mechanical_librarian.application.cover_retention import CoverRetention
 from mechanical_librarian.application.field_effects import GuardedFieldApplication
+from mechanical_librarian.application.operations import aggregate_incidents
 from mechanical_librarian.domain import cover_qualification_policy
 from mechanical_librarian.domain.cover_automatic_decision import (
     CoverAutomaticDecision,
@@ -42,7 +43,10 @@ from mechanical_librarian.domain.cover_automatic_decision import (
 from mechanical_librarian.domain.cover_qualification_policy import (
     MEASURED_REPLACEMENT_IDENTITY,
 )
-from mechanical_librarian.domain.field_effect import FieldEffectOperation
+from mechanical_librarian.domain.field_effect import (
+    CLEANUP_RETRY_SECONDS,
+    FieldEffectOperation,
+)
 from mechanical_librarian.domain.readable_activity import failure_reason
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
 from tests.support.field_effects import (
@@ -870,3 +874,132 @@ def test_an_original_the_decoder_refuses_is_kept_byte_for_byte(
         planned.plan.plan_id,
         planned.plan.authority.decision_id,
     )
+
+
+def test_a_removal_out_of_attempts_is_tried_again_a_day_later(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three failures in a row no longer hold the place for good: a day
+    after the last one, the removal is tried again; one more failure waits
+    another day (#1418, #2211)."""
+    store = RetainedCoverStore(_root(effects))
+    service = _service(effects, store)
+    planned = _automatic_plan(effects, service)
+    effects.preclaim.callback = lambda plan: effects.target.drift(
+        plan, "cover_" + "8" * 64
+    )
+    real_remove = store.remove
+    failing = [True]
+
+    def remove(digest: str) -> None:
+        if failing[0]:
+            raise OSError("synthetic removal failure")
+        real_remove(digest)
+
+    monkeypatch.setattr(store, "remove", remove)
+    assert service.apply(planned.plan.plan_id).state == "stale"
+    for _ in range(4):
+        service.run_pending_cleanups()
+    assert _removals(effects) == [(planned.plan.plan_id, "unverified", "pending", 3)]
+    day = CLEANUP_RETRY_SECONDS
+    # Still failing a day later: tried once, then waits another day.
+    effects.clock.value += day
+    tried_from = effects.clock.value
+    assert service.run_pending_cleanups() == 0
+    assert service.run_pending_cleanups() == 0
+    # Due again exactly a day after that failure, not a second sooner.
+    connection = sqlite3.connect(effects.database_path)
+    try:
+        (failed_at,) = connection.execute(
+            "SELECT updated_at FROM retained_cover_removals"
+        ).fetchone()
+    finally:
+        connection.close()
+    # The daily try ran and its failure moved the time.
+    assert failed_at > tried_from
+    assert (
+        effects.repository.pending_retained_cover_removals(10, failed_at + day - 1)
+        == ()
+    )
+    assert [
+        plan_id
+        for plan_id, _, _ in effects.repository.pending_retained_cover_removals(
+            10, failed_at + day
+        )
+    ] == [planned.plan.plan_id]
+    # The fault has passed by the next day: the file goes and so does its place.
+    failing[0] = False
+    effects.clock.value += day
+    assert service.run_pending_cleanups() == 1
+    assert _removals(effects) == [(planned.plan.plan_id, "unverified", "completed", 3)]
+    assert not (_root(effects) / f"{OLD_DIGEST}.retained").exists()
+
+
+def _cleanup_retries(effects: _EffectEnvironment) -> int:
+    """The count of status's `cleanup_retry` incident, or 0 without one."""
+    incidents = [
+        value
+        for value in aggregate_incidents(
+            effects.repository.operational_snapshot()["signals"]
+        )
+        if value.cause == "cleanup_retry"
+    ]
+    assert [(value.kind, value.scope) for value in incidents] in (
+        [],
+        [("automatic_recovery", "runtime")],
+    )
+    return sum(value.count for value in incidents)
+
+
+def test_status_lists_an_exhausted_removal_with_the_cleanups_even_while_held(
+    effects: _EffectEnvironment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2211: a retained original's removal out of attempts is counted in
+    the same `cleanup_retry` incident as a write's own cleanup. While a held
+    restore point with no readable list keeps it waiting it is not tried,
+    but it is still owed, so it stays listed."""
+    store = RetainedCoverStore(_root(effects))
+    service = _service(effects, store)
+    planned = _automatic_plan(effects, service)
+    effects.preclaim.callback = lambda plan: effects.target.drift(
+        plan, "cover_" + "8" * 64
+    )
+    tried: list[str] = []
+
+    def failing_remove(digest: str) -> None:
+        tried.append(digest)
+        raise OSError("synthetic removal failure")
+
+    monkeypatch.setattr(store, "remove", failing_remove)
+    assert service.apply(planned.plan.plan_id).state == "stale"
+    for _ in range(3):
+        service.run_pending_cleanups()
+    assert _removals(effects) == [(planned.plan.plan_id, "unverified", "pending", 3)]
+    assert len(tried) == 3
+    assert _cleanup_retries(effects) == 1
+
+    # A write's own cleanup out of attempts sums with it.
+    cover = _plan(effects, "cover", None, "cover_" + "5" * 64, "5")
+    effects.recovery.fail_remove_next = True
+    assert service.apply(cover.plan.plan_id).state == "verified"
+    assert _cleanup_retries(effects) == 1
+    for _ in range(2):
+        effects.recovery.fail_remove_next = True
+        service.run_pending_cleanups()
+    assert effects.repository.field_effect_cleanup_pending(cover.plan.plan_id)
+    assert len(tried) == 3
+    assert _cleanup_retries(effects) == 2
+
+    # A held restore point with no readable list keeps the removal waiting.
+    backup = effects.database_path.parent / "regeneration-backup"
+    backup.mkdir(mode=0o700)
+    (backup / "epoch-0.sqlite3").write_bytes(b"restore point")
+    (backup / "epoch-0.sqlite3").chmod(0o600)
+    effects.clock.value += 2 * CLEANUP_RETRY_SECONDS
+    service.run_pending_cleanups()
+    # The write's cleanup was due and went; the held removal was not tried.
+    assert not effects.repository.field_effect_cleanup_pending(cover.plan.plan_id)
+    assert len(tried) == 3
+    assert _removals(effects) == [(planned.plan.plan_id, "unverified", "pending", 3)]
+    assert (_root(effects) / f"{OLD_DIGEST}.retained").exists()
+    assert _cleanup_retries(effects) == 1
