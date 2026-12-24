@@ -47,8 +47,15 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
 )
 from mechanical_librarian.bootstrap import composition
+from mechanical_librarian.domain.metadata_policy import (
+    DEFAULT_OPTIONS,
+    OPTION_CATALOGUE,
+    MetadataPolicyProfile,
+    resolve_policy,
+)
 from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
 from mechanical_librarian.domain.proposal_set import ProposalSet, ProposalValueError
+from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.preparation_pipeline import _pipeline_configuration
 from tests.support.reviewer_answer_volume import (
     ITEMS,
@@ -1391,3 +1398,127 @@ def test_each_due_delayed_work_a_claim_promotes_keeps_its_row_true(
         ) == [("queued", "queued"), ("running", "running")]
     finally:
         reopened.close()
+
+
+def _activate_asking_policy(
+    repository: SQLiteMetadataReportRepository, at: int
+) -> None:
+    """Activate a changed policy over the ebooks library, as Policy does."""
+    options = dict(DEFAULT_OPTIONS)
+    destinations = {
+        name: "unsupported" if name == "explicit" else "ask"
+        for name in OPTION_CATALOGUE
+    }
+    options["contributor_names"] = "canonical"
+    profile = MetadataPolicyProfile.create("Ask for names", options, destinations)
+    resolved = resolve_policy(profile, "ebooks")
+    repository.create_metadata_policy_draft(profile.canonical_json)
+    active, generation = repository._connection.execute(
+        "SELECT active_policy_id,generation FROM metadata_policy_state"
+    ).fetchone()
+    repository.activate_metadata_policy(
+        profile.policy_id,
+        active,
+        (("ebooks", resolved.resolved_id, resolved.canonical_json),),
+        at,
+        expected_active_generation=generation,
+    )
+
+
+def _restart(site: str, library: _Library) -> None:
+    """Move the open run's complete work back to an earlier stage through
+    one of the three places that do so with no trigger (#2445)."""
+    live = library._live
+    assert live is not None
+    if site == "policy":
+        _activate_asking_policy(live, library.now)
+        return
+    connection = live._connection
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        item, report_id, case_id = connection.execute(
+            "SELECT item_id,report_id,review_case_id "
+            "FROM review_preparation_work WHERE state='complete'"
+        ).fetchone()
+        if site == "provider_retry":
+            # The retry's successor is published over the same reading.
+            live.stage_provider_retry_successor(
+                report_id, library.reports[item], library.now
+            )
+        else:
+            case = ReviewCase.from_json(
+                connection.execute(
+                    "SELECT document FROM review_cases WHERE review_case_id=?",
+                    (case_id,),
+                ).fetchone()[0]
+            )
+            # Admission retired the case while its shadow outcome was formed.
+            connection.execute(
+                "UPDATE current_review_case_lineages SET review_case_id=NULL,"
+                "outcome='retired' WHERE review_case_id=?",
+                (case_id,),
+            )
+            live._schedule_current_shadow_work(case, library.now)
+        connection.execute("COMMIT")
+    except BaseException:
+        connection.execute("ROLLBACK")
+        raise
+
+
+@pytest.mark.parametrize("site", ["policy", "provider_retry", "shadow"])
+def test_a_finished_work_restarted_while_a_run_prepares_keeps_the_store(
+    library: _Library, tmp_path: Path, site: str
+) -> None:
+    """A Policy activation, a provider retry's successor, or a shadow outcome
+    whose case went stale moves a work the open run has just completed back
+    to an earlier stage. The run keeps the stage and outcome the work reached
+    as its recovery high water, so a stop at that moment leaves a store the
+    next start opens (#2445).
+
+    Negative control: with `follow_requeued_works` dropped from the site, the
+    copy is refused as "database is unavailable or incompatible"."""
+    copy = tmp_path / "copy" / library.database.name
+    copy.parent.mkdir(mode=0o700)
+    calls = 0
+    failures: list[BaseException] = []
+
+    def during() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # The first cover is being compared; wait for the second, when
+            # the first book is complete under the open run.
+            library.during = during
+            return
+        library.now += 60
+        try:
+            _restart(site, library)
+        except BaseException as error:
+            failures.append(error)
+            raise
+        _copied_store(library, copy)
+
+    library.covers_fail = True
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    library.during = during
+    try:
+        library.read(saved=True)
+    except review_pipeline.ReviewPipelineError as error:
+        # Activation also restarts the work being prepared, whose answer
+        # then cannot be stored: preparation stops until the next read.
+        assert (site, error.code) == ("policy", "persistence")
+    assert calls == 2
+    assert failures == []
+    assert copy.exists()
+    open_repository(copy).close()
+    # The live store opens again and goes on preparing. This fixture's
+    # reports do not prepare under the asking policy, and a shadow work
+    # whose case was retired by hand cannot be admitted again, so only the
+    # provider retry's successor is followed to completion.
+    library.covers_fail = False
+    library.read()
+    if site == "provider_retry":
+        with sqlite3.connect(library.database) as connection:
+            assert connection.execute(
+                "SELECT state FROM review_preparation_work"
+            ).fetchall() == [("complete",), ("complete",)]
