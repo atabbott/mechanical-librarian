@@ -57,19 +57,20 @@ import json
 import math
 import os
 import random
+import re
 import shutil
-import ssl
 import struct
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TextIO
+
+import httpx
 
 BOOK_LIST_URL = (
     "https://raw.githubusercontent.com/coconautilus17/LibraForge/"
@@ -99,6 +100,7 @@ ENCODED_SUFFIXES = {
 DURATION_TOLERANCE_SECONDS = 1.0
 _CHECKOUT = Path(__file__).resolve().parents[1]
 _SCAN_TIMEOUT_SECONDS = 30
+_LIBRARY_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class BenchmarkError(Exception):
@@ -555,12 +557,46 @@ def verify(books: Sequence[Book], library: Path) -> dict[str, object]:
 # --- Fetch ------------------------------------------------------------------
 
 
-def _context() -> ssl.SSLContext:
-    return ssl.create_default_context()
+def _client(
+    timeout_seconds: float,
+    transport: httpx.BaseTransport | None,
+    base_url: str = "",
+) -> httpx.Client:
+    """A client under the product's egress rules (security.md, "Credentials
+    and egress"): no ambient proxy, no redirect followed, verified TLS, a
+    timeout, one connection."""
+    return httpx.Client(
+        base_url=base_url,
+        headers={"User-Agent": "libraforge-benchmark"},
+        follow_redirects=False,
+        trust_env=False,
+        verify=True,
+        timeout=httpx.Timeout(timeout_seconds),
+        limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
+        transport=transport,
+    )
+
+
+def _download(client: httpx.Client, url: str) -> bytes:
+    """The body of a 2xx answer from ``url`` itself, at most one byte past the cap."""
+    try:
+        with client.stream("GET", url) as response:
+            if not response.is_success:
+                raise BenchmarkError(
+                    f"The book list download answered {response.status_code}."
+                )
+            data = bytearray()
+            for chunk in response.iter_bytes():
+                data += chunk
+                if len(data) > MAX_BOOK_LIST_BYTES:
+                    break
+            return bytes(data)
+    except httpx.HTTPError as error:
+        raise BenchmarkError("The book list cannot be downloaded.") from error
 
 
 def fetch(
-    folder: Path, opener: Callable[[str], bytes] | None = None
+    folder: Path, transport: httpx.BaseTransport | None = None
 ) -> dict[str, object]:
     # A folder this creates is 700; an existing one keeps its modes.
     if not folder.is_dir():
@@ -574,18 +610,8 @@ def fetch(
     target = folder / BOOK_LIST_NAME
     if target.exists():
         raise BenchmarkError("That folder already holds a book list.")
-    if opener is None:
-
-        def opener(url: str) -> bytes:
-            request = urllib.request.Request(
-                url, headers={"User-Agent": "benchmark-fetch"}
-            )
-            with urllib.request.urlopen(
-                request, timeout=60, context=_context()
-            ) as response:
-                return bytes(response.read(MAX_BOOK_LIST_BYTES + 1))
-
-    data = opener(BOOK_LIST_URL)
+    with _client(60.0, transport) as client:
+        data = _download(client, BOOK_LIST_URL)
     if len(data) > MAX_BOOK_LIST_BYTES:
         raise BenchmarkError("The book list is too large.")
     try:
@@ -614,14 +640,23 @@ def _book_folders(staging: Path) -> Iterator[Path]:
             yield Path(directory)
 
 
-def _request_scan(url: str, token: str, library_id: str) -> None:
-    request = urllib.request.Request(
-        f"{url.rstrip('/')}/api/libraries/{library_id}/scan",
-        method="POST",
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    with urllib.request.urlopen(request, timeout=_SCAN_TIMEOUT_SECONDS) as response:
-        response.read(1024)
+def _request_scan(client: httpx.Client, token: str, library_id: str) -> None:
+    """Ask Audiobookshelf to scan; only a 2xx from the configured origin counts.
+
+    ``client`` is bound to that origin and follows no redirect, so the key
+    goes there directly and nowhere else.
+    """
+    try:
+        response = client.post(
+            f"/api/libraries/{library_id}/scan",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    except httpx.HTTPError as error:
+        raise BenchmarkError("Audiobookshelf cannot be reached for a scan.") from error
+    if not response.is_success:
+        raise BenchmarkError(
+            f"Audiobookshelf answered the scan request with {response.status_code}."
+        )
 
 
 def feed(
@@ -708,7 +743,9 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _scanner(arguments: argparse.Namespace) -> Callable[[], None] | None:
+def _scanner(
+    arguments: argparse.Namespace, transport: httpx.BaseTransport | None = None
+) -> Callable[[], None] | None:
     named = (arguments.abs_url, arguments.abs_token_file, arguments.abs_library_id)
     if not any(named):
         return None
@@ -716,8 +753,20 @@ def _scanner(arguments: argparse.Namespace) -> Callable[[], None] | None:
         raise BenchmarkError(
             "Give --abs-url, --abs-token-file and --abs-library-id together."
         )
-    token = arguments.abs_token_file.read_text(encoding="utf-8").strip()
-    return lambda: _request_scan(arguments.abs_url, token, arguments.abs_library_id)
+    from mechanical_librarian.domain.validation import credential, http_origin
+
+    if not http_origin(arguments.abs_url):
+        raise BenchmarkError("That is not an Audiobookshelf address.")
+    if _LIBRARY_ID.fullmatch(arguments.abs_library_id) is None:
+        raise BenchmarkError("That is not an Audiobookshelf library ID.")
+    try:
+        token = arguments.abs_token_file.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError) as error:
+        raise BenchmarkError("The API key file cannot be read.") from error
+    if not credential(token):
+        raise BenchmarkError("The API key file does not hold one API key.")
+    client = _client(_SCAN_TIMEOUT_SECONDS, transport, arguments.abs_url.rstrip("/"))
+    return lambda: _request_scan(client, token, arguments.abs_library_id)
 
 
 def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:

@@ -8,12 +8,14 @@ the same files. Every book and tag below is invented.
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import struct
 from collections.abc import Callable
 from pathlib import Path
 
+import httpx
 import pytest
 import scripts.libraforge_benchmark as benchmark
 
@@ -33,6 +35,22 @@ def _entry(
 
 def _list(*entries: dict[str, object]) -> dict[str, object]:
     return {"books": list(entries)}
+
+
+def _serving(
+    body: bytes, seen: list[httpx.Request] | None = None, status: int = 200
+) -> httpx.MockTransport:
+    """A fake transport answering every request with ``status`` and ``body``."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if seen is not None:
+            seen.append(request)
+        headers = (
+            {"Location": "https://elsewhere.invalid/"} if 300 <= status < 400 else {}
+        )
+        return httpx.Response(status, content=body, headers=headers)
+
+    return httpx.MockTransport(answer)
 
 
 def _boxes(
@@ -245,7 +263,7 @@ def test_fetch_leaves_an_existing_folder_modes_alone(tmp_path: Path) -> None:
     folder = tmp_path / "home"
     folder.mkdir(mode=0o755)
     folder.chmod(0o755)
-    benchmark.fetch(folder, opener=lambda url: json.dumps(_list(_entry())).encode())
+    benchmark.fetch(folder, transport=_serving(json.dumps(_list(_entry())).encode()))
     assert oct(folder.stat().st_mode & 0o777) == "0o755"
     assert oct((folder / "benchmark-books.json").stat().st_mode & 0o777) == "0o600"
 
@@ -253,19 +271,77 @@ def test_fetch_leaves_an_existing_folder_modes_alone(tmp_path: Path) -> None:
 def test_fetch_keeps_the_list_owner_only_and_refuses_a_second(tmp_path: Path) -> None:
     folder = tmp_path / "private"
     body = json.dumps(_list(_entry())).encode()
-    summary = benchmark.fetch(folder, opener=lambda url: body)
+    summary = benchmark.fetch(folder, transport=_serving(body))
     assert summary["books"] == 1
     assert summary["file"] == "benchmark-books.json"
     assert oct(folder.stat().st_mode & 0o777) == "0o700"
     assert oct((folder / "benchmark-books.json").stat().st_mode & 0o777) == "0o600"
     with pytest.raises(benchmark.BenchmarkError, match="already holds"):
-        benchmark.fetch(folder, opener=lambda url: body)
+        benchmark.fetch(folder, transport=_serving(body))
 
 
 def test_fetch_refuses_a_download_that_is_not_the_list(tmp_path: Path) -> None:
     with pytest.raises(benchmark.BenchmarkError, match="not the LibraForge"):
-        benchmark.fetch(tmp_path / "a", opener=lambda url: b"<html>")
+        benchmark.fetch(tmp_path / "a", transport=_serving(b"<html>"))
     assert not (tmp_path / "a" / "benchmark-books.json").exists()
+
+
+def test_fetch_follows_no_redirect_and_ignores_ambient_proxies(
+    tmp_path: Path,
+) -> None:
+    seen: list[httpx.Request] = []
+    body = json.dumps(_list(_entry())).encode()
+    with pytest.raises(benchmark.BenchmarkError, match="answered 302"):
+        benchmark.fetch(tmp_path / "a", transport=_serving(body, seen, status=302))
+    assert [str(request.url) for request in seen] == [benchmark.BOOK_LIST_URL]
+    assert not (tmp_path / "a" / "benchmark-books.json").exists()
+    client = benchmark._client(60.0, None)
+    assert (client.trust_env, client.follow_redirects) == (False, False)
+
+
+def _scanner(tmp_path: Path, transport: httpx.BaseTransport) -> Callable[[], None]:
+    token = tmp_path / "abs-token"
+    token.write_text("synthetic-key\n", encoding="utf-8")
+    scanner = benchmark._scanner(
+        argparse.Namespace(
+            abs_url="http://localhost:13378/",
+            abs_token_file=token,
+            abs_library_id="lib-1",
+        ),
+        transport,
+    )
+    assert scanner is not None
+    return scanner
+
+
+def test_scan_posts_directly_to_the_configured_library(tmp_path: Path) -> None:
+    seen: list[httpx.Request] = []
+    _scanner(tmp_path, _serving(b"OK", seen))()
+    assert [(r.method, str(r.url)) for r in seen] == [
+        ("POST", "http://localhost:13378/api/libraries/lib-1/scan")
+    ]
+    assert seen[0].headers["Authorization"] == "Bearer synthetic-key"
+
+
+def test_scan_refuses_a_redirect_instead_of_following_it(tmp_path: Path) -> None:
+    seen: list[httpx.Request] = []
+    scanner = _scanner(tmp_path, _serving(b"", seen, status=307))
+    with pytest.raises(benchmark.BenchmarkError, match="307"):
+        scanner()
+    assert len(seen) == 1
+
+
+def test_scan_refuses_an_unusable_library_id(tmp_path: Path) -> None:
+    token = tmp_path / "abs-token"
+    token.write_text("synthetic-key", encoding="utf-8")
+    with pytest.raises(benchmark.BenchmarkError, match="library ID"):
+        benchmark._scanner(
+            argparse.Namespace(
+                abs_url="http://localhost:13378",
+                abs_token_file=token,
+                abs_library_id="../users",
+            )
+        )
 
 
 def test_feed_moves_books_in_paced_batches_and_scans_after_each(tmp_path: Path) -> None:

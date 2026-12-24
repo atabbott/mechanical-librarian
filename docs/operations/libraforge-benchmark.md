@@ -119,7 +119,10 @@ uv run python scripts/libraforge_benchmark.py feed \
     --abs-token-file ~/libraforge/abs-token --abs-library-id LIBRARY_ID
 ```
 
-Replace `LIBRARY_ID` with the ID from step 3. `feed` moves two books at a time from staging into the library, asks
+Replace `LIBRARY_ID` with the ID from step 3. Both tools connect directly,
+as the product's own clients do: they ignore proxy settings and follow no
+redirect, so the key goes only to that address, and `feed` stops if a scan
+request gets anything but success. `feed` moves two books at a time from staging into the library, asks
 Audiobookshelf to scan, then waits until the next two are due. Preparation
 contacts the sources only for new books, so this paces the whole run. In a
 50-book proof each book cost 4.3 source requests on average, retries
