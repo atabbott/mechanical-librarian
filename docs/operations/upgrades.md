@@ -460,8 +460,11 @@ it, unless that folder is there.
   `compose.yaml`, giving each mount the name it has in the file, or keep the
   file with [the override](deployment.md#the-bootstrap-file). A mount name
   with a hyphen keeps the file. With neither done, the container does not
-  start while a library uses a mount no variable names. Nothing is changed,
-  and it starts once the variables are there.
+  start while a library uses a mount no variable names. Your saved settings
+  stay as they were, each library's mount name included, and it starts once
+  the variables are there. The upgrade runs before this check, so the
+  database may already be updated: to go back to the earlier build instead,
+  follow [The restore point](#the-restore-point).
 
 ## The waiting page
 
