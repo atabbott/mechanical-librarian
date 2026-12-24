@@ -1640,6 +1640,6 @@ it"), the ledger classification, Attention and its table of situations.
 
 **Ledger migration** from format 7 to 8: one step creates the empty table,
 its index and triggers, and an index on `field_effect_no_changes` by item key,
-destination and time, so a field's latest keep is read without a scan. `DERIVED_VERSION` moves to 19 for the attention
-trigger, so the container's start regenerates derived state once. No clean
-rebuild is needed.
+destination and time, so a field's latest keep is read without a scan.
+`DERIVED_VERSION` moves to 19 for the attention trigger, so the container's
+start regenerates derived state once. No clean rebuild is needed.
