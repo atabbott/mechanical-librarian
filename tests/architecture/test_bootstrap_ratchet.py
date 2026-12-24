@@ -153,8 +153,14 @@ CEILING = {
     # #2289 passes the cover observer's readiness to the stages: one keyword.
     # 3408 since #2156 builds a reset's confirmation for the waiting page from
     # the listener's owner password, stops the server through the dispatcher
-    # and returns the confirmed digest: three imports, one constructor call,
-    # the dispatcher named once and one return (straight-line wiring).
+    # and returns the confirmed digest, in serve_upgrade_waiting: three
+    # imports, one constructor call, the dispatcher named once and one
+    # return. It adds three conditional expressions, which the measure does
+    # not count as decisions: the hash file in file mode or none in store
+    # mode, a reset's confirmation or the plain reason as the page, and the
+    # confirmed digest or None as the return. It also adds one closure, the
+    # lambda that stops the server through the dispatcher. Each picks or
+    # passes a value already decided elsewhere, so we count them as wiring.
     "composition.py": 3408,
     **ENTRY_POINTS,
 }
