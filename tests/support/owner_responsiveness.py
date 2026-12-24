@@ -12,7 +12,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import uvicorn
-from argon2 import PasswordHasher
 
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
@@ -70,6 +69,7 @@ from mechanical_librarian.interfaces.web import (
     owner_password_binding,
 )
 from tests.support.cover_producers import _qualified_cover_report
+from tests.support.owner_verifier import owner_verifier
 from tests.support.ports import ReservedPort
 
 
@@ -310,9 +310,7 @@ class OwnerResponsivenessFixture:
             )
             activation.callback(close_activity)
             settings = file_settings_projection(configuration)
-            owner_binding = owner_password_binding(
-                PasswordHasher().hash("synthetic-owner")
-            )
+            owner_binding = owner_password_binding(owner_verifier("synthetic-owner"))
             self.application = compose_review_application(
                 state_owner=self.repository,
                 session_store=self.sessions,
