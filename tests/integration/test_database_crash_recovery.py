@@ -316,7 +316,18 @@ def test_inert_journal_changed_after_admission_is_kept_and_refused(
     assert alias.exists()
 
 
-@pytest.mark.parametrize("fault", ["truncate", "checksum", "tail", "padding", "count"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "truncate",
+        "checksum",
+        "tail",
+        "padding",
+        "count",
+        "no_records_alone",
+        "no_records_then_more",
+    ],
+)
 def test_journal_refusal_preserves_original_bytes_and_inodes(
     tmp_path: Path, fault: str
 ) -> None:
@@ -332,8 +343,14 @@ def test_journal_refusal_preserves_original_bytes_and_inodes(
         data[-1] ^= 1
     elif fault == "padding":
         data[28] = 1
-    else:
+    elif fault == "count":
         data[8:12] = bytes.fromhex("ffffffff")
+    else:
+        # A synced header without records is what a commit leaves at the end of
+        # a journal with earlier segments; SQLite writes it nowhere else.
+        data[8:12] = bytes(4)
+        if fault == "no_records_alone":
+            del data[sector:]
     journal.write_bytes(data)
     before = _snapshot((path, alias, journal))
     with pytest.raises(MetadataReportError):

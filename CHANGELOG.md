@@ -1057,6 +1057,10 @@ brackets are GitHub issues.
 - `regenerate-derived` stops with nothing changed when the database's
   reviewer access record is one the server would refuse, instead of
   regenerating a database that then cannot be opened (#2415).
+- An upgrade of a large database stopped while its commit was finishing could
+  leave a database every later start refused, asking you to restore a backup.
+  The next start now rolls the interrupted upgrade back and runs it again
+  (#2519).
 - When only the last step of an upgrade's commit fails, the upgrade reports
   what the database keeps: rolled back and unchanged, or saved and not
   finished closing, as a saved run is (#2415).

@@ -473,6 +473,9 @@ lock:
    journal sync leaves: an empty journal, an unsynced (zeroed) header, and one
    record torn at a write boundary at the end of an unsynced segment
    ([ADR-0078 Amendment 1](decisions/0078-preparation-claim-and-crash-recovery.md#amendment-1-admit-what-a-killed-write-leaves-before-its-journal-sync-2026-11-26)).
+   It also admits the synced header without records that a commit's final
+   journal sync can leave, only as the last of two or more segments
+   ([Amendment 2](decisions/0078-preparation-claim-and-crash-recovery.md#amendment-2-admit-a-synced-last-header-with-no-records-2026-12-25)).
 3. It copies the database and journal into an owner-only scratch directory,
    verifies the copies by digest, lets SQLite roll the copy back, and runs full
    read-only schema validation on the result.
