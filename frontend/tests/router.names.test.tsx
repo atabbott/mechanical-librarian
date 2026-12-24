@@ -339,7 +339,13 @@ describe('Library → Names route (#1522)', () => {
     expect(withoutCase.getAttribute('href')).toBe(
       `/library?lens=all&q=Harbour+Lights&work=library_work_${'c'.repeat(64)}`,
     )
-    expect(within(worksRegion).getAllByText("O'Hara, Ada")).toHaveLength(2)
+    // Under an author form a work names only its other authors, and a work
+    // with none has no line.
+    expect(
+      Array.from(worksRegion.querySelectorAll('.names-work-list > li')).map((item) =>
+        Array.from(item.querySelectorAll('.names-work-authors li')).map((n) => n.textContent),
+      ),
+    ).toEqual([['Second Author'], []])
     expect(within(detail).getByRole('button', { name: /^O'Hara, Ada/u })).toHaveAttribute(
       'aria-current',
       'true',
@@ -360,6 +366,15 @@ describe('Library → Names route (#1522)', () => {
     const detail = await screen.findByRole('region', { name: 'Forms in this group' })
     expect(within(detail).getByText('Differ in how accents are stored')).toBeVisible()
     expect(within(detail).getAllByText('Looks the same as another form')).toHaveLength(2)
+    // Under a narrator form a work names all its authors.
+    await user.click(within(detail).getByRole('button', { name: /^Zoe\u0308 Reader/u }))
+    const held = await screen.findByRole('region', { name: /^Works under Zo/u })
+    await within(held).findByRole('link', { name: 'Harbour Lights' })
+    expect(
+      Array.from(held.querySelectorAll('.names-work-list > li')).map((item) =>
+        Array.from(item.querySelectorAll('.names-work-authors li')).map((n) => n.textContent),
+      ),
+    ).toEqual([['Zoe\u0308 Reader', 'Second Author'], ['Zoe\u0308 Reader']])
     http.getNameWorks.mockImplementationOnce(async (at) => works(at, null))
     await user.click(firstOf(within(detail).getAllByRole('button', { name: /Reader/u })))
     expect(await screen.findByText('No work holds this form any more.')).toBeVisible()
@@ -444,10 +459,13 @@ describe('Library → Names route (#1522)', () => {
       }),
     )
     expect(await screen.findByText('Page 2')).toBeVisible()
+    // Focus is on the new page's first group once that page is on screen.
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Ben\s+Rowe/u })).toHaveFocus())
     await user.click(screen.getByRole('button', { name: /Previous/u }))
     await waitFor(() =>
       expect(router.state.location.search).toEqual({ lens: 'all', view: 'names' }),
     )
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Ada O'Hara/u })).toHaveFocus())
   })
 
   it('reads its summary, groups and works again when the library topic invalidates them', async () => {

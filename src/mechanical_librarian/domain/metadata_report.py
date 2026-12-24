@@ -8249,6 +8249,7 @@ def comparison_links(
     return tuple(sorted(links, key=lambda link: cast("str", link.local_reference)))
 
 
+_NO_BREAK_SPACE = ord("\u00a0")
 _TYPOGRAPHIC_TRANSLATION = str.maketrans(
     {
         "\u00a0": " ",
@@ -8256,9 +8257,16 @@ _TYPOGRAPHIC_TRANSLATION = str.maketrans(
         "\u2014": "-",
     }
 )
-# The translation with the no-break space left as it is: what the creator
-# comparison reads when a listing leaves the spacing fold out (#1522).
-_TYPOGRAPHIC_SPACED_TRANSLATION = str.maketrans({"\u2013": "-", "\u2014": "-"})
+# A listing that leaves one fold out splits this table (#1522): the no-break
+# space belongs to spacing, the rest to quotation marks and dashes.
+_TYPOGRAPHIC_SPACED_TRANSLATION = {
+    character: mapped
+    for character, mapped in _TYPOGRAPHIC_TRANSLATION.items()
+    if character != _NO_BREAK_SPACE
+}
+_NO_BREAK_SPACE_TRANSLATION = {
+    _NO_BREAK_SPACE: _TYPOGRAPHIC_TRANSLATION[_NO_BREAK_SPACE]
+}
 _NAME_SUFFIX = re.compile(
     r"^(?:jr|sr|i{2,3}|iv|v|esq|mbe|obe|cbe|kbe|qc|kc|ph\.?d|m\.?d|dphil|dsc)$",
     re.IGNORECASE,
@@ -8897,7 +8905,7 @@ def _typographic_text(value: str, *, skip: CreatorFold | None = None) -> str | N
     # A no-break space reads as a space under the spacing fold, not under
     # quotation marks and dashes, so each group names the difference it has.
     if skip is CreatorFold.PUNCTUATION:
-        return _comparison_text(value.replace("\u00a0", " "), skip=skip)
+        return _comparison_text(value.translate(_NO_BREAK_SPACE_TRANSLATION), skip=skip)
     translation = (
         _TYPOGRAPHIC_SPACED_TRANSLATION
         if skip is CreatorFold.SPACING
@@ -8962,7 +8970,7 @@ def comma_inverted_name(value: str) -> str | None:
 
 
 def _comma_inverted(value: str, *, skip: CreatorFold | None = None) -> str | None:
-    if skip is CreatorFold.NAME_ORDER or value.count(",") != 1:
+    if value.count(",") != 1:
         return None
     typographic = _typographic_text(value, skip=skip)
     if typographic is None or typographic.count(",") != 1:
@@ -8983,8 +8991,15 @@ def _comma_inverted(value: str, *, skip: CreatorFold | None = None) -> str | Non
             _NAME_SUFFIX.fullmatch(token.rstrip("."))
             for token in (*family.split(), *given.split())
         )
+        # Without the spacing fold only `Family, Given` reads as an inversion,
+        # so other spacing around the comma is named spacing (#1522).
+        or (skip is CreatorFold.SPACING and typographic != f"{family}, {given}")
     ):
         return None
+    # Without the name order fold the name keeps its order, read as one
+    # `Family, Given` form, so only the order is left to tell apart (#1522).
+    if skip is CreatorFold.NAME_ORDER:
+        return f"{family}, {given}"
     return f"{given} {family}"
 
 

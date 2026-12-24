@@ -4337,6 +4337,7 @@ def _register_routes(
     _register_browse_and_preparation_routes(
         app, application, session_cookie, authenticated_session_cookie
     )
+    _register_name_routes(app, application, session_cookie)
     find_this_book.register_routes(
         app, application, session_cookie, authenticated_session_cookie, _require_session
     )
@@ -6502,94 +6503,6 @@ def _register_browse_and_preparation_routes(
 
         return await _browse_response(request, read)
 
-    @app.get(
-        "/api/v1/library/names",
-        response_model=_NameVariantsResponse,
-        responses={status: {"model": _ErrorResponse} for status in (401, 422, 503)},
-    )
-    async def library_names(
-        request: Request,
-        ml_session: str | None = Security(session_cookie),
-    ) -> _NameVariantsResponse | Response:
-        """Read-only: each library's names held under several forms (#1522)."""
-        _closed_query(request, ())
-
-        def read(check_active: Callable[[], None]) -> _NameVariantsResponse:
-            _require_session(sessions, ml_session)
-            return _NameVariantsResponse.model_validate(
-                _query_call(
-                    lambda: application.name_variants(check_active=check_active)
-                )
-            )
-
-        return await _browse_response(request, read)
-
-    @app.get(
-        "/api/v1/library/names/groups",
-        response_model=_NameGroupsResponse,
-        responses={
-            status: {"model": _ErrorResponse} for status in (400, 401, 422, 503)
-        },
-    )
-    async def library_name_groups(
-        request: Request,
-        connection: str = Query(max_length=512),
-        library: str = Query(max_length=512),
-        role: Literal["authors", "narrators"] = Query(),
-        cursor: str | None = Query(default=None, max_length=128),
-        ml_session: str | None = Security(session_cookie),
-    ) -> _NameGroupsResponse | Response:
-        """Read-only: one library's groups of author or narrator forms."""
-        _closed_query(request, ("connection", "library", "role", "cursor"))
-
-        def read(check_active: Callable[[], None]) -> _NameGroupsResponse:
-            _require_session(sessions, ml_session)
-            return _NameGroupsResponse.model_validate(
-                _query_call(
-                    lambda: application.name_groups(
-                        connection, library, role, cursor, check_active=check_active
-                    )
-                )
-            )
-
-        return await _browse_response(request, read)
-
-    @app.get(
-        "/api/v1/library/names/works",
-        response_model=_NameWorksResponse,
-        responses={
-            status: {"model": _ErrorResponse} for status in (400, 401, 422, 503)
-        },
-    )
-    async def library_name_works(
-        request: Request,
-        connection: str = Query(max_length=512),
-        library: str = Query(max_length=512),
-        role: Literal["authors", "narrators"] = Query(),
-        form: str = Query(pattern=r"^[0-9a-f]{64}$"),
-        cursor: str | None = Query(default=None, max_length=128),
-        ml_session: str | None = Security(session_cookie),
-    ) -> _NameWorksResponse | Response:
-        """Read-only: the works holding one form, named by its token only."""
-        _closed_query(request, ("connection", "library", "role", "form", "cursor"))
-
-        def read(check_active: Callable[[], None]) -> _NameWorksResponse:
-            _require_session(sessions, ml_session)
-            return _NameWorksResponse.model_validate(
-                _query_call(
-                    lambda: application.name_works(
-                        connection,
-                        library,
-                        role,
-                        form,
-                        cursor,
-                        check_active=check_active,
-                    )
-                )
-            )
-
-        return await _browse_response(request, read)
-
     @app.post(
         "/api/v1/library/visit",
         status_code=204,
@@ -6863,6 +6776,100 @@ def _register_browse_and_preparation_routes(
         return _HistoryResponse.model_validate(
             _case_call(lambda: application.history(review_case_id))
         )
+
+
+def _register_name_routes(
+    app: FastAPI, application: ReviewApplication, session_cookie: APIKeyCookie
+) -> None:
+    """Library → Names: read-only groups of name forms (#1522)."""
+
+    @app.get(
+        "/api/v1/library/names",
+        response_model=_NameVariantsResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 422, 503)},
+    )
+    async def library_names(
+        request: Request,
+        ml_session: str | None = Security(session_cookie),
+    ) -> _NameVariantsResponse | Response:
+        """Read-only: each library's names held under several forms (#1522)."""
+        _closed_query(request, ())
+
+        def read(check_active: Callable[[], None]) -> _NameVariantsResponse:
+            _require_session(application, ml_session)
+            return _NameVariantsResponse.model_validate(
+                _query_call(
+                    lambda: application.name_variants(check_active=check_active)
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/names/groups",
+        response_model=_NameGroupsResponse,
+        responses={
+            status: {"model": _ErrorResponse} for status in (400, 401, 422, 503)
+        },
+    )
+    async def library_name_groups(
+        request: Request,
+        connection: str = Query(max_length=512),
+        library: str = Query(max_length=512),
+        role: Literal["authors", "narrators"] = Query(),
+        cursor: str | None = Query(default=None, max_length=128),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _NameGroupsResponse | Response:
+        """Read-only: one library's groups of author or narrator forms."""
+        _closed_query(request, ("connection", "library", "role", "cursor"))
+
+        def read(check_active: Callable[[], None]) -> _NameGroupsResponse:
+            _require_session(application, ml_session)
+            return _NameGroupsResponse.model_validate(
+                _query_call(
+                    lambda: application.name_groups(
+                        connection, library, role, cursor, check_active=check_active
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/names/works",
+        response_model=_NameWorksResponse,
+        responses={
+            status: {"model": _ErrorResponse} for status in (400, 401, 422, 503)
+        },
+    )
+    async def library_name_works(
+        request: Request,
+        connection: str = Query(max_length=512),
+        library: str = Query(max_length=512),
+        role: Literal["authors", "narrators"] = Query(),
+        form: str = Query(pattern=r"^[0-9a-f]{64}$"),
+        cursor: str | None = Query(default=None, max_length=128),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _NameWorksResponse | Response:
+        """Read-only: the works holding one form, named by its token only."""
+        _closed_query(request, ("connection", "library", "role", "form", "cursor"))
+
+        def read(check_active: Callable[[], None]) -> _NameWorksResponse:
+            _require_session(application, ml_session)
+            return _NameWorksResponse.model_validate(
+                _query_call(
+                    lambda: application.name_works(
+                        connection,
+                        library,
+                        role,
+                        form,
+                        cursor,
+                        check_active=check_active,
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
 
 
 def _register_upgrade_notice_routes(

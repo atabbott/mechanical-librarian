@@ -2753,7 +2753,7 @@ def _name_forms() -> dict[tuple[str, str, NameRole], dict[str, list[NameWork]]]:
     """Each library and role's stored forms, and the works holding each one."""
     serial = iter(range(1, 10_000))
 
-    def works(form: str, titles: list[str]) -> list[NameWork]:
+    def works(form: str, titles: list[str], *also: str) -> list[NameWork]:
         held = []
         for title in titles:
             n = next(serial)
@@ -2761,7 +2761,7 @@ def _name_forms() -> dict[tuple[str, str, NameRole], dict[str, list[NameWork]]]:
                 NameWork(
                     item_id=f"name-item-{n}",
                     title=title,
-                    authors=(form,),
+                    authors=(form, *also),
                     # Every other work has a review case; the rest open by row.
                     review_case_id=None
                     if n % 2
@@ -2777,7 +2777,8 @@ def _name_forms() -> dict[tuple[str, str, NameRole], dict[str, list[NameWork]]]:
         "Ada O\u2019Hara": works(
             "Ada O\u2019Hara", ["The Lantern Keeper", "Harbour Lights"]
         ),
-        "O'Hara, Ada": works("O'Hara, Ada", ["Night Ferry"]),
+        # A co-author stored with a doubled space, shown as stored.
+        "O'Hara, Ada": works("O'Hara, Ada", ["Night Ferry"], "Ben  Rowe"),
     }
     # One name under 19 forms: three dashes, two apostrophes, two name orders,
     # a doubled space and a no-break space, so the group lists 16 and counts

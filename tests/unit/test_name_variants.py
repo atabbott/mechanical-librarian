@@ -90,7 +90,16 @@ GROUPED: tuple[tuple[str, tuple[str, ...], tuple[CreatorFold, ...]], ...] = (
     (
         "inverted_variant",
         ("FAMILY,  Given", "Given Family"),
-        (CASE, NAME_ORDER),
+        (CASE, SPACING, NAME_ORDER),
+    ),
+    # Spacing around an inversion's comma is spacing, not name order.
+    ("comma_doubled_space", ("Family, Given", "Family,  Given"), (SPACING,)),
+    ("comma_without_space", ("Family, Given", "Family,Given"), (SPACING,)),
+    ("comma_spaced_before", ("Family, Given", "Family , Given"), (SPACING,)),
+    (
+        "comma_without_space_inverted",
+        ("Family,Given", "Given Family"),
+        (SPACING, NAME_ORDER),
     ),
 )
 

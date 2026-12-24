@@ -58,6 +58,12 @@ _FRAME = """() => {
   return [Math.round(frame.width), Math.round(list.width)]
 }"""
 
+# How far, in whole pixels, the detail stops short of the frame's bottom.
+_DETAIL_SHORT_OF_FRAME = """() => Math.round(
+  document.querySelector('.library-workspace').getBoundingClientRect().bottom
+    - document.querySelector('.workspace-detail').getBoundingClientRect().bottom
+)"""
+
 
 @pytest.fixture(scope="module")
 def browser() -> Iterator[Browser]:
@@ -98,6 +104,13 @@ def _detail(page: Page) -> Any:
 
 def _search(url: str) -> dict[str, list[str]]:
     return parse_qs(urlsplit(url).query)
+
+
+def _rendered(locator: Any) -> list[str]:
+    """Each element's text as rendered, where collapsed spaces would show."""
+    return cast(
+        "list[str]", locator.evaluate_all("nodes => nodes.map(n => n.innerText)")
+    )
 
 
 def test_the_wide_view_lists_groups_opens_one_and_pages_a_forms_works(
@@ -153,14 +166,19 @@ def test_the_wide_view_lists_groups_opens_one_and_pages_a_forms_works(
         expect(page.locator(".names-choose")).to_have_text(
             "Choose a group to see its forms."
         )
+        # With no group chosen the detail still reaches the frame's bottom.
+        assert page.evaluate(_DETAIL_SHORT_OF_FRAME) <= 1
 
-        # The groups take two pages, by the server's cursors.
+        # The groups take two pages, by the server's cursors; each move puts
+        # focus on the new page's first group.
         column.get_by_role("button", name="Next").click()
         expect(column.get_by_text("Page 2")).to_be_visible()
         expect(rows).to_have_count(2)
+        expect(rows.first).to_be_focused()
         column.get_by_role("button", name="Previous").click()
         expect(column.get_by_text("Page 1")).to_be_visible()
         expect(rows).to_have_count(50)
+        expect(rows.first).to_be_focused()
 
         # The group over 16 forms lists 16 and counts the rest.
         rows.nth(1).click()
@@ -173,6 +191,16 @@ def test_the_wide_view_lists_groups_opens_one_and_pages_a_forms_works(
         expect(detail.locator(".names-more-forms")).to_have_text(
             "3 more forms are not listed"
         )
+        # A form renders exactly as stored: a doubled space shows as two.
+        doubled = "Anne-Marie  D'Arcy"
+        assert _rendered(rows.nth(1).locator(".names-row-form"))[0] == doubled
+        assert _rendered(detail.locator(".names-form-text"))[0] == doubled
+        detail.get_by_role("button").filter(has_text="Marie").first.click()
+        under = page.locator(".names-works h2")
+        assert _rendered(under) == [f"Works under {doubled}"]
+        # Its one author is the chosen form, so its work has no authors line.
+        expect(page.locator(".names-work-list > li")).to_have_count(1)
+        expect(page.locator(".names-work-authors")).to_have_count(0)
 
         # A form's works: 20 to a page, each opening in Library.
         rows.nth(0).click()
@@ -186,11 +214,26 @@ def test_the_wide_view_lists_groups_opens_one_and_pages_a_forms_works(
         expect(page.locator(".names-choose")).to_have_text(
             "Choose a form to see its works."
         )
+        # Under an author form a work names only its other authors.
+        detail.get_by_role("button", name="O'Hara, Ada 1 work").click()
+        ferry = page.get_by_role("region", name="Works under O'Hara, Ada")
+        expect(ferry.get_by_role("link")).to_have_text(["Night Ferry"])
+        assert _rendered(ferry.locator(".names-work-authors li")) == ["Ben  Rowe"]
         detail.get_by_role("button", name="Ada O'Hara 23 works").click()
         held = page.get_by_role("region", name="Works under Ada O'Hara")
         links = held.get_by_role("link")
         expect(links).to_have_count(20)
         expect(links.first).to_have_text("A Map of Small Harbours")
+        expect(held.locator(".names-work-authors")).to_have_count(0)
+        # Each page move puts focus on the new page's first work.
+        held.get_by_role("button", name="Next").click()
+        expect(held.get_by_text("Page 2")).to_be_visible()
+        expect(links).to_have_count(3)
+        expect(links.first).to_be_focused()
+        held.get_by_role("button", name="Previous").click()
+        expect(held.get_by_text("Page 1")).to_be_visible()
+        expect(links).to_have_count(20)
+        expect(links.first).to_be_focused()
         held.get_by_role("button", name="Next").click()
         expect(held.get_by_text("Page 2")).to_be_visible()
         expect(links).to_have_text(
@@ -247,11 +290,10 @@ def test_narrators_show_a_case_group_and_a_composition_only_pair(
         texts = detail.locator(".names-form-text").all_text_contents()
         assert len(texts) == 2 and texts[0] != texts[1]
         detail.get_by_role("button").nth(1).click()
-        expect(
-            page.get_by_role("region", name=f"Works under {texts[1]}").get_by_role(
-                "link"
-            )
-        ).to_have_count(1)
+        held = page.get_by_role("region", name=f"Works under {texts[1]}")
+        expect(held.get_by_role("link")).to_have_count(1)
+        # Under a narrator form a work keeps its whole authors line.
+        expect(held.locator(".names-work-authors li")).to_have_count(1)
     finally:
         context.close()
 
@@ -370,12 +412,19 @@ def test_320_pixels_with_200_percent_text_reads_whole_in_both_themes(
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), f"{scheme} list"
             assert page.evaluate(_CUT_OFF) == [], f"{scheme} list"
             # The group of 19 forms, and a form's works with its pager.
+            # Its first form, kept as stored with a doubled space, lists its works.
             _rows(page).nth(1).click()
             expect(page.locator(".names-more-forms")).to_be_visible()
+            _detail(page).get_by_role("button").filter(has_text="Marie").first.click()
+            expect(page.locator(".names-work-list > li")).to_have_count(1)
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), f"{scheme} group"
             assert page.evaluate(_CUT_OFF) == [], f"{scheme} group"
             page.get_by_role("button", name="All names").click()
             _rows(page).nth(0).click()
+            # A work with another author, then a form's works with its pager.
+            _detail(page).get_by_role("button", name="O'Hara, Ada 1 work").click()
+            expect(page.locator(".names-work-authors li")).to_have_count(1)
+            assert page.evaluate(_CUT_OFF) == [], f"{scheme} other author"
             _detail(page).get_by_role("button", name="Ada O'Hara 23 works").click()
             expect(page.locator(".names-works .library-pager")).to_be_visible()
             assert page.evaluate(_NO_SIDEWAYS_SCROLL), f"{scheme} works"

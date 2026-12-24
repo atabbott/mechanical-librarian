@@ -340,7 +340,7 @@ an XML or container parser.
 - An over-long, unreadable or non-UTF-8 sidecar is dropped whole; a badly
   shaped identifier is reported as malformed, not believed. A UTF-8 sidecar
   starting with one byte-order mark is also read once without it, in the same
-  child under the same bounds; what only that reading finds is recorded in its
+  child and bounds; what only that reading finds is recorded in its
   manifest entry, never as a claim, a refusal or a reason to withhold one.
   Recorded values pass the projection grammar, carry no excerpt or
   association text, and are dropped for size before they could deny an item
@@ -673,8 +673,8 @@ does not admit. Each accepted gap below needs volume write access:
 - A read-only open re-evaluates every CHECK constraint, because
   SQLite's read-only integrity check skips them. A CHECK it cannot extract
   refuses. The permission-readiness check misses a CHECK-breaking row.
-- Every current row's browse and attention facts are compared with their
-  documents at open; any difference refuses
+- Every current row's browse, name form and attention facts are compared with
+  their documents at open; any difference refuses
   ([ADR-0084](decisions/0084-persisted-attention-facts.md)). No product code
   writes with `REPLACE`, which would skip delete triggers.
 - Ledger rows are checked against ledger tables, and a live write

@@ -146,14 +146,36 @@ function FormWorks(props: {
     retry: false,
   })
   const page = at?.page ?? 1
-  const move = (cursor: string | null, to: number) =>
-    cursor
-      ? {
-          go: () => setPaged(to > 1 ? { token: props.form.token, cursor, page: to } : undefined),
-        }
-      : undefined
+  // A page move puts focus on the new page's first work once that page is on
+  // screen, as Covers' pager does; the button that moved may be gone (#2194).
+  const section = useRef<HTMLElement>(null)
+  const turning = useRef<string | null>(null)
+  const turn = (cursor: string, to: number) => {
+    turning.current = to > 1 ? cursor : ''
+    setPaged(to > 1 ? { token: props.form.token, cursor, page: to } : undefined)
+  }
+  const previousCursor = read.data?.previous_cursor
+  const nextCursor = read.data?.next_cursor
+  const shownCursor = at?.cursor ?? ''
+  useEffect(() => {
+    const wanted = turning.current
+    if (wanted === null) return
+    if (read.isError) {
+      turning.current = null
+      return
+    }
+    if (wanted !== shownCursor || !read.isSuccess) return
+    turning.current = null
+    section.current?.querySelector<HTMLElement>('.names-work-list a')?.focus()
+  }, [shownCursor, read.isSuccess, read.isError])
+  // Under an author form every work holds that form, so a work's line names
+  // only its other authors; under a narrator form it names them all.
+  const authorsOf = (work: NameWork) =>
+    props.at.role === 'authors'
+      ? work.authors.filter((author) => author !== props.form.form)
+      : work.authors
   return (
-    <section className="names-works" aria-labelledby={headingId}>
+    <section ref={section} className="names-works" aria-labelledby={headingId}>
       <h2 id={headingId}>{copy.worksUnder(props.form.form)}</h2>
       {read.isPending ? (
         <p role="status">{copy.loading}</p>
@@ -164,26 +186,29 @@ function FormWorks(props: {
       ) : (
         <>
           <ol className="names-work-list">
-            {read.data.works.map((work) => (
-              <li key={work.work_id}>
-                <Link to="/library" search={workSearch(work)}>
-                  {work.title}
-                </Link>
-                {work.authors.length ? (
-                  <ul className="names-work-authors">
-                    {work.authors.map((author, i) => (
-                      <li key={`${author}-${String(i)}`}>{author}</li>
-                    ))}
-                  </ul>
-                ) : null}
-              </li>
-            ))}
+            {read.data.works.map((work) => {
+              const authors = authorsOf(work)
+              return (
+                <li key={work.work_id}>
+                  <Link to="/library" search={workSearch(work)}>
+                    {work.title}
+                  </Link>
+                  {authors.length ? (
+                    <ul className="names-work-authors">
+                      {authors.map((author, i) => (
+                        <li key={`${author}-${String(i)}`}>{author}</li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </li>
+              )
+            })}
           </ol>
-          {read.data.previous_cursor || read.data.next_cursor ? (
+          {previousCursor || nextCursor ? (
             <ListPager
               page={page}
-              previous={move(read.data.previous_cursor, page - 1)}
-              next={move(read.data.next_cursor, page + 1)}
+              previous={previousCursor ? { go: () => turn(previousCursor, page - 1) } : undefined}
+              next={nextCursor ? { go: () => turn(nextCursor, page + 1) } : undefined}
             />
           ) : null}
         </>
@@ -289,8 +314,7 @@ export default function NamesView() {
   const open = listed?.groups.find((group) => group.token === search.group)
 
   // Opening a group moves focus to it; leaving it, by "All names" or Back,
-  // returns focus to its row in the list. A page move starts the list at its
-  // top with focus on its first group, as Duplicates' pager does.
+  // returns focus to its row in the list.
   const side = useRef<HTMLElement>(null)
   const rows = useRef(new Map<string, HTMLButtonElement>())
   const shown = useRef(search.group)
@@ -329,14 +353,33 @@ export default function NamesView() {
     ...(search.cursor && search.page ? { page: search.page } : {}),
     ...(group ? { group } : {}),
   })
-  const turn = (cursor: string, to: number) =>
+  // A page move starts the list at its top with focus on its first group once
+  // the new page is on screen, as Covers' pager does; the button that moved may
+  // be gone (#2194). Another library or role, or a failed read, cancels it.
+  const turning = useRef<{ library: string; role: NameRole; cursor: string } | null>(null)
+  const turn = (cursor: string, to: number) => {
+    turning.current = { library: at?.library ?? '', role, cursor: to > 1 ? cursor : '' }
     void go(to > 1 ? { cursor, page: to } : {})
-      .then(() => {
-        if (side.current) side.current.scrollTop = 0
-        side.current?.querySelector<HTMLButtonElement>('.names-list button')?.focus()
-      })
       // A move the router gives up leaves the page, and focus, where they were.
-      .catch(() => undefined)
+      .catch(() => {
+        turning.current = null
+      })
+  }
+  const shownLibrary = at?.library ?? ''
+  const shownCursor = search.cursor ?? ''
+  const pageShown = listed !== undefined && !groups.isPlaceholderData
+  useEffect(() => {
+    const wanted = turning.current
+    if (!wanted) return
+    if (wanted.library !== shownLibrary || wanted.role !== role || groups.isError) {
+      turning.current = null
+      return
+    }
+    if (wanted.cursor !== shownCursor || !pageShown) return
+    turning.current = null
+    if (side.current) side.current.scrollTop = 0
+    side.current?.querySelector<HTMLButtonElement>('.names-list button')?.focus()
+  }, [shownLibrary, role, shownCursor, pageShown, groups.isError])
 
   const heading = (
     <header className="library-header">
