@@ -1030,11 +1030,13 @@ brackets are GitHub issues.
   reviewer save, at Scan now, or by itself 1, 2, 4, 8 and 16 hours on. Kept
   or left covers stay decided; an unwritten choice stays if its picture is
   offered again, but a larger copy or Put back is asked again (#2289).
-- **Derived regeneration required.** A failed cover answer copied to a new
-  Book matching level no longer delays its next try. After Scan now or Retry,
-  a cover reviewer that can't be reached or that fails is tried once, then at
-  the usual 1, 2, 4, 8 and 16 hour pace, instead of at every library check,
-  and a reviewer save made during a check no longer asks it twice (#2292).
+- **Derived regeneration required.** When a Book matching change copies a
+  failed cover answer into a new comparison, the wait before its next try is
+  counted from the original failure and no longer starts again. After Scan
+  now or Retry, a cover reviewer that cannot be reached, cannot be started or
+  fails is tried once, then only 1, 2, 4, 8 and 16 hours later or after a
+  reviewer save, instead of at every scan (every 15 minutes by default). A
+  reviewer save made during a scan no longer asks it one extra time (#2292).
 - Covers lists a work whose comparison recommends no cover under Choose,
   as the opened work shows it, not under Switch suggested. An audiobook whose
   recording is not admitted and whose cover is missing was listed there (#2281).
