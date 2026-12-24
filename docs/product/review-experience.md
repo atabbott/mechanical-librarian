@@ -87,9 +87,10 @@ covers the claim token and container.
   unticked before Continue. Hardcover and Google Books need an API key while
   they are on. Without either, setup says most ebooks will wait for your
   review, and lets you continue.
-- The AI advice step takes one Anthropic, OpenAI or OpenRouter key, names
-  its service from the prefix, and on Check key points all four tasks at
-  its recommended models. Other choices wait for Settings.
+- The AI advice step takes one Anthropic, OpenAI or OpenRouter key and
+  names its service from the prefix. Check key points all four tasks at its
+  models. A saved key's line shows above Replace key. Other choices wait
+  for Settings.
 - Secrets live only in their inputs, each with an accessible reveal control.
   A refused reviewer key stays in its input. An expired session keeps
   every recorded step.
@@ -443,8 +444,8 @@ Choose. Kept lists works keeping their cover while you can
 choose another. All is a wall of every cover with title and
 author. A cover you chose that is not yet written shows only under All, as
 Your choice, with the cover Audiobookshelf holds now. It stays your choice
-while each new reading offers the same cover; otherwise it moves to To
-decide.
+while each new reading offers the same cover and the cover in Audiobookshelf
+is unchanged. Otherwise it moves to To decide, and your choice is not written.
 
 A suggested switch is a cover the measured cover rules would replace
 ([ADR-0093](../architecture/decisions/0093-measured-cover-rules-and-current-cover-protection.md))

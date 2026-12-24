@@ -154,7 +154,10 @@ class ProviderFailureObserver(Protocol):
 
 
 class TargetConnectionHeld(CurrentnessError):
-    """Private runner signal: retain provider recovery unchanged for a target hold."""
+    """Private runner signal: retain provider recovery unchanged for a target hold.
+
+    Also raised when preparation stops claiming before a staged successor ran.
+    """
 
 
 class ProviderRecoveryAttemptFailure(Exception):

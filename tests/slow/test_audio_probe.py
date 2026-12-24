@@ -20,6 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import scripts.libraforge_benchmark as libraforge_benchmark
 
 from mechanical_librarian.adapters.evidence_extractors.isolated_audio import (
     IsolatedAudioInspector,
@@ -210,6 +211,51 @@ def test_a_generated_audiobook_yields_one_closed_local_evidence_set(
     assert result.audio.chapters_truncated is False
     assert result.audio.embedded_cover.present is True
     assert len(result.content_digest) == 64
+
+
+def test_a_benchmark_book_reads_at_its_full_length_with_its_tags(
+    media_root: Path,
+) -> None:
+    """The LibraForge library writer's silent MP4 is the book to the product (#1882).
+
+    The file holds one silent frame per 0.128 s and no frame table, so a
+    twenty-hour book is about 2 MB; the inspector must still read the length
+    the list states, inside the runtime band, and every tag as written.
+    """
+    (book,) = libraforge_benchmark.parse_book_list(
+        {
+            "books": [
+                {
+                    "folder": "Ada Lovelace/Engines/Book 2 - The Engine",
+                    "file": "The Engine.m4b",
+                    "minutes": 1_227.8,
+                    "tags": {
+                        "title": "The Engine - Engines, Book 2",
+                        "artist": "Ada Lovelace",
+                        "composer": "Recorded Narrator",
+                        "series": "Engines",
+                        "series-part": "2",
+                        "asin": "B0CW1KL2QD",
+                    },
+                }
+            ]
+        }
+    )
+    libraforge_benchmark.write_book(media_root, book)
+    assert libraforge_benchmark.check_book(media_root, book) == "ok"
+
+    result = _inspect(media_root, str(book.relative_path))
+
+    duration = next(
+        value for value in result.claims if value.kind is ClaimKind.DURATION
+    )
+    assert duration.canonical is not None
+    assert abs(float(duration.canonical) - book.seconds) < 0.2
+    observed = _claims(result)
+    assert ("asin", "B0CW1KL2QD", "embedded_tag") in observed
+    assert ("series", "Engines", "embedded_tag") in observed
+    assert ("series_sequence", "2", "embedded_tag") in observed
+    assert (media_root / book.relative_path).stat().st_size < 2_500_000
 
 
 def test_a_long_comment_becomes_an_oversized_prefix_and_und_no_language(
