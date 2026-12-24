@@ -298,7 +298,9 @@ def retained_report_as_current(document: str) -> MetadataReport:
     report's `owner_link`: null here, since a v49 item had no owner link
     (#1477). v83 added each description's `formatted` copy: null here, since
     a v49 report kept none (#1995). v86 added the report's `carried_records`:
-    empty here, since a v49 report carried no matched record (#1353).
+    empty here, since a v49 report carried no matched record (#1353). v89
+    added each manifest track's `disc`: null here, since a v49 producer read
+    no disc number (#1343).
     """
     with pytest.raises(ReportValueError):
         MetadataReport.from_json(document)
@@ -362,6 +364,8 @@ def retained_report_as_current(document: str) -> MetadataReport:
     described(data["providers"])
     if data.get("audio") is not None:
         data["audio"]["discovery_titles"] = []
+        for track in data["audio"]["tracks"]:
+            track["disc"] = None
     for result in data["field_results"]:
         if result["sources"]:
             result["sources"].append(

@@ -793,6 +793,9 @@ class AudioTrackDigest:
     sequence: int | None = None
     duration_milliseconds: int | None = None
     claims: tuple[str, ...] = ()
+    # The disc the track's `sequence` counts within, where the target read one
+    # for the whole set (#1343).
+    disc: int | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -817,6 +820,10 @@ class AudioTrackDigest:
             or not 0 <= self.sequence <= MAX_TRACK_SEQUENCE
         ):
             raise ValueError("audio track sequence is malformed")
+        if self.disc is not None and (
+            type(self.disc) is not int or not 0 <= self.disc <= MAX_TRACK_SEQUENCE
+        ):
+            raise ValueError("audio track disc is malformed")
         if self.duration_milliseconds is not None and (
             type(self.duration_milliseconds) is not int
             or not 1 <= self.duration_milliseconds <= MAX_DURATION_MILLISECONDS
@@ -837,6 +844,7 @@ class AudioTrackDigest:
         return {
             "claims": list(self.claims),
             "digest": self.digest,
+            "disc": self.disc,
             "duration_milliseconds": self.duration_milliseconds,
             "format": self.format,
             "identity": self.identity,

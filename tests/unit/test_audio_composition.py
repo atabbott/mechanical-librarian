@@ -81,6 +81,7 @@ def _track(
     cover: bool = False,
     title: str | None = None,
     sequence: int | None = None,
+    disc: int | None = None,
     name: str | None = None,
     synthesized: bool = False,
     repaired: bool = False,
@@ -109,6 +110,7 @@ def _track(
         sequence,
         synthesized,
         repaired,
+        disc=disc,
     )
 
 
@@ -576,29 +578,53 @@ def test_any_track_carrying_art_makes_the_item_carry_it_with_its_ordinals() -> N
 
 
 @pytest.mark.parametrize(
-    ("sequences", "expected"),
+    ("sequences", "discs", "expected"),
     (
-        ((1, 2, 3), set()),
-        ((1, 2, 4), {AudioObservationKind.TRACK_SEQUENCE_GAP}),
-        ((1, None, 3), {AudioObservationKind.TRACK_SEQUENCE_GAP}),
+        ((1, 2, 3), None, set()),
+        ((1, 2, 4), None, {AudioObservationKind.TRACK_SEQUENCE_GAP}),
+        ((1, None, 3), None, {AudioObservationKind.TRACK_SEQUENCE_GAP}),
         (
             (2, 1, 3),
+            None,
             {AudioObservationKind.TRACK_SEQUENCE_DISORDER},
         ),
+        ((1, 2, 2, 3), None, {AudioObservationKind.TRACK_SEQUENCE_DISORDER}),
+        ((1, 2, 1, 2), (1, 1, 2, 2), set()),
+        ((1, 2, 1, 3), (1, 1, 2, 2), {AudioObservationKind.TRACK_SEQUENCE_GAP}),
+        ((1, 2, 1, 2), (2, 2, 1, 1), {AudioObservationKind.TRACK_SEQUENCE_DISORDER}),
+        ((None, None), (1, 2), set()),
     ),
-    ids=("whole", "hole", "undeclared", "out-of-order"),
+    ids=(
+        "whole",
+        "hole",
+        "undeclared",
+        "out-of-order",
+        "repeat",
+        "two-discs",
+        "hole-in-a-disc",
+        "disc-out-of-order",
+        "discs-without-tracks",
+    ),
 )
 def test_the_declared_track_order_is_observed_rather_than_enforced(
-    sequences: tuple[int | None, ...], expected: set[AudioObservationKind]
+    sequences: tuple[int | None, ...],
+    discs: tuple[int, ...] | None,
+    expected: set[AudioObservationKind],
 ) -> None:
-    """Order is the service's list order; these say what the index claimed.
+    """Order is the service's list order; these say what its numbers claimed.
 
     Nothing is refused for them: they exist so a later slice can act on a set
-    that is missing a part rather than silently preparing it.
+    that is missing a part rather than silently preparing it. Track numbers
+    count within a disc, so a second disc restarting at one is whole.
     """
     composed = compose_audio_inspections(
         tuple(
-            _track(ordinal, (_duration(ordinal, 1_000),), sequence=sequence)
+            _track(
+                ordinal,
+                (_duration(ordinal, 1_000),),
+                sequence=sequence,
+                disc=None if discs is None else discs[ordinal - 1],
+            )
             for ordinal, sequence in enumerate(sequences, 1)
         )
     )
@@ -612,6 +638,27 @@ def test_the_declared_track_order_is_observed_rather_than_enforced(
             AudioObservationKind.TRACK_SEQUENCE_DISORDER,
         }
     } == expected
+
+
+def test_each_track_carries_its_disc_into_the_manifest() -> None:
+    composed = compose_audio_inspections(
+        tuple(
+            _track(ordinal, (_duration(ordinal, 1_000),), sequence=1, disc=ordinal)
+            for ordinal in (1, 2)
+        )
+    )
+
+    assert [(value.sequence, value.disc) for value in composed.tracks] == [
+        (1, 1),
+        (1, 2),
+    ]
+    assert [
+        (value.sequence, value.disc)
+        for value in attach_claim_references(
+            composed,
+            tuple(f"local_{index:064x}" for index in range(len(composed.facts))),
+        )
+    ] == [(1, 1), (1, 2)]
 
 
 def test_claim_references_must_line_up_with_the_composed_facts() -> None:

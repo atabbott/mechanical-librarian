@@ -522,6 +522,10 @@ brackets are GitHub issues.
   pinned. A field with nothing to decide is pinned in the `No change:` panel.
   Covers have no pin. Library counts pinned fields; the guide shows a pin (#1346).
 
+## 0.35.0 — Library health findings (in progress)
+
+- **Derived regeneration required.** <!-- 1343-WORDING: CHANGELOG entry, at most six lines: the part-number check now reads Audiobookshelf's parsed disc and track numbers, compared within each disc, instead of the play position, which always runs 1 to n; its findings are held out of a work's Media health until a real-library check passes. Keep the bold marker first and the issue reference last. --> (#1343).
+
 ## 0.33.0 — First library (in progress)
 
 - **Clean rebuild required** only for an install whose setup was interrupted.

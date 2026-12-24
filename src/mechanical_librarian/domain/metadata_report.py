@@ -123,8 +123,10 @@ if TYPE_CHECKING:
 # v87: a Hardcover January 1 date states its year alone and keeps its supplied
 # text, where v86 read it as a full date, so a v86 report cannot be read as
 # current (#2218). v88: an owner link says whether the owner saw both running
-# times when they chose it (`runtime_confirmed`, #2220).
-REPORT_SCHEMA = "metadata-report-v88"
+# times when they chose it (`runtime_confirmed`, #2220). v89: each manifest
+# track states its declared disc, and sequence is the declared track number,
+# not the play position (#1343).
+REPORT_SCHEMA = "metadata-report-v89"
 COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v6"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
@@ -9193,6 +9195,7 @@ def _audio_track_from_data(value: object) -> AudioTrackDigest:
         {
             "claims",
             "digest",
+            "disc",
             "duration_milliseconds",
             "format",
             "identity",
@@ -9211,6 +9214,7 @@ def _audio_track_from_data(value: object) -> AudioTrackDigest:
             item["sequence"],
             item["duration_milliseconds"],
             tuple(_strings(item["claims"])),
+            item["disc"],
         )
     except ValueError as error:
         raise ReportValueError("audio track manifest is invalid") from error

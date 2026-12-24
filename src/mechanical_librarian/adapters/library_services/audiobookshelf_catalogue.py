@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from itertools import pairwise
 from typing import Any, cast
 from urllib.parse import quote
 
@@ -32,6 +33,7 @@ from mechanical_librarian.application.configuration import (
 from mechanical_librarian.domain.audio_inspection import (
     MAX_AUDIO_FILE_RECORDS,
     MAX_AUDIO_TRACKS,
+    MAX_TRACK_SEQUENCE,
 )
 from mechanical_librarian.domain.metadata_report import (
     AUDIO_FILE_FORMATS,
@@ -311,7 +313,7 @@ def _entry(
     ebook = media.get("ebookFile")
     plural = media.get("ebookFiles")
     audio_revisions: tuple[object, ...] = (None,)
-    audio_indexes: tuple[object, ...] = (None,)
+    audio_parts: tuple[tuple[int | None, int | None], ...] = ((None, None),)
     # Only the files the service itself plays make an item an audiobook: an
     # ebook-only item still answers an empty `audioFiles` list, and that list
     # is not audio (#1319).
@@ -341,7 +343,7 @@ def _entry(
         # also advances on playback -- so listening to an audiobook would
         # re-prepare it, re-hashing multiple gigabytes for files nobody wrote.
         audio_revisions = _audio_set_metadata(audio_records)
-        audio_indexes = _audio_set_indexes(audio_records)
+        audio_parts = _audio_set_part_numbers(audio_records)
         audio_locations = (
             ()
             if audio_mount is None or audio_records is None
@@ -428,7 +430,7 @@ def _entry(
         has_ebook=has_ebook,
         file_identity=file_identity,
         audio_revisions=audio_revisions,
-        audio_indexes=audio_indexes,
+        audio_parts=audio_parts,
         companion=companion,
     )
     return CatalogueEntry(
@@ -464,7 +466,7 @@ def _source_fingerprint(
     has_ebook: bool,
     file_identity: str | None,
     audio_revisions: tuple[object, ...],
-    audio_indexes: tuple[object, ...],
+    audio_parts: tuple[tuple[int | None, int | None], ...],
     companion: object,
 ) -> str:
     """Fingerprint the reviewed evidence of one readable item.
@@ -522,16 +524,18 @@ def _source_fingerprint(
     # items were admitted, so every existing single-file fingerprint is
     # unchanged; beyond one file the ordered list is what moves when any track
     # does.  One file has no order to declare, which is why its shape carries
-    # no index; beyond one, each entry carries the position the service
-    # declares for that track as well as its revision, so an index edited on
-    # its own -- which moves the manifest and the sequence observations
-    # composed from it -- moves the fingerprint too.
+    # no part numbers; beyond one, each entry carries the disc and track
+    # numbers read for that track as well as its revision, so a number edited
+    # on its own -- which moves the manifest and the numbering observations
+    # composed from it -- moves the fingerprint too.  The service's play
+    # position (`index`) is not among them: it always runs 1..n, and decides
+    # nothing this build states (#1343).
     media_revision: object = (
         revisions[0]
         if len(revisions) == 1
         else [
-            {"index": index, "metadata": revision}
-            for revision, index in zip(revisions, audio_indexes, strict=True)
+            {"disc": disc, "metadata": revision, "track": track}
+            for revision, (disc, track) in zip(revisions, audio_parts, strict=True)
         ]
     )
     # Audiobookshelf's item timestamp is also advanced by playback activity, so
@@ -735,36 +739,87 @@ def _audio_set_metadata(records: tuple[Any, ...] | None) -> tuple[object, ...]:
     )
 
 
-def _audio_set_indexes(records: tuple[Any, ...] | None) -> tuple[object, ...]:
-    """Return the position each track declares, in the service's own order.
+def _audio_set_part_numbers(
+    records: tuple[Any, ...] | None,
+) -> tuple[tuple[int | None, int | None], ...]:
+    """Return the disc and track numbers read for each track, in list order.
 
-    The declared index is not a revision, but it is evidence: it decides each
-    track's `sequence`, and with it the manifest the report publishes and the
-    gap and disorder observations composed from it. A set whose indexes moved
-    is therefore a set whose report is stale, so the indexes travel beside the
-    revisions into the fingerprint.
+    The part numbers are not revisions, but they are evidence: they decide each
+    track's `sequence` and `disc`, and with them the manifest the report
+    publishes and the gap and disorder observations composed from it. A set
+    whose numbers moved is therefore a set whose report is stale, so they
+    travel beside the revisions into the fingerprint.
     """
     if not records:
-        return (None,)
-    return tuple(declared_track_index(record) for record in records)
+        return ((None, None),)
+    return declared_part_numbers(records)
 
 
-def declared_track_index(value: object) -> int | None:
-    """Read the position the service declares for one track, or none at all.
+def declared_part_numbers(
+    records: tuple[Any, ...],
+) -> tuple[tuple[int | None, int | None], ...]:
+    """Read the `(disc, track)` numbers the service parsed for each record.
+
+    Audiobookshelf numbers a sorted set 1..n as `index`, so `index` is the play
+    position and never shows a missing or repeated part. The numbers it parsed
+    from each file's tags and name can, and this chooses between them per set
+    exactly as its own smart track order chooses its sort keys
+    (`AudioFileScanner.runSmartTrackOrder`, v2.39.0): the tag disc number when
+    every file states one and the sorted values never step by more than one,
+    else the file-name disc number under the same test, else no disc at all;
+    the file-name track number when it has more distinct values than the tag
+    track number, else the tag track number. The records are the included set,
+    so an excluded file chooses nothing (#1343).
+
+    Only the integers the service already parsed are read, never tag or name
+    text. A value that is not a plain integer within the declared-position
+    bound is absent before the keys are chosen, and nothing is ever refused.
 
     The order is the service's own list order and this never changes it. The
-    declared index is separate evidence about that order, which is what makes
-    a missing or repeated part observable rather than invisible.
-
-    The item reader projects it onto `TargetFile.sequence` and the catalogue
-    fingerprints it, so both read the same value through this one function.
+    item reader projects the numbers onto `TargetFile` and the catalogue
+    fingerprints them, so both read the same values through this function.
     """
-    if type(value) is not dict:
-        return None
-    index = value.get("index")
-    if type(index) is not int or type(index) is bool or not 0 <= index <= 100_000:
-        return None
-    return index
+    discs_from_meta = _parsed_numbers(records, "discNumFromMeta")
+    discs_from_filename = _parsed_numbers(records, "discNumFromFilename")
+    tracks_from_meta = _parsed_numbers(records, "trackNumFromMeta")
+    tracks_from_filename = _parsed_numbers(records, "trackNumFromFilename")
+    discs = next(
+        (
+            values
+            for values in (discs_from_meta, discs_from_filename)
+            if _whole_and_stepwise(values)
+        ),
+        (None,) * len(records),
+    )
+    tracks = (
+        tracks_from_filename
+        if _distinct(tracks_from_filename) > _distinct(tracks_from_meta)
+        else tracks_from_meta
+    )
+    return tuple(zip(discs, tracks, strict=True))
+
+
+def _parsed_numbers(records: tuple[Any, ...], name: str) -> tuple[int | None, ...]:
+    return tuple(
+        value
+        if type(record) is dict
+        and type(value := record.get(name)) is int
+        and 0 <= value <= MAX_TRACK_SEQUENCE
+        else None
+        for record in records
+    )
+
+
+def _whole_and_stepwise(values: tuple[int | None, ...]) -> bool:
+    """Whether every file states a number and none steps by more than one."""
+    if not values or None in values:
+        return False
+    ordered = sorted(cast("tuple[int, ...]", values))
+    return all(current - previous <= 1 for previous, current in pairwise(ordered))
+
+
+def _distinct(values: tuple[int | None, ...]) -> int:
+    return len({value for value in values if value is not None})
 
 
 def _file_revision(record: object) -> dict[str, object]:
