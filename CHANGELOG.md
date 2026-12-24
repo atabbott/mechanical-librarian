@@ -148,8 +148,6 @@ brackets are GitHub issues.
   answers kept and asked again until you dismiss it. A failed Resume automatic
   handling is said even where Resume is not offered, and Retry failed works
   shows only while failed works remain (#2039).
-  Automatic offers while Automatic is on. Withdraw works beside Automatic's
-  decision (#2038).
 - **Clean rebuild required.** After this rebuild, an upgrade that changes only
   what preparation rebuilds keeps your settings, consents and write history,
   and each answer and cover choice as its report lists. Startup says when one
