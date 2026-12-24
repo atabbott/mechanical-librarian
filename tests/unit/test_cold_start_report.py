@@ -55,6 +55,7 @@ from mechanical_librarian.infrastructure.settings_authority import (
     MOUNT_VARIABLE_PREFIX,
     ORIGIN_VARIABLE,
     REVIEW_BOOTSTRAP_SCHEMA,
+    review_bootstrap_from_environment,
 )
 from tests.support.review_cases import _report as _plain_report
 from tests.unit.test_bibliographic_bundles import (
@@ -1059,6 +1060,18 @@ def test_a_prefixed_name_given_twice_is_refused(tmp_path: Path) -> None:
         variable=name
     )
     assert "secret" not in str(refusal.value)
+
+
+def test_a_development_name_given_twice_is_passed_over(tmp_path: Path) -> None:
+    path = _write_environment(
+        tmp_path / "environment.txt",
+        f"{ORIGIN_VARIABLE}=http://localhost:8080",
+        "ML_REACT_ASSET_DIR=/tmp/a",
+        "ML_REACT_ASSET_DIR=/tmp/b",
+    )
+    assert cold_start.environment_bootstrap(path) == (
+        review_bootstrap_from_environment({ORIGIN_VARIABLE: "http://localhost:8080"})
+    )
 
 
 def _seed_store_with_one_work(database: Path) -> None:

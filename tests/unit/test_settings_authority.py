@@ -1282,6 +1282,10 @@ def test_development_names_are_exactly_the_ml_names_the_repository_uses() -> Non
         for path in (root / directory).rglob("*"):
             if skipped.intersection(path.relative_to(root).parts) or not path.is_file():
                 continue
+            # The list itself, and this file's uses of it, would make every
+            # entry look used, so a stale one could never be noticed.
+            if path.name in {"settings_authority.py", "test_settings_authority.py"}:
+                continue
             if path.suffix not in {".py", ".ts", ".tsx", ".mjs", ".js", ".yml"}:
                 continue
             found.update(pattern.findall(path.read_text(encoding="utf-8")))

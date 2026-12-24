@@ -153,6 +153,7 @@ from mechanical_librarian.domain.proposal_set import (
 from mechanical_librarian.domain.reviewer_decision_summary import correlation_identity
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
 from mechanical_librarian.infrastructure.settings_authority import (
+    DEVELOPMENT_VARIABLES,
     VARIABLE_PREFIX,
     ReviewBootstrap,
     load_review_bootstrap,
@@ -2064,7 +2065,11 @@ def environment_bootstrap(path: Path) -> ReviewBootstrap:
         if not _ENVIRONMENT_LINE.match(line):
             raise ConfigurationError(MALFORMED_ENVIRONMENT_LINE.format(number=number))
         name, _, value = line.partition("=")
-        if name in environment and name.startswith(VARIABLE_PREFIX):
+        if (
+            name in environment
+            and name.startswith(VARIABLE_PREFIX)
+            and name not in DEVELOPMENT_VARIABLES
+        ):
             raise ConfigurationError(
                 REPEATED_ENVIRONMENT_VARIABLE.format(variable=name)
             )
