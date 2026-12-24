@@ -156,7 +156,7 @@ const renderReviewer=async()=>{
   };
   // Keep current key and Continue go on only once what is saved is known;
   // otherwise the step is drawn again or the press is refused under its row.
-  const sure=async(pressed,row)=>{
+  const sure=async row=>{
     if(!unsure)return true;
     if(await settle())return false;
     if(!unsure)return true;
@@ -180,16 +180,17 @@ const renderReviewer=async()=>{
       await api('/api/setup/reviewer/key',{method:'POST',body:JSON.stringify({expected_revision:labs.revision,api_key:value}),mutation:true});
       await savedNow()
     }catch(e){
+      // A check that got no answer, or was refused as stale, may have left
+      // another key saved than the step shows. A lost answer reads what is
+      // saved now, with the buttons still held; a refusal is said first, and
+      // Keep current key or Continue reads it.
+      const lost=e.status===undefined;
+      if(lost||['access_changed','reviewer_access_stale'].includes(refusal(e)))unsure=true;
+      if(lost&&await settle())return;
       // What was typed stays for the next press, as in Settings.
       check.removeAttribute('aria-disabled');
       form.querySelector('.reviewer-keep')?.removeAttribute('aria-disabled');
       check.textContent='Check key';
-      // A check that got no answer, or was refused as stale, may have left
-      // another key saved than the step shows: read what is saved first.
-      if(e.status===undefined||['access_changed','reviewer_access_stale'].includes(refusal(e))){
-        unsure=true;
-        if(await settle())return
-      }
       // A refused or unrecognised key marks its field; any other refusal
       // sits under the button.
       failed(e,['invalid_key','key_unrecognised'].includes(refusal(e))?key:null,check)
@@ -250,7 +251,7 @@ const renderReviewer=async()=>{
     keep.addEventListener('click',async()=>{
       // A check already sent decides the key; keep waits for it.
       if(check.getAttribute('aria-disabled')==='true')return;
-      if(unsure&&!await sure(keep,keep))return;
+      if(unsure&&!await sure(keep))return;
       // What was typed, and any refusal of it, go with the replacement.
       key.value='';
       key.dispatchEvent(new Event('input'));
@@ -287,7 +288,7 @@ const renderReviewer=async()=>{
   };
   next.addEventListener('click',async()=>{
     if(mutating)return;
-    if(unsure&&!await sure(next,actions))return;
+    if(unsure&&!await sure(actions))return;
     if(!preset){
       const node=error(form,'reviewer_unchosen');
       actions.after(node);

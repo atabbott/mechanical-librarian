@@ -3202,6 +3202,35 @@ it('learns what a lost check saved before Keep current key or Continue go on (#2
   expectKeySaved()
 })
 
+it('says a stale check was refused, then shows the key saved elsewhere on Keep current key (#2142)', async () => {
+  let refused = false
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof globalThis.fetch>(async (request) => {
+      const url = requestUrl(request)
+      if (url === '/api/setup/reviewer/key') {
+        refused = true
+        return response({ detail: { error: 'reviewer_access_stale' } }, 409)
+      }
+      return (
+        reviewerRead(url, labAccess(refused ? lunaEverywhere : sonnetEverywhere)) ??
+        response(setupState('reviewer'))
+      )
+    }),
+  )
+  runSetup()
+  const check = await openReplace()
+  fireEvent.input(keyBox(), { target: { value: 'sk-ant-other' } })
+  fireEvent.click(check)
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent('Reviewer settings changed elsewhere. Reload, then try again.')
+  expect(keyBox()).toHaveValue('sk-ant-other')
+  fireEvent.click(screen.getByRole('button', { name: 'Keep current key' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus())
+  expect(inMain().getByText('OpenAI key saved. All four tasks use GPT Luna.')).toBeVisible()
+  expectKeySaved()
+})
+
 it('says the step changed when a rotated token finds a key saved elsewhere (#2142)', async () => {
   let reads = 0
   vi.stubGlobal(
