@@ -32,19 +32,16 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
 )
 from mechanical_librarian.domain.proposal_set import owner_link_reached
-from tests.integration.test_owner_link_close_recording import _case
-from tests.integration.test_owner_link_shadow_first import (
-    _LEAD_EDITION,
-    LEAD_ASIN,
-    _ungated,
-)
 from tests.support.audiobook_providers import payload
-from tests.support.close_recordings import _beside_another_listing, _profile
+from tests.support.close_recordings import _beside_another_listing, _case, _profile
 from tests.support.genre_reports import publish_genre_case
 from tests.support.owner_link_audiobooks import (
+    _LEAD_EDITION,
     AUDIO_AUTHOR,
     AUDIO_TITLE,
+    LEAD_ASIN,
     _audio_report,
+    _ungated,
 )
 from tests.support.owner_link_audiobooks import _audnexus as _captured_audnexus
 from tests.support.policy_preview import _Capture
