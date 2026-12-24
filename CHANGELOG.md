@@ -1020,6 +1020,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A screen reader now hears a Library row's library and format, such as
+  "Household ebooks · Ebook (EPUB)", in the row's name, and its link label,
+  such as "Linked, preparing", as its description. The Activity filters are
+  announced as the group "Filter activity by type", and an open Evidence
+  control is named "Hide evidence for …" to match what it shows. Nothing on
+  screen changes (#2337).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
