@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from mechanical_librarian.adapters.providers.visible_text import stated_description
 from mechanical_librarian.domain.audio_inspection import (
     MAX_ASSOCIATION_CREATORS,
+    MAX_CHAPTER_TITLE_CHARACTERS,
     MAX_CHAPTERS,
     MAX_DESCRIPTION_CHARACTERS,
     MAX_DURATION_MILLISECONDS,
@@ -850,7 +851,9 @@ def _title(value: str | None) -> str | None:
         validate_projection_text(value, "audio chapter title", len(value) or 1)
     except EvidenceValueError:
         return None
-    return value[:280]
+    # A cut that lands just after a space would leave a title the chapter
+    # refuses, and the whole row with it.
+    return value[:MAX_CHAPTER_TITLE_CHARACTERS].rstrip()
 
 
 def _milliseconds(value: object) -> int | None:
