@@ -125,6 +125,13 @@ preparation active with unchanged counts. Any other claim failure reports
 **Preparation stopped**, and any other connection-check failure fails the work
 as before.
 
+A scheduled scan request that loses the write lock the same way leaves every
+scan as it was: the scheduler asks for it again on its next pass, about a second
+later, and each retry logs `preparation_scan_request_contended`. This covers
+only a plain busy database whose attempt was fully rolled back. Any other
+failure of a scheduled scan request reports **Preparation stopped**. An owner's
+**Scan now** behaves as before.
+
 ## Log lines
 
 The service writes single-line JSON events to stderr. Nothing configures Python
@@ -138,6 +145,7 @@ text, credential or path.
 | `preparation_unknown_failure` | An unclassified preparation exception is observed (WARNING). |
 | `preparation_storage_failure` | Extraction could not open or read the catalogue, or could not publish its report (WARNING). `store` is `catalogue` or `reports`; `code` is `transient` when the book is tried again at least 10 seconds later (three tries in all, then it fails as `transient`) or `persistence` when it fails; `sqlite_error_code` is the SQLite error code or null; `attempt` and `recovery_attempt` are the claim's. `reference` matches the work's preparation reference if this attempt ends it. |
 | `preparation_claim_contended` | A preparation claim, or a claimed stage's target-connection check, lost the write lock and will retry (WARNING, `code: contention`). |
+| `preparation_scan_request_contended` | A scheduled scan request lost the write lock, changed nothing and will be asked for again on the scheduler's next pass (WARNING, `code: contention`). |
 | `preparation_discovery_failed` | A library's discovery stopped (WARNING). `code` is the stored reason. Neither this event nor `preparation_items_unread` names the connection or library; Background activity shows which library it was. |
 | `preparation_items_unread` | A completed discovery left items it could not read (WARNING). `changed`, `no_media`, `oversized` and `unreadable` count them, up to 10,000 each. |
 | `field_application_walk` | The write worker finished reading every pending decision (info). `cause` is what started the read: `start`, `wake` (a policy, consent or pause change, a capability check clearing, or a field's write hold lifting), `connection`, `cleanup`, `resume`, `notice` (a changed case it could not read alone, or any notice that arrived while a lost connection or a cover revive held state it had to clear, or while a capability check or a revive was being recorded) or `revision` (its unprompted read after the database changed); `pages` and `decisions` count what it read, up to 1,000,000 each. |
