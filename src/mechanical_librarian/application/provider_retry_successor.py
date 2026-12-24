@@ -161,6 +161,8 @@ class ProviderRetryDisabled(ProviderRetrySuccessorError):
     """The exact configured provider was disabled before recovery egress."""
 
 
+_DELAY_KINDS = {"http_429": "rate_limited", "http_503": "transient"}
+
 _RETRYABLE = frozenset(
     {
         ProviderStatus.RATE_LIMITED,
@@ -345,20 +347,24 @@ class GenerateProviderRetrySuccessor:
                 or not 0 <= reading <= MAX_TIMESTAMP
             ):
                 raise ProviderRetrySuccessorError("provider retry clock is invalid")
+            # The source's own final delay rides only on the decision of its
+            # kind: a 429's on a rate limit, a 503's on an unavailable source,
+            # never on an incomplete one (#2432).
             decision = provider_recovery_decision(
                 replacement,
                 now=int(reading),
                 google_burst_remaining=live_provider.google_burst_remaining,
+                retry_after_remaining=lambda kind: (
+                    retry_after[1]
+                    if retry_after is not None and retry_after[0] == kind
+                    else None
+                ),
             )
             if decision is not None:
                 failure, scheduled_delay = decision
                 raise ProviderRetrySharedFailure(
                     failure,
-                    scheduled_delay
-                    if scheduled_delay is not None
-                    else retry_after
-                    if failure == "rate_limited"
-                    else None,
+                    scheduled_delay,
                     evidence=replace(evidence, outcome=failure),
                 )
             replacement, reason = scope.rechecked(replacement)
@@ -756,7 +762,7 @@ class GenerateProviderRetrySuccessor:
         target: TargetFacts,
         *,
         deadline: float,
-    ) -> tuple[ProviderObservation, int | None, RecoveryAttemptEvidence]:
+    ) -> tuple[ProviderObservation, tuple[str, int] | None, RecoveryAttemptEvidence]:
         """Dispatch the selected lanes once, within the recovery window.
 
         The dispatch's failures, throttles and deadline stops are written as
@@ -880,8 +886,14 @@ class GenerateProviderRetrySuccessor:
             raise ProviderRecoveryAttemptFailure(evidence) from error
 
     @staticmethod
-    def _retry_after(evidence: ProviderOperationalEvidence) -> int | None:
-        """Read only a canonical final bounded delay from the result snapshot."""
+    def _retry_after(
+        evidence: ProviderOperationalEvidence,
+    ) -> tuple[str, int] | None:
+        """Read only a canonical final bounded delay and the kind it holds.
+
+        A final 429's delay belongs to ``rate_limited`` and a final 503's to
+        ``transient``; no other record carries one.
+        """
         records = evidence.attempt_records
         if type(records) is not tuple or not records:
             return None
@@ -892,17 +904,19 @@ class GenerateProviderRetrySuccessor:
             outcome = record.outcome
         except (AttributeError, TypeError, ValueError):
             return None
-        if category != "http_429" or outcome not in {"exhausted", "terminal"}:
+        kind = _DELAY_KINDS.get(category) if type(category) is str else None
+        if kind is None or outcome not in {"exhausted", "terminal"}:
             return None
         if delay is None or type(delay) not in {int, float} or isinstance(delay, bool):
             return None
+        # A fractional delay is rounded up, so the source is never asked early.
         try:
-            integer = int(delay)
+            integer = math.ceil(delay)
         except (OverflowError, ValueError):
             return None
-        if float(integer) != float(delay) or not 1 <= integer <= 86_400:
+        if not 1 <= integer <= 86_400:
             return None
-        return integer
+        return kind, integer
 
     def _merged(
         self,

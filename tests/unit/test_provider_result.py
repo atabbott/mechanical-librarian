@@ -199,7 +199,7 @@ def test_snapshot_preserves_callback_owner_without_copying_its_lock():
     (
         (37.0, 37),
         (37, 37),
-        (37.5, None),
+        (37.5, 38),  # rounded up, so an HTTP-date wait is kept (#2432)
         (True, None),
         (float("nan"), None),
         (float("inf"), None),
@@ -214,17 +214,14 @@ def test_retry_after_uses_only_final_canonical_attempt(delay, expected):
         ProviderAttemptRecord("p", 1, "http_429", 12.0, 0.0, "terminal"),
         ProviderAttemptRecord("p", 2, "http_429", delay, 0.0, "exhausted"),
     )
-    assert (
-        GenerateProviderRetrySuccessor._retry_after(
-            ProviderOperationalEvidence(attempt_records=records)
-        )
-        == expected
-    )
+    assert GenerateProviderRetrySuccessor._retry_after(
+        ProviderOperationalEvidence(attempt_records=records)
+    ) == (None if expected is None else ("rate_limited", expected))
 
 
 @pytest.mark.parametrize(
     "category,outcome",
-    (("http_503", "exhausted"), ("http_429", "retry"), ("http_429", "cancelled")),
+    (("http_500", "exhausted"), ("http_429", "retry"), ("http_429", "cancelled")),
 )
 def test_retry_after_rejects_other_final_outcomes(category, outcome):
     record = ProviderAttemptRecord("p", 1, category, 37.0, 0.0, outcome)
@@ -234,6 +231,14 @@ def test_retry_after_rejects_other_final_outcomes(category, outcome):
         )
         is None
     )
+
+
+def test_retry_after_names_a_final_503_wait_as_transient():
+    # A 503's own wait is kept for a transient decision (#2432).
+    record = ProviderAttemptRecord("p", 1, "http_503", 37.0, 0.0, "exhausted")
+    assert GenerateProviderRetrySuccessor._retry_after(
+        ProviderOperationalEvidence(attempt_records=(record,))
+    ) == ("transient", 37)
 
 
 @pytest.mark.parametrize(
