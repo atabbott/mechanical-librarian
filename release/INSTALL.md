@@ -55,8 +55,23 @@ Run every command below in this folder.
    has the rules.
 
 2. As supplied, the service answers only at `http://localhost:8080` on the
-   Docker host. To reach it from another machine or over HTTPS, change the
-   port and `canonical_origin` in `review-bootstrap.json` now.
+   Docker host. Two settings decide that address: the port binding
+   `127.0.0.1:8080:8443` in `compose.yaml`, and `canonical_origin` in
+   `review-bootstrap.json`. To reach the service from another machine or over
+   HTTPS, change both now. Set `canonical_origin` in `review-bootstrap.json`,
+   and replace the port binding in `compose.override.yaml`, under the same
+   service as the mounts from step 1. For a host at `192.0.2.10` (replace with
+   your address):
+
+   ```yaml
+   services:
+     mechanical-librarian:
+       ports: !override
+         - "192.0.2.10:8080:8443"
+   ```
+
+   `!override` needs Docker Compose 2.24.4 or later. Without it, Compose adds
+   the entry as a second binding and keeps the supplied one.
    [Network access](https://github.com/atabbott/mechanical-librarian/blob/v{{version}}/docs/operations/deployment.md#network-access)
    gives the values for each case.
 

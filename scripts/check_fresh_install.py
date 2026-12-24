@@ -60,7 +60,6 @@ AUDIOBOOKSHELF_VERSION: Final = "2.26.0"
 AUDIOBOOKSHELF_IMAGE: Final = IMAGES[AUDIOBOOKSHELF_VERSION]
 SERVICE: Final = "mechanical-librarian"
 ORIGIN: Final = "http://localhost:8080"
-CONTAINER_UID: Final = 65532
 LICENCE_EXPRESSION: Final = "AGPL-3.0-or-later AND OFL-1.1"
 # The commands of INSTALL.md this check runs, word for word; the tests hold
 # INSTALL.md to them.
@@ -271,14 +270,14 @@ def write_media(media: Path) -> None:
 
 
 def add_media_mount(bootstrap: Path) -> None:
-    """Install step 2: list the media folder in the bootstrap's `mounts`."""
+    """Install step 1: list the media folder in the bootstrap's `mounts`."""
     document = json.loads(bootstrap.read_text(encoding="utf-8"))
     document["mounts"] = [MEDIA_MOUNT]
     bootstrap.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
 
 def override(media: Path) -> dict[str, object]:
-    """Install step 2's `compose.override.yaml`, plus the throwaway server.
+    """Install step 1's `compose.override.yaml`, plus the throwaway server.
 
     Compose reads JSON as YAML, so the file needs no YAML writer.
     """
@@ -299,12 +298,6 @@ def override(media: Path) -> dict[str, object]:
         },
         "volumes": {"audiobookshelf-config": {}, "audiobookshelf-metadata": {}},
     }
-
-
-def make_owner_only(bootstrap: Path) -> None:
-    """Install step 4, the two `sudo` commands."""
-    os.chown(bootstrap, CONTAINER_UID, CONTAINER_UID)
-    os.chmod(bootstrap, 0o600)
 
 
 # --- HTTP ------------------------------------------------------------------
@@ -785,19 +778,26 @@ def install_and_check(
         check_licences(compose, install, report)
     finally:
         if not keep:
-            if install is not None:
+            try:
+                if install is not None:
+                    subprocess.run(
+                        [*compose, "down", "-v", "--remove-orphans"],
+                        cwd=install,
+                        check=False,
+                        capture_output=True,
+                        timeout=900,
+                    )
+            finally:
                 subprocess.run(
-                    [*compose, "down", "-v", "--remove-orphans"],
-                    cwd=install,
+                    (
+                        "docker",
+                        "image",
+                        "rm",
+                        f"{RELEASE_IMAGE_REF}:fresh-install-check",
+                    ),
                     check=False,
                     capture_output=True,
-                    timeout=900,
                 )
-            subprocess.run(
-                ("docker", "image", "rm", f"{RELEASE_IMAGE_REF}:fresh-install-check"),
-                check=False,
-                capture_output=True,
-            )
 
 
 def source_revision() -> dict[str, object]:

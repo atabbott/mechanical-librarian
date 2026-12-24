@@ -122,10 +122,13 @@ def test_install_notes_are_rendered_for_the_release(tmp_path: Path) -> None:
         assert (ROOT / path).is_file(), path
 
 
-def test_install_notes_hold_every_command_the_check_runs() -> None:
+def test_the_check_runs_exactly_the_commands_of_the_install_notes() -> None:
     notes = (ROOT / bundle.INSTALL_SOURCE).read_text(encoding="utf-8")
-    for command in check.INSTALL_COMMANDS:
-        assert command in notes, command
+    blocks = re.findall(r"```text\n(.*?)```", notes, flags=re.DOTALL)
+    commands = tuple(
+        line.strip() for block in blocks for line in block.splitlines() if line.strip()
+    )
+    assert commands == check.INSTALL_COMMANDS
     assert f"Audiobookshelf server, {check.AUDIOBOOKSHELF_VERSION} or later" in notes
 
 
