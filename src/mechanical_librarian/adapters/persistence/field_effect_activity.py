@@ -59,10 +59,11 @@ from mechanical_librarian.adapters.persistence.activity_documents import (
 )
 from mechanical_librarian.adapters.persistence.activity_facts import (
     ActivityFact,
-    ActivityFactStatus,
+    ActivityFactCapacity,
     ActivityFactStore,
     Candidate,
-    Version,
+    _Snapshot,
+    activity_fact_bytes,
 )
 from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
@@ -256,10 +257,6 @@ _ACTIVITY_CATCH_UP_STALLS = 4
 _ACTIVITY_PROJECTOR_GAP_SECONDS = 0.02
 _ACTIVITY_PROJECTOR_POLL_SECONDS = 1.0
 _ACTIVITY_PROJECTOR_COALESCE_SECONDS = 5.0
-# Until a generation's facts serve, each request first takes bounded steps of
-# their build for about this long, at least one, so requests that keep the
-# reader busy cannot hold the projector off (ADR-0117).
-_ACTIVITY_REQUEST_STEP_SECONDS = 0.25
 # Oversized pages are still served, but the two-entry cache together retains no
 # more serialized report text than one maximum-size report document.
 _ACTIVITY_PAGE_CACHE_MAX_BYTES = MAX_REPORT_BYTES
@@ -1792,13 +1789,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         self._backup_ready_cache: tuple[tuple[int, int], bool] | None = None
         self._activity_page_busy_retry_seconds = 0.0
         self._activity_facts: ActivityFactStore | None = None
-        self._activity_fact_borrower = 0
-        # Set once this generation's start-up check and its pending projection
-        # have finished; until then requests serve the canonical path and run
-        # none of that work, which the projector does (ADR-0117).
-        self._activity_fact_ready = False
         self._activity_fact_stamp: (
-            tuple[tuple[int, int], _ActivityDatabaseIdentity, Version] | None
+            tuple[tuple[int, int], _ActivityDatabaseIdentity, object] | None
         ) = None
         self._activity_fact_schema: int | None = None
         # Set, under the page cache lock, while a pending refresh may abandon
@@ -5189,9 +5181,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
         self._activity_page_busy_retry_seconds = _ACTIVITY_PAGE_BUSY_RETRY_SECONDS
-        # Without ``facts`` this reader always answers from the canonical path.
-        self._activity_facts = facts
-        self._activity_fact_borrower = 0 if facts is None else facts.borrow()
+        self._activity_facts = facts if facts is not None else ActivityFactStore()
         self._activity_fact_schema = self._connection.execute(
             "PRAGMA schema_version"
         ).fetchone()[0]
@@ -5348,38 +5338,23 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         then decides the outcome exactly as it would have alone.
         """
         store = self._activity_facts
-        if store is None or not self._activity_fact_ready:
-            return
-        head = store.status(self._activity_fact_borrower)
-        if head is None or not head.checked or not head.pending:
+        head = None if store is None else store.snapshot()
+        if store is None or head is None or not head.pending:
             return
         least: int | None = None
         stalls = 0
         try:
             while stalls < _ACTIVITY_CATCH_UP_STALLS:
                 self._retry_activity_busy(self._activity_fact_step)
-                head = self._activity_fact_status(store)
-                if head is None or not head.checked or not head.pending:
+                head = store.snapshot() if store is self._activity_facts else None
+                if head is None or not head.pending:
                     return
-                if least is not None and head.pending >= least:
+                if least is not None and len(head.pending) >= least:
                     stalls += 1
                 else:
-                    least, stalls = head.pending, 0
+                    least, stalls = len(head.pending), 0
         except FieldEffectError:
             return
-
-    def _activity_fact_status(
-        self, store: ActivityFactStore
-    ) -> ActivityFactStatus | None:
-        """The store's status for this reader, while this reader holds it."""
-        if store is not self._activity_facts:
-            return None
-        head = store.status(self._activity_fact_borrower)
-        if head is None:
-            self._activity_facts = None
-        elif head.checked and not head.pending:
-            self._activity_fact_ready = True
-        return head
 
     def field_effect_activity_page(
         self,
@@ -5656,30 +5631,16 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         return notes
 
     def initialize_activity_facts(self) -> None:
-        """Take every step the projector would, synchronously.
-
-        The start-up check and its pending projection each take their bounded
-        steps here, one read transaction apiece; steps stop once the store is
-        serving, released, or its pending projection is no longer moving
-        (#1225, ADR-0117). Every check step moves the check on through the
-        stored rows without moving the version, so only checked steps count
-        towards a stall.
-        """
         with self._activity_page_cache_lock:
-            store = self._activity_facts
-            seen: object = None
-            stalls = 0
-            while store is not None and stalls < _ACTIVITY_CATCH_UP_STALLS:
-                try:
-                    self._retry_activity_busy(self._activity_fact_step)
-                except FieldEffectError:
-                    return
-                head = self._activity_fact_status(store)
-                if head is None or (head.checked and not head.pending):
-                    return
-                progress = (head.version, head.pending)
-                stalls = stalls + 1 if head.checked and progress == seen else 0
-                seen = progress
+            self._caught_up(
+                lambda: self._activity_fact_page(
+                    search=None,
+                    event_type="all",
+                    occurred_after=0,
+                    page=1,
+                    page_size=25,
+                )
+            )
 
     def run_activity_fact_projector(
         self, stop: Event, admitted: Event | None = None
@@ -5690,11 +5651,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         cache lock, the reader's admission and the readiness window are all
         free: it waits for none of them, so readiness, and a stop, wait at most
         for the one step in progress. A request takes the cache lock between
-        steps and finishes any remainder itself. It also takes every step of
-        a new generation's start-up check, which requests never take: until
-        that check and its pending projection finish, requests serve the
-        canonical path (ADR-0117). The work is derived and idempotent, reads
-        the application database only, and writes only the facts file.
+        steps and finishes any remainder itself. The work is derived, in memory,
+        idempotent and query-only, so it is rebuilt rather than persisted.
 
         Given ``admitted``, it takes no step, and holds no read, until its
         generation is admitted: a long first read would otherwise hold the
@@ -5735,16 +5693,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                                 if store is None or stop.is_set():
                                     code = "stopped" if stop.is_set() else "released"
                                     return
-                                head = self._activity_fact_status(store)
-                                if head is None:
-                                    code = "released"
-                                    return
-                                step = (
-                                    not self._activity_fact_ready
-                                    or not head.checked
-                                    or bool(head.pending)
-                                )
-                                if not step:
+                                head = store.snapshot()
+                                step = head is None or bool(head.pending)
+                                if head is not None and not step:
                                     stamp = self._activity_fact_stamp
                                     # A stamp for another version steps
                                     # without reading the revision.
@@ -5779,22 +5730,17 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                                     finally:
                                         self._readiness_window.release()
                                     behind_since = None
-                                    head = self._activity_fact_status(store)
+                                    head = store.snapshot()
                         finally:
                             lease.release()
                             if held:
                                 self._activity_page_cache_lock.release()
-                        if head is not None and not head.checked:
-                            # A start-up check grows what is pending as it
-                            # goes; each of its steps follows the last.
-                            least, stalls = None, 0
-                            pause = _ACTIVITY_PROJECTOR_GAP_SECONDS
-                        elif head is not None and head.pending:
+                        if head is not None and head.pending:
                             # Steps that stop shrinking what is pending back off.
-                            if least is not None and head.pending >= least:
+                            if least is not None and len(head.pending) >= least:
                                 stalls += 1
                             else:
-                                least, stalls = head.pending, 0
+                                least, stalls = len(head.pending), 0
                             if stalls < _ACTIVITY_CATCH_UP_STALLS:
                                 pause = _ACTIVITY_PROJECTOR_GAP_SECONDS
                         elif head is not None:
@@ -5815,9 +5761,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             )
 
     def _project_activity_facts(
-        self, candidates: set[Candidate] | None
+        self, candidates: set[Candidate] | None, max_bytes: int
     ) -> dict[Candidate, ActivityFact]:
-        """Render ``candidates``' facts, or every candidate's given None."""
         facts: dict[Candidate, ActivityFact] = {}
         # Bounded exact-document reuse of cases and outcomes exists only while
         # this composition or reprojection runs (#1218).
@@ -5832,6 +5777,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 page_size=25,
                 _collect=facts,
                 _candidates=candidates,
+                _collect_max_bytes=max_bytes,
             )
             return facts
         finally:
@@ -5850,7 +5796,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ) -> dict[str, object] | None:
         _validate_activity_query(search, event_type, occurred_after, page, page_size)
         store = self._activity_facts
-        if store is None or not self._activity_fact_ready:
+        if store is None:
             return None
         transaction = self._transaction("activity_facts", deferred=True)
         try:
@@ -5858,27 +5804,26 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             admitted = self._admit_activity_facts(store)
             if admitted is None:
                 return None
-            status, identity = admitted
-            if not status.serving:
-                if status.checked and status.pending and self._activity_fact_retry:
+            snapshot, identity = admitted
+            if snapshot.pending:
+                if self._activity_fact_retry:
                     raise _ActivityFactsBehind
                 return None
-            assert status.version is not None
-            # The count and the page are read in SQL at the admitted version;
-            # a publication since then serves the canonical page instead.
-            selected = store.page(
-                status.version,
-                search=search,
-                event_type=event_type,
-                occurred_after=occurred_after,
-                page=page,
-                page_size=page_size,
-            )
-            if selected is None:
-                return None
-            events, total, page, page_count = selected
+            selected = [
+                fact
+                for fact in snapshot.ordered
+                if fact.occurred_at >= occurred_after
+                and (event_type == "all" or fact.event_type == event_type)
+                and (search is None or search in fact.search)
+            ]
+            total = len(selected)
+            page_count = max(1, (total + page_size - 1) // page_size)
+            page = min(page, page_count)
             result: dict[str, object] = {
-                "events": events,
+                "events": [
+                    fact.event
+                    for fact in selected[(page - 1) * page_size : page * page_size]
+                ],
                 "report_documents": {},
                 "current_waiting": self._activity_current_waiting(),
                 "page": page,
@@ -5894,79 +5839,28 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         finally:
             transaction.rollback()
 
-    def _activity_fact_request_steps(self) -> None:
-        """Before a request serves the canonical page, take bounded steps of
-        this generation's unfinished facts for about
-        ``_ACTIVITY_REQUEST_STEP_SECONDS``, at least one.
-
-        A request holds the reader for its whole canonical read, and the
-        projector only steps while the reader is free, so requests in a row
-        would otherwise hold the build off for as long as they keep coming.
-        Steps are taken as the projector takes them: under the cache lock,
-        and only while the readiness window is free.
-        """
-        if self._activity_facts is None or self._activity_fact_ready:
-            return
-        with self._activity_page_cache_lock:
-            if not self._readiness_window.acquire(blocking=False):
-                return
-            try:
-                deadline = time.monotonic() + _ACTIVITY_REQUEST_STEP_SECONDS
-                while True:
-                    store = self._activity_facts
-                    if store is None:
-                        return
-                    try:
-                        self._activity_fact_step()
-                    except FieldEffectError:
-                        return
-                    except AdmissionClosedError:
-                        # Shutting down: the request fails as any other would.
-                        raise
-                    except Exception as error:
-                        # As in the projector, an unexpected failure is logged
-                        # without its values; this reader then serves the
-                        # canonical path, and the request is served (ADR-0117).
-                        self._activity_facts = None
-                        activity_projector_event(
-                            "unexpected", level="warning", error=type(error).__name__
-                        )
-                        return
-                    head = self._activity_fact_status(store)
-                    if (
-                        head is None
-                        or self._activity_fact_ready
-                        or time.monotonic() >= deadline
-                    ):
-                        return
-            finally:
-                self._readiness_window.release()
-
     @local_operation
     def _activity_fact_step(self) -> None:
-        """Take the next bounded step in its own read: one share of the
-        start-up check, or of the pending candidates."""
+        """Project the next bounded share of pending candidates in its own read."""
         store = self._activity_facts
         if store is None:
             return
         transaction = self._transaction("activity_fact_step", deferred=True)
         try:
             transaction.begin()
-            self._admit_activity_facts(store, step=True)
+            self._admit_activity_facts(store)
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
         finally:
             transaction.rollback()
 
     def _admit_activity_facts(
-        self, store: ActivityFactStore, *, step: bool = False
-    ) -> tuple[ActivityFactStatus, _ActivityDatabaseIdentity] | None:
+        self, store: ActivityFactStore
+    ) -> tuple[_Snapshot, _ActivityDatabaseIdentity] | None:
         """Refresh ``store`` from this reader's open read snapshot.
 
-        Returns the admitted status, which may still have candidates pending
-        or not be this snapshot's to serve, or None when this reader must
-        serve the canonical projection from now on. ``step`` lets an unchecked
-        generation take the next step of its start-up check.
+        Returns the admitted state, which may still have candidates pending, or
+        None when this reader must serve the canonical projection instead.
         """
         self._connection.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
         revision = self._activity_projection_revision()
@@ -5983,21 +5877,20 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         prior = self._activity_fact_stamp
         if prior is not None and prior[0] == revision and prior[1] != identity:
             raise FieldEffectError("persistence")
-        head = store.status(self._activity_fact_borrower)
-        current = (
-            head is not None
-            and head.checked
-            and prior == (revision, identity, head.version)
+        snapshot = store.snapshot()
+        current = snapshot is not None and prior == (
+            revision,
+            identity,
+            snapshot.version,
         )
         try:
-            # A new borrower generation is checked against every row first;
-            # an unchanged revision advances the re-verification sweep.
-            status = store.refresh(
+            # A new borrower generation witnesses every row itself; an
+            # unchanged revision advances the re-verification sweep.
+            snapshot = store.refresh(
                 self._connection,
                 self._project_activity_facts,
-                self._activity_fact_borrower,
-                unchanged=head.version if current and head is not None else None,
-                step=step,
+                full=prior is None,
+                unchanged=snapshot if current else None,
             )
         except (
             FieldEffectError,
@@ -6020,19 +5913,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             self._activity_page_cache.clear()
             self._activity_page_cache_bytes = 0
             return None
-        if status is None:
+        if snapshot is None:
             self._activity_facts = None
             return None
         if identity != self._activity_database_identity():
             raise FieldEffectError("persistence")
-        if status.checked and status.current:
-            assert status.version is not None
-            # Witnesses admitted at this revision, pending or complete, are
-            # reused by the next read only while the revision and file stay.
-            self._activity_fact_stamp = revision, identity, status.version
-            if not status.pending:
-                self._activity_fact_ready = True
-        return status, identity
+        # Witnesses admitted at this revision, pending or complete, are reused
+        # by the next read only while the revision and file stay the same.
+        self._activity_fact_stamp = revision, identity, snapshot.version
+        return snapshot, identity
 
     def _field_effect_activity_page_once(
         self,
@@ -6045,7 +5934,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ) -> dict[str, object]:
         """Return a bounded page, reusing only an exact-current projection."""
         if self._activity_facts is not None:
-            self._activity_fact_request_steps()
             result = self._activity_fact_page(
                 search=search,
                 event_type=event_type,
@@ -6133,6 +6021,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         page_size: int,
         _collect: dict[Candidate, ActivityFact] | None = None,
         _candidates: set[Candidate] | None = None,
+        _collect_max_bytes: int = 0,
     ) -> tuple[
         dict[str, object],
         tuple[int, int],
@@ -6208,6 +6097,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     scalar_limit=scalar_limit,
                     collect=_collect,
                     candidates=_candidates,
+                    collect_max_bytes=_collect_max_bytes,
                 )
             waiting = self._activity_current_waiting()
             result = {
@@ -6235,7 +6125,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         ) as error:
             transaction.rollback()
             raise FieldEffectError("persistence") from error
-        except (FieldEffectError, MetadataReportError):
+        except (FieldEffectError, ActivityFactCapacity, MetadataReportError):
             transaction.rollback()
             raise
 
@@ -6374,12 +6264,14 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         scalar_limit: int,
         collect: dict[Candidate, ActivityFact] | None,
         candidates: set[Candidate] | None,
+        collect_max_bytes: int,
     ) -> tuple[list[dict[str, object]], dict[str, str], int, int, int, int | None]:
         """Stream, render and match the corpus, or collect its facts."""
         oldest_included: int | None = None
         matched: list[tuple[dict[str, object], str | None]] = []
         trailing: deque[tuple[dict[str, object], str | None]] = deque(maxlen=page_size)
         matched_count = 0
+        collected_bytes = 0
         batches = (
             self._searched_activity_batches(predicate, parameters)
             if collect is None
@@ -6409,6 +6301,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         cast(str, event["event_type"]),
                         cast(str, event["event_id"]),
                     )
+                    collected_bytes += activity_fact_bytes(candidate, fact)
+                    if collected_bytes > collect_max_bytes:
+                        raise ActivityFactCapacity
                     collect[candidate] = fact
                     continue
                 if search not in activity_search_text(event, report):

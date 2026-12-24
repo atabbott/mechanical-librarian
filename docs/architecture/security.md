@@ -18,7 +18,8 @@ states the invariants the code must keep; exact shapes live in the
   output, stored row) is hostile: bounded, strictly decoded and reduced to
   closed typed facts before use. Failures are value-free.
 - Persisted state is accepted only in its exact current schema. Only
-  `regenerate-derived` migrates: the ledger and plain derived indexes.
+  `regenerate-derived`, run at each start, migrates: the ledger and plain
+  derived indexes.
 
 ## Assets and actors
 
@@ -58,8 +59,7 @@ owner-operation gate
 Without a session a client can reach only liveness, readiness and owner words, the
 login form and its assets, the fixed login failure envelope and, while setup
 is unclaimed, the setup page and its nonce, and, while an upgrade waits, one
-fixed page naming no work or value, and a reset's
-[password form](#sign-in-and-sessions).
+fixed page naming no work or value.
 
 ### First-owner setup
 
@@ -135,13 +135,6 @@ sign-in at the global ceiling for everyone, an accepted gap that only an
 allow list or owner lockout would close. Forced Argon2 work stays near one
 verification every three seconds.
 
-A waiting reset's page takes the owner password at `POST /finish-update`,
-with no session or cookie, to authorize that one request
-([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-the-reset-step-is-built-before-its-first-use-2156)).
-It needs the exact Host and Origin, a 4 KiB body, a per-process token and the
-page's keyed digest of the ledger, and counts attempts in memory at sign-in's
-limits. The reset runs only while the ledger still matches the digest.
-
 ### Requests and CSRF
 
 - Exact Host is enforced on every request, exact Origin on every unsafe one.
@@ -179,8 +172,7 @@ refused shows the description as written
 ### Responses and caching
 
 Every response has a restrictive same-origin CSP, frame denial,
-`no-referrer` and `nosniff`, plus HSTS under browser HTTPS; the reset page
-alone sets `same-origin`, so its form carries its Origin. Fonts are
+`no-referrer` and `nosniff`, plus HSTS under browser HTTPS. Fonts are
 vendored. Errors are fixed value-free codes.
 
 Everything is `private, no-store` except content-hashed assets and
@@ -218,8 +210,9 @@ rather than run mismatched authority.
 
 ### Find this book
 
-The [Find this book](../product/find-this-book.md) routes are addressed by connection,
-library and item. The link view, search and preview need the session; search, choose
+The [Find this book](../product/find-this-book.md) routes read and write
+only through named application operations, addressed by connection, library
+and item. The link view, search and preview need the session; search, choose
 and withdraw are unsafe requests under every check above, with the CSRF token
 checked before the body is read. Bodies are bounded at 16 KiB for a search
 and 4 KiB for a withdrawal. A work that could not finish, or whose library
@@ -228,8 +221,9 @@ has no searchable source, is refused before any request.
 A search is refused, before any request, unless its title and authors pass
 the owner-entered text rule, its ISBN has a valid checksum and its ASIN
 matches the ASIN grammar. One runs at a time per session and 30 per source per
-sliding hour. The search sends one request in the source's existing shape,
-and is refused while the source defers or its pacer is busy
+sliding hour. A source with a current recovery deferral is refused, and one
+whose shared pacer cannot admit it within 10 seconds is refused as busy. The
+search sends one request in the source's existing shape
 ([provider egress](provider-egress.md#owner-search)).
 
 Search state is held only in process memory, keyed by a digest of the session
@@ -241,10 +235,12 @@ restart.
 
 A preview is served only to the session that owns the search, only for a
 position on that search's cards, and refused, as the write-plan export is,
-when `Sec-Fetch-Site` is present and not `same-origin`. It is fetched and
-re-encoded as [provider egress](provider-egress.md#owner-search) says, into a
-bounded PNG kept with the search, served `private, no-store` and never a
-cover candidate.
+when `Sec-Fetch-Site` is present and not `same-origin`. It is fetched only
+from the cover URL the source's adapter admits, only while the connection's
+cover switch is on, and
+decoded and re-encoded to a bounded PNG in the cover child. It is kept with the
+search, served `private, no-store`, never written to disk or the artifact
+store, and never a cover candidate.
 
 Choose records from the server's retained card, never from an identity the
 browser sends. Choose and withdraw each need an `Idempotency-Key` of 16 to 128
@@ -253,14 +249,16 @@ request returns the stored answer, even after the search expired, and a
 different request under it is refused `idempotency_conflict`. Choose then
 refuses a card that names no record, a scope the card lacks, a work
 whose catalogue identity changed, and a link that changed since the search.
-Withdraw is refused unless the row it names is current. A fault after the
-link and the work's fresh mark commit together answers `503 unavailable`, and
-the browser asks the owner to check the link before choosing again.
+Withdraw is refused unless the row it names is current. The link row and the
+work's fresh mark commit in one transaction. A fault after
+it answers `503 unavailable`, and the browser asks the owner to check the
+link before choosing again.
 
 An [identifiers file](../reference/identifiers-file.md) is sent as its own
 `text/plain` bytes and refused above 1 MiB before it is read, then
 decoded as strict UTF-8 and parsed in process in linear time. Its paths are matched in memory only: no path, row or item ID is
-kept, logged or answered. Import and withdraw each need an `Idempotency-Key`.
+kept, logged or answered. The preview is held in process memory for its
+session for 15 minutes. Import and withdraw each need an `Idempotency-Key`.
 An import's links, its record and its event commit in one transaction, and
 Withdraw this import changes only links still current.
 
@@ -358,9 +356,9 @@ an XML or container parser.
 - Sidecars are opened `O_NOFOLLOW` and `O_NONBLOCK`, regular files
   only, at most 8 per item and 1 MiB each, track-bound documents first.
   Audiobookshelf's own `metadata.json` and `metadata.abs` are digested and
-  never handed to a child, nor is a folder-level document beside another
-  item's audio or ebook file, or beside an item whose file list is unknown.
-  No archive member is opened.
+  never handed to a child. A folder-level document beside another item's audio
+  or ebook file, or beside an item whose file list is unknown, is never
+  handed to a child. No archive member is opened.
 - The OPF reader is two linear scanners: each tag closes within 4 KiB, names
   within 64 characters, at most 64 matches, and no DTD or entity beyond the
   five XML escapes is resolved. A JSON document is parsed whole within 1 MiB;
@@ -449,8 +447,8 @@ known refusals and never kept; a lab's are not read.
 
 ### No local reviewer process
 
-Every reviewer is one HTTPS request from the serving process; the image
-ships no
+Every reviewer is one HTTPS request from the serving process
+([ADR-0109](decisions/0109-direct-lab-reviewer-access.md)); the image ships no
 reviewer binary, sandbox or sign-in store. The container is non-root,
 read-only, capability-free and no-new-privileges, with PID and memory ceilings,
 under Docker's default seccomp profile
@@ -485,7 +483,7 @@ on, writes unread.
 
 ## Decision and write authority
 
-Only these project authority into the guarded effect pipeline: an
+Only these project authority, and only into the guarded effect pipeline: an
 owner `accept` or `owner_entered`, an owner `keep_current` as a corrective
 write back to the case target, a sealed qualified automatic decision
 (`candidate`), or, with its switch on, a ready rewrite from the description
@@ -519,7 +517,7 @@ asks the same question, within a release or after a regeneration; an unwritten
 cover only when a later case's first comparison offers its exact picture.
 The carried row names its original and grants exactly what it granted, under
 current consent and every write guard. It is the one owner decision not made by
-an owner request.
+an owner request, and the one exception to preparation creating none.
 
 Owner-entered text is refused, never rewritten, unless it is 1 to 512 code
 points of NFC text with no control, path, credential or URI. No automatic path
@@ -707,12 +705,12 @@ In-memory caches ([sizes](data-privacy.md#what-surfaces-show)) hold only
 admitted documents, never credentials, and grant no authority. Browse, detail
 and worker documents are reused by exact text, row checks still run, and a
 refusal is never cached
-([ADR-0083](decisions/0083-validated-browse-document-reuse.md)). Activity's
-facts sit in an owner-only file, checked against digests and source rows
+([ADR-0083](decisions/0083-validated-browse-document-reuse.md)). Activity
+facts are re-verified against source rows
 ([activity reads](sqlite-topology.md#activity-reads)); an out-of-band edit
-may show briefly, but Activity feeds no write. Library, Attention and Activity
-each read one snapshot and fail closed on a malformed row; consent grants and
-claims read the writable store afresh.
+may show briefly there, but Activity feeds no write. Library, Attention
+and Activity each read one snapshot and fail closed on a malformed row;
+consent grants and claims read the writable store afresh.
 
 ### Diagnostics and support
 

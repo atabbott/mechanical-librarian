@@ -87,7 +87,7 @@ class OwnerResponsivenessFixture:
     ) -> None:
         self.root = root
         self.database = root / "reports.sqlite"
-        self.activity_facts = ActivityFactStore(root / "activity-facts.sqlite")
+        self.activity_facts = ActivityFactStore()
         # As a store root does, Activity receives what validation parsed.
         self.activity_documents = ActivityDocuments()
         self._close_external_actors: Callable[[], None] | None = None
@@ -641,16 +641,15 @@ def measure_owner_routes(
         }
         for name, rows in values.items()
     }
-    contents = fixture.activity_facts.contents()
-    assert contents is not None
+    snapshot = fixture.activity_facts.snapshot()
+    assert snapshot is not None
+    assert snapshot.accounted_bytes <= 64 * 1024 * 1024
     return {
         "routes": summary,
         "misses": misses,
         "preparation_progress": preparation_progress,
-        "activity_facts": len(contents.facts),
-        "activity_fact_file_bytes": (fixture.root / "activity-facts.sqlite")
-        .stat()
-        .st_size,
+        "activity_facts": len(snapshot.facts),
+        "activity_accounted_bytes": snapshot.accounted_bytes,
     }
 
 

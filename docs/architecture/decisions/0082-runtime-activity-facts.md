@@ -5,7 +5,6 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: none
-- Amended by: ADR-0117 (the facts live in their own file; no memory bound)
 
 ## Context
 

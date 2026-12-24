@@ -315,9 +315,7 @@ class _InstalledRepositoryTopology:
     def open(cls, database: Path) -> _InstalledRepositoryTopology:
         instance = cls()
         instance._database = database
-        instance.activity_facts = ActivityFactStore(
-            database.with_name("activity-facts.sqlite")
-        )
+        instance.activity_facts = ActivityFactStore()
         instance.web_state_owner = open_repository(
             database, create=True, cross_thread=True, admission=OperationAdmission()
         )

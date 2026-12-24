@@ -16703,16 +16703,6 @@
             "title": "Regeneration Id",
             "type": "string"
           },
-          "reset": {
-            "items": {
-              "maxLength": 200,
-              "minLength": 1,
-              "type": "string"
-            },
-            "maxItems": 16,
-            "title": "Reset",
-            "type": "array"
-          },
           "restore_point_kept": {
             "title": "Restore Point Kept",
             "type": "boolean"
@@ -16752,8 +16742,7 @@
           "reviewer_requests",
           "writes_kept_for_readback",
           "added_destinations",
-          "restore_point_kept",
-          "reset"
+          "restore_point_kept"
         ],
         "title": "_UpgradeNotice",
         "type": "object"
@@ -16772,8 +16761,8 @@
             ]
           },
           "schema_version": {
-            "const": "upgrade-notice-v5",
-            "default": "upgrade-notice-v5",
+            "const": "upgrade-notice-v4",
+            "default": "upgrade-notice-v4",
             "title": "Schema Version",
             "type": "string"
           }

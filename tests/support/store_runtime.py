@@ -206,8 +206,6 @@ class StoreRuntime:
 
     def close(self) -> None:
         self.stop()
-        if self.activation is not None:
-            self.activation.close()
         self.control.close()
 
 

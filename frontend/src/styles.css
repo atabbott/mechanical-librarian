@@ -1379,8 +1379,6 @@ html[data-reduced-motion='always-reduced'] * { scroll-behavior:auto!important; a
 .cm-upgrade-notice-group li > :is(a, span) { display:inline-flex; min-height:44px; align-items:center; }
 .cm-upgrade-notice-group li > a { min-width:44px; }
 .cm-upgrade-notice-group button { margin-bottom:.4rem; }
-/* What the upgrade reset leads the notice, so it starts as the sentences do (#2156). */
-.cm-upgrade-notice-reset > p { margin-top:.25rem; }
 /* In the Attention rail the brief keeps Dismiss beside it, with less inset,
    so the field rows below move as little as they can. The sentence keeps a
    rem basis, so at enlarged text Dismiss wraps below it rather than

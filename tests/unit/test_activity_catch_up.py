@@ -2,12 +2,9 @@
 
 ADR-0082 as amended by #1225 projects at most ``_PROJECT_CANDIDATES`` affected
 candidates in one read transaction and leaves the rest pending, and a state
-with pending candidates is never served. ADR-0117 keeps that state in the
-facts file and builds it in the projector's steps: a generation whose start-up
-check and pending projection have not finished serves the canonical path and
-runs none of that work on a request. Each oracle here compares the borrower's
-pages with the canonical projection, and its admitted state with a full
-witness and an unbounded rebuild, across bounded steps, writes committed
+with pending candidates is never served. Each oracle here compares the
+borrower's pages with the canonical projection, and its admitted state with a
+full witness and an unbounded rebuild, across bounded steps, writes committed
 between them and the refusals a step can meet.
 """
 
@@ -22,10 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import (
-    activity_facts,
-    field_effect_activity,
-)
+from mechanical_librarian.adapters.persistence import activity_facts
 from mechanical_librarian.adapters.persistence.activity_facts import (
     ActivityFact,
     ActivityFactStore,
@@ -50,7 +44,6 @@ from tests.support.field_effects import (  # noqa: F401
 )
 from tests.unit.test_activity_fact_witness import (  # noqa: F401
     _blob_write,
-    _facts_path,
     _full_witness,
     _Ledger,
     _outcome,
@@ -79,34 +72,10 @@ def _bound(monkeypatch: pytest.MonkeyPatch, candidates: int) -> None:
     )
 
 
-def _borrower(value: _Ledger, *, ready: bool = False) -> SQLiteMetadataReportRepository:
-    """A new generation on a new facts file; ``ready`` takes all its steps."""
+def _borrower(value: _Ledger) -> SQLiteMetadataReportRepository:
     borrower = open_repository(value.path, create=False, authority=value.root.authority)
-    borrower.configure_activity_page_reader(ActivityFactStore(_facts_path(value.path)))
-    if ready:
-        borrower.initialize_activity_facts()
-        assert borrower._field_effect_activity._activity_fact_ready
+    borrower.configure_activity_page_reader(ActivityFactStore())
     return borrower
-
-
-def _checked(repository: SQLiteMetadataReportRepository) -> None:
-    """Take steps until the generation's start-up check has finished."""
-    activity = repository._field_effect_activity
-    for _ in range(100):
-        activity._activity_fact_step()
-        store = activity._activity_facts
-        assert store is not None
-        status = store.status(activity._activity_fact_borrower)
-        assert status is not None
-        if status.checked:
-            return
-    raise AssertionError("the start-up check never finished")
-
-
-def _backlog(value: _Ledger, start: int = 40, count: int = 12) -> None:
-    """Commit owner choices whose candidates a ready borrower must catch up."""
-    for index in range(start, start + count):
-        _record_decision(value.root, index)
 
 
 def _page(repository: SQLiteMetadataReportRepository) -> object:
@@ -168,10 +137,8 @@ def test_a_waiting_writer_waits_behind_one_bounded_step_at_most(
     before any step runs and retry as a whole.
     """
     bound = 2
-    borrower = _borrower(ledger, ready=True)
-    before = set(ledger.snapshot().facts)
-    _backlog(ledger)
     _bound(monkeypatch, bound)
+    borrower = _borrower(ledger)
     writer = open_repository(
         ledger.path, create=False, authority=ledger.root.authority, cross_thread=True
     )
@@ -198,13 +165,14 @@ def test_a_waiting_writer_waits_behind_one_bounded_step_at_most(
     def counted(
         store: ActivityFactStore,
         reader: sqlite3.Connection,
-        project: Callable[[set[Candidate]], dict[Candidate, ActivityFact]],
-        *arguments: object,
+        project: Callable[[set[Candidate] | None, int], dict[Candidate, ActivityFact]],
         **options: object,
     ) -> object:
         projected.append(0)
 
-        def observed(candidates: set[Candidate]) -> dict[Candidate, ActivityFact]:
+        def observed(
+            candidates: set[Candidate] | None, budget: int
+        ) -> dict[Candidate, ActivityFact]:
             if waited and len(projected) - 1 > waited[0]:
                 # A later step reads only once the writer has committed.
                 assert reader.execute(TOUCHED).fetchone() == (written,)
@@ -215,24 +183,18 @@ def test_a_waiting_writer_waits_behind_one_bounded_step_at_most(
                 while not _locked(ledger.path):
                     assert time.monotonic() < deadline, "the writer never waited"
                     time.sleep(0.001)
-            facts = project(candidates)
+            facts = project(candidates, budget)
             projected[-1] += len(facts)
             return facts
 
-        return refresh(store, reader, observed, *arguments, **options)  # type: ignore[arg-type]
+        return refresh(store, reader, observed, **options)  # type: ignore[arg-type]
 
     monkeypatch.setattr(ActivityFactStore, "refresh", counted)
     try:
         served = _page(borrower) if route == "page" else _snapshot_page(borrower)
         thread.join(10)
         assert outcome == ["committed"]
-        # Every candidate the owner choices reached was projected, a bounded
-        # share at a time.
-        after = borrower._field_effect_activity._activity_facts
-        assert after is not None
-        contents = after.contents()
-        assert contents is not None
-        total = len(set(contents.facts) - before)
+        total = len(ledger.snapshot().facts)
         assert total > 5 * bound
         assert waited and projected[waited[0]] <= bound
         assert sum(projected) >= total
@@ -241,7 +203,7 @@ def test_a_waiting_writer_waits_behind_one_bounded_step_at_most(
         # The read itself finished the catch-up and was served from the store.
         store = borrower._field_effect_activity._activity_facts
         assert store is not None
-        state = store.contents()
+        state = store.snapshot()
         assert state is not None and not state.pending
         assert _pages(borrower) == _pages(ledger.canonical)
     finally:
@@ -255,16 +217,15 @@ def test_bounded_construction_admits_exactly_one_unbounded_projection(
     monkeypatch: pytest.MonkeyPatch,
     bound: int,
 ) -> None:
-    """Construction from an empty file takes the projector's bounded steps."""
     unbounded = ledger.snapshot()
     _bound(monkeypatch, bound)
-    borrower = _borrower(ledger, ready=True)
+    borrower = _borrower(ledger)
     try:
         assert len(unbounded.facts) > bound
         assert _pages(borrower) == _pages(ledger.canonical)
         store = borrower._field_effect_activity._activity_facts
         assert store is not None
-        admitted = store.contents()
+        admitted = store.snapshot()
         assert admitted is not None and not admitted.pending
         assert admitted.facts == unbounded.facts
         assert admitted.ordered == unbounded.ordered
@@ -278,19 +239,16 @@ def test_a_pending_state_holds_exact_facts_and_is_never_served(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One step admits exact facts for what it projected, and nothing is served
-    from it. Before the generation's first complete publication a request
-    first takes bounded steps of the build, and serves canonical while it is
-    unfinished; afterwards the first two attempts retry, and the last serves
-    canonical."""
+    from it: the first two attempts retry, and the last serves canonical."""
     unbounded = ledger.snapshot()
     _bound(monkeypatch, 3)
     borrower = _borrower(ledger)
     activity = borrower._field_effect_activity
     try:
-        _checked(borrower)
+        activity._activity_fact_step()
         store = activity._activity_facts
         assert store is not None
-        state = store.contents()
+        state = store.snapshot()
         assert state is not None and len(state.pending) == len(unbounded.facts) - 3
         assert set(state.facts).isdisjoint(state.pending)
         assert state.facts == {key: unbounded.facts[key] for key in state.facts}
@@ -298,56 +256,25 @@ def test_a_pending_state_holds_exact_facts_and_is_never_served(
         admissions: list[object] = []
         admit = activity._admit_activity_facts
 
-        def counted(store: ActivityFactStore, **options: bool) -> object:
-            admitted = admit(store, **options)
+        def counted(store: ActivityFactStore) -> object:
+            admitted = admit(store)
             admissions.append(admitted)
-            steps.append(options.get("step", False))
             return admitted
 
-        steps: list[bool] = []
-        monkeypatch.setattr(activity, "_admit_activity_facts", counted)
-        # Steps of the request's own share of the build; none is a step
-        # past their budget, and the page is exact whichever path serves it.
-        monkeypatch.setattr(
-            field_effect_activity, "_ACTIVITY_REQUEST_STEP_SECONDS", 0.0
-        )
-        assert _page(borrower) == _page(ledger.canonical)
-        assert steps == [True]
-        current = store.contents()
-        assert current is not None and len(current.pending) < len(state.pending)
-        assert not activity._activity_fact_ready
-        admissions.clear()
-        monkeypatch.undo()
-        _bound(monkeypatch, 3)
-        borrower.initialize_activity_facts()
-        current = store.contents()
-        assert current is not None and not current.pending
-        assert current.facts == unbounded.facts
-        assert current.ordered == unbounded.ordered
-        # A ready generation never serves a pending state either.
-        _backlog(ledger)
         monkeypatch.setattr(activity, "_catch_up_activity_facts", lambda: None)
         monkeypatch.setattr(activity, "_admit_activity_facts", counted)
         assert _page(borrower) == _page(ledger.canonical)
         assert len(admissions) == 3
         assert activity._activity_facts is store
-        current = store.contents()
+        current = store.snapshot()
         assert current is not None and current.pending
         monkeypatch.undo()
         _bound(monkeypatch, 3)
         assert _pages(borrower) == _pages(ledger.canonical)
-        current = store.contents()
+        current = store.snapshot()
         assert current is not None and not current.pending
-        rebuilt = _borrower(ledger, ready=True)
-        try:
-            other = rebuilt._field_effect_activity._activity_facts
-            assert other is not None
-            expected = other.contents()
-            assert expected is not None
-            assert current.facts == expected.facts
-            assert current.ordered == expected.ordered
-        finally:
-            rebuilt.close()
+        assert current.facts == unbounded.facts
+        assert current.ordered == unbounded.ordered
     finally:
         borrower.close()
 
@@ -417,7 +344,6 @@ def test_an_unreadable_document_refuses_exactly_across_bounded_steps(
     assert any(type(page) is tuple for page in expected)
     borrower = _borrower(ledger)
     try:
-        borrower.initialize_activity_facts()
         assert _pages(borrower) == expected
     finally:
         borrower.close()
@@ -463,6 +389,22 @@ def test_witness_encoding_is_injective_where_lossy_encodings_collide() -> None:
     assert len({activity_facts._encoded(row) for row in rows}) == len(rows)
 
 
+def test_witness_bytes_count_every_value_and_binding(
+    ledger: _Ledger,  # noqa: F811
+) -> None:
+    """The 64 MiB bound counts each witness's key, value and bindings."""
+    state = ledger.snapshot()
+    for table, rows in state.witnesses.items():
+        assert state.witness_bytes[table] == sum(
+            len(key[0])
+            + len(key[1])
+            + len(witness.value)
+            + sum(len(k[0]) + len(k[1]) for k in witness.dependencies | witness.aliases)
+            + sum(len(kind) + len(identity) for kind, identity in witness.candidates)
+            for key, witness in rows.items()
+        )
+
+
 def test_a_step_whose_file_moves_during_its_refresh_refuses_and_keeps_its_stamp(
     ledger: _Ledger,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -472,7 +414,7 @@ def test_a_step_whose_file_moves_during_its_refresh_refuses_and_keeps_its_stamp(
     borrower = _borrower(ledger)
     activity = borrower._field_effect_activity
     try:
-        _checked(borrower)
+        activity._activity_fact_step()
         stamp = activity._activity_fact_stamp
         assert stamp is not None
         identity = activity._activity_database_identity
@@ -493,12 +435,13 @@ def test_a_step_whose_file_moves_during_its_refresh_refuses_and_keeps_its_stamp(
         borrower.close()
 
 
-def test_a_nul_identity_releases_the_store(
+def test_a_nul_identity_keeps_the_one_unbounded_construction(
     effects: _EffectEnvironment,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An explicit candidate set cannot name a NUL identity, so a ledger that
-    witnesses one releases its store and serves the canonical path."""
+    witnesses one is constructed by the one unbounded projection, exactly as
+    without the bound, and falls back only when a refresh touches it."""
     _bound(monkeypatch, 1)
     root = effects.repository
     report = synthetic_audiobook_isbn_reason_report("conflict")
@@ -526,32 +469,42 @@ def test_a_nul_identity_releases_the_store(
         row,
     )
     root._connection.commit()
+    projected: list[set[Candidate] | None] = []
+
+    def project(
+        candidates: set[Candidate] | None, _budget: int
+    ) -> dict[Candidate, ActivityFact]:
+        projected.append(candidates)
+        return {}
+
+    connection = sqlite3.connect(f"file:{effects.database_path}?mode=ro", uri=True)
+    try:
+        connection.execute("BEGIN")
+        state = ActivityFactStore().refresh(connection, project)
+    finally:
+        connection.close()
+    assert state is not None and not state.pending
+    witnessed = {
+        candidate
+        for rows in state.witnesses.values()
+        for node in rows.values()
+        for candidate in node.candidates
+    }
+    assert len(witnessed) > 1
+    assert any("\x00" in identity for _, identity in witnessed)
+    assert projected == [None]
     reader = open_repository(
         effects.database_path, create=False, authority=root.authority
     )
     canonical = open_repository(
         effects.database_path, create=False, authority=root.authority
     )
-    store = ActivityFactStore(_facts_path(effects.database_path))
-    reader.configure_activity_page_reader(store)
+    reader.configure_activity_page_reader(ActivityFactStore())
     try:
-        reader.initialize_activity_facts()
-        contents = store.contents()
-        assert contents is not None
-        witnessed = {
-            candidate
-            for rows in contents.witnesses.values()
-            for node in rows.values()
-            for candidate in node.candidates
-        }
-        assert len(witnessed) > 1
-        assert any("\x00" in identity for _, identity in witnessed)
-        assert reader._field_effect_activity._activity_facts is None
         assert _pages(reader) == _pages(canonical)
     finally:
         reader.close()
         canonical.close()
-        store.close()
 
 
 def _readiness(repository: SQLiteMetadataReportRepository) -> object:
@@ -577,7 +530,7 @@ def test_readiness_runs_no_catch_up_between_its_check_and_its_snapshot(
         activity._activity_fact_step()
         store = activity._activity_facts
         assert store is not None
-        state = store.contents()
+        state = store.snapshot()
         assert state is not None and state.pending
         steps: list[str] = []
         monkeypatch.setattr(
@@ -588,8 +541,7 @@ def test_readiness_runs_no_catch_up_between_its_check_and_its_snapshot(
         )
         assert _readiness(borrower) == _readiness(ledger.canonical)
         assert steps == []
-        current = store.contents()
-        assert current is not None and current.version == state.version
+        assert store.snapshot() is state
     finally:
         borrower.close()
 
@@ -598,9 +550,8 @@ def test_a_busy_step_leaves_the_read_that_follows_to_finish_exactly(
     ledger: _Ledger,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    borrower = _borrower(ledger, ready=True)
-    _backlog(ledger)
     _bound(monkeypatch, 2)
+    borrower = _borrower(ledger)
     activity = borrower._field_effect_activity
     monkeypatch.setattr(activity, "_activity_page_busy_retry_seconds", 0)
     step = activity._activity_fact_step
@@ -619,7 +570,7 @@ def test_a_busy_step_leaves_the_read_that_follows_to_finish_exactly(
         assert len(calls) > 1
         store = activity._activity_facts
         assert store is not None
-        state = store.contents()
+        state = store.snapshot()
         assert state is not None and not state.pending
         assert _pages(borrower) == _pages(ledger.canonical)
     finally:
@@ -631,9 +582,8 @@ def test_steps_that_leave_as_many_pending_stop_and_the_last_attempt_is_canonical
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Four steps in a row that pending does not shrink end each catch-up."""
-    borrower = _borrower(ledger, ready=True)
-    _backlog(ledger)
     _bound(monkeypatch, 2)
+    borrower = _borrower(ledger)
     activity = borrower._field_effect_activity
     calls: list[None] = []
 
@@ -667,15 +617,7 @@ def test_bounded_steps_take_each_review_case_candidates_together(
             direct = {key for key in node.dependencies if key[0] == "review_cases"}
             for candidate in node.candidates:
                 cases.setdefault(candidate, set()).update(direct)
-    with ledger.store._held() as db:
-        graph = activity_facts._Graph(db, {})
-        order = sorted(
-            cases,
-            key=lambda candidate: (
-                graph.grouping(candidate),
-                activity_facts._candidate_blobs(candidate),
-            ),
-        )
+    order = activity_facts._by_review_case(state.witnesses, set(cases))
     assert sorted(order) == sorted(cases)
     positions: dict[object, list[int]] = {}
     for position, candidate in enumerate(order):
@@ -685,3 +627,27 @@ def test_bounded_steps_take_each_review_case_candidates_together(
     assert spread
     for found in spread:
         assert found == list(range(found[0], found[0] + len(found)))
+
+
+def test_a_pending_state_counts_its_pending_identities_toward_the_bound(
+    ledger: _Ledger,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _bound(monkeypatch, 3)
+    borrower = _borrower(ledger)
+    activity = borrower._field_effect_activity
+    try:
+        activity._activity_fact_step()
+        store = activity._activity_facts
+        assert store is not None
+        state = store.snapshot()
+        assert state is not None and state.pending and not state.ordered
+        assert state.accounted_bytes == (
+            activity_facts._CURSOR_BYTES
+            + sum(len(table) + activity_facts._MARK_BYTES for table in state.marks)
+            + sum(state.witness_bytes.values())
+            + state.fact_bytes
+            + sum(len(kind) + len(identity) for kind, identity in state.pending)
+        )
+    finally:
+        borrower.close()

@@ -138,12 +138,9 @@ in their own commit, for Python and TypeScript alike.
   a new index pin;
   **Ledger migration** when it changes the ledger, with a new
   `LEDGER_FORMAT_VERSION`, one migration step from the previous version and
-  that version's frozen fixture. When a ledger change cannot keep the meaning
-  of some ledger tables, that step is a reset step, which names the tables it
-  empties and runs only once the owner confirms it with the owner password;
-  **Clean rebuild required** is left for a change that cannot keep a table no
-  reset may empty, with its own decision record
-  ([ADR-0108](docs/architecture/decisions/0108-ledger-and-derived-state.md#amendment-the-reset-step-is-built-before-its-first-use-2156)).
+  that version's frozen fixture; or **Clean rebuild required** when a ledger
+  change cannot keep its meaning, with its own decision record
+  ([ADR-0108](docs/architecture/decisions/0108-ledger-and-derived-state.md)).
 - Keep unrelated refactoring out, and never weaken a test, type, linter or
   safety gate to make a change pass.
 - Pass every check below.

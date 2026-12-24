@@ -87,10 +87,6 @@ class RegenerationNotice:
     # Writes that may have reached Audiobookshelf, which the regeneration
     # kept for their read-back (#2200); 0 for one before it counted them.
     writes_kept_for_readback: int = 0
-    # What the ledger migrations of the regenerations since the last
-    # dismissed one reset, each step's words in run order, a word two runs
-    # name listed once (#2156).
-    reset: tuple[str, ...] = ()
 
 
 class RegenerationNoticeStore(Protocol):

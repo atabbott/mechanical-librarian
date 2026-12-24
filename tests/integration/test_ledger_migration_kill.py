@@ -8,11 +8,6 @@ second call inside the transaction, or as the transaction commits. The
 retained copy holds the ledger as it was; the server's own open refuses and
 changes nothing; the rerun recovers the journal and completes the migration
 with every decision, the record and its events as they were.
-
-A step that resets (#2156) runs only on a start the owner confirmed: the
-child takes the waiting page's digest from a first start and starts again
-with it, and is killed inside the step after its tables were emptied, or as
-the transaction commits; the rerun empties them and keeps everything else.
 """
 
 from __future__ import annotations
@@ -50,23 +45,19 @@ from mechanical_librarian.application.regenerate_derived import (
     regenerate_derived,
     upgrade_on_start,
 )
-entry, moment, resets = sys.argv[2], sys.argv[3], tuple(sys.argv[4:])
-# A confirmed reset's step runs on two dry runs before its transaction.
-inside = 3 if resets else 2
+entry, moment = sys.argv[2], sys.argv[3]
 calls = []
 def kill(statement):
     if statement == "COMMIT":
         os.kill(os.getpid(), signal.SIGKILL)
 def migrate(connection):
     calls.append(None)
-    killing = len(calls) == inside and moment in {"inside", "commit"}
+    killing = len(calls) == 2 and moment in {"inside", "commit"}
     if killing:
         # Spilling every page syncs the journal and writes the database
         # itself, so only the journal's rollback restores it.
         connection.execute("PRAGMA cache_size=1")
     connection.execute("UPDATE owner_field_answers SET recorded_at=recorded_at")
-    for table in resets:
-        assert connection.execute(f"SELECT 1 FROM {table}").fetchone() is None
     if killing and moment == "inside":
         os.kill(os.getpid(), signal.SIGKILL)
     if killing:
@@ -78,10 +69,7 @@ def verify(source, copy):
     real_verify(source, copy)
 regeneration._verify_copy = verify
 ledger_migrations.LEDGER_MIGRATIONS = (
-    *ledger_migrations.LEDGER_MIGRATIONS,
-    LedgerMigration(
-        7, migrate, resets=resets, reset_words=("Links to sources",) if resets else ()
-    ),
+    *ledger_migrations.LEDGER_MIGRATIONS, LedgerMigration(7, migrate),
 )
 ledger_migrations.CONSENT_ENVELOPES[8] = ledger_migrations.CONSENT_ENVELOPES[7]
 schema.LEDGER_FORMAT_VERSION = 8
@@ -90,16 +78,7 @@ def configuration():
     raise FileNotFoundError
 store = SQLiteRegenerationStore(Path(sys.argv[1]), lambda: 1_800_000_000)
 if entry == "start":
-    waiting = upgrade_on_start(store, configuration=configuration, grace_seconds=0)
-    if resets:
-        assert type(waiting).__name__ == "ResetPending", waiting
-        waiting = upgrade_on_start(
-            store,
-            configuration=configuration,
-            grace_seconds=0,
-            confirmation=waiting.digest,
-        )
-    print(waiting, len(calls))
+    print(upgrade_on_start(store, configuration=configuration, grace_seconds=0), len(calls))
 else:
     outcome = regenerate_derived(
         store, retire_pending=False, configuration=configuration
@@ -108,11 +87,9 @@ else:
 """
 
 
-def _child(
-    path: Path, entry: str, moment: str, resets: tuple[str, ...] = ()
-) -> subprocess.CompletedProcess[str]:
+def _child(path: Path, entry: str, moment: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-c", _CHILD, str(path), entry, moment, *resets],
+        [sys.executable, "-c", _CHILD, str(path), entry, moment],
         capture_output=True,
         text=True,
         timeout=120,
@@ -196,46 +173,5 @@ def test_a_kill_during_the_migration_rolls_back_and_the_rerun_completes(
             "SELECT ledger_format_version_before,ledger_format_version_after "
             "FROM derived_regenerations ORDER BY regeneration_id DESC LIMIT 1"
         ).fetchone() == (7, 8)
-    finally:
-        connection.close()
-
-
-_LINKS = ("owner_links", "identifier_import_events", "identifier_imports")
-
-
-@pytest.mark.parametrize("moment", ["inside", "commit"], ids=["inside", "commit"])
-def test_a_kill_inside_a_confirmed_reset_rolls_back_and_the_rerun_completes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str
-) -> None:
-    path = _copy(tmp_path / "data")
-    before = ledger_dump(path)
-    assert all(before[table] for table in _LINKS)
-    sha = hashlib.sha256(path.read_bytes()).hexdigest()
-    killed = _child(path, "start", moment, _LINKS)
-    assert killed.returncode == -signal.SIGKILL, killed.stderr
-    (alias,) = path.parent.glob(".metadata-report-binding-*.sqlite")
-    assert Path(f"{alias}-journal").stat().st_size > 0
-    assert hashlib.sha256(path.read_bytes()).hexdigest() != sha
-    retained = path.parent / "regeneration-backup" / "epoch-1.sqlite3"
-    assert ledger_dump(retained) == before
-    chain(monkeypatch, *ledger_migrations.LEDGER_MIGRATIONS, identity(7), current=8)
-    files = _state(path.parent)
-    with pytest.raises(LedgerMigrationRequired):
-        open_repository(path, create=False, recover_stale_bindings=True)
-    assert _state(path.parent) == files
-    monkeypatch.undo()
-    rerun = _child(path, "start", "complete", _LINKS)
-    assert (rerun.returncode, rerun.stdout.split()) == (0, ["None", "3"]), rerun.stderr
-    assert not alias.exists()
-    after = ledger_dump(path)
-    assert all(after[table] == [] for table in _LINKS)
-    assert {t: r for t, r in _kept(after).items() if t not in _LINKS} == {
-        t: r for t, r in _kept(before).items() if t not in _LINKS
-    }
-    connection = sqlite3.connect(path)
-    try:
-        assert connection.execute(
-            "SELECT ledger_format_version FROM ledger_meta"
-        ).fetchone() == (8,)
     finally:
         connection.close()

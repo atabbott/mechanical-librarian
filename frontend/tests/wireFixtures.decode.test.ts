@@ -70,9 +70,8 @@ describe('captured wire fixtures', () => {
   // operations removed with it (#2056), plus the labs read, write and clear
   // (#2056), the duplicates read (#1342), the restore point read (#2164),
   // the upgrade notice after a start set work aside (#2155), the three
-  // reads of covers beside a close link (#2220), the two reads of covers
-  // while a recording is not admitted (#2239) and the upgrade notice after
-  // a confirmed reset (#2156).
+  // reads of covers beside a close link (#2220) and the two reads of covers
+  // while a recording is not admitted (#2239).
   it('has a capture for every operation 2a-i records', () => {
     expect(Object.keys(captures)).toHaveLength(41)
   })

@@ -147,7 +147,6 @@ def test_the_notice_reads_the_ledger_after_a_real_regeneration(
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
-                "reset": [],
             }
 
             store.publish(
@@ -171,7 +170,6 @@ def test_the_notice_reads_the_ledger_after_a_real_regeneration(
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
-                "reset": [],
             }
 
             headers = {
@@ -316,7 +314,6 @@ def test_an_idle_notice_with_answers_not_yet_checked_sends_their_count(
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
-                "reset": [],
             }
     finally:
         store.close()
@@ -347,7 +344,6 @@ def test_a_carried_description_after_a_real_regeneration_reads_kept_over_the_wir
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
-                "reset": [],
             }
 
 
@@ -381,7 +377,6 @@ def test_a_carried_cover_after_a_real_regeneration_reads_kept_over_the_wire(
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": True,
-                "reset": [],
             }
         # The case's history projects its cover comparisons, so the served
         # application holds the comparison service, as the product does.

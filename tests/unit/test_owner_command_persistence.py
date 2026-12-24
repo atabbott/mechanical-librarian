@@ -665,10 +665,7 @@ def served(store: OwnerStore) -> Iterator[Callable[[], list[dict[str, Any]]]]:
         create=False,
         authority=store.repository.authority,
     )
-    borrower.configure_activity_page_reader(
-        ActivityFactStore(store.root / "activity-facts.sqlite")
-    )
-    borrower.initialize_activity_facts()
+    borrower.configure_activity_page_reader(ActivityFactStore())
 
     def read() -> list[dict[str, Any]]:
         rows = _served(store, borrower)
@@ -1929,10 +1926,7 @@ def test_the_served_activity_follows_a_write_that_verifies_after_a_keep(
         authority=store.repository.authority,
     )
     try:
-        borrower.configure_activity_page_reader(
-            ActivityFactStore(store.root / "activity-facts.sqlite")
-        )
-        borrower.initialize_activity_facts()
+        borrower.configure_activity_page_reader(ActivityFactStore())
         assert ("keep_current", "Kept Drama") in _genres_owner(_activity(store))
         assert _served(store, borrower) == _activity(store)
         store.publish(rewritten(_HELD, publisher="Changed Elsewhere"))
@@ -2493,10 +2487,7 @@ def test_a_keep_where_the_field_holds_what_the_case_read_is_a_plain_keep(
         authority=store.repository.authority,
     )
     try:
-        borrower.configure_activity_page_reader(
-            ActivityFactStore(store.root / "activity-facts.sqlite")
-        )
-        borrower.initialize_activity_facts()
+        borrower.configure_activity_page_reader(ActivityFactStore())
         store.write(
             store.decide(
                 "accept", {"kind": "list", "value": ["Fantasy"]}, destination="genres"

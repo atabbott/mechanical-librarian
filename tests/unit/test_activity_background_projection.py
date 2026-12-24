@@ -34,7 +34,6 @@ from mechanical_librarian.adapters.persistence.activity_documents import (
 )
 from mechanical_librarian.adapters.persistence.activity_facts import (
     ActivityFact,
-    ActivityFactStatus,
     ActivityFactStore,
     Candidate,
 )
@@ -93,7 +92,6 @@ from tests.unit.test_activity_catch_up import (
 )
 from tests.unit.test_activity_fact_witness import (  # noqa: F401
     _blob_write,
-    _facts_path,
     _full_witness,
     _Ledger,
     _outcome,
@@ -137,36 +135,18 @@ def _assert_exact(reader: SQLiteMetadataReportRepository, value: _Ledger) -> Non
     assert not state.pending
     assert state.witnesses == full.witnesses
     assert state.marks == full.marks
-    fresh = ActivityFactStore(_facts_path(value.path))
+    fresh = ActivityFactStore()
     rebuild = open_repository(value.path, create=False, authority=value.root.authority)
     try:
         rebuild.configure_activity_page_reader(fresh)
-        rebuild.initialize_activity_facts()
         assert _pages(rebuild) == _pages(value.canonical)
-        rebuilt = fresh.contents()
+        rebuilt = fresh.snapshot()
         assert rebuilt is not None
         assert state.facts == rebuilt.facts
         assert state.ordered == rebuilt.ordered
     finally:
         rebuild.close()
     assert _pages(reader) == _pages(value.canonical)
-
-
-def _pretend(
-    activity: field_effect_activity.SQLiteFieldEffectActivityRepository,
-    pending: Callable[[], int],
-) -> None:
-    """Make the reader's store report a checked state with ``pending`` left."""
-    store = activity._activity_facts
-    assert store is not None
-    status = store.status
-
-    def pretended(borrower: int) -> ActivityFactStatus | None:
-        head = status(borrower)
-        assert head is not None
-        return dataclasses.replace(head, pending=pending(), checked=True, current=True)
-
-    store.status = pretended  # type: ignore[method-assign]
 
 
 def _projecting(repository: SQLiteMetadataReportRepository) -> Callable[[], None]:
@@ -194,11 +174,10 @@ def _settled(repository: SQLiteMetadataReportRepository, timeout: float = 30) ->
             store = activity._activity_facts
             if store is None:
                 return True
-            head = store.status(activity._activity_fact_borrower)
+            head = store.snapshot()
             stamp = activity._activity_fact_stamp
             if (
                 head is not None
-                and head.checked
                 and not head.pending
                 and stamp is not None
                 and stamp[2] == head.version
@@ -219,17 +198,18 @@ def projected(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
     def counted(
         store: ActivityFactStore,
         reader: sqlite3.Connection,
-        project: Callable[[set[Candidate]], dict[Candidate, ActivityFact]],
-        *arguments: object,
+        project: Callable[[set[Candidate] | None, int], dict[Candidate, ActivityFact]],
         **options: object,
     ) -> object:
-        def observed(candidates: set[Candidate]) -> dict[Candidate, ActivityFact]:
-            facts = project(candidates)
+        def observed(
+            candidates: set[Candidate] | None, budget: int
+        ) -> dict[Candidate, ActivityFact]:
+            facts = project(candidates, budget)
             if threading.get_ident() == owner:
                 counts.append(len(facts))
             return facts
 
-        return refresh(store, reader, observed, *arguments, **options)  # type: ignore[arg-type]
+        return refresh(store, reader, observed, **options)  # type: ignore[arg-type]
 
     monkeypatch.setattr(ActivityFactStore, "refresh", counted)
     yield counts
@@ -243,24 +223,20 @@ def test_the_first_read_after_a_large_change_performs_no_catch_up(
     """Before #1231 the first request projected every changed candidate itself."""
     _bound(monkeypatch, 2)
     _poll(monkeypatch)
-    # Only projection that follows a change is counted here.
-    from mechanical_librarian.adapters.persistence import activity_facts
-
-    monkeypatch.setattr(activity_facts, "_RERENDER_FACTS", 0)
-    facts = ActivityFactStore(_facts_path(ledger.path))
+    facts = ActivityFactStore()
     history, _, _, close = open_field_effect_activity_readers(
         _configuration(), ledger.path, ledger.root.authority, None, facts
     )
     reader = cast("SQLiteMetadataReportRepository", history._repository)
     try:
         assert _settled(reader)
-        before = facts.status(reader._field_effect_activity._activity_fact_borrower)
+        before = facts.snapshot()
         assert before is not None
         for index in range(12):
             _record_decision(ledger.root, index)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            head = facts.status(reader._field_effect_activity._activity_fact_borrower)
+            head = facts.snapshot()
             if head is not None and head.version != before.version and _settled(reader):
                 break
             time.sleep(0.01)
@@ -368,7 +344,7 @@ def test_an_unreadable_document_stops_projection_and_refuses_as_canonical(
     borrower = open_repository(
         ledger.path, create=False, authority=ledger.root.authority, cross_thread=True
     )
-    borrower.configure_activity_page_reader(ActivityFactStore(_facts_path(ledger.path)))
+    borrower.configure_activity_page_reader(ActivityFactStore())
     halt = _projecting(borrower)
     try:
         assert _settled(borrower)
@@ -824,14 +800,9 @@ def test_restart_parses_each_document_once_and_projects_as_a_cold_reader(
     """What validation parsed, Activity reuses, and reuse changes nothing (#1231).
 
     Validation parses the reports cover considerations name; Activity parses
-    the cases, proposals and reports of owner decisions. The clean sweep's
-    re-render reads its stored facts' documents again by design (ADR-0117,
-    decision 3), so it is turned off to count what projection parses.
+    the cases, proposals and reports of owner decisions.
     """
-    from mechanical_librarian.adapters.persistence import activity_facts
-
     _poll(monkeypatch)
-    monkeypatch.setattr(activity_facts, "_RERENDER_FACTS", 0)
     if history == "covers":
         root = tmp_path / "owner"
         root.mkdir(mode=0o700)
@@ -861,7 +832,7 @@ def test_restart_parses_each_document_once_and_projects_as_a_cold_reader(
 
         monkeypatch.setattr(kind, "from_json", counted)
     documents = ActivityDocuments()
-    facts = ActivityFactStore(_facts_path(path))
+    facts = ActivityFactStore()
     owner = open_repository(
         path,
         cross_thread=True,
@@ -880,19 +851,18 @@ def test_restart_parses_each_document_once_and_projects_as_a_cold_reader(
             handed = _pages(reader)
         finally:
             close()
-        state = facts.contents()
+        state = facts.snapshot()
         assert state is not None and state.facts and not state.pending
         assert expected <= {kind for kind, _ in parsed}
         assert set(parsed.values()) == {1}
         # The oracle: a cold reader holding nothing projects the same pages.
         parsed.clear()
-        cold = ActivityFactStore(_facts_path(path))
+        cold = ActivityFactStore()
         control = open_repository(path, create=False, authority=owner.authority)
         try:
             control.configure_activity_page_reader(cold)
-            control.initialize_activity_facts()
             assert _pages(control) == handed
-            rebuilt = cold.contents()
+            rebuilt = cold.snapshot()
             assert rebuilt is not None
             assert rebuilt.facts == state.facts and rebuilt.ordered == state.ordered
             assert expected <= {kind for kind, _ in parsed}
@@ -942,9 +912,7 @@ def test_readiness_runs_inside_a_window_no_background_step_enters(
     permissions = open_repository(
         ledger.path, create=False, authority=ledger.root.authority, cross_thread=True
     )
-    history.configure_activity_page_reader(
-        ActivityFactStore(_facts_path(ledger.path)), readiness_window=window
-    )
+    history.configure_activity_page_reader(ActivityFactStore(), readiness_window=window)
     permissions.configure_activity_page_reader(readiness_window=window)
     activity = history._field_effect_activity
     step = activity._activity_fact_step
@@ -1060,16 +1028,14 @@ def test_a_step_reads_no_authority_composition_binds_later(
             return unbound(decision)
 
         monkeypatch.setattr(activity, "_description_authority_value", observed)
-        facts = ActivityFactStore(_facts_path(path))
+        facts = ActivityFactStore()
         early.configure_activity_page_reader(facts)
-        for _ in range(8):
+        for _ in range(4):
             activity._activity_fact_step()
-            status = facts.status(activity._activity_fact_borrower)
-            if status is not None and status.checked and not status.pending:
+            head = facts.snapshot()
+            if head is not None and not head.pending:
                 break
-        assert status is not None and status.checked and not status.pending
-        head = facts.contents()
-        assert head is not None
+        assert head is not None and not head.pending
         assert "description_decision" in {kind for kind, _ in head.facts}
         pages = _early_pages(early)
         assert activity._activity_facts is facts
@@ -1103,11 +1069,7 @@ def test_the_projector_starts_only_after_composition_binds_authority(
     monkeypatch.setattr(composition, "_bind_description_authority", bound)
     monkeypatch.setattr(threading.Thread, "start", started)
     history, _, _, close = open_field_effect_activity_readers(
-        _configuration(),
-        ledger.path,
-        ledger.root.authority,
-        None,
-        ActivityFactStore(_facts_path(ledger.path)),
+        _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     try:
         reader = id(history._repository)
@@ -1127,11 +1089,7 @@ def test_shutdown_stops_the_projector_before_its_admission_closes(
     _bound(monkeypatch, 2)
     _poll(monkeypatch)
     history, _, _, close = open_field_effect_activity_readers(
-        _configuration(),
-        ledger.path,
-        ledger.root.authority,
-        None,
-        ActivityFactStore(_facts_path(ledger.path)),
+        _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     repository = cast("SQLiteMetadataReportRepository", history._repository)
     activity = repository._field_effect_activity
@@ -1204,11 +1162,7 @@ def test_readiness_never_waits_for_a_request_holding_the_history_reader(
     """
     _poll(monkeypatch)
     history, permissions, _, close = open_field_effect_activity_readers(
-        _configuration(),
-        ledger.path,
-        ledger.root.authority,
-        None,
-        ActivityFactStore(_facts_path(ledger.path)),
+        _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     reader = cast("SQLiteMetadataReportRepository", history._repository)
     checker = cast("SQLiteMetadataReportRepository", permissions._repository)
@@ -1259,7 +1213,7 @@ def test_the_consent_read_never_waits_for_the_history_reader(
             "SQLiteProviderRecoveryStore",
             SimpleNamespace(activity_snapshot=lambda: recovery),
         ),
-        ActivityFactStore(_facts_path(ledger.path)),
+        ActivityFactStore(),
     )
     reader = cast("SQLiteMetadataReportRepository", history._repository)
     try:
@@ -1320,11 +1274,7 @@ def test_readiness_and_stop_never_wait_for_a_request_holding_admission(
     """
     _poll(monkeypatch)
     history, permissions, _, close = open_field_effect_activity_readers(
-        _configuration(),
-        ledger.path,
-        ledger.root.authority,
-        None,
-        ActivityFactStore(_facts_path(ledger.path)),
+        _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     reader = cast("SQLiteMetadataReportRepository", history._repository)
     checker = cast("SQLiteMetadataReportRepository", permissions._repository)
@@ -1383,11 +1333,7 @@ def test_readiness_never_waits_behind_a_revision_probe(
     """
     _poll(monkeypatch)
     history, permissions, _, close = open_field_effect_activity_readers(
-        _configuration(),
-        ledger.path,
-        ledger.root.authority,
-        None,
-        ActivityFactStore(_facts_path(ledger.path)),
+        _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     reader = cast("SQLiteMetadataReportRepository", history._repository)
     checker = cast("SQLiteMetadataReportRepository", permissions._repository)
@@ -1459,11 +1405,7 @@ def test_both_readers_of_a_generation_share_one_window_and_one_store(
     ledger: _Ledger,  # noqa: F811
 ) -> None:
     history, permissions, _, close = open_field_effect_activity_readers(
-        _configuration(),
-        ledger.path,
-        ledger.root.authority,
-        None,
-        ActivityFactStore(_facts_path(ledger.path)),
+        _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     try:
         first = history._repository._field_effect_activity
@@ -1473,11 +1415,7 @@ def test_both_readers_of_a_generation_share_one_window_and_one_store(
     finally:
         close()
     _, other, _, close_other = open_field_effect_activity_readers(
-        _configuration(),
-        ledger.path,
-        ledger.root.authority,
-        None,
-        ActivityFactStore(_facts_path(ledger.path)),
+        _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     try:
         third = other._repository._field_effect_activity
@@ -1492,11 +1430,7 @@ def test_the_projector_steps_as_background_work(
 ) -> None:
     _poll(monkeypatch)
     history, _, _, close = open_field_effect_activity_readers(
-        _configuration(),
-        ledger.path,
-        ledger.root.authority,
-        None,
-        ActivityFactStore(_facts_path(ledger.path)),
+        _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     repository = cast("SQLiteMetadataReportRepository", history._repository)
     activity = repository._field_effect_activity
@@ -1627,11 +1561,7 @@ def test_close_waits_out_the_step_in_progress_past_its_join_bound(
     _poll(monkeypatch)
     monkeypatch.setattr(composition, "_ACTIVITY_PROJECTOR_JOIN_SECONDS", 0.1)
     history, _, _, close = open_field_effect_activity_readers(
-        _configuration(),
-        ledger.path,
-        ledger.root.authority,
-        None,
-        ActivityFactStore(_facts_path(ledger.path)),
+        _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     repository = cast("SQLiteMetadataReportRepository", history._repository)
     admission = repository.operation_admission
@@ -1689,11 +1619,7 @@ def test_close_returns_promptly_when_no_step_is_in_progress(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     history, _, _, close = open_field_effect_activity_readers(
-        _configuration(),
-        ledger.path,
-        ledger.root.authority,
-        None,
-        ActivityFactStore(_facts_path(ledger.path)),
+        _configuration(), ledger.path, ledger.root.authority, None, ActivityFactStore()
     )
     assert _settled(cast("SQLiteMetadataReportRepository", history._repository))
     capsys.readouterr()
@@ -1763,7 +1689,9 @@ def test_the_projector_coalesces_commits_and_backs_off_a_stalled_catch_up(
         # A catch-up whose steps stop shrinking what is pending backs off to
         # the poll interval instead of stepping every gap.
         monkeypatch.setattr(activity, "_activity_fact_step", lambda: steps.append(0))
-        _pretend(activity, lambda: 1)
+        activity._activity_facts._snapshot = dataclasses.replace(  # type: ignore[union-attr]
+            ledger.snapshot(), pending=frozenset({cast("Candidate", ("stuck",))})
+        )
         steps.clear()
         time.sleep(1.0)
         assert 4 <= len(steps) <= 4 + 12
@@ -1820,9 +1748,9 @@ def test_a_step_skipped_for_a_busy_window_is_not_a_stalled_step(
     shrinking = True
 
     def publish() -> None:
-        pass
-
-    _pretend(activity, lambda: len(pending))
+        ledger.store._snapshot = dataclasses.replace(
+            ledger.snapshot(), pending=frozenset(pending)
+        )
 
     def step() -> None:
         # A step after new commits can leave more pending than before it.
@@ -2078,10 +2006,7 @@ def test_a_proposal_row_unlike_its_cases_bytes_is_parsed_on_its_own(
         environment.database_path, create=False, authority=owner.authority
     )
     try:
-        reader.configure_activity_page_reader(
-            ActivityFactStore(_facts_path(environment.database_path))
-        )
-        reader.initialize_activity_facts()
+        reader.configure_activity_page_reader(ActivityFactStore())
         refused = _whole_history(reader)
     finally:
         reader.close()

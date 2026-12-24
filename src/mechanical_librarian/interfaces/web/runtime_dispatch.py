@@ -87,13 +87,6 @@ class MutableRuntimeDispatcher:
             self._request_shutdown = request_shutdown
             self._apply_shutdown_budget = apply_shutdown_budget
 
-    def request_shutdown(self) -> None:
-        """Ask the bound listener owner to stop, as a lifecycle fault does:
-        in-flight responses finish, then its server returns."""
-        with self._lock:
-            request = self._request_shutdown
-        request()
-
     def current(self) -> RuntimeGeneration:
         with self._lock:
             return self._current

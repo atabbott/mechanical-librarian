@@ -505,11 +505,6 @@ brackets are GitHub issues.
 - Activity now opens and searches on a library whose history has outgrown its
   in-memory copy. Before, the first such read filled the temporary space and every
   Activity page then failed until a restart (#2249).
-- Activity searches and pages no longer take over 30 seconds once the history
-  outgrows memory: its facts live in their own private file,
-  `/data/private/activity-facts.sqlite`, checked against the database at each
-  start. It needs no backup and no rebuild; a damaged or outdated file is
-  written again in the background while Activity answers as before (#2108).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
@@ -1049,12 +1044,6 @@ brackets are GitHub issues.
   put back, and a released original it holds takes no room. Put back reaches
   the newest 1,000 automatic switches whose originals fit in 1.5 GiB. A
   removal that failed three times is tried again once a day (#1418).
-- `regenerate-derived` stops with nothing changed when the database's
-  reviewer access record is one the server would refuse, instead of
-  regenerating a database that then cannot be opened (#2415).
-- When only the last step of an upgrade's commit fails, the upgrade reports
-  what the database keeps: rolled back and unchanged, or saved and not
-  finished closing, as a saved run is (#2415).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
