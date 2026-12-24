@@ -270,6 +270,7 @@ class BoundedProviderSession:
         classify: ProviderResponseClassifier,
         maximum_bytes: int | None = None,
         oversize_keeps_budget: bool = False,
+        pacing_cost: int = 1,
     ) -> dict[str, Any]:
         """Return one decoded JSON object within the observation's bounds.
 
@@ -292,6 +293,7 @@ class BoundedProviderSession:
             classify=classify,
             maximum_bytes=maximum_bytes,
             oversize_keeps_budget=oversize_keeps_budget,
+            pacing_cost=pacing_cost,
             read=_json_object,
         )
 
@@ -308,13 +310,15 @@ class BoundedProviderSession:
         classify: ProviderResponseClassifier,
         maximum_bytes: int | None = None,
         oversize_keeps_budget: bool = False,
+        pacing_cost: int = 1,
         read: Callable[[bytes], _Read],
     ) -> _Read:
         """Return one bounded success body as `read` admits it.
 
         `read` runs inside the attempt, so a `ProviderFailure` it raises is
         recorded as that attempt's terminal outcome, exactly as a refused JSON
-        body is for `request_json`.
+        body is for `request_json`. Every sent attempt, a retry included,
+        costs `pacing_cost` on the shared pacer.
         """
         if maximum_bytes is not None and (
             type(maximum_bytes) is not int or maximum_bytes < 1
@@ -341,6 +345,7 @@ class BoundedProviderSession:
                     classify=classify,
                     maximum_bytes=maximum_bytes,
                     oversize_keeps_budget=oversize_keeps_budget,
+                    pacing_cost=pacing_cost,
                     read=read,
                 )
             except (asyncio.CancelledError, KeyboardInterrupt):
@@ -439,6 +444,7 @@ class BoundedProviderSession:
         classify: ProviderResponseClassifier,
         maximum_bytes: int | None,
         oversize_keeps_budget: bool,
+        pacing_cost: int,
         read: Callable[[bytes], _Read],
     ) -> _Read:
         if self.remaining_response_bytes <= 0:
@@ -460,7 +466,7 @@ class BoundedProviderSession:
                     oversize_keeps_budget=oversize_keeps_budget,
                     read=read,
                 )
-        if self._pacer is not None and not self._pacer.wait(deadline):
+        if self._pacer is not None and not self._pacer.wait(deadline, cost=pacing_cost):
             raise self._incomplete(ProviderIncompleteCause.DEADLINE)
         remaining = self._bounds.timeout_seconds
         if deadline is not None:
