@@ -1093,6 +1093,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_revision(self) -> tuple[int, int]:
         return self._field_effect_activity.field_effect_revision()
 
+    def field_effect_waiting_stamp(self) -> str | None:
+        return self._field_effect_activity.field_effect_waiting_stamp()
+
     def pending_field_effect_plan_entries(
         self, per_group: int | None, limit: int, library_order: tuple[str, ...]
     ) -> tuple[tuple[str, str, str, str, str, str], ...]:

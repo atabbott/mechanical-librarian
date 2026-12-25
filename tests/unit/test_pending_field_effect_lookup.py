@@ -36,6 +36,8 @@ from mechanical_librarian.adapters.persistence.field_effect_activity import (
     _RECORD_NAMES_AUTHORED_SQL,
     _RECORD_NAMES_HUMAN_SQL,
     _RECORDED_ONLY_EXCLUDED_SQL,
+    _WAITING_STAMP_APPENDED,
+    _WAITING_STAMP_ROWS,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
@@ -2278,3 +2280,106 @@ def test_the_revision_moves_with_a_committed_change(
     _effect(connection, "revision", pending[0], "{}")
     connection.commit()
     assert repository.field_effect_revision() != before
+
+
+def test_the_waiting_stamp_appends_only_to_tables_that_refuse_a_rewrite(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """The highest rowid names all of a table only while the table refuses
+    both an update and a delete (#2653)."""
+    connection, _ = store
+    refused = {
+        (table, event)
+        for table, statement in connection.execute(
+            "SELECT tbl_name,sql FROM sqlite_master WHERE type='trigger'"
+        )
+        for event in ("UPDATE", "DELETE")
+        if re.search(
+            rf"BEFORE {event} ON {table}\s+BEGIN\s+SELECT RAISE\(ABORT", statement
+        )
+    }
+    for table in (*_WAITING_STAMP_APPENDED, "field_effect_no_changes"):
+        assert {(table, "UPDATE"), (table, "DELETE")} <= refused, table
+    assert not set(_WAITING_STAMP_APPENDED) & set(_WAITING_STAMP_ROWS)
+
+
+@pytest.mark.parametrize(
+    "table",
+    [*_WAITING_STAMP_APPENDED, "field_effect_no_changes", *_WAITING_STAMP_ROWS],
+)
+def test_the_waiting_stamp_moves_with_each_table_it_lists(
+    store: tuple[sqlite3.Connection, list[str]], table: str
+) -> None:
+    """A new row in any table of the stamp moves it, and so does any hashed
+    column of a changeable one, whoever wrote it (#2653). The constraints are
+    dropped here to write one synthetic value everywhere."""
+    connection, _ = store
+    repository = SQLiteMetadataReportRepository(connection)
+    connection.execute("PRAGMA foreign_keys=OFF")
+    connection.execute("PRAGMA ignore_check_constraints=ON")
+    for (trigger,) in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=?", (table,)
+    ).fetchall():
+        connection.execute(f"DROP TRIGGER {trigger}")
+    names = [
+        name
+        for (name,) in connection.execute(
+            "SELECT name FROM pragma_table_info(?)", (table,)
+        )
+    ]
+    values = {name: "7" for name in names}
+    if table == "review_case_field_facts":
+        values["destination"] = "description"
+    for name in ("document", "canonical_json"):
+        if name in values:
+            values[name] = "{}"
+    connection.execute(f"DELETE FROM {table}")
+    connection.commit()
+    before = repository.field_effect_waiting_stamp()
+    assert before is not None
+    assert repository.field_effect_waiting_stamp() == before
+    connection.execute(
+        f"INSERT INTO {table}({','.join(names)}) VALUES({','.join('?' * len(names))})",
+        tuple(values.values()),
+    )
+    connection.commit()
+    stamps = [before, repository.field_effect_waiting_stamp()]
+    columns = _WAITING_STAMP_ROWS.get(table, "")
+    hashed = (
+        names
+        if columns == "*"
+        else [name for name in names if name in columns.split(",")]
+    )
+    # The description's facts alone are hashed, so their destination goes last.
+    for column in sorted(hashed, key=lambda name: name == "destination"):
+        connection.execute(f"UPDATE {table} SET {column}='8'")
+        connection.commit()
+        stamps.append(repository.field_effect_waiting_stamp())
+    assert None not in stamps
+    assert all(one != other for one, other in itertools.pairwise(stamps))
+
+
+def test_the_waiting_stamp_claims_nothing_once_a_permission_is_given_or_unread(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """Past a permission an evaluation asks the library, and a store that
+    could not be read said nothing: neither has a stamp, and neither leaves a
+    transaction open (#2653)."""
+    connection, _ = store
+    repository = SQLiteMetadataReportRepository(connection)
+    assert repository.field_effect_waiting_stamp() is not None
+    connection.execute(
+        "INSERT INTO field_effect_consents(consent_id,current,updated_at,document) "
+        "VALUES(?,1,1,'{}')",
+        ("effect_consent_" + _digest("waiting-stamp"),),
+    )
+    connection.commit()
+    assert repository.field_effect_waiting_stamp() is None
+    assert not connection.in_transaction
+    connection.execute("UPDATE field_effect_consents SET current=0")
+    connection.commit()
+    assert repository.field_effect_waiting_stamp() is not None
+    connection.execute("ALTER TABLE owner_links RENAME TO owner_links_unread")
+    connection.commit()
+    assert repository.field_effect_waiting_stamp() is None
+    assert not connection.in_transaction
