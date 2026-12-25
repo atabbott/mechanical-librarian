@@ -2667,11 +2667,14 @@ def prepare_cover_consideration(
     Web/CLI requests and ordinary preparation share this operation. Its sole
     retry authority remains the explicit owner retry path. Preparation passes
     ``reask_failed``, so a current comparison whose reviewer answer failed,
-    with no owner decision on it, is compared again (#2289). When observing
-    reached the reviewer's dispatch and no comparison is then recorded,
-    ``dispatch_fault`` is called before the error is raised, so preparation
-    can meet the owner's request to ask again with that attempt (#2292); a
-    failure inside it leaves the original error to be raised.
+    with no owner decision on it, is compared again (#2289). When the request
+    was bound for the reviewer's dispatch, no answer came back (observing
+    raised, or the reviewer refused or failed) and no comparison is then
+    recorded, ``dispatch_fault`` is called before the error is raised, so
+    preparation can meet the owner's request to ask again with that attempt
+    (#2292). An answer that fails to be recorded leaves the request for the
+    retry to record it. A failure inside the callback leaves the original
+    error to be raised.
     """
     if cover_considerations is None:
         raise ReviewApplicationError("unavailable")
@@ -2788,11 +2791,15 @@ def prepare_cover_consideration(
                 reask_failed=reask_failed,
             )
 
+        answered = False
         try:
             evidence = cover_considerations.observe(request)
+            # An answer the reviewer gave is not an attempt that used up the
+            # owner's request: if recording it fails, the retry records it.
+            answered = evidence.observation_document is not None
             return (serialized if finalize is None else finalize)(persist)
         except Exception:
-            if request.dispatching and dispatch_fault is not None:
+            if request.dispatching and not answered and dispatch_fault is not None:
                 with suppress(Exception):
                     dispatch_fault()
             raise

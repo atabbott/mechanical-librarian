@@ -611,9 +611,12 @@ def cover_answer_due(
     (#2289): the owner's Scan now or Retry asked for it, or the answer is due
     under the ready reviewer (`_FAILED_ANSWER_DUE_SQL`). Any other requeue (a
     Resume, a matching check, a failed projection's retry) keeps it. The
-    owner's mark is consumed only by the next comparison of the case, in the
+    owner's mark is consumed by the next comparison of the case, in the
     transaction that records it, so a request made while a projection runs
-    past its comparison waits for the next."""
+    past its comparison waits for the next; or, when an attempt got no
+    answer and recorded no comparison, by that attempt in a transaction of
+    its own (`meet_cover_reask`, #2292), which also meets a request made
+    while that attempt ran."""
     row = connection.execute(
         "SELECT w.cover_reask=1 OR EXISTS (SELECT 1 "
         "FROM current_cover_considerations pointer "

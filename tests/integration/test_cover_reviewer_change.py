@@ -995,6 +995,48 @@ def test_a_dispatch_fault_after_scan_now_is_not_prepared_again(
     assert library.asked() == 0
 
 
+def test_an_answer_that_fails_to_be_recorded_after_scan_now_is_recorded_at_the_retry(
+    library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S5 bound (#2292, second review): with the pace spent, the owner's
+    Scan now reaches a reviewer that answers, but recording the comparison
+    meets one busy database. The answer came back, so the owner's request is
+    not used up: the failed preparation's retry records the answer.
+
+    Negative control: with the dispatch fault callback called for any
+    failure, the marks clear at Scan now and the failed answers stay."""
+    _failed_twice(library)
+    for hours in (1, 2, 4, 8, 16):
+        library.now += hours * _HOUR
+        library.read()
+        assert library.asked() == 2
+    library.now += 100 * _HOUR
+    library.read()
+    assert library.asked() == 0
+    assert [row[3] for row in library.comparisons()] == ["failed", "failed"]
+    library.covers_fail = False
+    record = SQLiteCoverConsiderationRepository.record_cover_consideration
+    busy: set[str] = set()
+
+    def busy_once(self: Any, document: str, **kwargs: Any) -> Any:
+        case = kwargs["review_case_id"]
+        if case not in busy:
+            busy.add(case)
+            raise sqlite3.OperationalError("database is locked")
+        return record(self, document, **kwargs)
+
+    monkeypatch.setattr(
+        SQLiteCoverConsiderationRepository, "record_cover_consideration", busy_once
+    )
+    library.read(scan_now=True)
+    assert library.asked() == 2
+    assert _marks(library) == [1, 1]
+    library.now += _HOUR
+    library.read()
+    assert [row[3] for row in library.comparisons()] == ["completed", "completed"]
+    assert _marks(library) == [0, 0]
+
+
 def test_a_failed_answer_the_owner_decided_on_is_not_asked_again(
     library: _Library,
 ) -> None:

@@ -1033,9 +1033,9 @@ brackets are GitHub issues.
 - **Derived regeneration required.** When a Book matching change copies a
   failed cover answer into a new comparison, the wait before its next try is
   counted from the original failure and no longer starts again. After Scan
-  now or Retry, a cover reviewer that cannot be reached, cannot be started or
-  fails is tried once, then only 1, 2, 4, 8 and 16 hours later or after a
-  reviewer save, instead of at every scan (every 15 minutes by default). A
+  now or Retry, a cover reviewer that cannot be reached or that fails is
+  tried once, then only 1, 2, 4, 8 and 16 hours later or after a reviewer
+  save, instead of at every scan (every 15 minutes by default). A
   reviewer save made during a scan no longer asks it one extra time (#2292).
 - Covers lists a work whose comparison recommends no cover under Choose,
   as the opened work shows it, not under Switch suggested. An audiobook whose

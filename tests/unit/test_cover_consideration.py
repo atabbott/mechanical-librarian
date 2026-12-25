@@ -426,11 +426,12 @@ def test_each_comparison_names_the_reviewer_attempt_it_came_from(
 def test_a_dispatch_that_records_no_comparison_calls_its_fault_callback(
     case: _Case, fault: str, callback_fails: bool
 ) -> None:
-    """S5 (#2292): when observing reached the reviewer's dispatch and the
-    comparison is then not recorded, because observing or the finalizing
-    gate raised, the dispatch fault callback is called before the error is
-    raised; a failure inside it leaves the original error raised. A request
-    that reuses stored output reaches no dispatch and calls nothing.
+    """S5 (#2292): when a request bound for the reviewer's dispatch got no
+    answer and the comparison is then not recorded, because observing or the
+    finalizing gate raised, the dispatch fault callback is called before the
+    error is raised; a failure inside it leaves the original error raised. A
+    request that reuses stored output reaches no dispatch and calls nothing,
+    and an answer that fails to be recorded calls nothing.
 
     Negative control: with no callback (main before #2292), the owner's
     request outlives a dispatch that stored nothing."""
@@ -438,6 +439,7 @@ def test_a_dispatch_that_records_no_comparison_calls_its_fault_callback(
 
     from mechanical_librarian.application.cover_consideration import (
         _ObservationRequest,
+        _ReviewerEvidence,
     )
     from mechanical_librarian.application.review_application import (
         prepare_cover_consideration,
@@ -450,6 +452,11 @@ def test_a_dispatch_that_records_no_comparison_calls_its_fault_callback(
     cover.prepare_observation.return_value = _ObservationRequest("d" * 64, b"{}", ())
     if fault == "observe":
         cover.observe.side_effect = RuntimeError("original")
+    else:
+        # The reviewer gave no answer: a refused or failed dispatch.
+        cover.observe.return_value = _ReviewerEvidence(
+            "d" * 64, None, "failed", {"attempts": [], "code": "runtime"}
+        )
     report = case.report.to_json()
     faults: list[str] = []
 
@@ -476,6 +483,23 @@ def test_a_dispatch_that_records_no_comparison_calls_its_fault_callback(
     cover.prepare_observation.return_value = _ObservationRequest(
         "d" * 64, b"{}", (), reused=cast(Any, object())
     )
+    with pytest.raises(RuntimeError, match="original"):
+        prepare_cover_consideration(
+            None,
+            cover,
+            "review_case_" + "t" * 64,
+            serialized=lambda call: call(),
+            snapshot=lambda: (report, "proposal", False),
+            finalize=finalize,
+            dispatch_fault=dispatch_fault,
+        )
+    assert faults == ["fault"]
+
+    # An answer the reviewer gave that then fails to be recorded leaves the
+    # owner's request for the retry (second review of #2441).
+    cover.prepare_observation.return_value = _ObservationRequest("d" * 64, b"{}", ())
+    cover.observe.side_effect = None
+    cover.observe.return_value = _ReviewerEvidence("d" * 64, "{}", "completed", None)
     with pytest.raises(RuntimeError, match="original"):
         prepare_cover_consideration(
             None,

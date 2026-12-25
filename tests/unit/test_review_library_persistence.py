@@ -11,6 +11,7 @@ import tempfile
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock, patch
 
@@ -955,7 +956,7 @@ def test_cover_observer_runs_outside_the_global_application_gate() -> None:
     service.current.return_value = None
     service.existing.return_value = None
     service.latest_id.return_value = None
-    service.prepare_observation.return_value = object()
+    service.prepare_observation.return_value = SimpleNamespace(dispatching=False)
     expected = {"consideration_id": "cover_consideration_" + "f" * 64}
     service.ensure.return_value = expected
 
@@ -972,7 +973,7 @@ def test_cover_observer_runs_outside_the_global_application_gate() -> None:
         thread.start()
         thread.join(5)
         assert [True] == acquired
-        return object()
+        return SimpleNamespace(observation_document=None)
 
     service.observe.side_effect = observe
     application._cover_considerations = service
@@ -1007,8 +1008,12 @@ def test_cover_retry_allows_a_successor_after_stale_retirement() -> None:
     )
     successor = {"consideration_id": "cover_consideration_" + "b" * 64}
     application._cover_considerations.ensure.return_value = successor
-    application._cover_considerations.prepare_observation.return_value = object()
-    application._cover_considerations.observe.return_value = object()
+    application._cover_considerations.prepare_observation.return_value = (
+        SimpleNamespace(dispatching=False)
+    )
+    application._cover_considerations.observe.return_value = SimpleNamespace(
+        observation_document=None
+    )
     # A deliberate patch of the bound method on a bare instance.
     application.serialized = lambda call: call()  # type: ignore[method-assign]  # reason: deliberate per-test monkeypatch of a bound method
 
