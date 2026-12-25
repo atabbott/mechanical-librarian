@@ -1357,7 +1357,7 @@ def _plan_application(repository: Any) -> ContinuousGuardedApplication:
         {},
         {},
         PersistedFieldEffectAuthority(repository),
-        (("primary", "ebooks"),),
+        (("primary", "books"),),
         lambda: 2_000_000_000,
         lambda *_: None,
         activity_only=True,
