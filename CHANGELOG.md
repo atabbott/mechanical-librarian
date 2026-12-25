@@ -1078,6 +1078,10 @@ brackets are GitHub issues.
   sources disagree. Choose the value yourself" says it once. A current value
   that no source confirms now gives its reason: "No source confirms the
   current value, so changing it is left to you." (#2321).
+- Resuming preparation now reads every work whose book link changed while
+  preparation was paused: a work you linked, a link you changed or withdrew,
+  and links from an imported identifiers file. Such a work waited, with no
+  new options to choose, until the next library scan (#2259).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,

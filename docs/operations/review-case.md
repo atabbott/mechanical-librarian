@@ -191,11 +191,12 @@ decision, plan, write or deletion.
   (`authentication`, `configuration`) is not tried again by itself. A library
   whose discovery fails keeps its reason, shown in Background activity.
   Requesting description advice, or resuming preparation while advice waits,
-  starts a scan. Advice requested while a scan runs, or left waiting by a
-  Book matching check, gets one more scan once that scan ends, as long as the
-  run has not already scanned the library three times. So does a Current
-  covers save made while a scan runs. Fix the cause and use Scan now; never
-  edit SQLite.
+  starts a scan. Resuming preparation also starts a scan of each library
+  holding a work whose changed book link no scan has read yet. Advice
+  requested while a scan runs, or left waiting by a Book matching check,
+  gets one more scan once that scan ends, as long as the run has not already
+  scanned the library three times. So does a Current covers save made while
+  a scan runs. Fix the cause and use Scan now; never edit SQLite.
 - **Pause** stops new admissions without cancelling committed work.
 
 A target connection failure (TLS, authentication, authorization or
