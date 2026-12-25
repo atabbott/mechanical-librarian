@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import itertools
 import json
 import os
 import re
@@ -225,21 +226,23 @@ def _repository_cohort(name: str) -> frozenset[str]:
     return frozenset(collect_cohort(_ROOT, name))
 
 
+# Between them, these cohorts own every public test file.
+_OWNING_COHORTS = ("fast", "browser", "other-engines", "slow", "required-installed")
+
+
 def test_source_tiers_are_disjoint_and_all_tiers_own_every_public_test_file() -> None:
     root = _ROOT
     identifiers = {
-        name: _repository_cohort(name) for name in ("fast", "browser", "slow")
+        name: _repository_cohort(name)
+        for name in ("fast", "browser", "other-engines", "slow")
     }
-    assert identifiers["fast"]
-    assert identifiers["browser"]
-    assert identifiers["slow"]
-    assert identifiers["fast"].isdisjoint(identifiers["browser"])
-    assert identifiers["fast"].isdisjoint(identifiers["slow"])
-    assert identifiers["browser"].isdisjoint(identifiers["slow"])
+    assert all(identifiers.values())
+    for first, second in itertools.combinations(identifiers.values(), 2):
+        assert first.isdisjoint(second)
 
     owned_files = {
         path.resolve()
-        for cohort in ("fast", "browser", "slow", "required-installed")
+        for cohort in _OWNING_COHORTS
         for relative, pattern in COHORTS[cohort].discoveries
         for path in (root / relative).glob(pattern)
     }
@@ -249,7 +252,7 @@ def test_source_tiers_are_disjoint_and_all_tiers_own_every_public_test_file() ->
     # then sweep on its own collection rules.
     assert {
         Path(target).resolve()
-        for cohort in ("fast", "browser", "slow", "required-installed")
+        for cohort in _OWNING_COHORTS
         for target in cohort_targets(root, cohort)
     } == expected_files
 
@@ -460,6 +463,7 @@ def test_the_tier_inventory_lists_standalone_and_a_bare_invocation_refuses() -> 
             "complete",
             "complete-installed",
             "fast",
+            "other-engines",
             "probe",
             "required-installed",
             "shipped-sqlite",

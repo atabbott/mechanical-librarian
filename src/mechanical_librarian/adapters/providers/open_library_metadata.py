@@ -1303,18 +1303,18 @@ def _candidate(
     edition_isbns: list[str] = []
     for key in ("isbn_10", "isbn_13"):
         for value in _string_list(edition.get(key, []), _MAX_VALUES):
-            compact = "".join(
-                character
-                for character in value
-                if character.isdigit() or character in "Xx"
-            ).upper()
-            if isbn_family(compact) is None:
-                raise ValueError("edition ISBN is malformed")
-            edition_isbns.append(compact)
+            edition_isbns.append(
+                "".join(
+                    character
+                    for character in value
+                    if character.isdigit() or character in "Xx"
+                ).upper()
+            )
     if requested_family is not None and requested_family not in {
         family for value in edition_isbns if (family := isbn_family(value)) is not None
     }:
         raise ValueError("edition ISBN family is missing")
+    # An invalid ISBN is a malformed claim and costs only itself (#2734).
     for compact in sorted(set(edition_isbns)):
         add(
             ClaimKind.ISBN,
@@ -1324,7 +1324,9 @@ def _candidate(
         )
     edition_applicability = _edition_applicability(
         tuple(
-            provider_isbn_applicability(value, local_claims) for value in edition_isbns
+            provider_isbn_applicability(value, local_claims)
+            for value in edition_isbns
+            if isbn_family(value) is not None
         )
     )
     add(ClaimKind.ASIN, None, ClaimScope.EDITION, state=FieldState.UNSUPPORTED)
@@ -2009,6 +2011,8 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
             normalize_date_value(text)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
             validate_observed_title(text)
+        if kind is ClaimKind.ISBN and isbn_family(text) is None:
+            raise ValueError("provider ISBN is malformed")
         return FieldState.VALID, text
     except (ValueError, EvidenceValueError):
         return (

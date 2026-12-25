@@ -1572,6 +1572,7 @@ class FakeActivityApplication(ContinuousGuardedApplication):
             "example": None,
             "lapsed_consents": [],
             "last_failure": None,
+            "writes_failing": False,
             "paused": self.paused,
             "ledger": projected["ledger"],
             "current_waiting": None,

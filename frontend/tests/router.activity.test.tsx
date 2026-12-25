@@ -21,6 +21,11 @@ import type {
 } from '../src/api/http'
 import descriptionAdviceActivityFixture from './descriptionAdviceActivityFixture.json'
 import { activityRoute, normalizeActivitySearch } from '../src/router'
+import {
+  writesFailingHeading,
+  writesFailingParagraph,
+  writesFailingPill,
+} from '../src/routes/ActivityStatus'
 import { formatDay, formatWhen } from '../src/dates'
 import { languageName } from '../src/labels'
 import { document as settingsDocument, view as settingsView } from './settingsFixtures'
@@ -1384,6 +1389,37 @@ describe('Activity route', () => {
       expect(screen.queryByRole('heading', { name: 'No action needed' })).toBeNull()
     },
   )
+
+  it.each([
+    ['alone', {}, false],
+    ['while writes are paused', { paused: true }, false],
+    ['while a connection notice holds', {}, true],
+  ] as const)('says once that writes are failing %s (#2711)', async (_name, rest, notice) => {
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn(async () => activity({ ...rest, writes_failing: true })),
+    }
+    if (notice) vi.mocked(http.getPreparation).mockResolvedValue(pausedConnection('paused'))
+    renderRoute('/activity', http)
+
+    expect(await screen.findByRole('heading', { name: writesFailingHeading })).toBeVisible()
+    expect(screen.getAllByText(writesFailingParagraph)).toHaveLength(1)
+    expect(screen.getAllByText(writesFailingPill)).toHaveLength(1)
+    expect(screen.queryByText('No action needed')).toBeNull()
+  })
+
+  it('says nothing of failing writes once they clear (#2711)', async () => {
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn(async () => activity({ writes_failing: false })),
+    }
+    renderRoute('/activity', http)
+
+    expect(await screen.findByRole('heading', { name: 'No action needed' })).toBeVisible()
+    expect(screen.queryByText(writesFailingHeading)).toBeNull()
+    expect(screen.queryByText(writesFailingParagraph)).toBeNull()
+    expect(screen.queryByText(writesFailingPill)).toBeNull()
+  })
 
   it.each([
     ['no filter', '/activity', 'widen the range.'],
