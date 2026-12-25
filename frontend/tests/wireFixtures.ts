@@ -35,7 +35,7 @@ export const reportDetail = (overrides: Overrides = {}) => ({
   provider_evidence: [],
   provider_evidence_truncated: false,
   report_id: `report_${'a'.repeat(64)}`,
-  schema_version: 'review-report-detail-v8',
+  schema_version: 'review-report-detail-v9',
   sidecars_set_aside: [],
   audiobook_review_scope: null,
   recording_admission_basis: null,
