@@ -13,7 +13,7 @@ import json
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -328,7 +328,11 @@ class FakeReviewRepository:
         raise MetadataReportError("automatic posture qualification is unavailable")
 
     def previous_field_values(
-        self, _connection: str, _library: str, _work_id: str
+        self,
+        _connection: str,
+        _library: str,
+        _work_id: str,
+        _reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]:
         return self.previous_values
 
