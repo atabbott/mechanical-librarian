@@ -1572,6 +1572,11 @@ brackets are GitHub issues.
   task, such as opening the Activity page on a library with a very long
   history right after the app starts, is tried again a moment later.
   Before, preparation stopped for every library until a restart (#2463).
+- The server starts sooner on a large library: its check of the whole database
+  at start no longer reads a work's stored report, case, proposals and outcomes
+  again for each field left unchanged. Every check still runs, and a damaged
+  database is refused as before. On a synthetic library of 10,000 works the
+  server was live in about 155 seconds instead of about 220 (#2368).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
