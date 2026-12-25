@@ -321,11 +321,13 @@ def _mark(character: str) -> bool:
     return unicodedata.category(character)[0] == "M"
 
 
-def _signs_parted(text: str) -> str:
+def _signs_parted(text: str, *, by_letter_style: bool) -> str:
     """`text` with a space before a sign that NFKC would join to the name or
     number after a dot: a digit after letters, or a character written in
     another style, such as a trade mark, a footnote number or a full-width
-    digit. Invisible characters are left out, so none hides the sign."""
+    digit. Full-width and mathematical letters are one style with ASCII ones
+    unless `by_letter_style`, since a name may mix them or end where they
+    start. Invisible characters are left out, so none hides the sign."""
     parted: list[str] = []
     style = ""
     after_dot = was_digit = False
@@ -336,7 +338,7 @@ def _signs_parted(text: str) -> str:
         if not character.isascii():
             read = unicodedata.normalize("NFKC", character)
             this_style = unicodedata.decomposition(character).partition(" ")[0]
-            if this_style in {"<wide>", "<font>"}:
+            if not by_letter_style and this_style in {"<wide>", "<font>"}:
                 this_style = "letters"
         if read in {".", "\u3002"}:
             after_dot, style = True, ""
@@ -591,7 +593,12 @@ def _addresses(text: str, *, as_source: bool = False) -> set[str]:
     shown_readings = {
         _shown(reading, decoded=decoded)
         for stated in _readings(text)
-        for reading in {stated, _signs_parted(stated)}
+        for reading in {
+            stated,
+            _signs_parted(stated, by_letter_style=False),
+            # A source's name is not cut inside its letters.
+            _signs_parted(stated, by_letter_style=not as_source),
+        }
         for decoded in (False, True)
     }
     shown_readings.update(
