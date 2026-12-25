@@ -30,13 +30,15 @@ and the rules for persisted state are in
 
 - **A pushed `v*` tag.** A read-only job checks the tag against ADR-0116's
   refusals (`scripts/release_checks.py`), builds linux/amd64 once from the
-  tagged commit with no Actions cache, labels it (version, commit, build time,
+  tagged commit with no Actions cache (Buildx itself is downloaded fresh and
+  its signature checked, never restored from a cache), labels it (version, commit, build time,
   licence, source, the checkout's own version, ledger format, derived
   version and every document version
   on the [compatibility page](../reference/compatibility.md)), generates an SPDX
   SBOM and the build's provenance, scans the image with the public gate's OSV
   scanner and register (and checks that OSV answered, since the scanner
-  reports nothing when it cannot reach it), builds the release bundle, and writes `SHA256SUMS`. It
+  reports nothing when it cannot reach it), builds the release bundle, and
+  writes `SHA256SUMS`. It
   then rehearses the push and the signatures against a registry on the runner
   with a throwaway key, and keeps every file as a run artifact. Only when the
   repository variable `RELEASE_PUBLISH` is `true` and nothing was refused does
@@ -45,9 +47,9 @@ and the rules for persisted state are in
   and SBOM, and open a draft Release whose notes are the version's
   `CHANGELOG.md` section. A final promotes a candidate only if that candidate
   is itself an annotated tag on the release branch whose `__version__` is its
-  own, and nothing is signed or
-  drafted without the install bundle. Scan findings do not stop it; the report is attached
-  to the draft for the maintainer to judge before publishing.
+  own, and nothing is signed or drafted without the install bundle. Scan
+  findings do not stop it; the report is attached to the draft for the
+  maintainer to judge before publishing.
 - **Publishing the draft.** The image the Release's `image.txt` names is
   checked against this workflow's signature for that tag, then tagged
   `X.Y.Z` (or `X.Y.Z-rc.N`). A final then moves `latest` only if it is the
@@ -68,7 +70,9 @@ the package's visibility. Anyone can check an image with:
 ```sh
 cosign verify ghcr.io/atabbott/mechanical-librarian@sha256:<digest> \
   --certificate-identity https://github.com/atabbott/mechanical-librarian/.github/workflows/release.yml@refs/tags/vX.Y.Z \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository atabbott/mechanical-librarian \
+  --certificate-github-workflow-trigger push
 gh attestation verify oci://ghcr.io/atabbott/mechanical-librarian@sha256:<digest> \
   --repo atabbott/mechanical-librarian
 ```
@@ -76,6 +80,28 @@ gh attestation verify oci://ghcr.io/atabbott/mechanical-librarian@sha256:<digest
 and the release files with `cosign verify-blob --bundle
 SHA256SUMS.sigstore.json` (same identity and issuer) followed by
 `sha256sum --check SHA256SUMS`.
+
+## Release bundle
+
+Each release carries a bundle beside its image, written by
+`scripts/assemble_release_bundle.py` for the published image digest:
+`mechanical-librarian-X.Y.Z-bundle.tar.gz` and its `SHA256SUMS` line. The
+tarball holds this repository's `compose.yaml` with only its build replaced by
+that digest, the bootstrap example, the install notes from `release/INSTALL.md`
+and the licences. The same inputs and `SOURCE_DATE_EPOCH` give the same bytes
+with the same Python and zlib.
+
+`scripts/check_fresh_install.py --image <local image>` installs the bundle on
+the Docker host it runs on, running the install notes' commands in an empty
+folder, against a throwaway Audiobookshelf at the oldest supported version. It
+completes setup with no metadata source or reviewer, so nothing is sent to a
+source or an AI service, and prints a JSON verdict: the book was prepared and
+nothing was written, health answers, the container runs with Compose's
+hardening, the install notes' port override replaces the supplied binding,
+and the image carries the licences the bundle ships. It needs root, a free
+`127.0.0.1:8080` and Docker's containerd image store, and removes what it
+created, also when stopped with SIGTERM, except the pulled Audiobookshelf
+image.
 
 ## Upgrades
 

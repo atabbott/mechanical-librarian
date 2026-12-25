@@ -1047,3 +1047,26 @@ def test_a_kept_cover_says_in_history_which_choice_it_kept(
             # A cover's values are internal ids, so the entry shows none (#2177).
             expect(entry).not_to_contain_text("cover_")
             expect(entry.locator(".diagnostic-value")).to_have_count(0)
+            # The owner's Cover entry names no picture; the carried choice's
+            # comparison entry shows the cover it chose, loaded (#2276).
+            expect(entry.get_by_role("img")).to_have_count(0)
+            chosen = page.locator(
+                "article.diagnostic-entry",
+                has=page.get_by_role("heading", name="Cover chosen", exact=True),
+            )
+            expect(chosen).to_have_count(1)
+            picture = chosen.get_by_role("img", name="The cover you chose", exact=True)
+            expect(picture).to_have_count(1)
+            expect(chosen.get_by_role("img")).to_have_count(1)
+            page.wait_for_function(
+                "(image) => image.complete && image.naturalWidth > 0",
+                arg=picture.element_handle(),
+            )
+            for width in (1440, 390, 320):
+                page.set_viewport_size({"width": width, "height": 900})
+                assert page.evaluate(_NO_SIDEWAYS_SCROLL), width
+                # The picture sits at the entry's start, its text beside it.
+                frame = picture.bounding_box()
+                text = chosen.get_by_role("heading", name="Cover chosen").bounding_box()
+                assert frame is not None and text is not None
+                assert frame["x"] + frame["width"] <= text["x"], width

@@ -32,9 +32,12 @@ permissions:
   contents: read
 
 concurrency:
-  # One run per tag or branch at a time, and none is ever cancelled: a
-  # cancelled publishing run could stop between a push and its signature.
-  group: release-${{ github.ref }}
+  # One run of each kind per tag or branch at a time, and no running one is
+  # ever cancelled: a cancelled publishing run could stop between a push and
+  # its signature. A rollback never waits behind a dry run of the same
+  # branch. GitHub keeps one waiting run per group, so a third run of the
+  # same kind replaces the one waiting, which shows as cancelled; re-run it.
+  group: release-${{ github.event_name }}-${{ inputs.action || 'tag' }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -116,6 +119,9 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           version: v0.39.1
+          # Downloaded and signature-checked every run, never restored from
+          # the Actions cache another workflow can write.
+          cache-binary: false
 
       # One build, two exporters: the OCI archive is the bytes that are
       # published, the Docker archive is what the scanner reads. No cache, no
@@ -347,6 +353,9 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           version: v0.39.1
+          # Downloaded and signature-checked every run, never restored from
+          # the Actions cache another workflow can write.
+          cache-binary: false
 
       - name: Sign in to the container registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -465,18 +474,32 @@ jobs:
           cosign verify "$IMAGE@$DIGEST"
           --certificate-identity "https://github.com/atabbott/mechanical-librarian/.github/workflows/release.yml@refs/tags/$TAG"
           --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          --certificate-github-workflow-repository atabbott/mechanical-librarian
+          --certificate-github-workflow-trigger push
           > /dev/null
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           version: v0.39.1
+          # Downloaded and signature-checked every run, never restored from
+          # the Actions cache another workflow can write.
+          cache-binary: false
 
       - name: Tag the image with its version
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
           VERSION: ${{ steps.image.outputs.version }}
         run: |
+          # A version tag is written once. A re-run may write it again only
+          # at the same digest, never move it to another image this
+          # workflow signed for the same tag.
+          if existing="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}' 2> /dev/null)"; then
+            if [ "$existing" != "\"$DIGEST\"" ]; then
+              echo "::error::$IMAGE:$VERSION already names $existing, not $DIGEST"
+              exit 1
+            fi
+          fi
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           test "$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Digest}}')" = "\"$DIGEST\""
 
@@ -543,6 +566,9 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           version: v0.39.1
+          # Downloaded and signature-checked every run, never restored from
+          # the Actions cache another workflow can write.
+          cache-binary: false
 
       - name: Point latest at the image
         if: steps.newest.outputs.move == 'true'
@@ -603,12 +629,17 @@ jobs:
           cosign verify "$IMAGE@$DIGEST"
           --certificate-identity "https://github.com/atabbott/mechanical-librarian/.github/workflows/release.yml@refs/tags/v$VERSION"
           --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          --certificate-github-workflow-repository atabbott/mechanical-librarian
+          --certificate-github-workflow-trigger push
           > /dev/null
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           version: v0.39.1
+          # Downloaded and signature-checked every run, never restored from
+          # the Actions cache another workflow can write.
+          cache-binary: false
 
       - name: Point latest at the image
         env:

@@ -478,10 +478,13 @@ def test_complete_cover_rendered_owner_journey(tmp_path: Path) -> None:
                                     expect(
                                         page.get_by_text("Page 2", exact=True)
                                     ).to_be_visible()
+                                # The name carries the row's library and format.
                                 row = page.get_by_role(
                                     "button",
-                                    name="Synthetic title. Author details unavailable. 1 field needs attention",
-                                    exact=True,
+                                    name=re.compile(
+                                        r"^Synthetic title\. Author details unavailable\. "
+                                        r".+\. 1 field needs attention$"
+                                    ),
                                 ).first
                                 measured(
                                     "selected_detail",

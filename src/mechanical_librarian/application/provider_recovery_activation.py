@@ -42,8 +42,10 @@ from mechanical_librarian.application.provider_retry_successor import (
     ProviderRetrySuccessorError,
 )
 from mechanical_librarian.application.review_pipeline import (
+    ReviewPipelineDraining,
     ReviewPipelineError,
     ReviewPreparationPipeline,
+    ReviewSuccessorHeld,
 )
 from mechanical_librarian.domain.metadata_report import MetadataReport
 from mechanical_librarian.domain.proposal_set import ProposalSet
@@ -123,10 +125,16 @@ class ProviderRecoveryActivation:
         ],
         pipeline: Callable[[], ReviewPreparationPipeline | None],
         enqueue: Callable[
-            [tuple[ProviderRecoveryJob, ...], int, dict[ProviderRecoveryJob, str]],
+            [
+                tuple[ProviderRecoveryJob, ...],
+                int,
+                dict[ProviderRecoveryJob, str],
+                dict[tuple[str, str], int],
+            ],
             int,
         ],
         clock: Callable[[], int],
+        retry_after_remaining: Callable[[str, str], int | None] | None = None,
     ) -> None:
         self._configuration = configuration
         self._repository_factory = repository_factory
@@ -135,6 +143,7 @@ class ProviderRecoveryActivation:
         self._pipeline = pipeline
         self._enqueue = enqueue
         self._clock = clock
+        self._retry_after_remaining = retry_after_remaining
 
     def retry_member(
         self,
@@ -158,6 +167,17 @@ class ProviderRecoveryActivation:
             self._complete_successor(pipeline, job, report_id, heartbeat)
         except CurrentnessError:
             raise
+        except ReviewSuccessorHeld as held:
+            # Claims stopped, or the scan the work joined is still being
+            # discovered, before the staged successor ran. The answer is
+            # published and the work stays queued, so the member is held as
+            # it was; a later attempt finishes the staged work without asking
+            # the provider again (#2301).
+            raise TargetConnectionHeld(
+                "preparation is stopping"
+                if isinstance(held, ReviewPipelineDraining)
+                else "preparation is discovering"
+            ) from None
         except Exception as error:
             raise ProviderRecoveryAttemptFailure(
                 evidence[0] if evidence else RecoveryAttemptEvidence("terminal_failure")
@@ -398,15 +418,39 @@ class ProviderRecoveryActivation:
             # An ebook's non-terminal lane failure reaches recovery only here,
             # so its typed classification names the episode (#1367). Audiobook
             # and credential failures are already observed where they occur.
+            # The policy reads the source's own wait from the pacer that
+            # recorded it (#2432), so only the answer the wait belongs to
+            # takes it: a 429's for a rate limit, a 503's for an unavailable
+            # source, never an incomplete one.
+            adapters = {job.connection: job.adapter for job in jobs}
+            reader = self._retry_after_remaining
+            # One read per adapter and kind, so connections sharing an adapter
+            # see the same remaining wait.
+            read: dict[tuple[str, str], int | None] = {}
+
+            def held(connection: str) -> Callable[[str], int | None] | None:
+                adapter = adapters.get(connection)
+                if reader is None or adapter is None:
+                    return None
+
+                def remaining(kind: str) -> int | None:
+                    if (adapter, kind) not in read:
+                        read[adapter, kind] = reader(adapter, kind)
+                    return read[adapter, kind]
+
+                return remaining
+
             failures = (
                 {}
                 if report.audio is not None
                 else {
-                    observation.provider: decision[0]
+                    observation.provider: decision
                     for observation in report.providers
                     if (
                         decision := provider_recovery_decision(
-                            observation, now=created_at
+                            observation,
+                            now=created_at,
+                            retry_after_remaining=held(observation.provider),
                         )
                     )
                     is not None
@@ -415,13 +459,27 @@ class ProviderRecoveryActivation:
                 }
             )
             outcomes = {
-                job: failures[job.connection]
+                job: failures[job.connection][0]
                 for job in jobs
                 if job.connection in failures
             }
+            # A scope these jobs enrol first waits that delay instead of the
+            # two-hour fallback, only where every job sharing its adapter and
+            # outcome carries the same one.
+            delays: dict[tuple[str, str], set[int | None]] = {}
+            for job, outcome in outcomes.items():
+                if outcome in {"rate_limited", "transient"}:
+                    delays.setdefault((job.adapter, outcome), set()).add(
+                        failures[job.connection][1]
+                    )
+            holds = {
+                key: seconds
+                for key, found in sorted(delays.items())
+                if len(found) == 1 and type(seconds := next(iter(found))) is int
+            }
             if jobs:
                 try:
-                    self._enqueue(jobs, created_at, outcomes)
+                    self._enqueue(jobs, created_at, outcomes, holds)
                 except Exception as error:
                     raise ReviewPipelineError("persistence") from error
         repository.complete_provider_recovery_outbox(

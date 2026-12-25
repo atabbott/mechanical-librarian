@@ -444,8 +444,8 @@ Choose. Kept lists works keeping their cover while you can
 choose another. All is a wall of every cover with title and
 author. A cover you chose that is not yet written shows only under All, as
 Your choice, with the cover Audiobookshelf holds now. It stays your choice
-while each new reading offers the same cover; otherwise it moves to To
-decide.
+while each new reading offers the same cover and the cover in Audiobookshelf
+is unchanged. Otherwise it moves to To decide, and your choice is not written.
 
 A suggested switch is a cover the measured cover rules would replace
 ([ADR-0093](../architecture/decisions/0093-measured-cover-rules-and-current-cover-protection.md))
@@ -478,8 +478,9 @@ beside the list, showing Before and Now with their sizes; a fill reads "No cover
 Before. A replacement names its fault in a pill and says why in one line; an
 unreadable one says whether Audiobookshelf had no image or the old cover could
 not be read. A taste switch names its profile version and rules, and a Show menu under the
-search narrows the page to one version or one fault; a fill has neither, so it appears
-only under All. A replacement stays listed only while Mechanical Librarian keeps
+search narrows every page of the list to one version or one fault; a fill has
+neither, so it appears only under All.
+A replacement stays listed only while Mechanical Librarian keeps
 a copy of the old cover. Keep keeps the current cover, releases that copy and
 marks it Kept; Others opens the comparison. Both need another cover.
 
@@ -503,23 +504,25 @@ shows internal identifiers.
   result under Sources. When source answers are no longer available, it says
   how many and never calls a field empty. The ISBN lookup for an audiobook's
   EPUB reads "ISBN lookup (EPUB in this folder)" here, in the work summary
-  and in the comparison footer. An audiobook's iTunes lookup
+  and comparison footer. An audiobook's iTunes lookup
   is for a cover only, so a listing it finds reads "Cover found".
 - History lists your choices and automatic outcomes for the case, each with its
   time, showing a value only where the record links it exactly. An answer kept
-  from an earlier read names that read's day and adds no Activity row.
+  from an earlier read names that read's day and adds no Activity row. A
+  cover choice shows the cover chosen or kept.
 
 Both keep your place in Library, and Back to work returns to the same work and
 field. In Library, History is under More; Activity holds it across
 works.
 
-An audiobook can carry a Media health section about its audio, such as an
-unexpected container or format, encrypted audio, or a running time missing or
-shorter than the edition. The section blocks no choice and offers no action
-([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md)).
-It appears only with something to report: in a work's Recorded evidence, a
-review case's Evidence, and beside a Library row whose latest preparation
-stopped, including Could not finish rows.
+Media health covers audiobook audio, such as an unexpected container or format,
+encryption, or a running time missing or shorter than the edition. It blocks no
+choice, offers no action
+([ADR-0074](../architecture/decisions/0074-headers-only-media-health-facts.md))
+and appears only with something to report: in Recorded evidence, a case's
+Evidence, and beside a Library row whose latest preparation stopped, including
+Could not finish rows. The first two name each metadata file not fully used,
+and why.
 
 ## Policy
 
@@ -546,7 +549,7 @@ the new version also writes, until dismissed.
 
 ### Write permission
 
-Review write permissions opens one panel, from Activity or from Library's
+Review write permissions opens one panel, from Activity or Library's
 write handoff, and opening it grants nothing. Mechanical Librarian then checks
 that its own database is consistent and shows the prepared work, the fields
 each library can write and the [write plan](write-plan.md). You can confirm

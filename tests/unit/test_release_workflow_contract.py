@@ -91,9 +91,29 @@ def test_the_triggers_are_a_tag_a_published_release_and_by_hand() -> None:
     assert len(re.findall(r"^[\"']?on[\"']?\s*:", SOURCE, re.M)) == 1
 
 
-def test_no_run_is_ever_cancelled() -> None:
-    assert "  group: release-${{ github.ref }}\n  cancel-in-progress: false\n" in SOURCE
+def test_no_running_run_is_ever_cancelled() -> None:
+    # Keyed by kind as well as ref, so a rollback never queues behind a dry
+    # run of the same branch.
+    assert (
+        "  group: release-${{ github.event_name }}-${{ inputs.action || 'tag' }}"
+        "-${{ github.ref }}\n  cancel-in-progress: false\n"
+    ) in SOURCE
     assert "cancel-in-progress: true" not in SOURCE
+
+
+def test_no_tool_is_restored_from_the_actions_cache() -> None:
+    # The Actions cache is written by every workflow on `main`; a binary
+    # restored from it would run with the release jobs' credentials.
+    setups = re.findall(
+        r"uses: docker/setup-buildx-action@[0-9a-f]{40} # v[0-9.]+\n"
+        r"((?:        .*\n)+)",
+        SOURCE,
+    )
+    assert len(setups) == len(JOBS)
+    for block in setups:
+        assert "          version: v0.39.1\n" in block
+        assert "          cache-binary: false\n" in block
+    assert SOURCE.count("uses: docker/setup-buildx-action@") == len(JOBS)
 
 
 def test_the_jobs_are_exactly_build_and_the_four_that_publish() -> None:
@@ -261,6 +281,10 @@ def test_publishing_pushes_by_digest_and_tags_only_once_released() -> None:
     tag = JOBS["tag"]
     assert '--tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"' in tag
     assert ":latest" not in tag
+    # A version tag that already names another digest is never moved.
+    assert tag.index('if [ "$existing" != "\\"$DIGEST\\"" ]; then') < tag.index(
+        '--tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"'
+    )
     assert 'inspect "$IMAGE:$VERSION"' in tag
     for job in ("latest", "move-latest"):
         assert '--tag "$IMAGE:latest" "$IMAGE@$DIGEST"' in JOBS[job]
@@ -316,6 +340,12 @@ def test_publishing_signs_keylessly_and_tagging_checks_that_signature() -> None:
     move = JOBS["move-latest"]
     assert f'--certificate-identity "{IDENTITY.replace("$TAG", "v$VERSION")}"' in move
     assert ISSUER in move
+    # Only a tag push of this repository's own workflow file signs.
+    for job in (tag, move):
+        assert (
+            "--certificate-github-workflow-repository atabbott/mechanical-librarian\n"
+            "          --certificate-github-workflow-trigger push\n"
+        ) in job
     # Only a published final: not a draft, not a candidate.
     assert "--jq '[.draft, .prerelease] | tostring')\" = '[false,false]'" in move
     assert "(-rc" not in move
@@ -425,7 +455,6 @@ def test_only_a_dry_run_goes_without_the_bundle() -> None:
 def test_the_checksums_keep_the_order_the_install_check_reads() -> None:
     # scripts/check_fresh_install.py (RELEASE_MANIFEST_SIBLINGS) rebuilds
     # SHA256SUMS in this shape; renaming or reordering breaks it.
-    assert (
-        "files=(image.txt build-provenance.json sbom.spdx.json image-scan.json)\n"
-        in SOURCE
-    )
+    from scripts.check_fresh_install import RELEASE_MANIFEST_SIBLINGS  # noqa: PLC0415
+
+    assert f"files=({' '.join(RELEASE_MANIFEST_SIBLINGS)})\n" in SOURCE

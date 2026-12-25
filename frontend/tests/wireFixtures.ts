@@ -35,7 +35,8 @@ export const reportDetail = (overrides: Overrides = {}) => ({
   provider_evidence: [],
   provider_evidence_truncated: false,
   report_id: `report_${'a'.repeat(64)}`,
-  schema_version: 'review-report-detail-v7',
+  schema_version: 'review-report-detail-v8',
+  sidecars_set_aside: [],
   audiobook_review_scope: null,
   recording_admission_basis: null,
   recording_identity_basis: null,
@@ -146,7 +147,8 @@ export const caseDetail = (overrides: Overrides = {}) => ({
   recording_admission_basis: null,
   recording_identity_basis: null,
   review_case_id: 'case-1',
-  schema_version: 'review-case-detail-v19',
+  schema_version: 'review-case-detail-v20',
+  sidecars_set_aside: [],
   target: targetIdentity(),
   writes_consented: false,
   ...overrides,
@@ -304,6 +306,7 @@ export const historyCoverItem = (overrides: Overrides = {}) => ({
   decision_id: null,
   kind: 'no_action',
   occurred_at: 3,
+  picture_url: null,
   review_case_id: 'case-1',
   ...overrides,
 })
@@ -326,7 +329,7 @@ export const caseHistory = (overrides: Overrides = {}) => ({
   items: [],
   next_cursor: null,
   review_case_id: 'case-1',
-  schema_version: 'review-case-history-v10',
+  schema_version: 'review-case-history-v11',
   ...overrides,
 })
 
