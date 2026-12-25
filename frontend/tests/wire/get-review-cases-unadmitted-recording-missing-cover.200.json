@@ -90,7 +90,7 @@
         "needs_attention": true,
         "no_change_required": false,
         "notices": ["competing_evidence"],
-        "offer_digest": "f3e8f1d6f9ba3e165cc3a7d5d72b098a7fdd7059d0b1769a52ee2fff6812ea82",
+        "offer_digest": "3a0a8ecdead533ae2b5de3af1ab91be98195ca2a855803c9d80fccd1c8d63aa2",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -98,7 +98,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_1cb65242c236bd798cc2e89e7b456bced81251d0c1f62e50f94f920aaecd2dc7",
+        "proposal_id": "review_proposal_1b2aa52f2dbe2027ce6ee3853b22d7d3869f70528171c463b24d71a3d98396bf",
         "proposed_formatted": [
           null,
           "<p><b>A SYNTHETIC SUMMARY WRITTEN FOR </b><b><i>MECHANICAL LIBRARIAN</i></b><b> TESTS.</b></p> <p><b><i>Winner of no award at all</i></b></p> <p>Nell Arvane keeps the tide engines of Kessa, a moon that is mostly sea, turning through the long dark.</p> <p>When the engines stop and the harbour begins to freeze, she has until dawn to learn why – with only a borrowed lantern and a radio that answers in riddles.</p> <p>The engines were built by a dozen rival guilds, none of which wrote anything down, and the only manual is a song the harbour children sing badly. Nell knows three verses. The fourth, the one that matters, was lost when the old lighthouse keeper moved inland to grow turnips.</p> <p>So she sets out across the ice in a flat-bottomed boat with a cat who refuses to be useful, a thermos of lukewarm tea and a growing suspicion that the engines did not stop by accident.</p> <p>Along the way she meets a cartographer who maps only coastlines that have not formed yet, a choir of buoys that hum in a minor key, and a rival engineer who insists on doing everything in the wrong order and is, annoyingly, sometimes right.</p> <p>By the time the sky begins to pale, Nell has learned the fourth verse, lost the cat twice, and discovered that a moon can hold a grudge – and that the tide will only turn if somebody asks it nicely.</p> <p>Meanwhile, back in the harbour, the mayor holds an emergency meeting about the ice, the fishmongers hold a louder one about the mayor, and the lighthouse keeper's turnips win a prize nobody expected. None of this helps Nell in the slightest, but all of it is written down, at length, because a real publisher's summary is long and this invented one has to be long too, so that the documents a test builds from it weigh what the real ones weigh.</p> <p>Part puzzle, part voyage, <i>Ember Tide Protocol</i> is a story invented to exercise a parser, not to be read.</p> <p>PLEASE NOTE: This text is fictional and describes no real recording.</p>"
@@ -169,8 +169,8 @@
               "artifact_id": "cover_217e0399b5251210724c0646dc178841ceb42c1b6c79db3ca8307d651644e316",
               "candidate_kind": "candidate",
               "deterministic_citations": [
-                "cover_evidence_ref_681cbf8f1a5382f40def51ea61aeb51ae65396380d23bc7786283c433e8b029e",
-                "cover_ref_913200b3bc3813f4f98a65b1c99ffa7f2fb822da01f8247db0dc2a7f769cb9e2"
+                "cover_evidence_ref_f0e3264cc2384fc14f0327a4392a907d417acd7d9804cb9e25d865a1401d13bb",
+                "cover_ref_9bb5e541e5cfded2bd5be8f9fa4c22440f872406b2fd98689333398b689bf79c"
               ],
               "deterministic_rank": null,
               "deterministic_rank_key": [
@@ -180,16 +180,16 @@
                 -640,
                 -640,
                 0,
-                "cover_ref_913200b3bc3813f4f98a65b1c99ffa7f2fb822da01f8247db0dc2a7f769cb9e2"
+                "cover_ref_9bb5e541e5cfded2bd5be8f9fa4c22440f872406b2fd98689333398b689bf79c"
               ],
               "height": 640,
               "identity": {
-                "candidate_reference": "cover_ref_913200b3bc3813f4f98a65b1c99ffa7f2fb822da01f8247db0dc2a7f769cb9e2",
+                "candidate_reference": "cover_ref_9bb5e541e5cfded2bd5be8f9fa4c22440f872406b2fd98689333398b689bf79c",
                 "evidence_references": [
-                  "cover_evidence_ref_681cbf8f1a5382f40def51ea61aeb51ae65396380d23bc7786283c433e8b029e"
+                  "cover_evidence_ref_f0e3264cc2384fc14f0327a4392a907d417acd7d9804cb9e25d865a1401d13bb"
                 ],
                 "outcome": "verified_work_match",
-                "preview_reference": "cover_preview_ref_571564eabf3d4f5c510cf1a7de56f22ddc4d7aad5c8a9e82e36294315dd63a18",
+                "preview_reference": "cover_preview_ref_7961213274e1e482c6c556c8b8841f87f9230dcac6de86b206e648b76e4de14c",
                 "reasons": ["retained_recording_admission"]
               },
               "incumbent": false,
@@ -200,7 +200,7 @@
               "ordinal": 0,
               "original_sha256": "217e0399b5251210724c0646dc178841ceb42c1b6c79db3ca8307d651644e316",
               "preview_sha256": "58dd4add333178fed15c6811cdbc09a89635ec43ed4c7fa8713b467731ac1a32",
-              "reference": "cover_ref_913200b3bc3813f4f98a65b1c99ffa7f2fb822da01f8247db0dc2a7f769cb9e2",
+              "reference": "cover_ref_9bb5e541e5cfded2bd5be8f9fa4c22440f872406b2fd98689333398b689bf79c",
               "selectable": false,
               "source_kinds": ["audible_catalog"],
               "state": "excluded",
@@ -226,7 +226,7 @@
               "selection": "current"
             },
             {
-              "alternative_id": "cover_ref_913200b3bc3813f4f98a65b1c99ffa7f2fb822da01f8247db0dc2a7f769cb9e2",
+              "alternative_id": "cover_ref_9bb5e541e5cfded2bd5be8f9fa4c22440f872406b2fd98689333398b689bf79c",
               "evidence": [
                 {
                   "language": null,
@@ -242,7 +242,7 @@
               "selection": "proposed"
             }
           ],
-          "consideration_id": "cover_consideration_d0773bc6bbadaf2df20fc6b173e5dd5de08c0125fad6ed0c8032e5302c30d189",
+          "consideration_id": "cover_consideration_1d3a76de5dfeb081e12cd461bf440e06b61a1370a61fc136ef25f7c592a74715",
           "current": true,
           "incumbent": {
             "reference": null,
@@ -252,9 +252,9 @@
           "policy": {
             "acceptable_candidate_references": [],
             "actual_target_state": "known_empty",
-            "cover_packet_reference": "cover_packet_8600c835ffa4b2375b8ba3444944394826838ce98d216d2f7026fce4ce2b2cc5",
+            "cover_packet_reference": "cover_packet_123d88e07788a4a4b5ec04f0b261220df76e32293b0f5424c1ec9b1993cb74a7",
             "identity_classifier_reference": "cover_identity_classifier_a8d5740a463c72bdc5b2dad1f518f510cd71fbf9005e0290f317eba2dfa070d6",
-            "identity_report_sha256": "aa0f88ab9a4e9c93e7a2f01aee066833fa5051c33394f9eb71357d3c75daaf20",
+            "identity_report_sha256": "1d7f13a3be113e9e26d14e123129a0395aa6c1bccdddb085a63771c68d548f08",
             "observation_report_sha256": null,
             "observation_taxonomy_reference": "cover_taxonomy_2d0840acea1a8fadc096cf3f66749e3e089b69fb56e583b3f00c6124154ea081",
             "owner_ready": false,
@@ -318,12 +318,12 @@
         "needs_attention": true,
         "no_change_required": false,
         "notices": ["unique_safe_cover"],
-        "offer_digest": "faf8149185729f21f569fac02bf052c553d74987da887d5e52c1b4e3c1f09a68",
+        "offer_digest": "728c72a3e64c1078651732e1cccd4f948587c4ccee0383c2ee9df1aae1e4be0c",
         "owner_control": null,
         "pin": null,
         "pin_control": null,
         "preservation_only": false,
-        "proposal_id": "review_proposal_da49089af788f2588194fec4010f1db33cefca592d574858e73aac93dd0b822e",
+        "proposal_id": "review_proposal_a9ad61eca2ac21772a17addfb5234e447a1238e24cdc22a6810c493db21fec4d",
         "proposed_formatted": [null],
         "proposed_values": [
           {
@@ -397,7 +397,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "fa910094fd54167732abbf9bf7db6feb199dc582f7dadd3989993b62a7ee1be3",
+        "offer_digest": "3f0659a55d3d6f617e22d436eb1bfd13f2a0c1de9b39d5bed8034ed3bf0dfdca",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -405,7 +405,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_0dfaafac9e5f3858aeb2b6e4fa7d0474df7f9ddca86a1378d9e9ac514ebcc9c0",
+        "proposal_id": "review_proposal_7b681bf50d9fb058c794e2125e808651eefcace3a71eae9273a98a24ac0538be",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -465,7 +465,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "fa910094fd54167732abbf9bf7db6feb199dc582f7dadd3989993b62a7ee1be3",
+        "offer_digest": "3f0659a55d3d6f617e22d436eb1bfd13f2a0c1de9b39d5bed8034ed3bf0dfdca",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -473,7 +473,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_3078cab8542690a2de0b522345b307bd84fbb9df64ae714b761d0c152d53bd99",
+        "proposal_id": "review_proposal_c64d8910a1bb8543091c5d5929d7d84aa9edabb1f88b831a1b0f32da8608ae92",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -540,7 +540,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "3e7bbac5f656982406ad763c8e7046beb74800536176241e6fe842df715ddc23",
+        "offer_digest": "18cc243a54db6890c72d515fa3fe2bdc1f8714010a2944fb952dbb9e96b7780d",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -548,7 +548,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_3db2e666466a5d388ea1bebec1edd4661d71494fd38b25c6b287b7e0d060bb22",
+        "proposal_id": "review_proposal_e8847664649a66fd8b0654d7a8955da2f814af1930bb41f0c48b1359172a3d21",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -608,7 +608,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "53b68f33ae397dbc6a40f9cf939a2d033c185d168721981517009e7e40cf17b9",
+        "offer_digest": "9b84dccebec30eeec4071244fd86c16ff5ed01c8e3f3cb0179d0c16d75931307",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -616,7 +616,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_37bcf6c7c8eb4e567157e270c894dd577d4d8e9580cbcbc1d7308c753ecf11ee",
+        "proposal_id": "review_proposal_0de2024121a1a66ae2f8288ab8fe9538a6b8d7fa45ccab4b1caf7f7024af9817",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -676,7 +676,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "fa910094fd54167732abbf9bf7db6feb199dc582f7dadd3989993b62a7ee1be3",
+        "offer_digest": "3f0659a55d3d6f617e22d436eb1bfd13f2a0c1de9b39d5bed8034ed3bf0dfdca",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -684,7 +684,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_81c82d8721fb4563f808617e96cb1d87b665db7d6f921e0cf03f69133afe7884",
+        "proposal_id": "review_proposal_e8002fefbc20924a9f7547a0034f4fb889c25bf175effdf4b95c01f6009128fa",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -773,7 +773,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["unique_typed_candidate"],
-        "offer_digest": "04922f323467991059e6b9e33fa4d2af616f4d2e475549abc1cd6ffb68066555",
+        "offer_digest": "52d4388038b9124395b2d37ec60222adbe220e6b805d91c3fd7cf9b16b20061b",
         "owner_control": {
           "clear": true,
           "current": null,
@@ -810,7 +810,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_9a0f5800065b668f82ef507c78df5561ea87656a0214cd3429b00d429e81d0b2",
+        "proposal_id": "review_proposal_c050de37191bc16858151f8340c87d37dc91315581a25b8fbb1d44d311a64984",
         "proposed_formatted": [null],
         "proposed_values": [
           {
@@ -883,7 +883,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "cdae1fe061b400292dcbbc9d715d68e6e51427f611549f3645e847c872c621eb",
+        "offer_digest": "69e28726cd679123f6567c97314dce9fdb9b9ec4ca99f848cc006e3e7a9b5381",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -891,7 +891,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_9c5b57a435ffe7455eca61aa26d38e6661071dbd5072c02849930ee9592d0a14",
+        "proposal_id": "review_proposal_c4c99e4c88dc1fd24c0cdabb7abcc60d81b8f35add7d055777a28bab68c94970",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -951,7 +951,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "858a7a68fcdc81ca45cdf99df0a5a582ea5400de02ebbdbfb7878c12d6ab958c",
+        "offer_digest": "f4e5bc8a13d70d1384e28c70737a8948385e3938529d8d3830789e7ffb62ef8a",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -959,7 +959,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_de23db78345cb0e1bc44332fb4e9e0778b98a0c559ead1894ad8a90aea3c35b4",
+        "proposal_id": "review_proposal_74a35e97ccf906b8fc57204c8d2c9f755fd2c1b2d6a350a5e4b673cd210a1c9d",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -1019,7 +1019,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "14a67de8cc83cf073bbef74b306d8def7cf07ab1776774d769b044c96ecaf6d6",
+        "offer_digest": "4449107344823cbc3d0b22491cbdca923acae5f2c6603621ab2e1d7f4f1400b9",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -1027,7 +1027,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_4c201a182ab3758ffb379d6a279101dbbe571702fc19cfb521a9b5dd6106a0f5",
+        "proposal_id": "review_proposal_2a7139b80941d5291748c3f8d8241b6de3a6cd2ee240db369792dd026247ab84",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -1087,7 +1087,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "5c9d0c3325143d6c0dea5fa1d51548994ef008b3c3a3f51844328b2bf55b7d7d",
+        "offer_digest": "171642b5fd447e781cf66e953d04795d8100bedda1c3f0a66ba1eb66be9c15e8",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -1095,7 +1095,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_876b2f0ad0228901ecfc2dd18f8397158a54f7826a632c59504523fd6dbee155",
+        "proposal_id": "review_proposal_9452b8a87008b35a70288b60551ad052bdee630eb6855fc083b131e23d15eb67",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -1155,7 +1155,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "da55b05b98ce1385478ac151e2f84cecd8edb8a6e2349aca379ab7fa0064daf2",
+        "offer_digest": "12459781f4792534b4c1c7853610e08e7497dca8e71d036f3516f307ce4951d2",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -1163,7 +1163,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_c1a63c65f399e092e5084d16dea2d0c7611a93fe01a64fd89f2c131ece69bd5b",
+        "proposal_id": "review_proposal_83be91f192ca6430c2cbd09f440c7552ad386d6645a786e99b3c2cb29af05329",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -1223,7 +1223,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "552af4872926183d180dc2c1e858b9260d6ec5d430e08c35534ac93211cea5d3",
+        "offer_digest": "61eaa0524beb790af81b7a55df780d27844ffed6e4966fc4ccefb545d86764bb",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -1231,7 +1231,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_5ada9b9fbadce7debb0f1d96116b89feaacd612d8a3e7d196f95df20e582c59a",
+        "proposal_id": "review_proposal_4c5408e0d1fe4d1596391f21787f756018513e0b33c598c59140c531fb63dc75",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -1291,7 +1291,7 @@
         "needs_attention": false,
         "no_change_required": false,
         "notices": ["no_supported_evidence"],
-        "offer_digest": "d23e1ad2c954139d3a831455cdb407e1eb2b67d5370609adf3428814b9090ebc",
+        "offer_digest": "dcd191c6618a32717030c082bcd4be37f8646c49a94bcf06596c8da1be2570cb",
         "owner_control": null,
         "pin": null,
         "pin_control": {
@@ -1299,7 +1299,7 @@
           "unpin": false
         },
         "preservation_only": false,
-        "proposal_id": "review_proposal_96070eb4691b52674b770831752ba79094558065feae4aae211ac12ce00e4a60",
+        "proposal_id": "review_proposal_2c5e53c508973dc0b1d0c23bd1ea916970d9cd16c51cc25c7e7c5b33354c7ccd",
         "proposed_formatted": [],
         "proposed_values": [],
         "provenance": [],
@@ -1314,7 +1314,7 @@
     "media_health": [],
     "recording_admission_basis": null,
     "recording_identity_basis": null,
-    "review_case_id": "review_case_e419d891600ab25b1a7bf4e0c682aec6712135563d1d2f5b4aae5259af7f6a09",
+    "review_case_id": "review_case_250d10de89c319ad1e127131640898ea91e16132e39030a0b6dea195f93b5091",
     "schema_version": "review-case-detail-v20",
     "sidecars_set_aside": [],
     "target": {
@@ -1329,6 +1329,6 @@
     "writes_consented": false
   },
   "method": "GET",
-  "path": "/api/v1/review-cases/review_case_e419d891600ab25b1a7bf4e0c682aec6712135563d1d2f5b4aae5259af7f6a09",
+  "path": "/api/v1/review-cases/review_case_250d10de89c319ad1e127131640898ea91e16132e39030a0b6dea195f93b5091",
   "status": 200
 }
