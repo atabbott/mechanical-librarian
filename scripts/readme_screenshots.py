@@ -124,9 +124,23 @@ class Shots:
         return context
 
     def _refuse(self, error: PlaywrightError) -> None:
-        # WebKit reports a read that the page's own navigation cancelled so.
-        if not error.message.endswith("due to access control checks."):
+        if not self._is_cancelled_read(error.message):
             self.errors.append(error)
+
+    def _is_cancelled_read(self, message: str) -> bool:
+        """Whether WebKit names a read of the service that a navigation cancelled.
+
+        It reports one as an uncaught error with these words. They cannot mean a
+        cross-origin refusal here, because the address is the page's own origin.
+        """
+
+        if self.browser.browser_type.name != "webkit":
+            return False
+        host = re.escape(self.origin.partition("://")[2])
+        return (
+            re.fullmatch(rf"/{host}/\S+ due to access control checks\.", message)
+            is not None
+        )
 
     def open(self, page: Page, path: str) -> None:
         page.goto(self.origin + path)
