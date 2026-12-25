@@ -2839,8 +2839,8 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
             policy_file_requests
         )
         # The reload follows the fresh requests for the preloaded files, so
-        # the heading is still the old document's until it lands.
-        with page.expect_navigation():
+        # the heading is still the old document's until the new one loads.
+        with page.expect_event("load"):
             page.get_by_role("button", name="Reload", exact=True).click()
         page.get_by_role(
             "heading", name="The new version could not be loaded"
