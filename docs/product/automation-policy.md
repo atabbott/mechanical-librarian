@@ -271,13 +271,13 @@ applies. The reasons include no usable value, sources that disagree or are too
 few, a value for another work, an unproved link to this work, an unusable
 current value, a current value no source confirms, and a kind of change
 Automatic is not offered for. When the sources do not confirm an ebook's ISBN
-for its edition, the reason says so. An ISBN the file itself states has its
-own reason while that way of choosing is not yet qualified. For an audiobook with an empty ISBN the
+for its edition, the reason says so. An ISBN the file states has its own
+reason until that rule is qualified. For an audiobook with an empty ISBN the
 order is unreadable or incomplete evidence, conflicting ISBNs, a weak link to
 the recording, an unreadable source, then no ISBN. Library and Evidence show
 this recorded reason without working it out again. When no specific reason was
 recorded, they say so, unless the field's note in Library already says the
-sources disagree. Saying so never means evidence is missing or the sources
+sources disagree; that never means evidence is missing or the sources
 conflict. A choice that does not ask may give only its own reason, in Library.
 A current suspension is said first, in its own sentence.
 
@@ -397,11 +397,11 @@ with its exact order and values. Sources that list the same series with the
 same numbers in different orders give one list, in the order most of them give;
 on a tie, the same order is kept on every read. A list that only reorders the
 current series and numbers keeps the current value. Other lists are never
-merged. A leading `The` and a trailing `Series` or `Trilogy` are ignored when
-series names are compared. Known positions must agree exactly or as unsigned
+merged. A leading `The` and a trailing `Series` or `Trilogy` are ignored in comparing
+series names. Known positions must agree exactly or as unsigned
 decimals. Names are never fuzzy-matched, sources never ranked and numbers
 never guessed. Under `primary_narrative`, `source_order` and `all_qualified`,
-an automatic fill writes only the first series in the list, on an ebook or an
+an automatic fill writes only the first listed series, on an ebook or an
 audiobook.
 
 A series source must describe this work. A record already admitted as this work
@@ -450,7 +450,7 @@ to this exact work. A local or embedded description can be inspected but never
 fills automatically. The text must be plain, must not consist of a catalogue
 marker such as `(duplicate)` or a page and size line, and must not be mostly
 quoted praise. A text ending at a visible cutoff ("...", "…" or "--") is
-dropped, even when it is the only one. When several remain, the fixed order
+dropped, even the only one. When several remain, the fixed order
 Hardcover, Google Books, Open Library chooses. If one comes from a source
 outside that order, Automatic abstains. Text is never combined, and no minimum
 length or word count applies. An unavailable source does not change the order.
@@ -637,10 +637,10 @@ How a recording is matched is in the
   source states whole minutes, two more differences may be ignored. One is a
   series decoration that the recording's own series states, such as "(Saga,
   Book 2)" or "Saga Book 2 - Title". The other is "J.R.R." against "J. R. R.".
-  Ignoring them never changes the title. Within the same limits, a translator
-  whom Audible or Audnexus lists among a product's authors may be set aside
-  too, when the remaining authors match the library's completely, the
-  narrators on both sides share a name and no stated language differs.
+  Ignoring them never changes the title. Within those limits a translator
+  Audible or Audnexus lists as an author may be set aside too, when the other
+  authors match completely, the narrators share a name and no stated language
+  differs.
 - Language, abridgement, full-cast and part conflicts matter. An unknown
   language is not a conflict. Media-health facts never vote on the match.
 - Narrator agreement counts only when every plausible source gives the same
@@ -690,11 +690,11 @@ Attention holds only what you can improve:
 - an earlier answer asked again
 - a held cover
 
-Some choices where Automatic chose nothing do not ask, such as a value only one
-source proposes, with nothing to confirm it. Others are under
-[Subtitle](#subtitle), [Publication date and
-publisher](#publication-date-and-publisher) and [Identifiers](#identifiers). A
-choice that does not ask stays yours on the work's page.
+Some of those choices do not ask: a value only one source proposes, with
+nothing to confirm it, and those under [Subtitle](#subtitle), [Publication date
+and publisher](#publication-date-and-publisher) and
+[Identifiers](#identifiers). A choice that does not ask stays yours on the
+work's page.
 
 A work written in the last 30 days keeps its case when nothing is left to
 decide; it joins Attention only for a field whose value changed.
