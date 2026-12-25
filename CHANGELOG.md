@@ -1025,7 +1025,9 @@ brackets are GitHub issues.
   outcome, for example too large to read, and the rest of the book still reads.
   A chapter whose long title is shortened is kept, not dropped. Some audiobook
   files that could not be read before now are. Cover readers' answers are
-  checked and bounded (#2406).
+  checked and bounded. A JPEG or PNG cover up to the stated limit of 4096 by
+  4096 pixels is now read, not refused as unreadable. A WebP cover that large
+  is still not read and is now reported as too large, not unreadable (#2406).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,

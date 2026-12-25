@@ -111,8 +111,11 @@ licence files.
   `RLIMIT_NPROC` 1 and `RLIMIT_CORE` 0, replaces the `socket` entry points, and
   on Linux applies the shared parser confinement
   ([parsers](../architecture/parser-confinement.md)); byte and pixel
-  caps bound the input first. `application/cover_packet_semantics.py` only
-  decodes one digest-verified, report-bound preview and treats
+  caps bound the input first. An image whose decoded pixels do not fit the
+  address space answers `oversized`: JPEG and PNG fit at the 16,777,216-pixel
+  cap, but a WebP that large does not, so it is not read.
+  `application/cover_packet_semantics.py` only decodes one digest-verified,
+  report-bound preview and treats
   decompression-bomb and unidentified-image errors as rejection. Pillow gets no
   path, network, credential, database or write authority.
 
