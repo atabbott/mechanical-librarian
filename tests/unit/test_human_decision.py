@@ -12,12 +12,16 @@ from mechanical_librarian.domain.human_decision import (
     HumanDecisionError,
     OwnerSuggestion,
     admitted_applications,
+    case_question,
+    case_target_part,
     chosen_value_fingerprint,
     decision_actions,
+    field_fingerprint,
     genre_subset_available,
     identity_contradicts,
     list_union,
     manual_cover_eligible,
+    owner_cover_selection_kind,
     owner_entry_admitted,
     owner_text,
     owner_value_admitted,
@@ -232,6 +236,27 @@ def test_genre_union_is_current_then_proposed_in_order(genre_case: ReviewCase) -
     )
 
 
+def test_only_an_eligible_list_proposal_joins_the_union() -> None:
+    def alternative(assessment: str, value: object) -> dict[str, object]:
+        return {"assessment": assessment, "value": value}
+
+    proposal = {
+        "result": {
+            "alternatives": [
+                alternative("preserves_target", {"kind": "list", "value": ["Horror"]}),
+                "unreadable",
+                alternative("replaces_target", None),
+                alternative("replaces_target", {"kind": "text", "value": "Romance"}),
+                alternative("replaces_target", {"kind": "list", "value": ["Mystery"]}),
+            ]
+        }
+    }
+    assert list_union(proposal, ["Drama"]) == (
+        ("Drama", True, False, False),
+        ("Mystery", False, True, False),
+    )
+
+
 @pytest.mark.parametrize(
     ("value", "code"),
     (
@@ -421,6 +446,18 @@ def test_retained_nonaccept_keeps_the_command_validator_error_identity(
         ("keep", False, [], ()),
         ("defer", False, [], ()),
         ("unresolved_choice", False, None, ()),
+        (
+            "acceptable_choice",
+            False,
+            [{"value": {"kind": "text", "value": "new"}}],
+            ("keep_current", "accept"),
+        ),
+        (
+            "keep",
+            True,
+            [{"value": {"kind": "text", "value": "new"}}],
+            ("keep_current", "accept"),
+        ),
     ),
 )
 def test_decision_actions_fail_closed_to_the_exact_human_decision_contract(
@@ -548,6 +585,28 @@ _SUGGESTION_TABLE = (
     ("publisher", "HARBOUR PRESS", (), (("title_case", "Harbour Press"),)),
     ("authors", "ELENA MARSH", (), ()),
     ("title", None, (), ()),
+    # Two cased letters are enough to tell one case from the other.
+    ("title", "IT", (), (("title_case", "It"),)),
+    # A letter that is itself in title case is neither upper nor lower.
+    ("title", "ǅEMAL BIJEDIĆ", (), ()),
+    # A dash starts a new phrase, as a colon does.
+    (
+        "title",
+        "THE ROAD \u2014 THE LONG WAY",
+        (),
+        (("title_case", "The Road \u2014 The Long Way"),),
+    ),
+    # What is left once a part is taken off keeps its own brackets whole, or
+    # nothing is offered.
+    (
+        "title",
+        "The Silent Orchard [Unabridged], Part 2",
+        (),
+        (("strip_part", "The Silent Orchard [Unabridged]"),),
+    ),
+    ("title", "The ((Silent) Orchard Part 2", (), ()),
+    # Extra spacing alone is no spelling to suggest.
+    ("title", "The  Silent Orchard", (), ()),
 )
 
 
@@ -625,6 +684,8 @@ def test_unicode_guards_withhold_a_length_changing_case_map() -> None:
         ({"outcome": "unknown", "reasons": ["work_identity_level_refused"]}, False),
         ({"outcome": "plausible_match", "reasons": []}, False),
         ({"outcome": "verified_work_match", "reasons": []}, False),
+        # The owner's choice is the one way such a cover is used (#1477).
+        ({"outcome": "owner_link_anchor_match", "reasons": []}, False),
     ],
     ids=[
         "conflict",
@@ -632,6 +693,7 @@ def test_unicode_guards_withhold_a_length_changing_case_map() -> None:
         "level_refused",
         "plausible",
         "verified",
+        "owner_link_anchor",
     ],
 )
 def test_identity_contradiction_is_shared_with_owner_cover_eligibility(
@@ -641,6 +703,27 @@ def test_identity_contradiction_is_shared_with_owner_cover_eligibility(
     assert identity_contradicts(identity) is contradicts
     candidate = {"incumbent": False, "identity": identity}
     assert manual_cover_eligible(candidate) is not contradicts
+
+
+_RETAINED_COVER = {"candidate_kind": "retained", "plan_id": "plan-1"}
+
+
+@pytest.mark.parametrize(
+    ("outcome", "candidate", "expected"),
+    (
+        ("accept", _RETAINED_COVER, ("retained", "plan-1")),
+        ("accept", {"candidate_kind": "provider"}, ("candidate", None)),
+        ("keep_current", _RETAINED_COVER, (None, None)),
+    ),
+    ids=("put_back", "another_cover", "keep"),
+)
+def test_only_an_accepted_cover_names_its_kind_and_its_switch(
+    outcome: str,
+    candidate: dict[str, object],
+    expected: tuple[str | None, str | None],
+) -> None:
+    """Put back names the switch it undoes; a keep names no cover (#1363, D3)."""
+    assert owner_cover_selection_kind(outcome, candidate) == expected
 
 
 # --- pins (ADR-0085, Amendment 2) ---------------------------------------------
@@ -1180,6 +1263,97 @@ def test_a_single_current_genre_is_offered_so_it_can_be_cleared() -> None:
     )
     assert genre_subset_available(proposal, ["Drama"])
     assert not genre_subset_available(proposal, None)
+
+
+def _written(
+    case: ReviewCase,
+    destination: str,
+    selected_value: dict[str, object],
+    held: object,
+    previous: object = None,
+) -> HumanDecision:
+    """An owner entry on a field the case's own latest write left at ``held``."""
+    proposal = next(
+        value for value in case.proposals if value["destination"] == destination
+    )
+    return HumanDecision.create(
+        case,
+        proposal_id=proposal["proposal_id"],
+        target_fingerprint=case.target_fingerprint,
+        destination=destination,
+        actor="owner",
+        outcome="owner_entered",
+        selected_value=selected_value,
+        idempotency_key="domain-owner-written-0001",
+        occurred_at=1_000,
+        previous=previous,
+        written=(held,),
+    )
+
+
+@pytest.mark.parametrize(
+    ("held", "previous", "chosen"),
+    ((None, ["Drama"], ["Drama"]), (["Drama", "Mystery"], None, ["Mystery"])),
+    ids=("only_earlier_genres", "only_current_genres"),
+)
+def test_genres_are_chosen_from_the_field_when_no_source_offers_any(
+    held: object, previous: object, chosen: list[str]
+) -> None:
+    case = _case_with(
+        TargetField(TargetDestination.GENRES, TargetFieldState.VALUE, ("Drama",))
+    )
+    proposal = next(
+        value for value in case.proposals if value["destination"] == "genres"
+    )
+    assert genre_subset_available(proposal, held, previous)
+    selected = {"kind": "list", "value": chosen}
+    decision = _written(case, "genres", selected, held, previous)
+    assert decision.selected_value == selected
+
+
+@pytest.mark.parametrize(
+    ("count", "admitted"), ((32, True), (33, False)), ids=("at_most", "one_more")
+)
+def test_a_genre_choice_keeps_at_most_thirty_two(count: int, admitted: bool) -> None:
+    case = _case_with(
+        TargetField(TargetDestination.GENRES, TargetFieldState.VALUE, ("Drama",))
+    )
+    held = [f"Genre {index}" for index in range(40)]
+    selected = {"kind": "list", "value": held[:count]}
+    if admitted:
+        assert _written(case, "genres", selected, held).selected_value == selected
+        return
+    with pytest.raises(HumanDecisionError) as refused:
+        _written(case, "genres", selected, held)
+    assert refused.value.code == "owner_value_invalid"
+
+
+def test_a_case_names_the_target_half_of_its_own_question() -> None:
+    case = _case_with(_AUTHORS)
+    halves = {
+        destination: case_target_part(case, destination)
+        for destination in ("title", "authors")
+    }
+    for destination, half in halves.items():
+        question = case_question(case, case.proposals, destination)
+        assert question is not None and question.target_part == half
+    assert halves["title"] != halves["authors"]
+
+
+def test_a_field_no_copy_was_kept_of_has_no_fingerprint() -> None:
+    assert field_fingerprint("title", None) is None
+
+
+def test_book_matching_asks_again_only_about_its_own_cases_choice(
+    case: ReviewCase, proposal: dict[str, object]
+) -> None:
+    chosen = _create(case, proposal, "reject", None)
+    other = _case_with(_title(TargetFieldState.VALUE, "Another title"))
+    with pytest.raises(HumanDecisionError) as refused:
+        HumanDecision.matching_changed(
+            other, chosen, "identifier", other.proposals, 2_000
+        )
+    assert refused.value.code == "invalid"
 
 
 def test_a_chosen_clear_is_pinned_as_the_empty_state() -> None:
