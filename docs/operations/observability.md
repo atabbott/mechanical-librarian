@@ -89,9 +89,10 @@ cached, searched or filtered (#1711):
 - **Waiting for book link**: a change not sent, or one that stopped, yours or
   Automatic's, while its work has not been read again since its book link
   changed.
-- **Waiting for preparation**: a change Automatic chose, not sent, or stopped
-  and to be tried again, while its work has been read again and the new reading
-  is not prepared yet. If preparation of the work failed, it can wait for days.
+- **Waiting for preparation**: a change Automatic chose, not sent, or one that
+  stopped and would be tried again, while its work has been read again and
+  the new reading is not prepared yet. It is not tried again while it waits.
+  If preparation of the work failed, it can wait for days.
 - **Waiting to retry**: a write that stopped and is tried again within a day,
   one send each time, up to 12 times.
 - **Stopped trying**: a write tried 12 times without success. Details offers

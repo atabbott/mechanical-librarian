@@ -151,35 +151,38 @@ brackets are GitHub issues.
 - When Open Library or Google Books limits requests and names a time to come
   back, recovery now waits that long, up to a day, before it tries the source
   again, as it already does for every other source. The time was ignored, so
-  the next try came after 2 to 24 hours whatever the source asked (#2442).
+  the next try came after 2 to 24 hours whatever the source asked. Google
+  Books' burst and daily limits keep their own fixed waits (#2442).
 - A field left to you now says why in five more cases, such as "No source
   value meets the rules for choosing one for you.", instead of "No value was
   chosen for you, and no more specific reason is known." A cover, and a title,
-  subtitle or series not settled together, keeps its own words with no line
-  above them (#2326).
+  subtitle or series not settled together, no longer shows that line and
+  shows no other in its place (#2326).
 - When Audiobookshelf's certificate is refused, or its address answers without
   TLS, preparation now says the secure connection failed and waits for you. It
   said Audiobookshelf did not answer and kept checking by itself. A connection
   that drops during the handshake is still checked again by itself (#2716).
-- A connection to a source that is reset, refused or unreachable is now tried
-  again within the request, as a timeout already was. It ended the lookup at
-  once, and recovery tried the source again only two hours later (#2726).
+- A connection to a source that is reset or refused, or a source that cannot
+  be reached, is now tried again within the request, as a timeout already
+  was. It ended the lookup at once, and recovery tried the source again only
+  two hours later (#2726).
 - Activity now says "Waiting for preparation" on a change Automatic chose
-  while its work, read again since, is not prepared yet. The change read
+  when its work has been read again and is not prepared yet. The change read
   "Planned" with no reason, or "Waiting to retry" although it was not tried
-  again, for days where preparation failed (#2346).
+  again. Where preparation failed, that lasted for days (#2346).
 - When Library's counts could not be loaded, Try again now stays on screen,
   with its keyboard focus, while the page reads them again on its own. It
   disappeared until that read answered, in the finished run's box and in
   Activity's Library progress (#2330).
 - Five requests that named something gone, malformed or not ready no longer
   answer 503, the status of a fault: acknowledging a replaced policy change
-  (409), activating a policy that does not exist (404), suspending a malformed
-  category (422), returning a field to Automatic with nothing held (409) and
-  write permission with nothing prepared (409) (#2579).
-- An API request whose body cannot be read now answers in the published error
-  form, and the published API lists every status an operation can answer before
-  its route is reached (#2580).
+  (409), activating a policy that does not exist (404), suspending with a
+  malformed category (422), returning a field to Automatic with nothing held
+  (409) and giving write permission with nothing prepared (409) (#2579).
+- An API request whose body cannot be read now answers 400 in the published
+  error form. It answered 400 in a form of its own. The published API now
+  lists on every operation the statuses answered before its route is
+  reached, such as 400 and 413, which some operations left out (#2580).
 
 ## 0.39.0 — Owner trust (in progress)
 

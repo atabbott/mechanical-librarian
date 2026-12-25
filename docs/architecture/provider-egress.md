@@ -67,10 +67,12 @@ Per provider, where *5xx* means 500, 502, 503 and 504:
   ([ADR-0056](decisions/0056-edition-overflow-work-witness.md)).
 - **Open Library**: fixed-origin `GET`. The contact email goes only in the
   User-Agent to its fixed origins and is stored nowhere else. Retries 5xx,
-  never 429.
+  never 429, whose `Retry-After`, up to 24 hours, sets when recovery next
+  tries the source.
 - **Google Books**: fixed-origin `GET` with an optional API key that only the
   credential-bearing controller reads, sent in a header, never the URL.
-  Retries 503 only.
+  Retries 503 only. The `Retry-After` of a rate limit other than the burst
+  and daily ones, up to 24 hours, sets when recovery next tries the source.
 - **Inventaire**: fixed-origin `GET`, no credential. Retries 5xx, and 429
   only with a `Retry-After` of at most one minute; a longer one on a 429 or
   503, up to 24 hours, ends the request and sets when recovery next tries the
