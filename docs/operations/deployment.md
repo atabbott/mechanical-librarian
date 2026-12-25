@@ -300,7 +300,8 @@ configured certificate against the canonical host name. Docker shows the
 container as `starting` until `/health/ready` first answers `200`, for up to
 10 minutes, so a long start on a large library is not reported unhealthy. A
 start that has not answered by then, such as one showing the waiting page, is
-reported unhealthy about a minute and a half later. If you write your own
+reported unhealthy about a minute later, or a minute and a half if the checks
+time out. If you write your own
 health check, keep that start period. The check stays on
 `/health/ready`, so Docker never restarts a container that only waits for
 you. To hear when work waits on you, point a monitor such as Uptime Kuma at
