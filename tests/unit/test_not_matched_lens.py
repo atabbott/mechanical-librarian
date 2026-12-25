@@ -542,6 +542,24 @@ def test_recovery_store_names_only_reports_a_live_job_will_check(
         ) == frozenset({waiting})
         assert store.scheduled_recoveries(frozenset()) == frozenset()
 
+        # A claim takes only a job below its fifth attempt and counts that
+        # attempt as it does, so a queued fifth is never looked up again and a
+        # running fifth is being looked up now (#2343).
+        for attempt, state, scheduled in (
+            (4, "queued", True),
+            (5, "queued", False),
+            (5, "running", True),
+        ):
+            claim = ("claim", 9) if state == "running" else (None, None)
+            store._connection.execute(
+                "UPDATE provider_recovery_jobs SET state=?,attempt=?,claim_token=?,"
+                "claim_expires_at=? WHERE member_id='report-w'",
+                (state, attempt, *claim),
+            )
+            assert store.scheduled_recoveries(frozenset({waiting})) == (
+                frozenset({waiting}) if scheduled else frozenset()
+            ), (attempt, state)
+
         # A scope waiting for the owner, or out of attempts, promises nothing.
         for state in ("dormant", "exhausted"):
             store._connection.execute(
