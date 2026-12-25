@@ -977,6 +977,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         self._current_resolved_metadata_policy = current_resolved_metadata_policy
         self._check_published_cover = check_published_cover
         self._review_pipeline_claim: PipelineAction | None = None
+        # Set with the claim an extraction prepares, and known only once that
+        # publication has committed (#2349).
+        self._extraction_ending = False
         self._extraction_ended = False
         self._claim_owner: Callable[[PipelineAction | None], None] | None = None
         self._pending_claim: tuple[PipelineAction | None] | None = None
@@ -1009,11 +1012,14 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         finally:
             self._publication_admitted = False
             self._pending_claim = None
+            self._extraction_ending = False
 
     def commit_review_pipeline_claim(self) -> None:
         """Transfer the prepared receipt before post-commit reads or releases."""
         pending = self._pending_claim
         self._pending_claim = None
+        self._extraction_ended = self._extraction_ending
+        self._extraction_ending = False
         if pending is not None and self._claim_owner is not None:
             self._claim_owner(pending[0])
 
@@ -2694,7 +2700,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             )
         self._settle_extracted_transition_item(action, report_id, completed_at)
         refresh_preparation_work(self._connection, action.action_id, completed_at)
-        self._extraction_ended = kept or provider_failure_code in {
+        self._extraction_ending = kept or provider_failure_code in {
             "evidence_only",
             "authentication",
             "configuration",

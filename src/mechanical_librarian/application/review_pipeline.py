@@ -1679,16 +1679,19 @@ class ReviewPreparationPipeline:
                 _log_unread_items(action, entries)
                 return None
             if action.stage == "extraction":
-                output_id, checkpoint_committed = self._extract(
-                    repository, action, claim_next
-                )
-                if checkpoint_committed:
+                try:
+                    output_id, checkpoint_committed = self._extract(
+                        repository, action, claim_next
+                    )
+                finally:
                     # A work can end with its report: nothing identified it, or
                     # a scheduled search changed nothing. No later stage says
-                    # so, so this does, as an admission with no case would.
+                    # so, so this does, as an admission with no case would,
+                    # even when what followed the commit failed (#2349).
                     if repository.take_extraction_ended():
                         self._announce("preparation", None)
                         self._announce("library", None)
+                if checkpoint_committed:
                     successor = self._owned()
                     if successor is not None:
                         self._cooperative_wait()

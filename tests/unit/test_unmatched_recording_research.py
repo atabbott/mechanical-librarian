@@ -23,6 +23,7 @@ import tempfile
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -31,9 +32,11 @@ from mechanical_librarian.adapters.persistence.metadata_reports import (
     open_repository,
 )
 from mechanical_librarian.adapters.persistence.owner_links import owner_link_bound
+from mechanical_librarian.adapters.persistence.reports import SQLiteReportRepository
 from mechanical_librarian.adapters.persistence.review_preparation import (
     REFRESH_INTERVAL_SECONDS,
     RESEARCH_INTERVAL_SECONDS,
+    SQLiteReviewPreparationRepository,
     mark_preparation_work_fresh,
     next_research_slot,
     preparation_work_id,
@@ -343,6 +346,61 @@ def test_an_extraction_that_ends_its_work_says_so_once(application_path: Path) -
     withdrawn = _restamped(new, later + 1)
     assert extracted(withdrawn, later + 1, "evidence_only") == (ended, [])
     assert _state(application_path)[0][:3] == ("complete", "complete", "evidence_only")
+
+
+@pytest.mark.parametrize("fault", ("read_after_commit", "commit"))
+def test_an_extraction_says_its_work_ended_only_once_that_is_committed(
+    application_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """A read that fails straight after the commit leaves the work ended, so an
+    open page still hears of it; a failed commit ended nothing (#2349)."""
+    report = _report("Prepared once", "a", "b")
+    pipeline = _pipeline(
+        application_path, report, 20, unmatched=True, disposition="evidence_only"
+    )
+    pipeline.request("primary", "ebooks")
+    assert pipeline.run_next(1)
+    said: list[tuple[str, str | None]] = []
+    pipeline.attach_updates(lambda topic, subject: said.append((topic, subject)))
+
+    def fail(*_args: object) -> str:
+        raise MetadataReportError("report persistence failed")
+
+    if fault == "commit":
+        settle = (
+            SQLiteReviewPreparationRepository.complete_review_extraction_publication
+        )
+
+        def settle_then_fail(
+            self: SQLiteReviewPreparationRepository, *args: Any, **kwargs: Any
+        ) -> None:
+            settle(self, *args, **kwargs)
+            fail()
+
+        monkeypatch.setattr(
+            SQLiteReviewPreparationRepository,
+            "complete_review_extraction_publication",
+            settle_then_fail,
+        )
+    else:
+        monkeypatch.setattr(SQLiteReportRepository, "get", fail)
+    pipeline.run_next(1)
+    monkeypatch.undo()
+    ended = [("preparation", None), ("library", None)]
+    if fault == "commit":
+        repository = open_repository(application_path)
+        assert not repository.current_optional(
+            "primary", "ebooks", "item-1", report.file.identity
+        )
+        repository.close()
+    else:
+        assert _state(application_path)[0][:3] == (
+            "complete",
+            "complete",
+            "evidence_only",
+        )
+    # Once: a failed commit is told by the failure it settles, and by no end.
+    assert said == ended
 
 
 def test_a_research_claimed_by_its_work_id_is_a_research_too(

@@ -10565,6 +10565,9 @@ class _ConcurrentRepository:
         self.lock = threading.Lock()
         self.completed: list[str] = []
 
+    def take_extraction_ended(self) -> bool:
+        return False
+
     def request_review_scan(self, *args):  # pragma: no cover - not used here
         raise AssertionError
 
