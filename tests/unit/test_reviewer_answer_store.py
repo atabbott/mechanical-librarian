@@ -371,21 +371,23 @@ def test_a_hit_writes_nothing(tmp_path: Path) -> None:
     store.close()
 
 
-def test_a_newer_answer_replaces_and_an_older_never_does(tmp_path: Path) -> None:
+def test_the_last_answer_written_replaces_whatever_the_clock_says(
+    tmp_path: Path,
+) -> None:
+    """#2536: a Retry's answer replaces the kept one (ADR-0112 s6), also when
+    the held one carries a later time, as after the clock stepped back; the
+    kept time never moves back, so pruning still treats it as the newest."""
     store = _store(tmp_path)
     store.put("cover_observation", _KEY, "old")
     store.put("cover_observation", _KEY, "new")
     assert store.get("cover_observation", _KEY) == "new"
-    # The held answer was kept later than this process's clock: a late write
-    # cannot undo it.
-    store._connection.execute(
-        "UPDATE reviewer_answers SET stored_at_us=253402300799999999"
-    )
-    store.put("cover_observation", _KEY, "late")
-    assert store.get("cover_observation", _KEY) == "new"
+    latest = 253402300799999999
+    store._connection.execute("UPDATE reviewer_answers SET stored_at_us=?", (latest,))
+    store.put("cover_observation", _KEY, "retried")
+    assert store.get("cover_observation", _KEY) == "retried"
     assert store._connection.execute(
-        "SELECT count(*) FROM reviewer_answers"
-    ).fetchone() == (1,)
+        "SELECT count(*),max(stored_at_us) FROM reviewer_answers"
+    ).fetchone() == (1, latest)
     store.close()
 
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, cast
 
 from mechanical_librarian.application.cover_taste_contract import (
     TasteChargeUnknownError,
@@ -36,6 +36,7 @@ from mechanical_librarian.domain.cover_qualification_policy import (
     taste_replacement_record,
 )
 from mechanical_librarian.domain.cover_taste import (
+    TASTE_FIRST_BUILD_DECISIONS,
     CoverTasteError,
     TasteBuildFailure,
     TasteEditAction,
@@ -291,6 +292,14 @@ class CoverTasteBuildService:
             inputs = assemble_taste_inputs(
                 repository.decisions(), self._read_preview, kept=kept, left_out=removed
             )
+            # Dropped previews can leave fewer decisions than a build is due
+            # on; no profile was measured from fewer picks (ADR-0095), so
+            # such a build ends before anything is sent or counted.
+            if (
+                inputs is not None
+                and cast(int, inputs.record["included"]) < TASTE_FIRST_BUILD_DECISIONS
+            ):
+                inputs = None
             request = (
                 None
                 if inputs is None

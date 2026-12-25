@@ -21,6 +21,15 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- A cover taste build no longer replaces the profile in use when its reply
+  leaves the profile with no rules, or when fewer than 25 of your choices are
+  left once choices with missing previews are dropped: the build fails and the
+  profile stays. No build is sent when your kept rules already use all 8,192
+  characters a profile allows. The taste judge's reply schema now bounds
+  confidence at 0 to 100, as the reply check does. An OpenRouter cover reply
+  that repeats a member is refused, as on the other engines, and a Retry's
+  answer replaces the kept one even after the server's clock was set back
+  (#2531, #2532, #2533, #2535, #2536, #2537).
 - The image carries the licence text of every third-party component in it, in
   `/opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt`, with an
   inventory in `third-party-inventory.json` beside it;

@@ -175,8 +175,11 @@ class SQLiteReviewerAnswerStore:
     def put(self, task: ReviewerAnswerTask, key: str, document: str) -> None:
         """Keep one admitted answer under `key`.
 
-        It replaces the one held unless that one was kept later, so a
-        preparation that finishes late cannot undo a newer one. An answer over
+        It replaces the one held: writes run one at a time under the store's
+        lock, so the last one written is the newest answer, a Retry's
+        included, whatever the wall clock says (ADR-0112 s6). Its time never
+        moves back, so a clock stepped back does not make it the first to be
+        removed. An answer over
         the row bound is not kept. The answers kept longest ago are then
         removed until the store is under its ceiling; a write that cannot get
         it there is not kept.
@@ -201,11 +204,11 @@ class SQLiteReviewerAnswerStore:
                     "INSERT INTO reviewer_answers(task,key,stored_at_us,"
                     "payload_digest,payload_bytes,payload,stored_bytes) "
                     "VALUES(?,?,?,?,?,?,?) ON CONFLICT(task,key) DO UPDATE SET "
-                    "stored_at_us=excluded.stored_at_us,"
+                    "stored_at_us=max(excluded.stored_at_us,"
+                    "reviewer_answers.stored_at_us),"
                     "payload_digest=excluded.payload_digest,"
                     "payload_bytes=excluded.payload_bytes,payload=excluded.payload,"
-                    "stored_bytes=excluded.stored_bytes "
-                    "WHERE excluded.stored_at_us>=reviewer_answers.stored_at_us",
+                    "stored_bytes=excluded.stored_bytes",
                     values,
                 )
                 _prune(self._connection)

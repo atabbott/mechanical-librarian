@@ -52,6 +52,13 @@ def test_instruction_and_schema_are_pinned() -> None:
     schema = json.loads(TASTE_JUDGE_OUTPUT_SCHEMA)
     assert schema["additionalProperties"] is False
     assert set(schema["required"]) == {"candidate", "confidence", "decision", "rules"}
+    # #2537: the schema bounds confidence as admission does (ADR-0095), so a
+    # strict engine never returns a verdict admission must refuse.
+    assert schema["properties"]["confidence"] == {
+        "maximum": 100,
+        "minimum": 0,
+        "type": "integer",
+    }
     assert hashlib.sha256(TASTE_JUDGE_OUTPUT_SCHEMA.encode()).hexdigest() == (
         TASTE_JUDGE_SCHEMA_SHA256
     )

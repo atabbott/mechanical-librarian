@@ -49,6 +49,7 @@ from mechanical_librarian.domain.cover_automatic_decision import (
 )
 from mechanical_librarian.domain.cover_taste import (
     COVER_TASTE_PROFILE_SCHEMA,
+    TASTE_FIRST_BUILD_DECISIONS,
     TasteEditError,
     TasteProfile,
     TasteRule,
@@ -493,8 +494,10 @@ class _Client:
         self.answer = answer
         self.check = check
         self.closed = False
+        self.calls = 0
 
     def run_taste_build(self, _profile: bytes, _request: object) -> TasteBuildReply:
+        self.calls += 1
         self.check()
         if isinstance(self.answer, Exception):
             raise self.answer
@@ -521,7 +524,11 @@ def _sources() -> tuple[TasteDecisionSource, ...]:
         False,
         "ref-1",
     )
-    return (TasteDecisionSource("selection-1", "ebook", "ref-1", (candidate,)),)
+    # A build is sent only once as many decisions seal as one is due on.
+    return tuple(
+        TasteDecisionSource(f"selection-{index}", "ebook", "ref-1", (candidate,))
+        for index in range(1, TASTE_FIRST_BUILD_DECISIONS + 1)
+    )
 
 
 def _service(repository, client: object, now: int = NOW) -> CoverTasteBuildService:
@@ -615,6 +622,49 @@ def test_invalid_output_keeps_version_n_in_use(repository) -> None:
     _service(repository, _Client(too_long), NOW + 61).wake(NOW + 61)
     assert _state(repository)[-1] == ("cadence", "failed", "invalid_output")
     assert [row[0] for row in _store(repository).read()["versions"]] == [1]
+
+
+_NO_RULES = TasteBuildReply(
+    {"sections": {"drawn_to": [], "avoid": [], "trade_offs": [], "keep_or_switch": []}},
+    True,
+)
+
+
+def test_a_reply_with_no_rules_never_becomes_the_profile_in_use(repository) -> None:
+    """#2531: no verdict can cite a rule of a profile that has none, so a
+    build whose merged profile is empty fails invalid_output and the version
+    in use stays, on a rebuild as on the first build (ADR-0095)."""
+    _Seed(repository).many(25)
+    _service(repository, _Client(_NO_RULES)).wake(NOW)
+    assert _state(repository) == [("cadence", "failed", "invalid_output")]
+    assert _store(repository).read()["versions"] == []
+    _Seed(repository).many(10, start=25)
+    _service(repository, _Client(_VALID), NOW + 61).wake(NOW + 61)
+    assert [row[0] for row in _store(repository).read()["versions"]] == [1]
+    _Seed(repository).many(10, start=35)
+    _service(repository, _Client(_NO_RULES), NOW + 122).wake(NOW + 122)
+    assert _state(repository)[-1] == ("cadence", "failed", "invalid_output")
+    assert [row[0] for row in _store(repository).read()["versions"]] == [1]
+
+
+def test_cadence_skips_a_build_when_kept_rules_leave_no_characters(
+    repository,
+) -> None:
+    """#2533: kept rules that use every one of the profile's 8,192 code points
+    leave the model nothing it could add, so no cadence build is scheduled or
+    counted, as when they use every rule or word (S9)."""
+    _built_version(repository)
+    store = _store(repository)
+    version = store.edit(1, "remove", 1, None, None, NOW + 1)
+    texts = ["a" * 399 + str(index % 10) for index in range(20)] + ["b" * 192]
+    for text in texts:
+        version = store.edit(version, "add", None, "drawn_to", text, NOW + 2)
+    kept, _removed = store.kept()
+    assert sum(len(rule.text) for rule in kept) == 8_192
+    _Seed(repository).many(10, start=7000)
+    assert store.schedule(NOW + 3, True, LIMIT) is False
+    store.edit(version, "remove", 21, None, None, NOW + 4)
+    assert store.schedule(NOW + 5, True, LIMIT) is True
 
 
 @pytest.mark.parametrize(
@@ -723,16 +773,16 @@ def _real_sources(digests: list[str]) -> tuple[TasteDecisionSource, ...]:
     )
 
 
-def test_a_missing_preview_in_the_real_store_drops_its_decision(
-    repository, tmp_path
-) -> None:
-    """R3: the real store refuses a missing file with `MetadataReportError`;
-    that decision is dropped and counted, and the build still runs."""
+def _wake_with_missing_previews(
+    repository, tmp_path, sealable: int
+) -> tuple[SQLiteCoverTasteRepository, _Client]:
+    """Wake a due build over the real store with one preview file missing and
+    `sealable` decisions whose files are present."""
     _Seed(repository).many(25)
     root = tmp_path / "artifacts"
     artifacts = CoverArtifactStore(root)
     digests = []
-    for index in range(2):
+    for index in range(sealable + 1):
         payload = stored_preview(index)
         digest = hashlib.sha256(payload).hexdigest()
         (root / digest).write_bytes(payload)
@@ -748,12 +798,41 @@ def test_a_missing_preview_in_the_real_store_drops_its_decision(
         daily_limit=LIMIT,
         clock=lambda: NOW,
     ).wake(NOW)
+    return store, client
+
+
+def test_a_missing_preview_in_the_real_store_drops_its_decision(
+    repository, tmp_path
+) -> None:
+    """R3: the real store refuses a missing file with `MetadataReportError`;
+    that decision is dropped and counted, and the build still runs on the
+    25 that sealed."""
+    store, _client = _wake_with_missing_previews(
+        repository, tmp_path, TASTE_FIRST_BUILD_DECISIONS
+    )
     assert _state(repository) == [("cadence", "succeeded", None)]
     [(_version, _created, document)] = cast(
         "list[tuple[int, int, dict[str, Any]]]", store.read()["versions"]
     )
     assert document["input"]["dropped"] == 1
-    assert document["input"]["included"] == 1
+    assert document["input"]["included"] == TASTE_FIRST_BUILD_DECISIONS
+
+
+def test_a_build_left_with_fewer_than_25_sealed_decisions_sends_nothing(
+    repository, tmp_path
+) -> None:
+    """#2532: dropped previews that leave fewer decisions than a build is due
+    on end it unavailable before anything is sent or counted, since no profile
+    was measured from fewer picks (ADR-0095); no version is written."""
+    store, client = _wake_with_missing_previews(
+        repository, tmp_path, TASTE_FIRST_BUILD_DECISIONS - 1
+    )
+    assert _state(repository) == [("cadence", "failed", "unavailable")]
+    assert store.read()["versions"] == []
+    assert client.calls == 0
+    assert repository._connection.execute(
+        "SELECT count(*) FROM reviewer_task_requests"
+    ).fetchone() == (0,)
 
 
 def test_an_unexpected_fault_before_claim_ends_the_build(repository) -> None:
