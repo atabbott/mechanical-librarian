@@ -21,6 +21,7 @@ from mechanical_librarian.adapters.providers.open_library_metadata import (
 from mechanical_librarian.application.metadata_report import MetadataLookup
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
+    ClaimScope,
     FieldState,
     ProviderObservation,
     ProviderQueryKind,
@@ -162,6 +163,16 @@ def test_the_record_keeps_its_valid_isbn(observe: Observe, wrong: str) -> None:
     ] == [sorted(value) for value in _isbns(observation)]
     (candidate,) = observation.candidates
     assert "Example Book" in {claim.value for claim in candidate.claims}
+
+
+def test_an_invalid_isbn_casts_no_doubt_on_an_open_library_edition() -> None:
+    (candidate,) = _open_library({"one": [_ISBN, _WRONG]}).candidates
+
+    assert {"ebook"} == {
+        claim.applicability
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.SUBTITLE and claim.scope is ClaimScope.EDITION
+    }
 
 
 @pytest.mark.parametrize("observe", (_google, _open_library))
