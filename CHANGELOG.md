@@ -1054,13 +1054,11 @@ brackets are GitHub issues.
 - Automatically apply ready description advice no longer writes adviser text
   with nothing visible in it, which could leave a description blank. You can
   still choose that text yourself (#2347).
-- A description holding a character code that Mechanical Librarian cannot
-  turn into a character no longer stops the reading. Description advice
-  holding one used to keep its book from opening in the advice view and from
-  being chosen; the book now opens, and the advice shows as text that can't be
-  read safely and cannot be chosen. A source description holding one is
-  recorded as unusable and the rest of that source's answer is still read,
-  where before none of it was (#2491).
+- A description holding a character code that Mechanical Librarian cannot turn
+  into a character no longer stops the reading. A book whose description advice
+  holds one now opens. That advice shows as text that can't be read safely and
+  cannot be chosen. A source description holding one is recorded as unusable,
+  and the rest of that source's answer is still read (#2491).
 - `regenerate-derived` stops with nothing changed when the database's
   reviewer access record is one the server would refuse, instead of
   regenerating a database that then cannot be opened (#2415).
