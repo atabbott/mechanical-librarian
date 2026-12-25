@@ -25,8 +25,9 @@ from typing import (
     TypedDict,
     TypeVar,
     cast,
+    get_args,
 )
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -100,6 +101,7 @@ from mechanical_librarian.application.review_application import (
     ReviewPreparationSchemaVersion,
 )
 from mechanical_librarian.application.review_covers import (
+    SHOW_VERSIONS_LIMIT,
     ReviewCoverCalibrationSchemaVersion,
     ReviewCoversSchemaVersion,
 )
@@ -129,6 +131,11 @@ from mechanical_librarian.application.reviewer_contracts import (
 )
 from mechanical_librarian.application.write_plan import PLAN_SOURCE_LABELS
 from mechanical_librarian.domain.audio_health import MAX_HEALTH_OBSERVATIONS
+from mechanical_librarian.domain.audio_inspection import (
+    MAX_SIDECAR_NAME_CHARACTERS,
+    SIDECAR_FIELDS,
+    AudioSidecarRefusal,
+)
 from mechanical_librarian.domain.cover_taste import (
     MAX_TASTE_RULE_CODE_POINTS,
     MAX_TASTE_RULE_NUMBER,
@@ -154,6 +161,7 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.human_decision import HumanDecisionEventSchemaVersion
 from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyError
+from mechanical_librarian.domain.metadata_report import MAX_AUDIO_SIDECARS
 from mechanical_librarian.domain.owner_settings import (
     OWNER_SETTINGS_SCHEMA,
     OwnerSettingsDocument,
@@ -1402,6 +1410,8 @@ class _CaseDetailResponse(_ClosedModel):
     media_health: list[_MediaHealthObservation] = Field(
         max_length=MAX_HEALTH_OBSERVATIONS
     )
+    # The files beside the audio that were set aside, and why (#1795).
+    sidecars_set_aside: _SidecarsSetAside
     review_case_id: str
     schema_version: ReviewCaseDetailSchemaVersion
     target: _TargetIdentity
@@ -1611,6 +1621,37 @@ class _HistoryCoverItem(_StoredDocumentCopy):
     ]
     occurred_at: _Instant
     review_case_id: str
+    # The picture of the cover this choice chose or kept, served by
+    # /api/v1/covers/history-choice, or null where none is served (#2276).
+    picture_url: (
+        Annotated[
+            str,
+            Field(
+                pattern=r"^/api/v1/covers/history-choice\?case=review_case_[0-9a-f]{64}"
+                r"&consideration=cover_consideration_[0-9a-f]{64}"
+                r"&decision=(human|automatic)_decision_[0-9a-f]{64}$"
+            ),
+        ]
+        | None
+    )
+
+    @model_validator(mode="after")
+    def _picture_names_this_choice(self) -> _HistoryCoverItem:
+        if self.picture_url is not None and (
+            self.decision is None
+            or self.kind not in {"selected", "kept_incumbent"}
+            or self.picture_url
+            != "/api/v1/covers/history-choice?"
+            + urlencode(
+                {
+                    "case": self.review_case_id,
+                    "consideration": self.consideration_id,
+                    "decision": self.decision_id,
+                }
+            )
+        ):
+            raise ValueError("a picture names only this entry's own cover choice")
+        return self
 
 
 class _HistoryDescriptionItem(_ClosedModel):
@@ -1765,6 +1806,59 @@ class _MediaHealthObservation(_ClosedModel):
     ]
     observed: str | None = Field(default=None, max_length=256)
     tracks: list[_Count] = Field(max_length=512)
+
+
+# The files of one set-aside entry: bare names in manifest order, never
+# empty, and never more than a manifest holds (#1795).
+_SidecarFiles: TypeAlias = Annotated[
+    list[Annotated[str, Field(min_length=1, max_length=MAX_SIDECAR_NAME_CHARACTERS)]],
+    Field(min_length=1, max_length=MAX_AUDIO_SIDECARS),
+]
+
+
+class _SidecarSetAside(_ClosedModel):
+    """Files beside the audio set aside for one reason, named in Media health.
+
+    The codes are `AudioSidecarRefusal` but `sidecars_disagree`, transcribed
+    for the strict-mode reason `_MediaHealthObservation.kind` gives;
+    `tests/unit/test_review_web_read_models.py` pins the two sets equal.
+    """
+
+    code: Literal[
+        "target_record",
+        "shared_folder",
+        "other_file",
+        "other_book",
+        "initials_spelling",
+        "collection",
+        "other_edition",
+    ]
+    field: None
+    files: _SidecarFiles
+
+
+class _SidecarsDisagree(_ClosedModel):
+    """Files that gave different values for one field, so none was taken."""
+
+    code: Literal["sidecars_disagree"]
+    # `SIDECAR_FIELDS`, in `AudioInspectionField` order, pinned like the codes.
+    field: Literal[
+        "asin",
+        "contributor",
+        "series",
+        "series_sequence",
+        "performance_type",
+        "language",
+        "description",
+    ]
+    files: _SidecarFiles
+
+
+# One entry per terminal or withholding code, and one per disputed field.
+_SidecarsSetAside: TypeAlias = Annotated[
+    list[Annotated[_SidecarSetAside | _SidecarsDisagree, Field(discriminator="code")]],
+    Field(max_length=len(AudioSidecarRefusal) - 1 + len(SIDECAR_FIELDS)),
+]
 
 
 class _PreparationFailure(_ClosedModel):
@@ -2181,6 +2275,22 @@ def _taste_response(data: dict[str, object]) -> _TasteProfileResponse:
     )
 
 
+class _CoverShowReason(_ClosedModel):
+    # A reason Switched's switches record, and the medium of its newest
+    # switch, which the shape fault's label names (#2383).
+    media_kind: _MediaKind
+    reason: _CoverStageReason
+
+
+class _CoverShowOptions(_ClosedModel):
+    # Switched's Show over the whole tab, whatever the search and Show: its
+    # taste profile versions, newest first, and its recorded reasons (#2383).
+    reasons: list[_CoverShowReason] = Field(max_length=len(get_args(_CoverStageReason)))
+    versions: list[Annotated[StrictInt, Field(ge=1)]] = Field(
+        max_length=SHOW_VERSIONS_LIMIT
+    )
+
+
 class _CoversResponse(_ClosedModel):
     counts: _CoverCounts
     items: list[_CoverWork] = Field(max_length=50)
@@ -2189,6 +2299,9 @@ class _CoversResponse(_ClosedModel):
     previous_cursor: str | None
     query: str | None = Field(max_length=128)
     schema_version: ReviewCoversSchemaVersion
+    # A Switched page's Show options; null under the other tabs and for one
+    # book read on its own.
+    show_options: _CoverShowOptions | None
     view: Literal["decide", "kept", "switched", "all"]
 
 
@@ -2459,6 +2572,8 @@ class _ReportDetailResponse(_ClosedModel):
     media_health: list[_MediaHealthObservation] = Field(
         max_length=MAX_HEALTH_OBSERVATIONS
     )
+    # The files beside the audio that were set aside, and why (#1795).
+    sidecars_set_aside: _SidecarsSetAside
     # The two provider surfaces: what every configured provider was asked and
     # how it ended, and what the admitted candidates stated. Both are bounded
     # exactly as the local evidence above is.
@@ -6170,12 +6285,15 @@ def _register_cover_routes(
         cursor: str | None = Query(default=None, max_length=6144),
         cover: str | None = Query(default=None, max_length=76),
         q: str | None = Query(default=None, max_length=128),
+        show: str | None = Query(default=None, max_length=64),
         ml_session: str | None = Security(session_cookie),
     ) -> _CoversResponse | Response:
         """Read-only: one page under a Covers tab, with each tab's count: 25
         works, or 50 under All, with cursors to the pages either side.
 
-        ``q`` keeps the works whose title or an author holds it. With
+        ``q`` keeps the works whose title or an author holds it. Under
+        Switched only, ``show`` keeps the switches made under one taste
+        profile version (``taste-<n>``) or recording one reason. With
         ``cover``, the page holds only that book, wherever it falls in the
         tab, so a link opens it without reading the pages before it.
         """
@@ -6189,6 +6307,7 @@ def _register_cover_routes(
                         cursor=cursor,
                         cover=cover,
                         query=q,
+                        show=show,
                         check_active=check_active,
                     )
                 )
@@ -6296,6 +6415,49 @@ def _register_cover_routes(
             # The URL names the case, not the bytes: once the answer is
             # written or asked no more the route has nothing to serve, so
             # this keeps the default no-store rather than caching.
+            headers={
+                "Content-Security-Policy": "default-src 'none'",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.get(
+        "/api/v1/covers/history-choice",
+        response_class=Response,
+        responses={
+            200: {
+                "content": {
+                    "image/png": {"schema": {"type": "string", "format": "binary"}}
+                }
+            },
+            **{status: {"model": _ErrorResponse} for status in (401, 404, 422, 503)},
+        },
+    )
+    def history_cover_choice(
+        case: str = Query(max_length=76),
+        consideration: str = Query(max_length=84),
+        decision: str = Query(max_length=83),
+        ml_session: str | None = Security(session_cookie),
+    ) -> Response:
+        """Read-only: the picture of the cover a History entry chose or kept.
+
+        The request names the case, comparison and decision of one entry. The
+        server serves the cover that decision chose or kept in that
+        comparison while the case is current; anything else is not found
+        (#2276).
+        """
+        _require_session(sessions, ml_session)
+        try:
+            payload = application.history_cover_choice(case, consideration, decision)
+        except (ReviewWebError, ReviewApplicationError) as error:
+            status = 404 if error.code == "missing" else 503
+            code = "not_found" if status == 404 else "unavailable"
+            raise HTTPException(status, detail={"code": code}) from None
+        return Response(
+            content=payload,
+            media_type="image/png",
+            # The URL names a History entry, not the bytes, so this keeps the
+            # default no-store rather than caching.
             headers={
                 "Content-Security-Policy": "default-src 'none'",
                 "X-Content-Type-Options": "nosniff",

@@ -81,6 +81,7 @@ from mechanical_librarian.infrastructure.settings_authority import (
 )
 from tests.support.automatic_decisions import _automatic_decisions
 from tests.support.automatic_no_change import _automatic_no_change_inputs
+from tests.support.cover_retention import add_owner_retry_events
 from tests.support.description_advice import _prepared
 from tests.support.field_effects import _EffectEnvironment, effects  # noqa: F401
 from tests.support.owner_responsiveness import OwnerResponsivenessFixture
@@ -807,6 +808,9 @@ def test_restart_parses_each_document_once_and_projects_as_a_cold_reader(
         root = tmp_path / "owner"
         root.mkdir(mode=0o700)
         fixture = OwnerResponsivenessFixture(root, 8, mixed=True)
+        # Its preparations asked no reviewer, so only the owner's retries
+        # have Activity rows that read their reports (#2320).
+        add_owner_retry_events(fixture.repository._connection, 11)
         configuration, path = fixture.configuration, fixture.database
         fixture.close()
         fixture.repository.close()

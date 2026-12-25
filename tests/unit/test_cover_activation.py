@@ -46,7 +46,11 @@ from mechanical_librarian.application.field_effects import (
     GuardedApplicationError,
     GuardedFieldApplication,
 )
-from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+from mechanical_librarian.application.review_covers import history_choice_preview
+from mechanical_librarian.application.review_web import (
+    InspectCurrentReviewCase,
+    ReviewWebError,
+)
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain import cover_qualification_policy
 from mechanical_librarian.domain.cover_automatic_decision import (
@@ -891,6 +895,12 @@ def test_an_automatic_cover_selection_writes_only_in_the_automatic_posture(
             repository.activate_qualified_automatic(now)
             assert authority.current(operation.plan.authority)
             assert ready() == 1
+            # Paused, it waits the same way, so it holds no other write back.
+            repository.pause_automatic_safety(True, now)
+            assert (ready(), repository.next_field_effect_plan_id(None)) == (0, None)
+            with pytest.raises(GuardedApplicationError, match="deferred"):
+                application.apply(operation.plan.plan_id)
+            repository.pause_automatic_safety(False, now)
             assert repository.next_field_effect_plan_id(None) == (
                 operation.plan.plan_id,
                 operation.plan.library,
@@ -1294,6 +1304,43 @@ def test_selected_original_reaches_verified_guarded_fake_service_application() -
         )
         assert not selected_history["consideration"]["current"]
         assert selected_value == selected_history["decision"]["selected_value"]
+        # The chosen cover's picture, named by this entry's own ids (#2276).
+        assert selected_history["picture_url"] == (
+            "/api/v1/covers/history-choice?case="
+            + review_case_id
+            + "&consideration="
+            + selected_history["consideration_id"]
+            + "&decision="
+            + selected_history["decision_id"]
+        )
+        assert all(
+            item["picture_url"] is None
+            for item in history["items"]
+            if "consideration" in item and item["kind"] not in {"selected"}
+        )
+        # The route's binder serves exactly the ids History names a picture
+        # by. The stale write's event names the same comparison and decision
+        # as that decision's chosen entry, so those ids are served (#2276).
+        named = {
+            (item["consideration_id"], item["decision_id"])
+            for item in history["items"]
+            if item.get("picture_url") is not None
+        }
+        for item in history["items"]:
+            if "consideration" not in item or item["decision_id"] is None:
+                continue
+            ids = (item["consideration_id"], item["decision_id"])
+            if ids not in named:
+                with pytest.raises(ReviewWebError) as refused:
+                    history_choice_preview(repository, review_case_id, *ids)
+                assert refused.value.code == "missing"
+                continue
+            digest = history_choice_preview(repository, review_case_id, *ids)
+            assert digest == selected["preview_sha256"]
+            assert consideration_service.retained_preview(digest)
+        assert {"stale", "selected"} <= {
+            item["kind"] for item in history["items"] if item.get("decision_id")
+        }
         assert {
             "actor",
             "application",

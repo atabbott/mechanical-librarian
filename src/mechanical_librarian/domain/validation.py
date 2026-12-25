@@ -55,6 +55,35 @@ def nonempty_text(value: object) -> bool:
     return text(value) and bool(value)
 
 
+# Code points that show nothing on their own, beyond whitespace and the
+# control, format, surrogate and unassigned categories (unassigned code points
+# include reserved default-ignorable ones): Unicode's other default-ignorable
+# code points (the combining grapheme joiner, the Hangul fillers, the Khmer
+# inherent vowels, the Mongolian free variation selectors and the variation
+# selectors) and the blank braille pattern.
+_SHOWS_NOTHING = frozenset(
+    "\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180f\u2800\u3164\uffa0"
+    + "".join(map(chr, range(0xFE00, 0xFE10)))
+    + "".join(map(chr, range(0xE0100, 0xE01F0)))
+)
+
+
+def shows_visible_character(value: object) -> bool:
+    """Accept exact text with at least one character a reader can see.
+
+    Whitespace, control, format, surrogate and unassigned code points and the
+    other characters that render as nothing do not count, so text made only of
+    zero-width or filler characters is refused. One visible character is
+    enough: this is not a length check.
+    """
+    return type(value) is str and any(
+        not character.isspace()
+        and category(character) not in {"Cc", "Cf", "Cs", "Cn"}
+        and character not in _SHOWS_NOTHING
+        for character in value
+    )
+
+
 def owner_text_value(value: object) -> bool:
     """Accept owner-typed text that is already in its one canonical spelling.
 
