@@ -38,11 +38,11 @@ ROOT = Path(__file__).parents[2]
 
 # (owning module, constant, current literal)
 PINS: tuple[tuple[str, str, str], ...] = (
-    ("mechanical_librarian.domain.proposal_set", "PROPOSAL_SCHEMA", "proposal-set-v8"),
+    ("mechanical_librarian.domain.proposal_set", "PROPOSAL_SCHEMA", "proposal-set-v9"),
     (
         "mechanical_librarian.domain.proposal_set",
         "POLICY_VERSION",
-        "fixed-conservative-v55",
+        "fixed-conservative-v56",
     ),
     (
         "mechanical_librarian.domain.metadata_policy",

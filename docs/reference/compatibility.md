@@ -127,8 +127,8 @@ refused.
 | Identifier | What it is |
 | --- | --- |
 | `metadata-report-v90` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
-| `proposal-set-v8` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
-| `fixed-conservative-v55` | The proposal policy |
+| `proposal-set-v9` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
+| `fixed-conservative-v56` | The proposal policy |
 | `closed-title-creator-publication-work-identity-v6` | The work-identity comparison |
 | `metadata-policy-profile-v3` | A library's metadata policy profile |
 | `review-case-v3` | A review case built from a proposal set ([Review cases](../operations/review-case.md)) |
@@ -243,5 +243,8 @@ records are evidence formats and cannot be loaded as application state.
 ## After the first release
 
 A public release will publish its own compatibility, migration and restore
-promises before anyone depends on them. Post-release migration and restore is
-tracked in [#57](https://github.com/atabbott/mechanical-librarian/issues/57).
+promises before anyone depends on them. Until then, an upgrade carries the
+owner's state through ledger migrations and regeneration, with a restore point
+([ADR-0108](../architecture/decisions/0108-ledger-and-derived-state.md)),
+except after a change marked **Clean rebuild required**.
+[Upgrades](../operations/upgrades.md) says what an owner does.
