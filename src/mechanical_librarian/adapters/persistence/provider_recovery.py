@@ -1712,7 +1712,8 @@ class SQLiteProviderRecoveryStore:
         and takes only a job below the fifth, so a job waiting at five is given
         up by the next claim, while one running at five is being looked up
         (#2343). A source that has failed its last checks gives its spent jobs
-        back instead (#2206), so there one waiting at five counts.
+        back once it has no other left (#2206), so there one waiting at five
+        counts.
 
         Enrollment keys a job's member by its package report, so the read seeks
         each live scope's primary key by report id rather than scanning every

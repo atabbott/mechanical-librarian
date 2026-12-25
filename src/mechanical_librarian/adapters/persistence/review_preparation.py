@@ -1430,8 +1430,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ),
         ).fetchone()
         if row is None:
-            # Another scan took the work back, so the source is moving on even
-            # though its current report has not changed yet (#2316).
+            # Another lane took the work back to prepare, so this answer no
+            # longer has settled work to attach to, even while the current
+            # report has not changed yet (#2316).
             raise CurrentnessError("provider retry staging is stale")
         if (
             self._connection.execute(
