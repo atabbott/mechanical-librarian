@@ -14102,6 +14102,10 @@
             "title": "Next Cursor",
             "type": "null"
           },
+          "none_decided": {
+            "title": "None Decided",
+            "type": "boolean"
+          },
           "schema_version": {
             "const": "preview-outcome-sample-v2",
             "title": "Schema Version",
@@ -14112,6 +14116,7 @@
           "authority",
           "items",
           "next_cursor",
+          "none_decided",
           "schema_version"
         ],
         "title": "_PreviewSampleResponse",

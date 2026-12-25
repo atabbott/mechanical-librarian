@@ -1280,27 +1280,14 @@ def test_a_write_that_changes_no_read_column_refreshes_no_fact(
             rows = connection.execute(sql, parameters).rowcount
             return rows, connection.total_changes - before
 
-        def stamped() -> int:
-            return connection.execute(
-                "SELECT coalesce(max(change_number),0) FROM change_numbers"
-            ).fetchone()[0]
-
-        # Each input rewritten to its own values: only the rows themselves,
-        # and on a table Activity stamps on update, each row's one change
-        # number (#2108).
+        # Each input rewritten to its own values: only the rows themselves.
         rewritten = []
         for table in schema._ATTENTION_UPDATED_COLUMNS:
             assignments = ",".join(
                 f"{name}={name}" for name in _columns(connection, table)
             )
-            stamps = int(
-                f"{table}_change_number_update"
-                in schema.CHANGE_NUMBER_TRIGGERS.get(table, {})
-            )
-            numbered = stamped()
             rows, changed = changes(f"UPDATE {table} SET {assignments}")
-            assert changed == rows * (1 + stamps), table
-            assert stamped() - numbered == rows * stamps, table
+            assert changed == rows, table
             if rows:
                 rewritten.append(table)
         assert {

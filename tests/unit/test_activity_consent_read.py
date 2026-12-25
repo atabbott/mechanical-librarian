@@ -453,9 +453,9 @@ def test_the_consent_read_is_one_snapshot(
     ):
         read = getattr(repository, name)
 
-        def observed(read: Callable[[], object] = read) -> object:
+        def observed(*args: object, read: Callable[..., object] = read) -> object:
             seen.append(connection.in_transaction)
-            return read()
+            return read(*args)
 
         monkeypatch.setattr(repository, name, observed)
     value.permissions.activity_consent()

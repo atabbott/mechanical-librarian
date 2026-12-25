@@ -1358,7 +1358,7 @@ def _plan_application(repository: Any) -> ContinuousGuardedApplication:
         {},
         {},
         PersistedFieldEffectAuthority(repository),
-        (("primary", "ebooks"),),
+        (("primary", "books"),),
         lambda: 2_000_000_000,
         lambda *_: None,
         activity_only=True,
@@ -1447,6 +1447,23 @@ def test_a_value_committed_between_two_plan_snapshots_is_read_fresh(
     with pytest.raises(FieldEffectError, match="invalid_limit"):
         repository.prepared_field_effect_decisions(("x",) * 101)
     assert repository.prepared_field_effect_decisions(()) == frozenset()
+
+
+def test_the_plan_lists_exact_configured_pairs_before_its_limit(
+    effects: _EffectEnvironment,
+) -> None:
+    """Library `books` of connection `primary` holds a prepared change. With
+    only `secondary`'s `books` configured, a library of the same name in
+    another connection, the change is not listed and takes no place in the
+    limit; with `primary`'s it is (#2605)."""
+    decision = _owner_choice(effects)
+    entries = effects.repository.pending_field_effect_plan_entries
+    listed = entries(None, 100, ("books",))
+    assert [entry[4] for entry in listed] == [decision.decision_id]
+    for per_group, limit in ((None, 1), (1, 1), (None, 100_000)):
+        assert entries(per_group, limit, ("books",), (("secondary", "books"),)) == ()
+        assert entries(per_group, limit, ("books",), (("primary", "books"),)) == listed
+    assert entries(None, 100, ("books",), ()) == ()
 
 
 @pytest.mark.parametrize("moved", (False, True), ids=("still-prepared", "moved"))

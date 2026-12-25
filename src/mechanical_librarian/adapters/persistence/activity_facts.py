@@ -33,12 +33,6 @@ from mechanical_librarian.adapters.persistence.activity_fact_file import (
     ledger_binding,
     open_fact_file,
 )
-from mechanical_librarian.adapters.persistence.schema import (
-    CHANGE_NUMBER_TRIGGERS,
-    CHANGE_NUMBERED,
-    CHANGE_NUMBERS_NO_DELETE_SQL,
-    CHANGE_NUMBERS_SQL,
-)
 from mechanical_librarian.domain.activity_records import ReadableActivityEvent
 from mechanical_librarian.domain.readable_activity import ISBN_REFUSAL_REASONS
 
@@ -81,11 +75,10 @@ _RERENDER_FACTS = 16
 # The start-up check reads at most this many source rows in one read
 # transaction, and regroups as many pending candidates in one step.
 _CHECK_ROWS = 2048
-# (_TABLES index, last re-verified rowid, or primary key in a WITHOUT ROWID
-# table, and the table's mark when the cursor entered it); None is the table's
-# start, so rowid zero and negative rowids are swept as well, and rows admitted
-# after entry wait for the next lap.
-Cursor = tuple[int, int | str | None, int | None]
+# (_TABLES index, last re-verified rowid, the table's mark when the cursor
+# entered it); None is the table's start, so rowid zero and negative rowids are
+# swept as well, and rows admitted after entry wait for the next lap.
+Cursor = tuple[int, int | None, int | None]
 _START: Cursor = (0, None, None)
 # The only trigger shape that proves a table refuses every UPDATE or DELETE.
 _REFUSAL = re.compile(
@@ -221,7 +214,6 @@ class _Contents:
     facts: dict[Candidate, ActivityFact]
     ordered: tuple[ActivityFact, ...]
     marks: dict[str, tuple[int, int]]
-    change_marks: dict[str, tuple[int, int]]
     pending: frozenset[Candidate]
     version: Version
 
@@ -261,7 +253,13 @@ def _append_only(
     table without both, a WITHOUT ROWID table, or one whose column shadows its
     rowid is re-witnessed in full on every changed revision.
     """
-    refusals = _refusals(connection)
+    refusals: dict[str, set[str]] = defaultdict(set)
+    for table, sql in connection.execute(
+        "SELECT tbl_name,sql FROM sqlite_schema WHERE type='trigger'"
+    ):
+        match = _REFUSAL.fullmatch(sql) if type(sql) is str else None
+        if match is not None and match[2] == table:
+            refusals[table].add(match[1])
     rowid_tables = _rowid_tables(connection)
     return frozenset(
         table
@@ -270,73 +268,6 @@ def _append_only(
         and table in rowid_tables
         and not _ROWID_NAMES & {name.lower() for name in shapes[table].names}
     )
-
-
-def _refusals(connection: sqlite3.Connection) -> dict[str, set[str]]:
-    """The routes, UPDATE or DELETE, each table's triggers refuse outright."""
-    refusals: dict[str, set[str]] = defaultdict(set)
-    for table, sql in connection.execute(
-        "SELECT tbl_name,sql FROM sqlite_schema WHERE type='trigger'"
-    ):
-        match = _REFUSAL.fullmatch(sql) if type(sql) is str else None
-        if match is not None and match[2] == table:
-            refusals[table].add(match[1])
-    return refusals
-
-
-def _marked(
-    connection: sqlite3.Connection, shapes: dict[str, _Shape]
-) -> frozenset[str]:
-    """The tables whose change numbers the live schema keeps exactly (#2108).
-
-    The derived `change_numbers` table, its delete refusal as the only trigger
-    on it, and each table's own stamp triggers must be exactly this build's.
-    A stamped rowid table must not shadow its rowid; a WITHOUT ROWID one is
-    stamped on insert alone, so it must refuse every UPDATE and DELETE and be
-    keyed by the stamped column alone. Any other table is read whole.
-    """
-    objects: dict[tuple[str, str], tuple[str, str | None]] = {
-        (kind, name): (table, sql)
-        for kind, name, table, sql in connection.execute(
-            "SELECT type,name,tbl_name,sql FROM sqlite_schema "
-            "WHERE type IN ('table','trigger')"
-        )
-    }
-    on_numbers = {
-        name
-        for (kind, name), (table, _) in objects.items()
-        if kind == "trigger" and table == "change_numbers"
-    }
-    if (
-        objects.get(("table", "change_numbers"))
-        != ("change_numbers", CHANGE_NUMBERS_SQL)
-        or objects.get(("trigger", "change_numbers_no_delete"))
-        != ("change_numbers", CHANGE_NUMBERS_NO_DELETE_SQL)
-        or on_numbers != {"change_numbers_no_delete"}
-    ):
-        return frozenset()
-    refusals = _refusals(connection)
-    rowid_tables = _rowid_tables(connection)
-    marked: set[str] = set()
-    for table, triggers in CHANGE_NUMBER_TRIGGERS.items():
-        shape = shapes[table]
-        row = CHANGE_NUMBERED[table][0]
-        if any(
-            objects.get(("trigger", name)) != (table, sql)
-            for name, sql in triggers.items()
-        ):
-            continue
-        if row == "rowid":
-            stamped = table in rowid_tables and not _ROWID_NAMES & {
-                name.lower() for name in shape.names
-            }
-        else:
-            stamped = refusals[table] == {"UPDATE", "DELETE"} and tuple(
-                shape.names[i] for i in shape.primary
-            ) == (row,)
-        if stamped:
-            marked.add(table)
-    return frozenset(marked)
 
 
 def _rowid_tables(connection: sqlite3.Connection) -> frozenset[str]:
@@ -348,14 +279,6 @@ def _rowid_tables(connection: sqlite3.Connection) -> frozenset[str]:
         )
         if without_rowid == 0
     )
-
-
-def _high(connection: sqlite3.Connection) -> int:
-    """The highest change number in the snapshot (#2108)."""
-    (high,) = connection.execute(
-        "SELECT coalesce(max(change_number),0) FROM change_numbers"
-    ).fetchone()
-    return cast(int, high)
 
 
 def _value(row: Sequence[object], documents: tuple[int, ...]) -> bytes:
@@ -377,24 +300,18 @@ def _reverify(
     cursor: Cursor,
     shapes: dict[str, _Shape],
     append_only: frozenset[str],
-    change_marks: dict[str, tuple[int, int]],
-    marked: frozenset[str],
 ) -> tuple[frozenset[str], Cursor]:
     """Re-verify the next bounded slice of rows admitted before this refresh.
 
-    The cursor walks every admitted append-only row in (table, rowid) order,
-    and every row of a table read from its change numbers in (table, rowid)
-    or, WITHOUT ROWID, primary key order, so an in-place change that preserves
-    rowid and count, or that no trigger stamped, is found within
+    The cursor walks every admitted append-only row in (table, rowid) order, so
+    an in-place change that preserves rowid and count is found within
     ceil(rows / slice) refreshes for a row present when the cursor entered its
     table, and within about two laps for a row appended while the cursor was
-    inside it (#1218, #2108). A row stamped since its table's last read is the
-    witness read's to compare, not the sweep's. A disagreeing table is
-    re-witnessed in full. ``stored`` returns the file's digests for the given
-    keys of one table.
+    inside it (#1218). A disagreeing table is re-witnessed in full. ``stored``
+    returns the file's digests for the given keys of one table.
     """
     index, after, ceiling = cursor
-    eligible = (append_only & marks.keys()) | (marked & change_marks.keys())
+    eligible = append_only & marks.keys()
     suspect: set[str] = set()
     budget = _REVERIFY_ROWS
     # At most one lap plus a return to the starting table.
@@ -404,55 +321,34 @@ def _reverify(
         table = _TABLES[index]
         if table in eligible:
             shape = shapes[table]
-            order = "rowid"
-            stamp = "NULL"
-            # Stamps above this were made since the file was written.
-            since = 0
-            mark: int | None
-            if table in append_only:
-                mark = marks[table][0]
-            else:
-                order = CHANGE_NUMBERED[table][0]
-                since = change_marks[table][0]
-                # The unary plus drops the rowid's integer affinity, which
-                # would keep the lookup off the (source,row) index.
-                stamp = (
-                    "(SELECT change_number FROM change_numbers "
-                    f"WHERE source='{table}' AND row=+t.{order})"
-                )
-                mark = (
-                    connection.execute(f"SELECT max(rowid) FROM {table}").fetchone()[0]
-                    if order == "rowid"
-                    else None
-                )
+            mark = marks[table][0]
             if after is not None and ceiling is not None:
                 # Appends cannot hold the cursor in one table: rows admitted
                 # after it entered are re-verified in the next lap.
-                mark = ceiling if mark is None else min(mark, ceiling)
-            bounds = [f"{order}>?"] if after is not None else []
-            bounds += [f"{order}<=?"] if mark is not None else []
-            rows = connection.execute(
-                f"SELECT {order},{shape.selections},{stamp} FROM {table} t"
-                + (f" WHERE {' AND '.join(bounds)}" if bounds else "")
-                + f" ORDER BY {order} LIMIT ?",
-                (
-                    *(() if after is None else (after,)),
-                    *(() if mark is None else (mark,)),
-                    budget,
-                ),
+                mark = min(mark, ceiling)
+            rows = (
+                connection.execute(
+                    f"SELECT rowid,{shape.selections} FROM {table} "
+                    "WHERE rowid<=? ORDER BY rowid LIMIT ?",
+                    (mark, budget),
+                )
+                if after is None
+                else connection.execute(
+                    f"SELECT rowid,{shape.selections} FROM {table} "
+                    "WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?",
+                    (after, mark, budget),
+                )
             ).fetchall()
             keyed = [
-                (head, _key(table, *(row[i] for i in shape.primary))[1], row, number)
-                for head, *row, number in rows
+                (rowid, _key(table, *(row[i] for i in shape.primary))[1], row)
+                for rowid, *row in rows
             ]
-            digests = stored(table, [key for _, key, _, _ in keyed]) if keyed else {}
+            digests = stored(table, [key for _, key, _ in keyed]) if keyed else {}
             read = 0
-            for head, key, row, number in keyed:
+            for rowid, key, row in keyed:
                 read += 1
-                after = head
-                if (number is None or number <= since) and digests.get(key) != _digest(
-                    row, shape.documents
-                ):
+                after = rowid
+                if digests.get(key) != _digest(row, shape.documents):
                     suspect.add(table)
                     break
             budget -= read
@@ -720,8 +616,6 @@ def _rebind_outcomes(
 
 
 Changes = dict[Key, "_Witness | None"]
-# The append-only marks, then the change marks (#2108).
-Marks = tuple[dict[str, tuple[int, int]], dict[str, tuple[int, int]]]
 
 
 def _candidate_blobs(candidate: Candidate) -> tuple[bytes, bytes]:
@@ -958,24 +852,12 @@ def _insert_facts(db: sqlite3.Connection, facts: dict[Candidate, ActivityFact]) 
         )
 
 
-def _write_marks(
-    db: sqlite3.Connection,
-    marks: dict[str, tuple[int, int]],
-    change_marks: dict[str, tuple[int, int]],
-) -> None:
-    for table, values in (("marks", marks), ("change_marks", change_marks)):
-        db.execute(f"DELETE FROM {table}")
-        db.executemany(
-            f"INSERT INTO {table} VALUES(?,?,?)",
-            [(source, *mark) for source, mark in values.items()],
-        )
-
-
-def _read_marks(db: sqlite3.Connection, table: str) -> dict[str, tuple[int, int]]:
-    return {
-        source: (high, count)
-        for source, high, count in db.execute(f"SELECT * FROM {table}")
-    }
+def _write_marks(db: sqlite3.Connection, marks: dict[str, tuple[int, int]]) -> None:
+    db.execute("DELETE FROM marks")
+    db.executemany(
+        "INSERT INTO marks VALUES(?,?,?)",
+        [(table, *mark) for table, mark in marks.items()],
+    )
 
 
 def _stored_fact(row: Sequence[object]) -> ActivityFact:
@@ -1069,14 +951,8 @@ class _Check:
     seen: int = 0
     last: int = 0
     marks: dict[str, tuple[int, int]] = field(default_factory=dict)
-    # A table read from its change numbers: the highest number in the
-    # snapshot of its first share, and the change marks of the tables whose
-    # witnesses came out exact (#2108).
-    high: int = 0
-    change_marks: dict[str, tuple[int, int]] = field(default_factory=dict)
     cases: set[Key] = field(default_factory=set)
     append_only: frozenset[str] = frozenset()
-    marked: frozenset[str] = frozenset()
     rowid_tables: frozenset[str] = frozenset()
     grouped: tuple[bytes, bytes] | None = None
 
@@ -1327,8 +1203,7 @@ class ActivityFactStore:
         check instead. A checked borrower witnesses as ADR-0082 describes: an
         ``unchanged`` revision, passed as the version it is serving, advances
         the sweep by one slice; any other read admits append-only tables from
-        their marks, reads the rows of a table that changes in place stamped
-        since its change mark (#2108), and reads any other table whole. At most
+        their marks and reads mutable tables whole. At most
         ``_PROJECT_CANDIDATES`` affected candidates are projected; the rest
         are published pending, with their facts removed, and a state with any
         pending serves nothing (#1225).
@@ -1387,17 +1262,11 @@ class ActivityFactStore:
             version = self._version
             # What this step changes in memory, restored when another
             # process's lock rolls its share back.
-            saved = replace(
-                check,
-                marks=dict(check.marks),
-                change_marks=dict(check.change_marks),
-                cases=set(check.cases),
-            )
+            saved = replace(check, marks=dict(check.marks), cases=set(check.cases))
         try:
             if fresh:
                 shapes = {table: _shape(connection, table) for table in _TABLES}
                 check.append_only = _append_only(connection, shapes)
-                check.marked = _marked(connection, shapes) - check.append_only
                 check.rowid_tables = _rowid_tables(connection)
             if check.phase == "rows":
                 self._check_rows(connection, check, version)
@@ -1455,9 +1324,6 @@ class ActivityFactStore:
                 self._next_table(check)
                 fresh = 0
                 continue
-            if check.after is None and table in check.marked:
-                # Rows stamped after this are read again by the final step.
-                check.high = _high(connection)
             rowid = table in check.rowid_tables
             order = (
                 "rowid" if rowid else ",".join(shape.names[i] for i in shape.primary)
@@ -1519,9 +1385,6 @@ class ActivityFactStore:
             if count == check.matched + check.inserted:
                 if table in check.append_only:
                     check.marks[table] = (check.last, check.seen)
-                elif table in check.marked:
-                    # The file's witnesses once this share's are written.
-                    check.change_marks[table] = (check.high, count + fresh)
             elif table in check.append_only and shape.primary:
                 check.sweeping, check.swept, check.exact = True, None, True
                 continue
@@ -1662,14 +1525,16 @@ class ActivityFactStore:
         # No object parser or shared connection revision can stand in for it.
         shapes = {table: _shape(connection, table) for table in _TABLES}
         append_only = _append_only(connection, shapes)
-        marked = _marked(connection, shapes) - append_only
         with self._held() as db:
             if self._version != version:
                 raise _Lost
             if check is not None:
-                prior = (dict(check.marks), dict(check.change_marks))
+                prior_marks = dict(check.marks)
             else:
-                prior = (_read_marks(db, "marks"), _read_marks(db, "change_marks"))
+                prior_marks = {
+                    source: (high, count)
+                    for source, high, count in db.execute("SELECT * FROM marks")
+                }
             (pending,) = db.execute("SELECT count(*) FROM pending").fetchone()
         if unchanged is not None and unchanged != (self._incarnation, version):
             # Another borrower published first; its facts may be newer than
@@ -1682,14 +1547,7 @@ class ActivityFactStore:
             with self._lock:
                 swept = cursor = self._cursor
             suspect, cursor = _reverify(
-                connection,
-                self._stored_for,
-                prior[0],
-                cursor,
-                shapes,
-                append_only,
-                prior[1],
-                marked,
+                connection, self._stored_for, prior_marks, cursor, shapes, append_only
             )
             if unchanged is not None and not suspect:
                 if not pending:
@@ -1709,10 +1567,10 @@ class ActivityFactStore:
                     None,
                 )
         changes, marks = self._witness_tables(
-            connection, shapes, append_only, marked, prior, suspect
+            connection, shapes, append_only, prior_marks, suspect
         )
         if check is None and not changes and not pending:
-            if marks != prior:
+            if marks != prior_marks:
                 self._store_marks(version, marks)
             with self._lock:
                 if self._version == version and self._cursor == swept:
@@ -1729,7 +1587,7 @@ class ActivityFactStore:
             check,
         )
 
-    def _store_marks(self, version: int, marks: Marks) -> None:
+    def _store_marks(self, version: int, marks: dict[str, tuple[int, int]]) -> None:
         """Record marks that moved while no fact changed, keeping the version,
         so what every borrower stamped at it stays current."""
         _release_read()
@@ -1739,7 +1597,7 @@ class ActivityFactStore:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT version FROM header").fetchone() != (version,):
                 raise sqlite3.DatabaseError("activity fact file changed elsewhere")
-            _write_marks(db, *marks)
+            _write_marks(db, marks)
             db.execute("COMMIT")
 
     def _witness_tables(
@@ -1747,40 +1605,19 @@ class ActivityFactStore:
         connection: sqlite3.Connection,
         shapes: dict[str, _Shape],
         append_only: frozenset[str],
-        marked: frozenset[str],
-        prior: Marks,
+        prior_marks: dict[str, tuple[int, int]],
         suspect: frozenset[str],
-    ) -> tuple[Changes, Marks]:
-        """Witness every table: from its mark or change mark when it may be,
-        else whole."""
+    ) -> tuple[Changes, dict[str, tuple[int, int]]]:
+        """Witness every table: from its mark when it may be, else whole."""
         changes: Changes = {}
         marks: dict[str, tuple[int, int]] = {}
-        change_marks: dict[str, tuple[int, int]] = {}
-        high = _high(connection) if marked else 0
         appended_cases: list[object] = []
         cases_rewitnessed = False
         for table in _TABLES:
             shape = shapes[table]
             statement = f"SELECT {shape.selections} FROM {table}"
-            prior_mark = prior[0].get(table)
+            prior_mark = prior_marks.get(table)
             mark = None
-            if table in marked:
-                (count,) = connection.execute(
-                    f"SELECT count(*) FROM {table}"
-                ).fetchone()
-                change_marks[table] = (high, count)
-                prior_change = prior[1].get(table)
-                if (
-                    prior_change is not None
-                    and prior_change[0] <= high
-                    and table not in suspect
-                ):
-                    stamped = self._stamped(
-                        connection, table, shape, prior_change, count
-                    )
-                    if stamped is not None:
-                        changes.update(stamped)
-                        continue
             if table in append_only:
                 found = connection.execute(
                     f"SELECT max(rowid),count(*) FROM {table}"
@@ -1850,43 +1687,7 @@ class ActivityFactStore:
                 changes[(table, key_bytes)] = None
                 cases_rewitnessed |= table == "review_cases"
             del stored
-        return changes, (marks, change_marks)
-
-    def _stamped(
-        self,
-        connection: sqlite3.Connection,
-        table: str,
-        shape: _Shape,
-        prior: tuple[int, int],
-        count: int,
-    ) -> Changes | None:
-        """Witness the rows of ``table`` stamped after its change mark.
-
-        Every other row is as the file witnessed it. None, so the table is
-        read whole, when ``count`` is not the marked count plus the new keys
-        among them: a row was deleted, replaced away or given another key.
-        """
-        rows = connection.execute(
-            f"SELECT {shape.selections} FROM {table} "
-            f"WHERE {CHANGE_NUMBERED[table][0]} IN (SELECT row FROM change_numbers "
-            # The unary plus keeps the read on the change number's range.
-            "WHERE change_number>? AND +source=?)",
-            (prior[0], table),
-        ).fetchall()
-        keyed = [(_key(table, *(row[i] for i in shape.primary)), row) for row in rows]
-        stored = self._stored_for(table, [key[1] for key, _ in keyed]) if keyed else {}
-        if count != prior[1] + sum(key[1] not in stored for key, _ in keyed):
-            return None
-        changes: Changes = {}
-        for key, row in keyed:
-            old = stored.get(key[1])
-            if old == _digest(row, shape.documents):
-                continue
-            new = _witness(connection, table, shape, row, None, False)
-            if old == new.value and self._witnessed(key) == new:
-                continue
-            changes[key] = new
-        return changes
+        return changes, marks
 
     def _advance(
         self,
@@ -1967,7 +1768,7 @@ class ActivityFactStore:
         borrower: int,
         version: int,
         changes: Changes,
-        marks: Marks | None,
+        marks: dict[str, tuple[int, int]] | None,
         cursors: tuple[Cursor | None, Cursor],
         check: _Check | None,
     ) -> ActivityFactStatus:
@@ -2011,7 +1812,7 @@ class ActivityFactStore:
         def write(db: sqlite3.Connection) -> int:
             _write_witnesses(db, changes)
             if marks is not None:
-                _write_marks(db, *marks)
+                _write_marks(db, marks)
             _delete_facts(db, affected | selected)
             db.executemany(
                 "INSERT INTO pending VALUES(?,?,?) ON CONFLICT(kind,identity) "
@@ -2137,8 +1938,10 @@ class ActivityFactStore:
                     witnesses,
                     dict(ordered),
                     tuple(fact for _, fact in ordered),
-                    _read_marks(db, "marks"),
-                    _read_marks(db, "change_marks"),
+                    {
+                        source: (high, count)
+                        for source, high, count in db.execute("SELECT * FROM marks")
+                    },
                     frozenset(
                         (_text(kind), _text(identity))
                         for kind, identity in db.execute(
