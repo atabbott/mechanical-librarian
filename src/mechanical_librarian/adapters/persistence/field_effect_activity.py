@@ -4128,7 +4128,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
         Its counts hold the waiting states alone, through the index that lists
         them, and it leaves out the changes that need an owner action. Every
-        other read is the summary's own.
+        other read is the summary's own, and it refuses the same damage.
         """
         return self.field_effect_activity_data(
             1, include_events=False, waiting_only=True
@@ -4245,17 +4245,21 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             }
             # A stopped write tried again on its own once its wait has passed
             # waits to retry, as its row's note says; one that nothing may
-            # try, or that stopped trying, does not (#2245).
+            # try, or that stopped trying, does not (#2245). Its rounds are read
+            # before its currentness: the owner-action count reads the rounds
+            # of every write stopped on a retried failure, so a damaged history
+            # refuses the consent read, which leaves that count out, too
+            # (#2517).
             retry_waiting = self._pending_read(
                 "retry",
                 lambda: self._connection.execute(
                     "SELECT count(*) FROM field_effects effect WHERE "
                     + _RETRIED_STALE_SQL
                     + " AND "
-                    + _STOPPED_WRITE_CURRENT_SQL
-                    + " AND "
                     + _RETRY_ROUNDS_SQL
                     + "<? AND "
+                    + _STOPPED_WRITE_CURRENT_SQL
+                    + " AND "
                     + _RETRY_ROOM_SQL
                     + " AND NOT "
                     + _STOPPED_WRITE_WAITING_SQL,
