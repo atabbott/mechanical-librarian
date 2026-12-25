@@ -28,10 +28,9 @@ A failure sets the next attempt, on the first report and on every retry:
 A wait the source asks for replaces the step it falls in, shorter or longer,
 and the attempt that follows still uses one of the item's five tries.
 `Retry-After` may be a number of seconds or a date; a date is rounded up to
-the next whole second. A 503 counts only when it asks for more than a minute,
-and a rate-limit response from Google Books or Open Library never sets the
-wait this way: Google's burst and daily limits keep their own rows, and an
-Open Library 429 takes the schedule.
+the next whole second. A 503 counts only when it asks for more than a minute.
+Google Books' burst and daily limits keep their own rows, whatever wait the
+response names.
 
 Each item has five tries. An item that has used them steps aside so the next
 one is tried. While the source keeps failing, once none has a try left every

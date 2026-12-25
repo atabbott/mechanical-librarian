@@ -146,6 +146,10 @@ brackets are GitHub issues.
   private databases, a start now refuses one that is not a regular file owned
   by the container user, such as a symbolic link, instead of following it. See
   [backups](docs/operations/backups-and-recovery.md) (#2302).
+- When Open Library or Google Books limits requests and names a time to come
+  back, recovery now waits that long, up to a day, before it tries the source
+  again, as it already does for every other source. The time was ignored, so
+  the next try came after 2 to 24 hours whatever the source asked (#2442).
 
 ## 0.39.0 — Owner trust (in progress)
 
