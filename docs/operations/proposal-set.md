@@ -217,9 +217,10 @@ AI.
 Titles that differ only by a dropped leading `The`, `A` or `An` form one
 alternative, which states a form with the article. When only the current title
 has the article, the bare form preserves it. Two different articles are two
-titles, and a bare form beside both joins neither. Apostrophes and other
-spelling stay as they are when alternatives are formed. Every election below
-compares titles the same way.
+titles, and a bare form beside both joins neither. Titles and author names
+that differ only by a straight or curly apostrophe are the same, and the
+library's form is kept. Other spelling stays as it is when alternatives are
+formed. Every election below compares titles the same way.
 
 A title may be elected by any of these, each with its own reason:
 
@@ -345,7 +346,8 @@ admitted observation agrees, so a local year with two agreeing provider days
 supports only the year; conflicting years give no candidate. A timestamp with
 `Z` or an exact signed `HH:MM` offset supports its stated calendar day without
 conversion. Naive timestamps and offsets with seconds do not vote. No missing
-component is invented.
+component is invented. Where the library's date agrees with the candidate and
+is more exact, the alternative states the library's date and preserves it.
 
 A candidate whose year differs from the target's current `publishedYear` is
 `unresolved_choice` (`date_year_conflict`). A candidate is not a

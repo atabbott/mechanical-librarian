@@ -42,6 +42,7 @@ from mechanical_librarian.adapters.providers.sdk import (
 )
 from mechanical_librarian.adapters.providers.visible_text import (
     HTML_VISIBLE_TEXT_VERSION,
+    claim_text,
     formatted_claim,
     projected_description,
     trimmed_text,
@@ -836,7 +837,7 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = _text(value, maximum)
+        text = claim_text(kind, value, maximum)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
             validate_observed_title(text)
         return FieldState.VALID, text

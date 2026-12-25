@@ -7,7 +7,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Callable, Final, Literal, Mapping, Self, cast
@@ -53,11 +53,13 @@ from mechanical_librarian.domain.field_value_comparison import (
     one_text_form,
     plain_audiobook_synopsis,
     recognized_synopsis_placeholder,
+    stated_calendar_date,
     title_article_key,
     title_has_leading_article,
     title_identity_key,
     title_leading_article,
     values_match,
+    with_library_apostrophes,
     without_format_characters,
 )
 from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
@@ -465,7 +467,7 @@ class ProposalValue:
                 if re.fullmatch(r"^cover_[0-9a-f]{64}$", self.value) is None:
                     raise ProposalValueError("proposal cover value is invalid")
             else:
-                _projection(self.value, 16_384)
+                _projection(self.value.replace("\n", " "), 16_384)
         elif self.kind is ProposalValueKind.BOOLEAN:
             if type(self.value) is not bool:
                 raise ProposalValueError("proposal boolean value is invalid")
@@ -760,6 +762,14 @@ class ProposalResult:
             not in _DESTINATION_VALUE_SCOPES[self.destination]
             for alternative in self.alternatives
         ):
+            raise ProposalValueError(
+                "proposal alternative is incompatible with destination"
+            )
+        if self.destination is not TargetDestination.DESCRIPTION and any(
+            type(alternative.value.value) is str and "\n" in alternative.value.value
+            for alternative in self.alternatives
+        ):
+            # Only a description holds line breaks (#2637).
             raise ProposalValueError(
                 "proposal alternative is incompatible with destination"
             )
@@ -5700,7 +5710,7 @@ def _publication_results(
     date_result = _evaluate(
         TargetDestination.PUBLISHED_DATE,
         date_target,
-        dates,
+        _keeping_fuller_date(date_target, dates),
         report,
     )
     year_result = ProposalResult(
@@ -5726,6 +5736,35 @@ def _publication_results(
         TargetDestination.PUBLISHED_DATE: date_result,
         TargetDestination.PUBLISHED_YEAR: year_result,
     }
+
+
+def _keeping_fuller_date(
+    target: TargetField, dates: tuple[_Observed, ...]
+) -> tuple[_Observed, ...]:
+    """State the library's own date where it agrees and is more exact (#2674).
+
+    A year or month the sources agree on says nothing against the fuller date
+    the library holds, so it preserves that date rather than replacing it. A
+    source that states another day still competes.
+    """
+    held = (
+        stated_calendar_date(target.value)
+        if target.state is TargetFieldState.VALUE
+        else None
+    )
+    if held is None:
+        return dates
+    text, precision = held
+    return tuple(
+        replace(
+            value,
+            value=ProposalValue(ProposalValueKind.TEXT, text),
+            date_precision=precision,
+        )
+        if type(value.value.value) is str and text.startswith(f"{value.value.value}-")
+        else value
+        for value in dates
+    )
 
 
 def _strongest_independently_corroborated_date(
@@ -6583,6 +6622,15 @@ def _alternatives(
             destination, target, proposal_value, values, report
         )
         respelled = respelled or people_respelled
+        if target.state is TargetFieldState.VALUE:
+            kept = with_library_apostrophes(
+                destination, target.value, proposal_value.value
+            )
+            if kept != proposal_value.value:
+                proposal_value = _value(
+                    destination, cast("str | tuple[str, ...]", kept)
+                )
+                respelled = True
         if (
             destination is TargetDestination.LANGUAGE
             and type(proposal_value.value) is str

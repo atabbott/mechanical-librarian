@@ -33,6 +33,7 @@ from mechanical_librarian.adapters.providers.sdk import (
     run_owner_search,
 )
 from mechanical_librarian.adapters.providers.visible_text import (
+    claim_text,
     stated_description,
     trimmed_text,
 )
@@ -1243,9 +1244,7 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = validate_projection_text(
-            trimmed_text(value), "provider evidence value", maximum
-        )
+        text = claim_text(kind, value, maximum)
         if kind is ClaimKind.PUBLICATION_DATE:
             text = normalize_date_value(text)[0]
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:

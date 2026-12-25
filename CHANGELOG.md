@@ -2005,6 +2005,16 @@ brackets are GitHub issues.
   miss a series, or write a title, author or genre that is otherwise left to
   you. A source that repeats a name is counted the same in whatever order it
   lists them (#2670).
+- **Derived regeneration required.** A title or an author's name that differs
+  from the library's only by a straight or curly apostrophe is the same, and the
+  library's form is kept. Before, Automatic could swap the apostrophe, drop a
+  title's "The" with it, and swap it back at the next check (#2638).
+- **Derived regeneration required.** A library date that agrees with the sources
+  and is more exact is kept. Before, one source that gave only the year could
+  replace a full date with it (#2674).
+- **Derived regeneration required.** A source's plain-text description may hold
+  line breaks, and they are kept. Before, such a description was refused whole
+  as unreadable, so it could neither fill nor support a description (#2637).
 - One audiobook record no longer counts as two sources that agree on the
   narrators when the same source is connected twice. The narrators stay your
   choice, as with one connection (#2697).

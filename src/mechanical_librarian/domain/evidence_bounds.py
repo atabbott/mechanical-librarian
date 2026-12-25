@@ -131,6 +131,19 @@ def validate_projection_text(value: object, label: str, maximum: int) -> str:
     return _validate_projection_safety(text, label)
 
 
+def validate_source_description(value: object, label: str, maximum: int) -> str:
+    """Admit a source's plain-text description, whose line breaks are kept.
+
+    Each line break is a single line feed (accepted 2026-12-25, #2637). The
+    text is held to the same checks as any other source value, read with a
+    space where each line ends, so a break admits nothing a space would not.
+    """
+    if type(value) is not str:
+        raise EvidenceValueError(f"{label} must be non-empty trimmed text")
+    validate_projection_text(value.replace("\n", " "), label, maximum)
+    return value
+
+
 def validate_incumbent_description(value: object, label: str, maximum: int) -> str:
     """Admit exact paragraph text without changing scalar or provider contracts."""
     if type(value) is not str or not value.strip():

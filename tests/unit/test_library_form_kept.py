@@ -1,0 +1,256 @@
+"""The form the library already holds stands beside one that says no more.
+
+A source that spells a title or a name with the other apostrophe, or gives
+only the year of a date the library holds in full, agrees with the library
+(#2638, #2674). A source's description may hold line breaks (#2637).
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from mechanical_librarian.adapters.providers.visible_text import claim_text
+from mechanical_librarian.domain.evidence_bounds import EvidenceValueError
+from mechanical_librarian.domain.field_value_comparison import values_match
+from mechanical_librarian.domain.metadata_report import (
+    MAX_DESCRIPTION_CHARACTERS,
+    ClaimKind,
+    TargetDestination,
+)
+from mechanical_librarian.domain.proposal_set import (
+    ProposalAssessment,
+    ProposalValueError,
+)
+from tests.support.decision_books import Book, Connection, Decided, Record, decide
+
+ISBN = "9781402510311"
+ASIN = "B0G8PHTH4X"
+# What the audio file states: the recording's identifier and its length.
+RECORDING = (("asin", ASIN, None), ("duration", "73260.000", None))
+
+
+def _audiobook(title: str, source: str) -> Book:
+    return Book(
+        "audiobook",
+        (("title", title), ("authors", ("Ada Marlowe",))),
+        RECORDING,
+        (
+            Connection(
+                "audnexus",
+                "audnexus",
+                (
+                    Record(
+                        12, source, authors=("Ada Marlowe",), asin=ASIN, minutes=1221
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+def _alternatives(decided: Decided, name: str) -> list[tuple[object, bool]]:
+    return [
+        (
+            alternative.value.value,
+            alternative.assessment is ProposalAssessment.PRESERVES_TARGET,
+        )
+        for result in decided.proposal.results
+        if result.destination.value == name
+        for alternative in result.alternatives
+    ]
+
+
+@pytest.mark.parametrize("held", ["'", "\u2019"], ids=["straight", "curly"])
+@pytest.mark.parametrize("stated", ["'", "\u2019"], ids=["straight", "curly"])
+@pytest.mark.parametrize("article", ["The ", ""], ids=["same_words", "bare_form"])
+def test_a_title_keeps_its_apostrophe_and_article(
+    held: str, stated: str, article: str
+) -> None:
+    title = f"The Clockmaker{held}s Daughter"
+    decided = decide(_audiobook(title, f"{article}Clockmaker{stated}s Daughter"))
+
+    assert not decided.fields["title"].writes
+    assert _alternatives(decided, "title") == [(title, True)]
+
+
+def _ebook(
+    current: tuple[tuple[str, object], ...],
+    records: tuple[Record, Record],
+    *stated: tuple[str, str, str | None],
+) -> Book:
+    google, open_library = records
+    return Book(
+        "ebook",
+        current,  # type: ignore[arg-type]  # reason: each test names plain values
+        (("isbn", ISBN, None), *stated),
+        (
+            Connection("google_books", "google_books", (google,)),
+            Connection("open_library", "open_library", (open_library,)),
+        ),
+    )
+
+
+def _credited(*authors: str) -> tuple[Record, Record]:
+    return (
+        Record(11, "Salt Roads", authors=authors, isbn=ISBN),
+        Record(31, "Salt Roads", authors=authors, isbn=ISBN),
+    )
+
+
+def test_an_author_keeps_the_apostrophe_the_library_holds() -> None:
+    book = _ebook(
+        (("title", "Salt Roads"), ("authors", ("Mary-Anne O\u2019Dell",))),
+        _credited("Mary-Anne O'Dell"),
+        ("creator", "Mary-Anne O'Dell", "author"),
+    )
+    decided = decide(book)
+
+    assert not decided.fields["authors"].writes
+    assert _alternatives(decided, "authors") == [(("Mary-Anne O\u2019Dell",), True)]
+
+
+def test_an_author_keeps_its_apostrophe_when_another_is_added() -> None:
+    book = _ebook(
+        (("title", "Salt Roads"), ("authors", ("Mary-Anne O\u2019Dell",))),
+        _credited("Mary-Anne O'Dell", "Ada Marlowe"),
+        ("creator", "Mary-Anne O'Dell", "author"),
+        ("creator", "Ada Marlowe", "author"),
+    )
+    written = decide(book).fields["authors"]
+
+    assert written.writes
+    assert written.value == ["Mary-Anne O\u2019Dell", "Ada Marlowe"]
+
+
+def test_another_spelling_is_still_another_name() -> None:
+    assert values_match(TargetDestination.TITLE, "Winter\u2019s End", "Winter's End")
+    assert not values_match(TargetDestination.TITLE, "Winters End", "Winter's End")
+    assert not values_match(TargetDestination.AUTHORS, ("ODell",), ("O'Dell",))
+    # Only titles and author names were settled.
+    assert not values_match(TargetDestination.NARRATORS, ("O\u2019Dell",), ("O'Dell",))
+
+
+def _dated(held: str | None, google: str, open_library: str) -> Book:
+    current = (("title", "Salt Roads"), ("authors", ("Ada Marlowe",)))
+    return _ebook(
+        current if held is None else (*current, ("publishedDate", held)),
+        (
+            Record(11, "Salt Roads", authors=("Ada Marlowe",), isbn=ISBN, date=google),
+            Record(
+                31,
+                "Salt Roads",
+                authors=("Ada Marlowe",),
+                isbn=ISBN,
+                date=open_library,
+            ),
+        ),
+        ("publication_date", "1997-10-11", None),
+    )
+
+
+@pytest.mark.parametrize(
+    "held", ["1997-10-11", "1997-10", "1997", "1997-10-11T00:00:00Z"]
+)
+def test_a_fuller_date_that_agrees_is_kept(held: str) -> None:
+    decided = decide(_dated(held, "1997-10-11", "1997"))
+
+    assert not decided.fields["publishedDate"].writes
+    assert _alternatives(decided, "publishedDate") == [(held[:10], True)]
+
+
+def test_a_date_that_was_written_is_kept_by_a_later_plain_year() -> None:
+    written = decide(_dated(None, "1997-10-11", "1997-10-11")).fields["publishedDate"]
+    assert written.writes and written.value == "1997-10-11"
+
+    later = decide(_dated("1997-10-11", "1997-10-11", "1997"))
+    assert not later.fields["publishedDate"].writes
+
+
+@pytest.mark.parametrize("held", ["1998-10-11", "1998", "1997-10-12", "1997"])
+def test_a_date_that_disagrees_or_says_less_is_still_replaced(held: str) -> None:
+    written = decide(_dated(held, "1997-10-11", "1997-10-11")).fields["publishedDate"]
+
+    assert written.writes and written.value == "1997-10-11"
+
+
+FIRST = "Three sisters keep a ledger of every ship that never came home."
+SECOND = "A mapmaker who has never seen the sea is asked to draw its far shore."
+
+
+def _described(authority: str, text: str) -> Book:
+    ebook = authority in {"google_books", "hardcover", "open_library"}
+    record = Record(
+        11,
+        "Salt Roads",
+        authors=("Ada Marlowe",),
+        description=text,
+        isbn=ISBN if ebook else None,
+        asin=None if ebook else ASIN,
+        minutes=None if ebook else 1221,
+    )
+    return Book(
+        "ebook" if ebook else "audiobook",
+        (("title", "Salt Roads"), ("authors", ("Ada Marlowe",))),
+        (("isbn", ISBN, None),) if ebook else RECORDING,
+        (Connection(authority, authority, (record,)),),
+    )
+
+
+@pytest.mark.parametrize(
+    "authority",
+    ["google_books", "hardcover", "open_library", "audible_catalog", "audnexus"],
+)
+@pytest.mark.parametrize("end", ["\n", "\n\n", "\r\n\r\n", " \n \u2028"], ids=repr)
+def test_a_source_description_keeps_its_line_breaks(authority: str, end: str) -> None:
+    written = decide(_described(authority, f"{FIRST}{end}{SECOND}\n")).fields[
+        "description"
+    ]
+
+    breaks = "\n" * (end.count("\n") + end.count("\u2028"))
+    assert written.writes
+    assert written.value == f"{FIRST}{breaks}{SECOND}"
+
+
+def test_a_library_description_is_kept_beside_the_same_words_on_other_lines() -> None:
+    book = _described("google_books", f"{FIRST}\n\n{SECOND}")
+    held = (*book.current, ("description", f"{FIRST} {SECOND}"))
+    decided = decide(Book(book.media, held, book.stated, book.sources))
+
+    assert not decided.fields["description"].writes
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Kept at\n/srv/books/private",
+        "password:\nhunter2-hunter2",
+        "One\x0btwo",
+        "One\x85two",
+        "One\n\u202etwo",
+        " \n ",
+    ],
+    ids=["path", "credential", "vertical_tab", "next_line", "direction", "blank"],
+)
+def test_a_line_break_admits_nothing_a_space_would_not(text: str) -> None:
+    with pytest.raises(EvidenceValueError):
+        claim_text(ClaimKind.DESCRIPTION, text, MAX_DESCRIPTION_CHARACTERS)
+
+
+@pytest.mark.parametrize("kind", [ClaimKind.TITLE, ClaimKind.PUBLISHER])
+def test_only_a_description_holds_line_breaks(kind: ClaimKind) -> None:
+    with pytest.raises(EvidenceValueError):
+        claim_text(kind, "Salt\nRoads", 512)
+
+
+def test_a_proposal_holds_line_breaks_only_for_a_description() -> None:
+    held = decide(_described("google_books", f"{FIRST}\n{SECOND}"))
+    description = next(
+        result
+        for result in held.proposal.results
+        if result.destination is TargetDestination.DESCRIPTION
+    )
+
+    with pytest.raises(ProposalValueError):
+        replace(description, destination=TargetDestination.PUBLISHER)
