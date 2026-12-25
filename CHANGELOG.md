@@ -1796,6 +1796,12 @@ brackets are GitHub issues.
 - An OpenAI, Anthropic or OpenRouter reply that is nested too deeply, has a
   part of no named type or holds broken text is recorded as a reply that could
   not be used, instead of as a fault or an unavailable reviewer (#2584).
+- An audiobook's ASIN is looked up in the next Audible store when a store
+  doesn't sell it. Until now the lookup stopped at the first store, and a book
+  whose ASIN no store sells was never searched for by title (#2639).
+- A library is read in full when Audiobookshelf's own count of its books is too
+  low. Until now none of it was read until Audiobookshelf restarted or a book
+  was added or removed (#2621).
 - Preparation no longer stops until a restart if another task holds the
   database just as it starts. It tries again about a second later to recover
   interrupted work and take in libraries added during a pause (#2466).
