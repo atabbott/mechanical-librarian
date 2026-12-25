@@ -1841,36 +1841,34 @@ def test_a_fill_is_planned_again_after_book_matching_is_widened(
         _replaced(before, _fill(repository, prepared.review_case_id))
 
 
-def _later_reading(report: MetadataReport, name: str) -> MetadataReport:
-    """A later reading of the same work that still offers the same picture."""
-    sources = report.cover_sources
-    if name == "no_timeout":
-        sources = tuple(s for s in sources if s.state is not CoverSourceState.TIMEOUT)
-    else:
-        sources = tuple(
-            s for s in sources if s.artifact is None or s.artifact.width != 200
-        )
+def _later_reading(report: MetadataReport, number: int) -> MetadataReport:
+    """A later reading of the same work, whose file changed, that still offers
+    the same pictures."""
     return MetadataReport.create(
         target=report.target,
-        file=report.file,
+        file=replace(
+            report.file,
+            content_digest=hashlib.sha256(f"reading {number}".encode()).hexdigest(),
+        ),
         local_claims=report.local_claims,
         local_reasons=report.local_reasons,
         providers=report.providers,
-        cover_sources=sources,
+        cover_sources=report.cover_sources,
     )
 
 
 def test_a_fill_is_planned_again_at_each_later_reading(tmp_path: Path) -> None:
     # On a new case only the candidate's opaque reference differs in its
     # rank, so before #2329 the fill returned only when that reference
-    # sorted first. Two readings cover both orders.
+    # sorted first. The reference is a digest, so the work is read until
+    # both orders have come up.
     with _empty_cover(tmp_path) as prepared:
         repository = prepared.repository
         before = _fill(repository, prepared.review_case_id)
         previous = prepared.report
-        orders = set()
-        for name in ("no_small", "no_timeout"):
-            report = _later_reading(prepared.report, name)
+        orders: set[bool] = set()
+        for number in range(12):
+            report = _later_reading(prepared.report, number)
             later, _ = _read_again(prepared.root, repository, report, previous)
             previous = report
             assert later.review_case_id != prepared.review_case_id
@@ -1879,6 +1877,8 @@ def test_a_fill_is_planned_again_at_each_later_reading(tmp_path: Path) -> None:
             assert after["rank_key"][:6] == before["rank_key"][:6]
             orders.add(after["rank_key"][6] < before["rank_key"][6])
             before = after
+            if len(orders) == 2:
+                break
         assert orders == {True, False}
 
 
