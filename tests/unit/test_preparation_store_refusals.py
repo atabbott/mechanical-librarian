@@ -575,6 +575,38 @@ _READ_AGAIN = (
             _READ_AGAIN,
             id="clock_back_then_a_read_book_is_read_again",
         ),
+        pytest.param(
+            "failed",
+            (
+                (26, "scan_now"),
+                (26, "resume"),
+                (26, "discovery"),
+                (23, "item-1/projection:stale"),
+                (23, "item-2/extraction:failed"),
+                (24, "nothing"),
+                (20, "discovery"),
+            ),
+            id="clock_back_then_a_rediscovery_requeues_an_unfinished_book",
+        ),
+        pytest.param(
+            "stale",
+            (
+                (30, "scan_now"),
+                (31, "discovery"),
+                (30, "item-2/extraction:stale"),
+                (30, "resume"),
+                (29, "item-1/projection:advances"),
+                (26, "nothing"),
+                (29, "discovery"),
+                (26, "item-2/extraction:stale"),
+                (28, "resume"),
+                (29, "item-1/projection:stale"),
+                (29, "scan_now"),
+                (29, "nothing"),
+                (31, "discovery_drops_item_2"),
+            ),
+            id="clock_back_then_a_rediscovery_requeues_a_ready_book",
+        ),
     ),
 )
 def test_a_found_sequence_leaves_a_store_that_opens_after_every_step(

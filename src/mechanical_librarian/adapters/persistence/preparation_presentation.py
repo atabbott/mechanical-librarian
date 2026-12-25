@@ -1895,6 +1895,19 @@ def validate_preparation_presentation(connection: sqlite3.Connection) -> None:
                     sticky_observation = (
                         enrollment[2] or work_updated_at <= enrollment[1]
                     )
+                    # A stage above the book's own may stay only for a row
+                    # recorded before its enrollment moved, or, in that same
+                    # second, for a row that recorded its outcome: an
+                    # unfinished row above its book in the second of the move
+                    # needs the recovery witness (#2481).
+                    sticky_stage = (
+                        enrollment[2]
+                        or work_updated_at < enrollment[1]
+                        or (
+                            work_updated_at == enrollment[1]
+                            and work_outcome is not None
+                        )
+                    )
                     presentation_rank = _STAGE_ORDER[work_stage]
                     observed_rank = _STAGE_ORDER[observed_stage]
                     recovery = recovery_stage is not None
@@ -1925,7 +1938,7 @@ def validate_preparation_presentation(connection: sqlite3.Connection) -> None:
                         (presentation_rank < observed_rank and not enrollment[2])
                         or (
                             presentation_rank > observed_rank
-                            and not sticky_observation
+                            and not sticky_stage
                             and not recovery
                         )
                         # A finished cycle's row is history once its scan
