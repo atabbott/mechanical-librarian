@@ -1337,7 +1337,8 @@ brackets are GitHub issues.
   The third was Mechanical Librarian stopping just after preparation picked
   up one of several works whose retries had come due at the same time. In
   each case it now starts normally and preparation carries on. An install
-  that already stops this way is not repaired by this build (#2444).
+  that already stops this way repairs itself the first time this build
+  starts, as the entry for #2462 says (#2444).
 - The app no longer reports its database as unavailable or incompatible at
   its next start after the host clock is set back during preparation, a
   rescan or Scan now in the second a book's failure is recorded, saving Book
@@ -1363,6 +1364,20 @@ brackets are GitHub issues.
   Another was a source's retry bringing back a new search result. The
   third was a Preview mode result for a work that had changed since. In
   each case it now starts normally and preparation carries on (#2445).
+- An install that stops at every start with `first boot state is
+  unavailable`, because the app's working data no longer fits together, now
+  repairs itself. Before the server starts, the container checks the
+  database, then rebuilds the app's working data once and keeps a restore
+  point. Your choices are kept. Preparation starts again from the beginning,
+  and a choice not yet written is kept or asked again, as in any
+  regeneration. The rebuild happens once per build. If the server still
+  refuses the database after it, that start stops as before, and later
+  starts show the waiting page instead of rebuilding again. A newer build
+  tries once more. If the volume is too full, the waiting page says so and
+  nothing is changed. Where the database was altered, comes from a newer
+  build, holds saved choices the check itself refuses, or is held by another
+  container, nothing is changed, the earlier restore point stays and the
+  start stops as before (#2462).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as

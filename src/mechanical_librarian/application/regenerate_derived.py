@@ -242,11 +242,19 @@ class RegenerationSession(Protocol):
 
     def regenerate(self, *, retire_pending: bool, inspection: Inspection) -> None: ...
 
+    def rebuilt_at_start(self) -> bool:
+        """The derived state is this build's own rebuild at a start whose
+        open refused it, and nothing regenerated since."""
+        ...
+
     def close(self) -> None: ...
 
 
 class RegenerationStore(Protocol):
-    def admit(self) -> RegenerationSession: ...
+    def admit(self, *, refused: bool = False) -> RegenerationSession:
+        """With `refused`, admit as for a run that regenerates, though the
+        database is this build's (#2462)."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,8 +364,12 @@ def _run(
     retire_pending: bool,
     configuration: Callable[[], ApplicationConfiguration],
     confirmation: str | None = None,
+    *,
+    refused: bool = False,
 ) -> Outcome:
-    if session.up_to_date():
+    """With `refused`, the server's own open refused this build's derived
+    state, so it is regenerated whole even though it is this build's."""
+    if not refused and session.up_to_date():
         return Outcome("nothing_to_do")
     inspection = session.inspect(configured_libraries(configuration, session))
     free, needed = session.free_space()
@@ -365,7 +377,7 @@ def _run(
         return Outcome(
             "no_space", free=free, needed=needed, backup_held=inspection.backup_held
         )
-    indexes_only = session.indexes_only()
+    indexes_only = not refused and session.indexes_only()
     if indexes_only and _update_in_place(session):
         return Outcome("indexes_updated")
     # A reset goes ahead only for the digest the owner confirmed, compared in
@@ -479,10 +491,101 @@ def upgrade_on_start(
                 continue
             return _waiting(_refused_at_admission(error))
         break
+    return _waiting(
+        _start_run(session, configuration, confirmation=confirmation, refused=False)
+    )
+
+
+def start_rebuilding_refused(
+    start: Callable[[], None],
+    rebuild: Callable[[], Waiting | bool],
+    *,
+    refused: Callable[[], bool],
+    refusals: tuple[type[Exception], ...],
+    serve_waiting: Callable[[Waiting], object],
+) -> None:
+    """Start the server; a database this build made whose derived state the
+    open refuses is regenerated once, then started again (ADR-0108, #2462).
+
+    Any other failure among `refusals`, and a refusal the command's own
+    admission shares, stops the start as before with the server's own
+    error. A rebuild that waits serves its waiting page; one that leaves the
+    open still refusing stops this start, and the next waits."""
+    try:
+        start()
+    except refusals as error:
+        if isinstance(error, PersistedStateRefusal) or not refused():
+            raise
+        rebuilt = rebuild()
+        if rebuilt is False:
+            raise
+        if rebuilt is not True:
+            serve_waiting(rebuilt)
+            return
+        if refused():
+            raise
+        start()
+
+
+def rebuild_refused_on_start(
+    store: RegenerationStore,
+    *,
+    configuration: Callable[[], ApplicationConfiguration],
+) -> Waiting | bool:
+    """Regenerate derived state the server's open refused, once (#2462).
+
+    Called only after the open refused a database that `upgrade_on_start`
+    found current. True means it was regenerated: go on to today's path.
+    False means the command's own admission refused it too, as before a
+    regeneration, so the open's refusal stands as today. Otherwise the
+    reason the start waits: `stopped` when this build's own rebuild left the
+    state, since another would leave the same. The run is the command's own
+    with `--retire-pending`, its backup included.
+    """
+    try:
+        session = store.admit(refused=True)
+    except (MetadataReportError, OSError) as error:
+        # A full volume is the one admission refusal the owner can clear
+        # without the earlier build: it waits, as an upgrade on start does.
+        if type(error) is InsufficientSpace:
+            emit_upgrade_waiting(Waiting.NO_SPACE.value)
+            return Waiting.NO_SPACE
+        return False
+    try:
+        again = session.rebuilt_at_start()
+    except (MetadataReportError, OSError):
+        again = None
+    if again is not False:
+        try:
+            session.close()
+        except (MetadataReportError, OSError):
+            pass
+        if again is None:
+            return False
+        emit_upgrade_waiting(Waiting.STOPPED.value)
+        return Waiting.STOPPED
+    emit_derived_regeneration("refused")
+    reason = _start_run(session, configuration, refused=True)
+    if reason is None:
+        return True
+    # A database this build's open reads has no pending step to reset.
+    waiting = Waiting.STOPPED if isinstance(reason, ResetPending) else reason
+    _waiting(waiting)
+    return waiting
+
+
+def _start_run(
+    session: RegenerationSession,
+    configuration: Callable[[], ApplicationConfiguration],
+    *,
+    confirmation: str | None = None,
+    refused: bool,
+) -> Waiting | ResetPending | None:
+    """Run the command's steps once on an admitted session, and close it."""
     saved = False
     reason: Waiting | ResetPending | None
     try:
-        outcome = _run(session, True, configuration, confirmation)
+        outcome = _run(session, True, configuration, confirmation, refused=refused)
         saved = outcome.kind in _SAVED
         reason = (
             outcome.reset
@@ -501,7 +604,7 @@ def upgrade_on_start(
             # changed, and the start stops rather than serve.
             if not saved:
                 reason = Waiting.STOPPED
-    return _waiting(reason)
+    return reason
 
 
 def _refused_at_admission(error: MetadataReportError | OSError) -> Waiting | None:
@@ -571,6 +674,7 @@ __all__ = [
     "Waiting",
     "WorkField",
     "configured_libraries",
+    "rebuild_refused_on_start",
     "regenerate_derived",
     "upgrade_on_start",
     "wait_for_upgrade",

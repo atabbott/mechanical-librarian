@@ -77,7 +77,11 @@ ENTRY_POINTS = {
     # settings, an unrecognised volume and a /data the container's user does
     # not own: imports, four except clauses, one exception class and the
     # volume check's try (the lines live in interfaces/cli/regenerate.py).
-    "container.py": 145,
+    # 163 since #2462 also starts the server through start_rebuilding_refused,
+    # which holds the rebuild's decisions in application: four imports, the
+    # server start named as its own function and one call with two lambdas
+    # (straight-line wiring; two import lines are shared with #2379).
+    "container.py": 163,
     "container_health.py": 110,
 }
 CEILING = {
