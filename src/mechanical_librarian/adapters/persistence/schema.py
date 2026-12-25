@@ -2185,6 +2185,10 @@ _OWNER_SETTINGS_SQL = "CREATE TABLE owner_settings (singleton INTEGER PRIMARY KE
 _OWNER_SETTING_SECRETS_SQL = "CREATE TABLE owner_setting_secrets (field_id TEXT PRIMARY KEY NOT NULL CHECK(length(field_id) BETWEEN 1 AND 128),value TEXT NOT NULL CHECK(typeof(value)='text' AND length(CAST(value AS BLOB)) BETWEEN 1 AND 2048))"
 _REVIEWER_ACCESS_SQL = f"CREATE TABLE reviewer_access (singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton=1),revision INTEGER NOT NULL CHECK(revision>=1),document TEXT NOT NULL CHECK(typeof(document)='text' AND length(CAST(document AS BLOB)) BETWEEN 2 AND 262144 AND json_extract(document,'$.schema_version')='{REVIEWER_ACCESS_SCHEMA}'))"
 _REVIEWER_ACCESS_SECRETS_SQL = "CREATE TABLE reviewer_access_secrets (field_id TEXT PRIMARY KEY NOT NULL CHECK(field_id IN ('anthropic.api_key','openai.api_key','openrouter.api_key')),value TEXT NOT NULL CHECK(typeof(value)='text' AND length(CAST(value AS BLOB)) BETWEEN 1 AND 2048))"
+# A reviewer service paused for every task after it refused for credit or a
+# spending limit (#2279). Derived: it binds the access revision it was refused
+# at, so any reviewer save ends it, and a regeneration loses only a pause.
+_REVIEWER_SERVICE_HOLDS_SQL = "CREATE TABLE reviewer_service_holds (engine TEXT PRIMARY KEY NOT NULL CHECK(engine IN ('anthropic','openai','openrouter')),reason TEXT NOT NULL CHECK(reason IN ('quota_exhausted','spend_limit_reached')),access_revision INTEGER NOT NULL CHECK(typeof(access_revision)='integer' AND access_revision>=1),refusals INTEGER NOT NULL CHECK(typeof(refusals)='integer' AND refusals>=1),next_check_at INTEGER NOT NULL CHECK(typeof(next_check_at)='integer' AND next_check_at BETWEEN 0 AND 8640000000000))"
 _BUILTIN_POLICY = MetadataPolicyProfile.builtin()
 _SETUP_POLICY_DRAFT_ROW = (_BUILTIN_POLICY.policy_id, _BUILTIN_POLICY.canonical_json)
 _SETUP_POLICY_STATE_ROW = (1, _BUILTIN_POLICY.policy_id, 1, 0, "automatic")
@@ -2678,7 +2682,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 10
-DERIVED_VERSION = 47
+DERIVED_VERSION = 48
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2969,6 +2973,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     connection.execute(_OWNER_SETTING_SECRETS_SQL)
     connection.execute(_REVIEWER_ACCESS_SQL)
     connection.execute(_REVIEWER_ACCESS_SECRETS_SQL)
+    connection.execute(_REVIEWER_SERVICE_HOLDS_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_SQL)
     connection.execute(_SHADOW_DECISION_OUTCOMES_CASE_HISTORY_INDEX_SQL)
     connection.execute(_SHADOW_OUTCOME_FIELD_FACTS_SQL)
@@ -3441,6 +3446,7 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("table", "owner_settings", _OWNER_SETTINGS_SQL),
         ("table", "reviewer_access", _REVIEWER_ACCESS_SQL),
         ("table", "reviewer_access_secrets", _REVIEWER_ACCESS_SECRETS_SQL),
+        ("table", "reviewer_service_holds", _REVIEWER_SERVICE_HOLDS_SQL),
         ("index", "sqlite_autoindex_metadata_reports_1", None),
         ("index", "sqlite_autoindex_metadata_reports_2", None),
         ("index", "sqlite_autoindex_metadata_policy_drafts_1", None),
@@ -3455,6 +3461,7 @@ def _report_and_setting_objects() -> tuple[tuple[str, str, str | None], ...]:
         ("index", "sqlite_autoindex_metadata_policy_transition_items_1", None),
         ("index", "sqlite_autoindex_owner_setting_secrets_1", None),
         ("index", "sqlite_autoindex_reviewer_access_secrets_1", None),
+        ("index", "sqlite_autoindex_reviewer_service_holds_1", None),
         ("trigger", "metadata_reports_no_delete", _NO_DELETE_SQL),
         (
             "trigger",

@@ -3820,7 +3820,21 @@ it.each([
     'sk-ant-synthetic',
     502,
     'button',
-    'Anthropic credits are used up. Add credits, then try again.',
+    'Anthropic is out of credit. Add credit, then try again.',
+  ],
+  [
+    'spend_limit_reached',
+    openAiProjectKey,
+    422,
+    'button',
+    'OpenAI reached the spending limit set on your account. Raise it, then try again.',
+  ],
+  [
+    'request_refused',
+    'sk-or-synthetic',
+    422,
+    'button',
+    'OpenRouter refused the request. Try again later.',
   ],
   ['rate_limited', openAiUserKey, 502, 'button', 'OpenAI is rate limited. Wait, then try again.'],
   [

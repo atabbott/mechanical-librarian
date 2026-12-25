@@ -7247,6 +7247,10 @@ describe('Library route', () => {
     ['data policy refusal', null, 'failed', 'data_policy_refused'],
     ['image limit refusal', null, 'failed', 'image_limit_exceeded'],
     ['reviewer timeout', null, 'failed', 'timed_out'],
+    ['reviewer refusal', null, 'failed', 'request_refused'],
+    // Not sent while its service was out of credit (#2279).
+    ['reviewer out of credit', null, 'unavailable', 'quota_exhausted'],
+    ['reviewer at its spending limit', null, 'unavailable', 'spend_limit_reached'],
   ] as const)(
     'keeps manual cover decisions usable for a %s',
     async (_state, reviewerUnavailableReason, reviewerStatus, reviewerFailureCode?) => {
@@ -7329,7 +7333,10 @@ describe('Library route', () => {
         providerFetching: false,
         ready: true,
         reviewerAccessRevision: null,
-        reviewerEngine: null,
+        // A question held back by a paused service still names the service
+        // that was to be asked (#2279).
+        reviewerEngine:
+          reviewerStatus === 'unavailable' && reviewerFailureCode ? 'openrouter' : null,
         reviewerModel: null,
         reviewerStatus,
         reviewerUnavailableReason,
@@ -7368,16 +7375,29 @@ describe('Library route', () => {
             /Change your privacy settings on OpenRouter, or choose another model in Settings → Reviewer\./u,
           image_limit_exceeded: /Choose another vision model in Settings → Reviewer\./u,
           timed_out: /Retry, or choose a faster model in Settings → Reviewer\./u,
+          request_refused:
+            /^The reviewer’s service refused the request\. Retry later, or choose another model in Settings → Reviewer\.$/u,
+          quota_exhausted:
+            /^The reviewer’s service is out of credit\. This comparison is asked for again once the service has credit\.$/u,
+          spend_limit_reached:
+            /^The reviewer’s service reached the spending limit set on your account\. This comparison is asked for again once the limit is raised or resets\.$/u,
         } as const
         if (reviewerFailureCode) {
           // The remedy sits directly under the unavailable line it explains.
           const detail = screen.getByText('Cover review is unavailable.').nextElementSibling
           expect(detail).toHaveClass('reviewer-unavailable-detail')
           expect(detail).toHaveTextContent(failureCopy[reviewerFailureCode])
-          // Its Settings → Reviewer path links to that section (#1765).
-          expect(
-            within(detail as HTMLElement).getByRole('link', { name: 'Settings → Reviewer' }),
-          ).toHaveAttribute('href', '/settings?group=reviewer')
+          // Its Settings → Reviewer path links to that section (#1765);
+          // a pause for credit names none, as it retries by itself.
+          if (
+            reviewerFailureCode === 'quota_exhausted' ||
+            reviewerFailureCode === 'spend_limit_reached'
+          )
+            expect(within(detail as HTMLElement).queryByRole('link')).toBeNull()
+          else
+            expect(
+              within(detail as HTMLElement).getByRole('link', { name: 'Settings → Reviewer' }),
+            ).toHaveAttribute('href', '/settings?group=reviewer')
         } else expect(screen.queryByText(/The reviewer|No provider for this model/u)).toBeNull()
       } else {
         expect(
@@ -8363,6 +8383,53 @@ describe('Library route', () => {
       expect(screen.getByRole('alert')).toHaveTextContent(copy)
       expect(http.retryCoverConsideration).toHaveBeenCalledOnce()
       expect(http.recordDecision).not.toHaveBeenCalled()
+    },
+  )
+
+  // A comparison refused for credit is asked again by itself, as its reason
+  // says, so it offers no retry; keyboard order runs on past where the control
+  // stood. Every other failure keeps it (#2279).
+  it.each([
+    ['unavailable', 'quota_exhausted', false],
+    ['failed', 'spend_limit_reached', false],
+    ['failed', 'timed_out', true],
+    ['failed', 'request_refused', true],
+  ] as const)(
+    'offers a visual review retry for a %s comparison (%s): %s',
+    async (reviewerStatus, reviewerFailureCode, offered) => {
+      const user = userEvent.setup()
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+          ...detail,
+          fields: [
+            coverField({
+              ...retryableCover('failed'),
+              reviewerEngine: 'openrouter',
+              reviewerStatus,
+              reviewerFailureCode,
+            }),
+          ],
+        })),
+        getReviewerAccess: vi.fn(async () => retryAccess),
+      }
+      renderRoute('/library?lens=all&preview=case-1&field=cover', http)
+      expect(await screen.findByText('Cover review is unavailable.')).toBeVisible()
+      await waitFor(() => expect(http.getReviewerAccess).toHaveBeenCalled())
+      const covers = screen.getByRole('link', { name: 'Covers' })
+      covers.focus()
+      await user.tab()
+      if (offered) {
+        const retry = await screen.findByRole('button', { name: 'Retry cover review' })
+        expect(retry).toHaveFocus()
+      } else {
+        expect(screen.queryByRole('button', { name: 'Retry cover review' })).toBeNull()
+        // Focus moves on into the comparison, not to the page.
+        expect(document.activeElement).not.toBe(document.body)
+        expect(screen.getByLabelText('Choose a cover')).toContainElement(
+          document.activeElement as HTMLElement,
+        )
+      }
     },
   )
 

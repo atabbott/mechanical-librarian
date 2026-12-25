@@ -140,6 +140,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # An audiobook in more than one file that could not be read in time has its
     # own failure reason (#2597).
     47: ("5f1271fa2bcb0165b3a31f2b527c54e5744410e302c553a203d3a90b92993b28", 2597),
+    # A reviewer service refused for credit pauses in its own derived table,
+    # reviewer_service_holds (#2279).
+    48: ("6769c71f047109c70bf2ae8263ed42fe259196af6b3b81a6fe4004b190f4f2b0", 2279),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

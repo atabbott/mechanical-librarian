@@ -3432,6 +3432,16 @@ class _PreparationThrottling(_ClosedModel):
     answered: list[_PreparationThrottleSource] = Field(max_length=256)
 
 
+class _ReviewerPause(_ClosedModel):
+    """A reviewer service paused after it refused for credit (#2279):
+    `next_check_at` is when its next question goes through, null when no
+    failed cover comparison a projection will reach waits on it."""
+
+    service: Literal["anthropic", "openai", "openrouter"]
+    reason: Literal["quota_exhausted", "spend_limit_reached"]
+    next_check_at: int | None = Field(ge=0, le=8_640_000_000_000)
+
+
 class _PreparationResponse(_ClosedModel):
     libraries: list[_PreparationProgress]
     connections: list[_PreparationConnection] = Field(default_factory=list)
@@ -3444,6 +3454,7 @@ class _PreparationResponse(_ClosedModel):
     first_boot_works: int | None = Field(default=None, ge=0)
     presentation: _PreparationPresentation | None = None
     provider_throttling: _PreparationThrottling | None = None
+    reviewer_pauses: list[_ReviewerPause] = Field(default_factory=list, max_length=3)
     schema_version: ReviewPreparationSchemaVersion = REVIEW_PREPARATION_SCHEMA
 
 

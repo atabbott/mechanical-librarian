@@ -891,6 +891,8 @@ describe('ReviewApiClient', () => {
       'response_too_large',
       'data_policy_refused',
       'image_limit_exceeded',
+      'spend_limit_reached',
+      'request_refused',
     ] as const)
       expect((await retryCover(payload('failed', code))).reviewerFailureCode).toBe(code)
     expect(await retryCover(payload('failed', null))).not.toHaveProperty('reviewerFailureCode')
@@ -901,6 +903,12 @@ describe('ReviewApiClient', () => {
       uncertain('enum@/reviewer_failure_code'),
     )
     await expect(retryCover(payload('completed', 'timed_out'))).rejects.toMatchObject(
+      uncertain('invariant@invalid_cover_reviewer_failure_code'),
+    )
+    // A question not sent while its service was out of credit says why (#2279).
+    for (const code of ['quota_exhausted', 'spend_limit_reached'] as const)
+      expect((await retryCover(payload('unavailable', code))).reviewerFailureCode).toBe(code)
+    await expect(retryCover(payload('unavailable', 'request_refused'))).rejects.toMatchObject(
       uncertain('invariant@invalid_cover_reviewer_failure_code'),
     )
   })
@@ -3030,6 +3038,33 @@ describe('ReviewApiClient', () => {
       [{ ...base, libraries: [{ ...library, next_scan_at: -1 }] }, 'min@/libraries/0/next_scan_at'],
     ] as const)
       await expect(readPreparation(invalid)).rejects.toMatchObject(refused(failure))
+  })
+
+  it('reads only closed, bounded reviewer pauses (#2279)', async () => {
+    const base: Record<string, unknown> = preparation()
+    const pause = { service: 'anthropic', reason: 'quota_exhausted', next_check_at: 1_800_003_600 }
+    const absent = { ...base }
+    delete absent.reviewer_pauses
+    await expect(readPreparation(absent)).rejects.toMatchObject(
+      refused('required@/reviewer_pauses'),
+    )
+    expect(
+      (
+        await readPreparation({
+          ...base,
+          reviewer_pauses: [pause, { ...pause, service: 'openai', next_check_at: null }],
+        })
+      ).reviewer_pauses,
+    ).toEqual([pause, { ...pause, service: 'openai', next_check_at: null }])
+    for (const [invalid, failure] of [
+      [[{ ...pause, reason: 'request_refused' }], 'enum@/reviewer_pauses/0/reason'],
+      [[{ ...pause, service: 'codex' }], 'enum@/reviewer_pauses/0/service'],
+      [[{ ...pause, next_check_at: -1 }], 'min@/reviewer_pauses/0/next_check_at'],
+      [[pause, pause, pause, pause], 'max_items@/reviewer_pauses'],
+    ] as const)
+      await expect(readPreparation({ ...base, reviewer_pauses: invalid })).rejects.toMatchObject(
+        refused(failure),
+      )
   })
 
   it('reads only closed, bounded provider throttling (#1282)', async () => {

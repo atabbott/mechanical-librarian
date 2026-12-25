@@ -110,6 +110,8 @@ const reviewerFailureCodes = [
   'timed_out',
   'data_policy_refused',
   'image_limit_exceeded',
+  'spend_limit_reached',
+  'request_refused',
 ] as const
 export type ReviewerFailureCode = (typeof reviewerFailureCodes)[number]
 // The reviewer-access answers are decoded whole (#1690); these are their
@@ -4366,8 +4368,17 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
   // X61: an unavailable reason needs the unavailable status.
   if (reviewerUnavailableReason !== null && reviewerStatus !== 'unavailable')
     throw new ApiError(502, 'invalid_cover_reviewer_unavailable_reason')
+  // A reviewer failure code needs the failed status, or the unavailable one
+  // for a question not sent while its service was out of credit (#2279).
   const reviewerFailureCode = value.reviewer_failure_code
-  if (reviewerFailureCode !== null && reviewerStatus !== 'failed')
+  if (
+    reviewerFailureCode !== null &&
+    reviewerStatus !== 'failed' &&
+    !(
+      reviewerStatus === 'unavailable' &&
+      (reviewerFailureCode === 'quota_exhausted' || reviewerFailureCode === 'spend_limit_reached')
+    )
+  )
     throw new ApiError(502, 'invalid_cover_reviewer_failure_code')
   const recommendedReference = policy === null ? null : policy.recommended_candidate_reference
   const acceptable = policy === null ? [] : policy.acceptable_candidate_references

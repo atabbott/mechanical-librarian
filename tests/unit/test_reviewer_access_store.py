@@ -689,3 +689,68 @@ def test_opening_the_database_snapshots_reviewer_access_whole(tmp_path: Path) ->
         MetadataReportError, match="^reviewer access state is unavailable$"
     ):
         open_repository(path, create=False)
+
+
+def _holds(store: ReviewerAccessStore) -> list[tuple[str, str, int, int]]:
+    return [
+        (hold.engine, hold.reason, hold.refusals, hold.next_check_at)
+        for hold in store.holds()
+    ]
+
+
+def test_a_pause_keeps_its_pace_across_a_restart_and_any_save_ends_it(
+    tmp_path: Path,
+) -> None:
+    """A refusal pauses its service at the live revision; the checked
+    question's refusals pace it 1, 2, 4, 8, 16 hours, then daily; it outlives
+    a reopen of the database and is no pause once any save moves the revision
+    (#2279)."""
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        open_repository,
+    )
+
+    path = tmp_path / "library.sqlite3"
+    repository = open_repository(path)
+    store = repository.reviewer_access_store()
+    store.replace(_document(2), 1, secret=("openrouter", "key-openrouter"))
+    # A refusal at an older revision pauses nothing.
+    store.record_refusal("openrouter", "quota_exhausted", 1, 100, checked=False)
+    assert store.holds() == ()
+    store.record_refusal("openrouter", "quota_exhausted", 2, 100, checked=False)
+    assert _holds(store) == [("openrouter", "quota_exhausted", 1, 3_700)]
+    # A refusal of a question already in flight changes nothing.
+    store.record_refusal("openrouter", "spend_limit_reached", 2, 200, checked=False)
+    assert _holds(store) == [("openrouter", "quota_exhausted", 1, 3_700)]
+    # Nothing goes through before the check is due, and one question at most.
+    assert store.claim_hold("openrouter", 2, 3_699) is False
+    assert store.claim_hold("anthropic", 2, 3_700) is False
+    assert store.claim_hold("openrouter", 1, 3_700) is False
+    assert store.claim_hold("openrouter", 2, 3_700) is True
+    assert store.claim_hold("openrouter", 2, 3_700) is False
+    paces = []
+    now = 3_700
+    for _ in range(7):
+        store.record_refusal("openrouter", "spend_limit_reached", 2, now, checked=True)
+        [(_engine, reason, refusals, next_check_at)] = _holds(store)
+        assert reason == "spend_limit_reached"
+        paces.append(next_check_at - now)
+        now = next_check_at
+        repository.close()
+        repository = open_repository(path, create=False)
+        store = repository.reviewer_access_store()
+        assert store.claim_hold("openrouter", 2, now) is True
+    assert paces == [7_200, 14_400, 28_800, 57_600, 86_400, 86_400, 86_400]
+    assert refusals == 8
+    # An answer at an older revision ends nothing.
+    assert store.release_hold("openrouter", 1, now) is False
+    assert len(store.holds()) == 1
+    store.replace(_document(3), 2)
+    assert store.holds() == ()
+    assert store.claim_hold("openrouter", 2, now + 86_400) is False
+    # A refusal at the new revision starts a new pause from the first pace.
+    store.record_refusal("openrouter", "quota_exhausted", 3, now, checked=True)
+    assert _holds(store) == [("openrouter", "quota_exhausted", 1, now + 3_600)]
+    assert store.release_hold("openrouter", 3, now) is True
+    assert store.release_hold("openrouter", 3, now) is False
+    assert store.holds() == ()
+    repository.close()

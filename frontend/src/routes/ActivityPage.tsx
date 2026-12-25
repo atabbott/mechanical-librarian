@@ -43,6 +43,7 @@ import {
 import { categoryLabel, dayHeading, stateLabel } from '../activityLabels'
 import { ActivityEventRow, PageJump, RowTime } from './ActivityLedgerRow'
 import { ActivityStatusCopy, ProviderRecoveryPanel, writesFailingPill } from './ActivityStatus'
+import { activityPauseCopy } from '../reviewerPauses'
 import { focusAfterRetry } from '../focusAfterRetry'
 import { readinessUnavailableCopy } from './ActivityPermissionCheck'
 import { ActivityWritePermissions } from './ActivityWritePermissions'
@@ -218,6 +219,8 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   )
   const throttled = throttles.length > 0
   const throttleRemedy = throttles.some((entry) => entry.remedy !== null)
+  // A reviewer service out of credit is said after a limiting source (#2279).
+  const reviewerPause = activityPauseCopy(preparation?.reviewer_pauses ?? [], new Date())
   const connectionConditions = preparation?.connections ?? []
   const connection = connectionConditions.find((item) => item.state !== 'recovered')
   const ledger = data.ledger
@@ -764,8 +767,13 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     recoveryCount > 0 ||
     ownerAction > 0 ||
     throttled ||
+    reviewerPause !== null ||
     data.paused ||
     data.writes_failing
+  // The pill follows the status heading: a reviewer out of credit gives way
+  // to failing writes, the owner's pause and a lapse, which say their own
+  // (#2279).
+  const pausePill = reviewerPause !== null && !data.writes_failing && !data.paused && !lapse
   // A checking or failed connection is said by the shell's connection notice
   // directly above, so the status panel adds no heading of its own (#1765).
   // That notice does not say writes are failing (#2711).
@@ -829,7 +837,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                       ? 'Action needed'
                       : throttled
                         ? 'A source is limited'
-                        : permissionNeeded
+                        : permissionNeeded || pausePill
                           ? 'Action needed'
                           : consentState === 'enabling'
                             ? 'Turning writes on'
@@ -1325,6 +1333,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                 filtered={Boolean(search.q) || search.eventType !== 'all'}
                 throttled={throttled}
                 throttleRemedy={throttleRemedy}
+                reviewerPause={reviewerPause}
                 paused={data.paused}
                 writesHeld={writesHeld}
                 lapse={lapse}

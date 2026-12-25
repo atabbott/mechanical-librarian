@@ -3211,6 +3211,7 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                 "entries": _throttling_entries(),
                 "answered": [],
             },
+            "reviewer_pauses": [],
         }
     if path == "/api/v1/library":
         return _library(query)

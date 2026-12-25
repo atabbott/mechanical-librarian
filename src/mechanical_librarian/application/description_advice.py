@@ -285,15 +285,10 @@ class DescriptionAdviceService:
         asked = False
         try:
             if candidate is None:
-                dispatch = self._access.dispatch_description_rewrite()
+                # Refused, as access changed, unless it is still the
+                # question this request was prepared for.
+                dispatch = self._access.dispatch_description_rewrite(identity)
                 try:
-                    if (
-                        dispatch.access_revision,
-                        dispatch.engine,
-                        dispatch.model,
-                        dispatch.profile,
-                    ) != identity:
-                        raise ValueError("description dispatch changed")
                     asked = not retried
                     document = dispatch.runner(
                         profile,

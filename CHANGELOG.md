@@ -1278,6 +1278,12 @@ brackets are GitHub issues.
   Scans run every 5 minutes by default, not 15. The start converts your stored
   settings and keeps a saved interval, such as 900 seconds. It moves the old
   catalogue database aside and starts a new one (#2373).
+- **Derived regeneration required.** A reviewer service out of credit or at
+  its spending limit is paused: books are prepared without its advice, and
+  Activity and Settings → Reviewer say so, with Check again. While a cover
+  comparison waits, one question is tried 1, 2, 4, 8 and 16 hours on, then
+  daily. Once the service answers, the covers and descriptions it left are
+  asked again. Any other refusal reads "refused the request" (#2279).
 - Tooling: a read-only workbench script says whether a copied install has
   finished its work and whether anything waits for you. It also counts, per
   library and medium, the questions asked per 100 books, the automatic

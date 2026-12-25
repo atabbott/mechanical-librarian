@@ -1985,7 +1985,9 @@
                   "response_too_large",
                   "timed_out",
                   "data_policy_refused",
-                  "image_limit_exceeded"
+                  "image_limit_exceeded",
+                  "spend_limit_reached",
+                  "request_refused"
                 ],
                 "type": "string"
               },
@@ -2010,7 +2012,9 @@
               "response_too_large",
               "timed_out",
               "data_policy_refused",
-              "image_limit_exceeded"
+              "image_limit_exceeded",
+              "spend_limit_reached",
+              "request_refused"
             ],
             "title": "State",
             "type": "string"
@@ -5160,7 +5164,9 @@
                   "response_too_large",
                   "timed_out",
                   "data_policy_refused",
-                  "image_limit_exceeded"
+                  "image_limit_exceeded",
+                  "spend_limit_reached",
+                  "request_refused"
                 ],
                 "type": "string"
               },
@@ -13479,6 +13485,14 @@
             "title": "Recovery Required",
             "type": "boolean"
           },
+          "reviewer_pauses": {
+            "items": {
+              "$ref": "#/components/schemas/_ReviewerPause"
+            },
+            "maxItems": 3,
+            "title": "Reviewer Pauses",
+            "type": "array"
+          },
           "schema_version": {
             "const": "review-preparation-v3",
             "default": "review-preparation-v3",
@@ -15671,6 +15685,49 @@
           "uncertainty"
         ],
         "title": "_ReviewField",
+        "type": "object"
+      },
+      "_ReviewerPause": {
+        "additionalProperties": false,
+        "description": "A reviewer service paused after it refused for credit (#2279):\n`next_check_at` is when its next question goes through, null when no\nfailed cover comparison a projection will reach waits on it.",
+        "properties": {
+          "next_check_at": {
+            "anyOf": [
+              {
+                "maximum": 8640000000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Check At"
+          },
+          "reason": {
+            "enum": [
+              "quota_exhausted",
+              "spend_limit_reached"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "service": {
+            "enum": [
+              "anthropic",
+              "openai",
+              "openrouter"
+            ],
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "reason",
+          "next_check_at"
+        ],
+        "title": "_ReviewerPause",
         "type": "object"
       },
       "_ReviewerRevisionRequest": {

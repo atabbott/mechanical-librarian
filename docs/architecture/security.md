@@ -477,8 +477,8 @@ a cut-off answer is unusable. Responses past an endpoint's cap are refused
 `Content-Length` says; OpenRouter's model
 catalogue is capped per entry, not in total. One deadline spans a call's
 requests; a single read can overrun it by its phase cap (30 seconds by default,
-300 for a taste completion). OpenRouter error bodies are read up to 8 KiB to
-recognise known refusals and never kept; a lab's are not read.
+300 for a taste completion). An error body is read up to 8 KiB to recognise
+known refusals, each a closed code; its wording is never kept.
 
 ### No local reviewer process
 

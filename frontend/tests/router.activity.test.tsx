@@ -6127,6 +6127,182 @@ describe('owner language in Activity (#1286)', () => {
     for (const calm of ['No action needed']) expect(screen.queryByText(calm)).toBeNull()
   })
 
+  // A reviewer service out of credit is said after a limiting source, with
+  // when its next question goes through (#2279).
+  it.each([
+    [
+      'out of credit',
+      [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: 'later' }],
+      'Anthropic is out of credit',
+      'Books are prepared without its advice until you add credit to your Anthropic account. Next automatic retry {when}.',
+      'Check Anthropic in Settings',
+    ],
+    [
+      'at its spending limit, retry due',
+      [{ service: 'openai', reason: 'spend_limit_reached', next_check_at: 'past' }],
+      'OpenAI reached its spending limit',
+      'Books are prepared without its advice until you raise the spending limit on your OpenAI account or the limit resets. Retry due now.',
+      'Check OpenAI in Settings',
+    ],
+    [
+      'asking about no cover',
+      [{ service: 'openrouter', reason: 'quota_exhausted', next_check_at: null }],
+      'OpenRouter is out of credit',
+      'Books are prepared without its advice until you add credit to your OpenRouter account.',
+      'Check OpenRouter in Settings',
+    ],
+    [
+      'two services',
+      [
+        { service: 'anthropic', reason: 'quota_exhausted', next_check_at: 'later' },
+        { service: 'openai', reason: 'spend_limit_reached', next_check_at: null },
+      ],
+      'Reviewer questions are paused',
+      'Anthropic is out of credit and OpenAI reached its spending limit. Books are prepared without their advice.',
+      'Check reviewers in Settings',
+    ],
+  ] as const)(
+    'says a reviewer service is paused: %s',
+    async (_name, paused, heading, paragraph, link) => {
+      const now = Math.floor(Date.now() / 1000)
+      const later = now + 7_200
+      const pauses = paused.map((pause) => ({
+        ...pause,
+        next_check_at:
+          pause.next_check_at === 'later'
+            ? later
+            : pause.next_check_at === 'past'
+              ? now - 60
+              : null,
+      }))
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivity: vi.fn(async () => activity()),
+        getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+          ...idlePreparation,
+          reviewer_pauses: pauses,
+        })),
+      }
+      renderRoute('/activity', http)
+      expect(await screen.findByRole('heading', { name: heading })).toBeVisible()
+      expect(
+        screen.getByText(paragraph.replace('{when}', formatWhen(later, new Date()))),
+      ).toBeVisible()
+      expect(screen.getByRole('link', { name: link })).toHaveAttribute(
+        'href',
+        '/settings?group=reviewer',
+      )
+      expect(document.querySelector('.cm-activity-calm')).toHaveTextContent('Action needed')
+    },
+  )
+
+  it('names a limiting source before a paused reviewer service', async () => {
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn(async () => activity()),
+      getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+        ...idlePreparation,
+        provider_throttling: {
+          generation: 1,
+          retry: 'available',
+          entries: [
+            {
+              library: 'fiction',
+              adapter: 'google_books',
+              reasons: ['burst_throttled'],
+              deferred: 3,
+              next_retry_at: null,
+              notice_at: null,
+              untried: false,
+              state: 'waiting',
+              remedy: null,
+            },
+          ],
+          answered: [],
+        },
+        reviewer_pauses: [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: null }],
+      })),
+    }
+    renderRoute('/activity', http)
+    expect(
+      await screen.findByRole('heading', { name: 'A source is limiting lookups' }),
+    ).toBeVisible()
+    expect(screen.queryByText('Anthropic is out of credit')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Check Anthropic in Settings' })).toBeNull()
+  })
+
+  // The owner's own pause and a lapse come before a paused reviewer service,
+  // in the heading and in the pill (#2279).
+  it.each(['paused', 'lapse'] as const)(
+    'names %s writes before a paused reviewer service',
+    async (state) => {
+      const view =
+        state === 'paused'
+          ? activity({
+              paused: true,
+              enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+            })
+          : activity({
+              configured_libraries: ['fiction', 'history'].map((library) => ({
+                connection: 'primary',
+                library,
+                prepared: { automatic: 0, human: 0, stale_manifest: 0, total: 0 },
+              })),
+              capabilities: ['fiction', 'history'].map((library) => ({
+                connection: 'primary',
+                library,
+                state: 'allowed',
+                destinations: [
+                  {
+                    destination: 'title',
+                    state: 'allowed',
+                    consented: library === 'fiction',
+                    prepared: 0,
+                  },
+                ],
+              })),
+              consented_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+              enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+              lapsed_consents: [
+                { connection: 'primary', library: 'history', reason: 'policy_changed' },
+              ],
+            })
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivity: vi.fn(async () => view),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+          ...idlePreparation,
+          reviewer_pauses: [
+            { service: 'anthropic', reason: 'quota_exhausted', next_check_at: null },
+          ],
+        })),
+      }
+      renderRoute('/activity', http)
+      await waitFor(() => expect(http.getPreparation).toHaveBeenCalled())
+      if (state === 'paused') {
+        expect(await screen.findByRole('heading', { name: 'Writes are paused' })).toBeVisible()
+        expect(
+          screen.getByText(
+            'No new write starts until you resume writes. Writes already under way finish.',
+          ),
+        ).toBeVisible()
+        expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Writes paused$/u)
+      } else {
+        expect(await screen.findByRole('heading', { name: 'Some writes are off' })).toBeVisible()
+        expect(
+          screen.getByText(
+            'Write permission for history lapsed because it was given under a policy that is no longer active.',
+          ),
+        ).toBeVisible()
+        expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Action needed$/u)
+      }
+      expect(screen.queryByText('Anthropic is out of credit')).toBeNull()
+      expect(screen.queryByText(/Books are prepared without its advice/u)).toBeNull()
+      expect(screen.queryByRole('link', { name: 'Check Anthropic in Settings' })).toBeNull()
+    },
+  )
+
   it('gives every disclosure in a page a distinct accessible name', async () => {
     const user = userEvent.setup()
     const http: ReviewHttp = {
