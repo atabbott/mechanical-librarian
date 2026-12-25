@@ -177,6 +177,8 @@ that is not complete, first boot also accepts what it makes:
   the runtime user's own empty `0700` folder.
 
 Setup then resumes with every answer kept. Anything else still fails closed.
+As with kept stores, first boot does not open the recovery store: its own
+opener finishes a half-made one and refuses a damaged one.
 
 An `application.sqlite3` that an earlier build left half made is refused as
 before and needs a clean rebuild.

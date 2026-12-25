@@ -539,6 +539,10 @@ def _orphaned(root: Path, name: str) -> None:
     + [
         (change, "private/provider-recovery.sqlite")
         for change in (_shared, _linked, _orphaned)
+    ]
+    + [
+        (change, "private/provider-recovery.sqlite-journal")
+        for change in (_shared, _linked)
     ],
 )
 def test_a_preparation_start_left_any_other_way_fails_closed(
@@ -546,6 +550,8 @@ def test_a_preparation_start_left_any_other_way_fails_closed(
 ) -> None:
     root = tmp_path / "data"
     _preparation_start(root)
+    if name.endswith("-journal"):
+        (root / name).touch(mode=0o600)
     change(root, name)
 
     with pytest.raises(FirstBootError):

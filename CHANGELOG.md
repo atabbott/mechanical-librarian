@@ -1065,8 +1065,8 @@ brackets are GitHub issues.
   `/data` volume that every later start refuses. The application database is
   made under another name and moved into place only when complete, the next
   start removes what a stopped one left, and a session database left empty is
-  made again. A volume an earlier build left this way is still refused and
-  must be emptied (#2552).
+  made again. An application database an earlier build left half made is
+  still refused, and its volume must be emptied (#2552).
 - Stopping the container while **Start preparation** is being saved no longer
   leaves a volume that every later start refuses. Setup resumes with every
   answer kept, and you press Start preparation again. A volume an earlier
