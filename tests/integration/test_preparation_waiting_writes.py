@@ -61,8 +61,6 @@ from tests.integration.test_policy_activation_waiting_writes import (
     _activate_cover_policy,
     _cover_case,
     _cover_lane,
-    _FieldLane,
-    _owner_decision_id,
     _reopen_fields,
 )
 from tests.support.author_evidence import author_report
@@ -73,6 +71,9 @@ from tests.support.prepared_library import PRODUCER as _PRODUCER
 from tests.support.prepared_library import Library as _Library
 from tests.support.prepared_library import library as library
 from tests.support.prepared_library import prepared
+from tests.support.waiting_writes import FieldLane as _FieldLane
+from tests.support.waiting_writes import decision_plans as _decision_plans
+from tests.support.waiting_writes import owner_decision_id as _owner_decision_id
 from tests.unit.test_record_lookup import _Hardcover, _hc_book
 from tests.unit.test_record_lookup import _prepare as _record_prepare
 from tests.unit.test_record_lookup import _store as _record_store
@@ -80,7 +81,6 @@ from tests.unit.test_unmatched_recording_research import _restamped
 from tests.unit.test_waiting_plan_identity import (
     _cleanup,
     _CoverLane,
-    _decision_plans,
     _signals,
     _waiting_cover,
 )

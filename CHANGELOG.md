@@ -1030,6 +1030,9 @@ brackets are GitHub issues.
 - Covers offers the 25 picks only once enough works have two different covers
   to finish them. Until then Taste profile says how many works are needed and
   To decide shows no entry (#2384).
+- Automatically apply ready description advice no longer writes adviser text
+  with nothing visible in it, which could leave a description blank. You can
+  still choose that text yourself (#2347).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its
@@ -1040,6 +1043,11 @@ brackets are GitHub issues.
   `regenerate-derived` run the app can tell a changed cover only by its file,
   so a new picture saved under the same file name is still kept, which #2333
   tracks (#2332).
+- A change Automatic decided from an earlier reading of a work is no longer
+  written once the work has been read again. It waits until preparation
+  finishes with the new reading, and Automatic then decides the field from
+  that. Before, it could still be written in between, or for as long as a
+  failed preparation was not tried again (#2325).
 - A provider retry that got an answer is no longer recorded as a failure,
   given up for good, because the other preparation lane was busy, a rescan was
   still finding the library's items, or the service was stopping. Recovery
@@ -1073,6 +1081,10 @@ brackets are GitHub issues.
   sources disagree. Choose the value yourself" says it once. A current value
   that no source confirms now gives its reason: "No source confirms the
   current value, so changing it is left to you." (#2321).
+- Resuming preparation now reads every work whose book link changed while
+  preparation was paused: a work you linked, a link you changed or withdrew,
+  and links from an imported identifiers file. Such a work waited, with no
+  new options to choose, until the next library scan (#2259).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
@@ -1082,6 +1094,11 @@ brackets are GitHub issues.
 - A source that asks to wait longer than a minute is no longer asked again
   within seconds. The request stops, and recovery waits as long as the source
   asked, up to a day, before it tries that source again (#2432).
+- A value you accepted is now written while automatic decisions are paused or
+  suspended, even when an automatic write was already queued. That write used
+  to be tried first and refused, and nothing behind it went out. It now waits
+  until Automatic is resumed or recovered, holds no other write back, and is
+  not counted among the writes Activity shows as ready (#2338).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
