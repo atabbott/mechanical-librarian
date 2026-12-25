@@ -28,8 +28,9 @@ without input, it appears on your next input. A failed build says what failed
 in one line under "No taste profile yet", or above the profile in use, such as
 "The taste profile could not be written." ("could not be updated" beside a
 profile), and offers Try again. A daily limit or an unconfirmed charge names
-the local time to try again after, and Try again waits until then. Try again
-counts against the daily limit, and focus moves to the build's state. With no
+the local time to try again after, and Try again waits until then; after that
+time it reads as a build that was not written. Try again counts against the
+daily limit, and focus moves to the build's state. With no
 model chosen, the tab names Settings instead. Once one is chosen, a build that
 failed for lack of a model reads "could not be written" or "could not be
 updated" and offers Try again. The 10 more choices count from the last build

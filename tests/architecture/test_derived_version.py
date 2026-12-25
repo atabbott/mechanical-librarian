@@ -121,9 +121,19 @@ PINNED: dict[int, tuple[str, int]] = {
     # Series or Subtitle on Ignore leaves the title decided as on Ask me, and a
     # subtitle not split from the title follows its own setting (#2722, #2729).
     41: ("f4416b2059f82a7266cea6907277b34a060e0967543d6fe2a3b6a49ab6e103c5", 2722),
+    # A title or author that holds an invisible spelling mark is kept as spelled
+    # and compared without it (#2554, #2581; comparison policy -v7).
+    42: ("3458d97062ceef9b5478f9788466c661cbd1ce0073e352f98e362600a7917dc8", 2554),
+    # An ISBN-linked title that would leave a volume with only its series' name
+    # is a material conflict (#2768; fixed-conservative-v57).
+    43: ("47aab1f5bc10efebad70921e0aed72cd0621e26a3ae0c0b0bc71e2ced28ee42a", 2768),
+    # A language's own name is read as that language, and an edition label in
+    # another language refuses what the English one does (#2784;
+    # fixed-conservative-v58).
+    44: ("2b155779a3c16da2940e1103687243a57abc0128f43f7deae323bd5d8dda6823", 2784),
     # A reviewer service refused for credit pauses in its own derived table,
     # reviewer_service_holds (#2279).
-    42: ("f9115f62120007ebab783c7ab9ca982ffe6494fb903660c1bb37c6166ec6da32", 2279),
+    45: ("8ee2160dc93a8730ec8196419b8e563fcf525ed52b7982e1bfffe2e7c5c9795c", 2279),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

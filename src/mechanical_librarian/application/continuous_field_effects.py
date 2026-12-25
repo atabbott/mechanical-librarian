@@ -250,7 +250,11 @@ class ContinuousFieldEffectRepository(Protocol):
     def field_effect_revision(self) -> tuple[int, int]: ...
     def field_effect_waiting_stamp(self) -> str | None: ...
     def pending_field_effect_plan_entries(
-        self, per_group: int | None, limit: int, library_order: tuple[str, ...]
+        self,
+        per_group: int | None,
+        limit: int,
+        library_order: tuple[str, ...],
+        configured: tuple[tuple[str, str], ...] | None = None,
     ) -> tuple[tuple[str, str, str, str, str, str], ...]: ...
     def field_effect_plan_documents(
         self, decision_ids: tuple[str, ...]
@@ -327,8 +331,11 @@ class ContinuousFieldEffectRepository(Protocol):
         self, last_library: str | None
     ) -> tuple[str, str] | None: ...
     def field_effect_activity_data(self, limit: int) -> dict[str, object]: ...
-    def field_effect_activity_summary(self) -> dict[str, object]: ...
+    def field_effect_activity_summary(
+        self, configured: tuple[tuple[str, str], ...] | None = None
+    ) -> dict[str, object]: ...
     def field_effect_consent_summary(self) -> dict[str, object]: ...
+    def field_effect_paused(self) -> bool: ...
 
     def field_effect_activity_page(
         self,
@@ -1119,8 +1126,11 @@ class ContinuousGuardedApplication:
         `current_field_effect_consent`; it grants nothing and changes nothing.
         A review surface needs it so its reassurance copy can say what is
         actually true of a recorded decision instead of assuming one branch.
+        While writes are paused nothing starts applying, so none would (#2609).
         """
         if (connection, library) not in self._applications:
+            return False
+        if self._repository.field_effect_paused():
             return False
         for destination in destinations:
             try:
@@ -2021,7 +2031,7 @@ class ContinuousGuardedApplication:
         self, backup_ready: bool | None
     ) -> dict[str, object]:
         permission, _ = self._permission_projection(
-            self._repository.field_effect_activity_summary()
+            self._repository.field_effect_activity_summary(self._libraries)
         )
         permission.pop("enabled_libraries")
         permission.pop("lapsed_consents")
@@ -2030,6 +2040,19 @@ class ContinuousGuardedApplication:
             "backup_ready": backup_ready,
             "plan": self._inline_write_plan(),
         }
+
+    def _configured_prepared_counts(self) -> tuple[dict[str, object], ...]:
+        """The prepared counts of the libraries configured in Settings.
+
+        The store keeps a removed library's rows (#2208), and no grant can be
+        offered for one, so its prepared work is not awaiting permission and
+        counts toward no total beside the offer (#2605).
+        """
+        return tuple(
+            row
+            for row in self._repository.pending_field_effect_decision_counts()
+            if (row["connection"], row["library"]) in self._libraries
+        )
 
     def _inline_write_plan(self) -> dict[str, object]:
         """Group every prepared change and resolve a bounded set of examples.
@@ -2042,7 +2065,7 @@ class ContinuousGuardedApplication:
         ``INLINE_ROWS``, and a later group carries its count only.
         """
         applicable: dict[tuple[str, str, str], int] = {}
-        for counted in self._repository.pending_field_effect_decision_counts():
+        for counted in self._configured_prepared_counts():
             group = (
                 str(counted["library"]),
                 str(counted["destination"]),
@@ -2061,11 +2084,14 @@ class ContinuousGuardedApplication:
             ()
             if not total
             else self._repository.pending_field_effect_plan_entries(
-                None, INLINE_ALL, library_order
+                None, INLINE_ALL, library_order, self._libraries
             )
             if total <= INLINE_ALL
             else self._repository.pending_field_effect_plan_entries(
-                EXAMPLES_PER_GROUP, EXAMPLES_PER_GROUP * len(order), library_order
+                EXAMPLES_PER_GROUP,
+                EXAMPLES_PER_GROUP * len(order),
+                library_order,
+                self._libraries,
             )
         )
         chosen: dict[tuple[str, str, str], list[str]] = {}
@@ -2175,14 +2201,21 @@ class ContinuousGuardedApplication:
         # other connection's commit. So each read below is a snapshot of its
         # own that has ended before anything is emitted.
         snapshot = self._repository.field_effect_write_plan_snapshot
+        # Like the panel beside it, the file lists configured libraries only
+        # (#2605).
         listing = snapshot(
             lambda: {
                 "total": sum(
                     int(cast(int, row["count"]))
-                    for row in self._repository.pending_field_effect_decision_counts()
+                    for row in self._configured_prepared_counts()
                 ),
+                # The pairs are filtered before the row limit, so a removed
+                # connection's library of the same name takes none of it.
                 "entries": self._repository.pending_field_effect_plan_entries(
-                    None, FILE_ROWS, tuple(name for _, name in self._libraries)
+                    None,
+                    FILE_ROWS,
+                    tuple(name for _, name in self._libraries),
+                    self._libraries,
                 ),
             },
             cancelled,
@@ -2263,7 +2296,7 @@ class ContinuousGuardedApplication:
                 data.pop("consented_destinations", []),
             )
         }
-        prepared_rows = self._repository.pending_field_effect_decision_counts()
+        prepared_rows = self._configured_prepared_counts()
         empty = {"automatic": 0, "human": 0, "total": 0, "stale_manifest": 0}
         # Keyed by connection and library: two connections can each configure
         # a library of the same name.
@@ -2352,7 +2385,7 @@ class ContinuousGuardedApplication:
     ) -> dict[str, object]:
         """Project Activity inside the repository's exact read boundary."""
 
-        data = self._repository.field_effect_activity_summary()
+        data = self._repository.field_effect_activity_summary(self._libraries)
         page_projection = self._repository.field_effect_activity_page(
             search=normalized_search,
             event_type=event_type,

@@ -33,6 +33,7 @@ from mechanical_librarian.adapters.persistence.field_effect_activity import (
     _DESCRIPTION_NOT_SETTLED_SQL,
     _DESCRIPTION_UNANSWERED_SQL,
     _FIELD_EFFECT_HOLDS_DECISION_SQL,
+    _PLAN_CONFIGURED_SQL,
     _RECORD_NAMES_AUTHORED_SQL,
     _RECORD_NAMES_HUMAN_SQL,
     _RECORDED_ONLY_EXCLUDED_SQL,
@@ -1750,6 +1751,15 @@ def _before_2040(statement: str) -> str:
     )
 
 
+def _before_2605(name: str, statement: str) -> str:
+    """Remove the plan's configured-pairs test (#2605): the plan listed every
+    library's changes and left the pairs to its caller. The trace binds the
+    unconfigured read's NULL in place of each placeholder."""
+    configured = _PLAN_CONFIGURED_SQL.replace("?", "NULL")
+    assert statement.count(configured) == (name == "plan")
+    return statement.replace(configured, "")
+
+
 # #1261's additions to the pending relation and the counts statement: each
 # arm carries an automatic field decision's qualification, and the counts
 # group by it.
@@ -1896,7 +1906,11 @@ def test_lineage_membership_restores_the_1204_text(
                                     _before_2038b(
                                         _before_2040(
                                             _before_2153(
-                                                _before_1261(_before_2699(statement))
+                                                _before_1261(
+                                                    _before_2699(
+                                                        _before_2605(name, statement)
+                                                    )
+                                                )
                                             )
                                         )
                                     )

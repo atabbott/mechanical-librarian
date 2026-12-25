@@ -1579,6 +1579,11 @@ class ReviewApplication:
         ):
             # A check still under way uses the state owner, so it stays open.
             failures.append(ReviewApplicationError("unavailable"))
+        if self._operations is not None and not self._operations.join(
+            max(0.0, deadline - time.monotonic())
+        ):
+            # So does a refresh of the owner word under way (#2619).
+            failures.append(ReviewApplicationError("unavailable"))
         if failures:
             first, *later = failures
             for failure in later:

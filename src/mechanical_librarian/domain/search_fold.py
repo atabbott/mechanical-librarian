@@ -11,6 +11,8 @@ import re
 import unicodedata
 from typing import Final
 
+from mechanical_librarian.domain.evidence_bounds import without_spelling_marks
+
 # A dotless i, or an i with its dot stated as a mark of its own.
 _TURKISH_I: Final = re.compile("[i\u0131]\u0307*")
 
@@ -21,7 +23,8 @@ def search_fold(value: str) -> str:
     Turkish has four letters where Unicode's default case folding expects two,
     so ``İ`` and ``ı`` read as a plain ``i``: ``istanbul`` finds ``İstanbul``
     and ``KIZIL`` finds ``Kızıl``. Every other mark stays, so ``Rauber`` does
-    not find ``Räuber``.
+    not find ``Räuber``. The invisible marks spelling uses fold away, so a
+    title spelled with one is found by its plain spelling (#2554).
     """
-    folded = unicodedata.normalize("NFD", value).casefold()
+    folded = unicodedata.normalize("NFD", without_spelling_marks(value)).casefold()
     return unicodedata.normalize("NFC", _TURKISH_I.sub("i", folded))

@@ -74,7 +74,8 @@ class FileOwnerSettingsRepository:
         self,
         document: OwnerSettingsDocument,
         secrets: tuple[SecretPresence, ...] = (),
-        matching_check: Callable[[str], MatchingCheck] | None = None,
+        matching_check: Callable[[str, tuple[tuple[str, str], ...]], MatchingCheck]
+        | None = None,
     ) -> None:
         self._document = document
         self._secrets = secrets
@@ -84,7 +85,8 @@ class FileOwnerSettingsRepository:
     def of(
         cls,
         projection: SettingsView,
-        matching_check: Callable[[str], MatchingCheck] | None = None,
+        matching_check: Callable[[str, tuple[tuple[str, str], ...]], MatchingCheck]
+        | None = None,
     ) -> FileOwnerSettingsRepository:
         """The repository serving ``file_settings_projection``'s view."""
         return cls(projection.document, projection.secrets, matching_check)
@@ -101,7 +103,14 @@ class FileOwnerSettingsRepository:
             managed_path="/data/config.json",
             matching_check=None
             if self._matching_check is None
-            else self._matching_check(self._document.matching.work_identity),
+            # Only configured libraries' works are checked (#2647).
+            else self._matching_check(
+                self._document.matching.work_identity,
+                tuple(
+                    (library.connection, library.name)
+                    for library in self._document.libraries
+                ),
+            ),
         )
 
     def read_document(self) -> OwnerSettingsDocument:
