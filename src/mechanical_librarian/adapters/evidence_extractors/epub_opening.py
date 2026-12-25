@@ -464,18 +464,34 @@ _EBOOK_LABEL = re.compile(
 )
 # The words of a reproduction notice, such as "by any means, electronic,
 # mechanical, photocopying" or "electronic sharing", which name no edition
-# (#2525).
+# (#2525). A list counts only with a word other than "electronic" or
+# "digital" in it, so "electronic or digital edition" stays a label.
 _NOTICE_MEDIUM = (
     r"electronic|digital|mechanical|photocopying|photocopy|recording|optical|magnetic"
 )
-_REPRODUCTION_NOTICE = re.compile(
+_NOTICE_LIST = re.compile(
     rf"(?<![\w])(?:{_NOTICE_MEDIUM})"
     rf"(?:\s*(?:,\s*(?:(?:or|and)\s+)?|\s+(?:or|and)\s+|/\s*)"
-    rf"(?:{_NOTICE_MEDIUM}|scanning|otherwise)(?![\w]))+"
-    r"|(?<![\w])electronic\s+(?:sharing|piracy|means|retrieval|storage|systems?)(?![\w])"
+    rf"(?:{_NOTICE_MEDIUM}|scanning|otherwise)(?![\w]))+",
+    re.I,
+)
+_NOTICE_PHRASE = re.compile(
+    r"(?<![\w])electronic\s+(?:sharing|piracy|means|retrieval|storage|systems?)(?![\w])"
     r"|(?<![\w])authori[sz]ed\s+electronic\s+editions?(?![\w])",
     re.I,
 )
+
+
+def _without_reproduction_notice(text: str) -> str:
+    """`text` with the words of a reproduction notice blanked (#2525)."""
+
+    def blank(match: re.Match[str]) -> str:
+        words = set(re.findall(r"[a-z]+", match.group(0).casefold())) - {"or", "and"}
+        return match.group(0) if words <= {"electronic", "digital"} else " "
+
+    return _NOTICE_LIST.sub(blank, _NOTICE_PHRASE.sub(" ", text))
+
+
 # A print form, including the Library of Congress CIP forms such as
 # "(pbk. : alk. paper)" (#2253).
 _PRINT_FORM = (

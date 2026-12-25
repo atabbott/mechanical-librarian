@@ -250,8 +250,9 @@ def classify_identifier(medium: str, value: str) -> tuple[OwnerLinkScope, str] |
     """A row's identifier as its scope and canonical value, or its row reason (S5).
 
     An ebook takes an ISBN, with single hyphens between digits allowed and a
-    final X in either case, and keeps its ISBN-13; an audiobook takes ten letters and digits, upper-cased,
-    including an ISBN-10-shaped ASIN (ADR-0061). The value is never trimmed.
+    final X in either case, and keeps its ISBN-13; an audiobook takes ten
+    letters and digits, upper-cased, including an ISBN-10-shaped ASIN
+    (ADR-0061). The value is never trimmed.
     """
     isbn = _isbn(value)
     if medium == "ebook":

@@ -839,7 +839,7 @@ def rear_facts(
                     # ISBN ambiguous rather than unlabelled (#2253). A
                     # reproduction notice's "electronic" names none (#2525).
                     labelled = any(
-                        label.search(opening._REPRODUCTION_NOTICE.sub(" ", text))
+                        label.search(opening._without_reproduction_notice(text))
                         for label in (opening._EBOOK_LABEL, opening._PRINT_LABEL)
                         for text in (value, line_before)
                     )

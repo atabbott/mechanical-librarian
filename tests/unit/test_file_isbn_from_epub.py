@@ -291,8 +291,19 @@ def test_a_rights_notice_above_the_same_isbn_at_the_back_keeps_the_election(
         f"<p>Electronic edition ISBN {E_PAGE}</p>",
         f"<p>Digital edition published 2016</p><p>ISBN {H_PAGE}</p>",
         f"<p>No part may be reproduced by electronic means. Hardcover</p><p>ISBN {H_PAGE}</p>",
+        f"<p>Electronic/digital edition ISBN {H_PAGE}</p>",
+        f"<p>ISBN {H_PAGE} (electronic or digital)</p>",
+        "<p>Also available in print, electronic, and digital editions</p>"
+        f"<p>ISBN {H_PAGE}</p>",
     ],
-    ids=["electronic_edition", "digital_edition_line_before", "notice_then_form"],
+    ids=[
+        "electronic_edition",
+        "digital_edition_line_before",
+        "notice_then_form",
+        "ebook_words_joined",
+        "ebook_words_in_brackets",
+        "other_editions_line_before",
+    ],
 )
 def test_a_format_named_beside_a_rights_notice_still_stops_the_election(
     tmp_path: Path, back: str
