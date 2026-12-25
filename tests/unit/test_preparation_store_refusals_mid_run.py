@@ -1,0 +1,245 @@
+"""Mid-run events that once left a store the next start refused, or a write
+the store refused: Audiobookshelf unreachable (#2568), a library removed and
+added back while paused (#2569), a change of sources (#2508, #2570) and work
+waiting for a scan (#2509). Each test reopens the store as a start does."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.adapters.persistence.review_scans import (
+    SQLiteReviewScanRepository,
+)
+from mechanical_librarian.application.review_pipeline import pipeline_scan_id
+from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
+from tests.support.preparation_pipeline import PRODUCER, entry
+from tests.support.review_cases import _report
+from tests.unit.test_owner_settings_store import (
+    _seed_full_store,
+    _settings_with_libraries,
+)
+from tests.unit.test_preparation_presentation import _discovered_run
+from tests.unit.test_preparation_scan_takeover import _entries
+
+
+def _scan_now(repository, library: str, library_id: str, at: int) -> None:
+    repository.request_review_scan(
+        "primary",
+        library,
+        library_id,
+        PRODUCER,
+        at,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+
+
+def test_listing_deferred_for_the_connection(tmp_path: Path) -> None:
+    path = tmp_path / "application.sqlite3"
+    repository = open_repository(path)
+    _scan_now(repository, "fiction", "lib-1", 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None and discovery.stage == "discovery"
+    repository.defer_for_target_connection(discovery, "unavailable", 12)
+    repository.close()
+    open_repository(path, create=False).close()
+
+
+@pytest.mark.parametrize("route", ("guard", "qualify"))
+def test_second_listing_returned_while_the_connection_is_held(
+    tmp_path: Path, route: str
+) -> None:
+    path = tmp_path / "application.sqlite3"
+    repository = open_repository(path)
+    _scan_now(repository, "fiction", "lib-1", 10)
+    _scan_now(repository, "history", "lib-2", 10)
+    first = repository.claim_review_pipeline_action(11)
+    second = repository.claim_review_pipeline_action(11)
+    assert first is not None and second is not None
+    assert {first.stage, second.stage} == {"discovery"}
+    repository.defer_for_target_connection(first, "unavailable", 12)
+    if route == "guard":
+        assert repository.guard_target_connection(second, 13) is False
+    else:
+        assert repository.qualify_review_discovery(second, 13) is False
+    repository.close()
+    open_repository(path, create=False).close()
+
+
+def test_connection_check_recovers_a_blocked_run(tmp_path: Path) -> None:
+    path = tmp_path / "application.sqlite3"
+    repository = _discovered_run(path, (("fiction", "lib-1", 2),))
+    work = repository.claim_review_pipeline_action(30)
+    assert work is not None and work.stage != "discovery"
+    repository.defer_for_target_connection(work, "unavailable", 31)
+    condition = repository.begin_target_connection_check("primary", 32)
+    assert condition is not None
+    assert repository.finish_target_connection_check(
+        "primary", condition.epoch, None, 33
+    )
+    repository.close()
+    open_repository(path, create=False).close()
+
+
+def _scan_library_with_nothing(repository, library: str, at: int) -> None:
+    discovery = repository.claim_review_pipeline_action(at)
+    assert discovery is not None and discovery.stage == "discovery"
+    assert discovery.library == library
+    repository.complete_review_discovery(discovery, 1, "1" * 64, (), at)
+    # A scan with nothing listed closes at the next claim.
+    assert repository.claim_review_pipeline_action(at) is None
+
+
+def test_waiting_work_asks_again_in_the_second_of_its_last_scan(
+    tmp_path: Path,
+) -> None:
+    """Work waiting for a scan asks for one in the second its library's last
+    scan, and the first-preparation scan before it, were asked for: the store
+    once tried to make the library's ordinary scan a second time (#2509)."""
+
+    library = "ebooks"
+    # The first-preparation scan sorts above the ordinary one in a tie.
+    assert pipeline_scan_id("primary", library, first_boot=True) > pipeline_scan_id(
+        "primary", library
+    )
+    path = tmp_path / "application.sqlite3"
+    repository = open_repository(path)
+    repository.request_review_scan(
+        "primary", library, "lib-1", PRODUCER, 10, first_boot=True
+    )
+    _scan_library_with_nothing(repository, library, 10)
+    scans = SQLiteReviewScanRepository(repository._connection)
+    scans.request_review_scan(
+        "primary", library, "lib-1", PRODUCER, 10, waiting_work=True
+    )
+    _scan_library_with_nothing(repository, library, 10)
+    scans.request_review_scan(
+        "primary", library, "lib-1", PRODUCER, 10, waiting_work=True
+    )
+    assert dict(
+        repository._connection.execute(
+            "SELECT scan_id,state FROM review_preparation_scans"
+        ).fetchall()
+    ) == {
+        pipeline_scan_id("primary", library, first_boot=True): "completed",
+        pipeline_scan_id("primary", library): "queued",
+    }
+    repository.close()
+    open_repository(path, create=False).close()
+
+
+def test_listing_fails_after_a_source_change_requeued_a_failed_book(
+    tmp_path: Path,
+) -> None:
+    """A change of sources sends a run's books back to be read; when the
+    library's next listing then fails, the scan ends with them unread. The
+    failure was once refused, which stopped preparation (#2508)."""
+
+    path = tmp_path / "application.sqlite3"
+    repository = _discovered_run(path, (("fiction", "lib-1", 2),))
+    work = repository.claim_review_pipeline_action(30)
+    assert work is not None and work.stage == "extraction"
+    repository.fail_review_pipeline_action(work, "failed", False, 31)
+    repository.recover_review_pipeline((("primary", "fiction", "lib-1", "e" * 64),))
+    discovery = repository.claim_review_pipeline_action(40)
+    assert discovery is not None and discovery.stage == "discovery"
+    repository.fail_review_pipeline_action(discovery, "library_unavailable", True, 41)
+    shown = repository.preparation_presentation(42)
+    # The book that failed stays counted as failed.
+    assert shown is not None and shown.passage.failed == 1
+    repository.close()
+    open_repository(path, create=False).close()
+
+
+def _read_one_book(tmp_path: Path, *, scan_now_first: bool):
+    """A Scan now run that has read item-1, all in one second."""
+
+    path = tmp_path / "application.sqlite3"
+    repository = open_repository(path)
+    report = _report()
+    repository.publish(report, lambda: True)
+    _scan_now(repository, "ebooks", "lib-1", 10)
+    discovery = repository.claim_review_pipeline_action(10)
+    assert discovery is not None and discovery.stage == "discovery"
+    repository.complete_review_discovery(discovery, 1, "a" * 64, _entries(report), 10)
+    if scan_now_first:
+        _scan_now(repository, "ebooks", "lib-1", 10)
+    extraction = repository.claim_review_pipeline_action(10)
+    assert extraction is not None
+    assert (extraction.item_id, extraction.stage) == ("item-1", "extraction")
+    repository.advance_review_pipeline_action(extraction, report.report_id, 10)
+    return path, repository
+
+
+def test_source_change_in_the_second_of_a_scan_now(tmp_path: Path) -> None:
+    """A change of sources in the second a Scan now's next cycle starts sends
+    a book the run read back to be read; the store that left was once refused
+    at the next start (#2570)."""
+
+    path, repository = _read_one_book(tmp_path, scan_now_first=True)
+    repository.recover_review_pipeline((("primary", "ebooks", "lib-1", "e" * 64),))
+    repository.close()
+    open_repository(path, create=False).close()
+
+
+def test_listing_fails_after_a_source_change_requeued_a_read_book(
+    tmp_path: Path,
+) -> None:
+    """As the failed book's case, for a book that was read: the run's row
+    stays above its book, which the store once refused (#2508)."""
+
+    path, repository = _read_one_book(tmp_path, scan_now_first=False)
+    repository.recover_review_pipeline((("primary", "ebooks", "lib-1", "e" * 64),))
+    discovery = repository.claim_review_pipeline_action(10)
+    assert discovery is not None and discovery.stage == "discovery"
+    repository.fail_review_pipeline_action(discovery, "library_unavailable", True, 10)
+    shown = repository.preparation_presentation(10)
+    assert shown is not None and shown.passage.read == 1
+    repository.close()
+    open_repository(path, create=False).close()
+
+
+def test_library_removed_and_added_back_while_paused(tmp_path: Path) -> None:
+    """A library removed in Settings mid-run and added back while preparation
+    is paused keeps its run's rows beside the addition waiting for Resume;
+    those rows once lost their books' state, which the next start refused
+    (#2569)."""
+
+    path = tmp_path / "application.sqlite3"
+    repository, store = _seed_full_store(path, ("ebooks", "history"))
+    for library, library_id in (("ebooks", "library-1"), ("history", "library-2")):
+        # The history scan keeps the run open past the removal.
+        repository.request_review_scan(
+            "primary",
+            library,
+            library_id,
+            "f" * 64,
+            80,
+            trigger=PreparationTrigger.MANUAL_SCAN,
+        )
+    discovery = repository.claim_review_pipeline_action(81)
+    assert discovery is not None and discovery.library == "ebooks"
+    repository.complete_review_discovery(
+        discovery,
+        1,
+        "1" * 64,
+        (replace(entry("item-1", "1" * 64), library="ebooks", library_id="library-1"),),
+        81,
+    )
+    store.write(_settings_with_libraries(2, ("history",)), 1, (), accepted_at=90)
+    # The start after the save closes the removed library's scan.
+    repository.recover_review_pipeline((("primary", "history", "library-2", "f" * 64),))
+    # The run then counts the removed library's book as failed.
+    history = repository.claim_review_pipeline_action(91)
+    assert history is not None and history.library == "history"
+    shown = repository.preparation_presentation(91)
+    assert shown is not None and shown.passage.failed == 1
+    repository.set_review_pipeline_paused(True, 95)
+    store.write(
+        _settings_with_libraries(3, ("ebooks", "history")), 2, (), accepted_at=100
+    )
+    repository.close()
+    open_repository(path, create=False).close()

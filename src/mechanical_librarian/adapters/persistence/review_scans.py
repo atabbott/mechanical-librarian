@@ -39,6 +39,7 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     make_failed_cover_answers_due,
     make_failed_preparation_work_due,
     recover_stranded_preparation_work,
+    request_matching_check,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _NOT_MATCHED_PACKAGE_SQL,
@@ -396,7 +397,14 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 if progress is None:
                     raise MetadataReportError("review preparation state is invalid")
                 return progress
-            row = None
+            # The library's ordinary scan, if it has one, takes the request:
+            # it can sort below the first-preparation scan when both were
+            # requested in the same second (#2509).
+            row = self._connection.execute(
+                "SELECT scan_id,state,producer_fingerprint,rescan_requested "
+                "FROM review_preparation_scans WHERE scan_id=?",
+                (pipeline_scan_id(connection, library),),
+            ).fetchone()
             first_boot = False
         if row is not None:
             if row[1] in {"queued", "discovering", "processing"}:
@@ -847,6 +855,14 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 promoting_deferred=True,
                 presentation_accepted_at=accepted_at,
             )
+        level = self._connection.execute(
+            "SELECT work_identity_level FROM review_preparation_owner_control "
+            "WHERE singleton=1"
+        ).fetchone()[0]
+        if surviving and level is not None:
+            # The Book matching check a save made skipped these libraries
+            # while they waited (#2569).
+            request_matching_check(self._connection, level, updated_at=updated_at)
         if clear_pause and bool(paused[0]):
             self._request_pending_description_scans(configured, updated_at)
             self._request_scans_waiting_for_resume(configured, updated_at)
@@ -1100,6 +1116,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 raise MetadataReportError("review preparation state changed")
             if action.stage != "discovery":
                 refresh_preparation_work(self._connection, action.action_id, checked_at)
+            # The held connection changes the run's state even for a scan or a
+            # book the run does not show (#2568).
+            refresh_preparation_run_state(self._connection, checked_at)
             transaction.commit(after_commit=claim_released)
             return False
         except BaseException as error:
@@ -1179,6 +1198,7 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 ).rowcount
                 if updated != 1:
                     raise MetadataReportError("review preparation state changed")
+                refresh_preparation_run_state(self._connection, qualified_at)
                 transaction.commit(after_commit=claim_released)
                 return False
             epoch = 0 if condition is None else condition[1]
@@ -1250,6 +1270,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 raise MetadataReportError("review preparation state changed")
             if action.stage != "discovery":
                 refresh_preparation_work(self._connection, action.action_id, updated_at)
+            # The held connection changes the run's state even for a scan or a
+            # book the run does not show (#2568).
+            refresh_preparation_run_state(self._connection, updated_at)
             affected = self._target_connection_affected(action.connection)
             self._connection.execute(
                 "UPDATE review_preparation_connection_conditions SET affected=? "
@@ -1450,6 +1473,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                     "AND qualification_epoch IS NULL",
                     (epoch, checked_at, connection),
                 )
+            if updated == 1:
+                refresh_preparation_run_state(self._connection, checked_at)
             transaction.commit()
             return updated == 1
         except BaseException as error:
