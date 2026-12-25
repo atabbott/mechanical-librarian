@@ -2227,6 +2227,17 @@ def test_a_paused_services_check_at_the_limit_is_refused_without_taking_it() -> 
     assert [value["task"] for value in operations.daily_limits()] == [
         "cover_observation"
     ]
+    # A limit raised the same day is no longer shown, but the due rule still
+    # asks no failed cover until midnight, so the check still waits for it.
+    raised = ReviewerAccessOperations(
+        store,
+        openrouter_factory=operations._openrouter_factory,
+        lab_factory=operations._lab_factory,
+        cover_daily_requests=6_000,
+        clock=lambda: now[0],
+    )
+    assert raised.daily_limits() == ()
+    assert raised.paused_services()[0]["next_check_at"] == 86_400
     store._connection.execute("DELETE FROM reviewer_task_requests")
     assert operations.paused_services()[0]["next_check_at"] == 4_600
     assert _ask(operations) == "{}"

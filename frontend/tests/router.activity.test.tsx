@@ -6374,7 +6374,7 @@ describe('owner language in Activity (#1286)', () => {
     renderRoute('/activity', http)
     expect(await screen.findByRole('heading', { name: 'Anthropic is out of credit' })).toBeVisible()
     expect(screen.queryByText('Cover comparisons reached their daily limit')).toBeNull()
-    expect(screen.queryByText(/cover comparisons a day/u)).toBeNull()
+    expect(screen.queryByText(/daily limit of 5,000 cover comparisons/u)).toBeNull()
     expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Action needed$/u)
   })
 

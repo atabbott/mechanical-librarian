@@ -1305,7 +1305,7 @@ describe('owner settings route', () => {
         'Mechanical Librarian asks for at most 3,000 description suggestions a day.',
       ),
     ).toBeVisible()
-    expect(screen.queryByText(/reached its limit/u)).toBeNull()
+    expect(screen.queryByText(/reached its daily limit of/u)).toBeNull()
     expect(screen.getByRole('link', { name: /Set description advice in Policy/u })).toHaveAttribute(
       'href',
       '/policy?section=curation#description-advice',
@@ -1516,7 +1516,9 @@ describe('owner settings route', () => {
         `Mechanical Librarian reached its daily limit of 3,000 description suggestions at ${formatWhen(reached, new Date())}. Books are prepared without them until ${formatWhen(resume, new Date())}. Each suggestion left out is then asked for again.`,
       ),
     ).toBeVisible()
-    expect(within(reviewerRow('Cover reviewer')).queryByText(/reached its limit/u)).toBeNull()
+    expect(
+      within(reviewerRow('Cover reviewer')).queryByText(/reached its daily limit of/u),
+    ).toBeNull()
   })
 
   // A check refused for the reason the row's pause line gives adds no second
