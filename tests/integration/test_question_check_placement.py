@@ -589,7 +589,7 @@ def test_an_answer_on_the_tidied_case_is_carried_at_the_next_case(
     question, so it is asked once. The same question under new proposal ids,
     as after a regeneration, is `test_decision_question`'s; the whole flow
     across the offline command is the shared regeneration proof (packet 7)."""
-    from tests.unit.test_decision_question import _DECORATED, _title_report
+    from tests.support.decorated_titles import _DECORATED, _title_report
 
     report = _title_report("Plain Work", _DECORATED, ("Plain Work", "Plain Work"))
     store = OwnerStore(tmp_path, None)
