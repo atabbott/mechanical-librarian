@@ -64,6 +64,7 @@ import { ReviewKeys } from './ReviewKeys'
 import { useStaleCoverReview } from './StaleCoverReview'
 import { useCoverPrepareFailure } from '../coverChoices'
 import { FieldDecisionCanvas, ReloadCase } from './FieldDecisionCanvas'
+import { seriesSetAside } from '../recordingMatch'
 import { fieldDecisionMode, ownerOutcome } from '../fieldDecisionMode'
 import { PreparationDetail } from './PreparationDetail'
 import {
@@ -1409,6 +1410,7 @@ export default function LibraryPage({
                   mode={selectedMode}
                   reviewCaseId={selectedReviewCaseId}
                   mediaKind={detail.data.target.mediaKind}
+                  seriesSetAside={seriesSetAside(detail.data)}
                   controller={controller}
                   inspectingCompletion={complete?.id === selectedReviewCaseId}
                   backToCompletion={() => setCompletionInspection(null)}

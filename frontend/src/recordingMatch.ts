@@ -1,0 +1,84 @@
+import type { CaseDetailView, RecordingMatchBasisView } from './api/http'
+import { formatRunningTime } from './dates'
+
+// Why the sources admitted a case's recording (#1300), in the owner's words.
+// Every production the read model can name has its sentence, so a new one
+// fails the type check rather than reaching the owner unnamed (#1286).
+
+type TitleMatch = NonNullable<RecordingMatchBasisView['titleMatch']>
+
+const subject = 'The matched recording’s title'
+
+// A pair holds the text before and after the series name, which the
+// component isolates in a <bdi>; a single string names no series.
+export const titleMatchSentences = {
+  band_parenthesized_series_name: (source: string) => [
+    `${subject} matches this audiobook’s once the series name “`,
+    `” in brackets is removed, and ${source} lists it in that series.`,
+  ],
+  band_order_inverted_series_prefix: (source: string) => [
+    `${subject} matches this audiobook’s once the series name “`,
+    `” and its number before the title are removed, and ${source} lists it in that series.`,
+  ],
+  band_initials_fold: () => [
+    `${subject} matches this audiobook’s, and its author matches once the full stops in initials are ignored.`,
+  ],
+  band_corroborated_title_relation: () => [
+    `${subject} is close to this audiobook’s, and its narrator or series number agrees.`,
+  ],
+  local_audiobook_unabridged: () => [
+    `${subject} matches this audiobook’s once “Unabridged” is removed.`,
+  ],
+  provider_associated_series_suffix: () => [
+    `${subject} matches this audiobook’s once the series name and book number after the colon are removed.`,
+  ],
+  author_prefix_then_underscores: () => [
+    `${subject} matches this audiobook’s once the author’s name and underscores from the file name are removed.`,
+  ],
+  latin_combining_marks: () => [`${subject} matches this audiobook’s once accents are ignored.`],
+} as const satisfies Record<TitleMatch, (source: string) => readonly [string, string?]>
+
+const seriesProductions: ReadonlySet<TitleMatch> = new Set([
+  'band_parenthesized_series_name',
+  'band_order_inverted_series_prefix',
+])
+
+const duration = (seconds: number) => formatRunningTime(String(seconds)) ?? ''
+
+/** The running-time sentences. `named` says an earlier sentence named the matched recording. */
+export const runtimeSentences = (value: RecordingMatchBasisView, named: boolean) =>
+  [
+    `${value.source} gives ${named ? 'it' : 'the matched recording'} a running time of ${duration(value.providerSeconds)}, and this audiobook runs ${duration(value.fileSeconds)}.`,
+    value.wholeMinutes
+      ? `${value.source} gives whole minutes, so with up to 59 seconds added they agree within ${String(value.bandSeconds)} seconds.`
+      : `They agree within ${String(value.bandSeconds)} seconds.`,
+  ].join(' ')
+
+export interface SeriesSetAside {
+  name: string
+  /** The work's Series already names it. */
+  kept: boolean
+}
+
+/**
+ * The series name a title choice would remove: the case's recording matched
+ * once a band rung removed it from the title, and no Series choice is offered.
+ */
+export const seriesSetAside = (detail: CaseDetailView): SeriesSetAside | null => {
+  const basis = detail.recordingMatchBasis
+  if (!basis?.titleMatch || !seriesProductions.has(basis.titleMatch) || !basis.seriesName)
+    return null
+  const seriesOffered = detail.fields.some(
+    (field) => field.destination === 'series' && field.proposedValues.length > 0,
+  )
+  return seriesOffered ? null : { name: basis.seriesName, kept: basis.seriesKept }
+}
+
+/** Whether a proposed title leaves out the series name, case aside. */
+export const titleDropsSeries = (title: string, series: string) =>
+  !title.toLocaleLowerCase('en').includes(series.toLocaleLowerCase('en'))
+
+export const seriesSetAsideLine = ({ name, kept }: SeriesSetAside) =>
+  kept
+    ? `Choosing this removes “${name}” from the title. It is already the series.`
+    : `Choosing this removes “${name}” from the title, and nothing here adds it as the series.`

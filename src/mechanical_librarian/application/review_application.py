@@ -306,6 +306,8 @@ class CaseDetailView:
     check_given_up: bool = False
     # No preparation has read the work's current book link state (#2219).
     link_pending: dict[str, object] | None = None
+    # Why the sources admitted the recording: runtime and title (#1300).
+    recording_match_basis: dict[str, object] | None = None
 
     @classmethod
     def from_data(cls, value: dict[str, object]) -> "CaseDetailView":
@@ -339,6 +341,7 @@ class CaseDetailView:
             value.get("checking") is True,
             value.get("check_given_up") is True,
             cast("dict[str, object] | None", value.get("link_pending")),
+            cast("dict[str, object] | None", value.get("recording_match_basis")),
         )
 
     def to_data(self) -> dict[str, object]:
@@ -358,6 +361,7 @@ class CaseDetailView:
             "checking": self.checking,
             "check_given_up": self.check_given_up,
             "link_pending": self.link_pending,
+            "recording_match_basis": self.recording_match_basis,
         }
 
 

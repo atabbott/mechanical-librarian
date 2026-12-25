@@ -32,6 +32,8 @@ import {
   selectedAutomaticLanguageForm,
 } from '../fieldReasons'
 import { destinationLabel } from '../labels'
+import { seriesSetAsideLine, titleDropsSeries } from '../recordingMatch'
+import type { SeriesSetAside } from '../recordingMatch'
 import type { useReviewDecisionController } from '../reviewDecisionController'
 import { AutomaticHandlingPanel, ResumeFailedLine } from './AutomaticHandling'
 import { MetadataChoice, RecordedFieldObservations } from './FieldDecisionChoices'
@@ -84,6 +86,7 @@ export function FieldDecisionCanvas({
   mode,
   reviewCaseId: selectedReviewCaseId,
   mediaKind,
+  seriesSetAside = null,
   controller,
   inspectingCompletion,
   backToCompletion,
@@ -102,6 +105,8 @@ export function FieldDecisionCanvas({
   mode: ReturnType<typeof fieldDecisionMode>
   reviewCaseId: string
   mediaKind: MediaKind
+  /** The series name a title choice removes when no Series choice keeps it (#1300). */
+  seriesSetAside?: SeriesSetAside | null
   controller: ReturnType<typeof useReviewDecisionController>
   /** The work is complete and the owner opened this field from its summary. */
   inspectingCompletion: boolean
@@ -317,6 +322,13 @@ export function FieldDecisionCanvas({
             expanded: expandedChoices.has(key),
             label: '',
             longDescription: isLongDescription(selected.destination, shown),
+            note:
+              selected.destination === 'title' &&
+              seriesSetAside !== null &&
+              typeof value.value === 'string' &&
+              titleDropsSeries(value.value, seriesSetAside.name)
+                ? seriesSetAsideLine(seriesSetAside)
+                : undefined,
             onChoose: written ? () => undefined : () => choose(selected, 'accept', value),
             pin: pinControl(cardPin(selected, card), value),
             pinned: cardPinned(selected, card),

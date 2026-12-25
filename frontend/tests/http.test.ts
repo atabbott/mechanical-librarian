@@ -8671,3 +8671,68 @@ describe('retryFieldEffect', () => {
     expect(lost).toBeInstanceOf(AmbiguousMutationError)
   })
 })
+
+describe('why a case’s recording was accepted (#1300)', () => {
+  const match = {
+    provider: 'catalogue',
+    candidate: 'audible-product-B0SYNE7P1K',
+    source: 'Audible',
+    file_seconds: 58244,
+    provider_seconds: 58200,
+    band_seconds: 90,
+    whole_minutes: false,
+    title_match: 'band_parenthesized_series_name',
+    series_name: 'Example Saga',
+    series_kept: false,
+  }
+  const recording = async (over: Record<string, unknown>) => {
+    const { default: payload } = await import('./descriptionAdviceFixture.json')
+    return {
+      ...payload,
+      target: { ...payload.target, media_kind: 'm4b' },
+      audiobook_review_scope: 'recording',
+      recording_match_basis: match,
+      ...over,
+    }
+  }
+
+  it('maps the basis to its view', async () => {
+    const detail = await readCase(await recording({}))
+    expect(detail.recordingMatchBasis).toEqual({
+      provider: 'catalogue',
+      candidate: 'audible-product-B0SYNE7P1K',
+      source: 'Audible',
+      fileSeconds: 58244,
+      providerSeconds: 58200,
+      bandSeconds: 90,
+      wholeMinutes: false,
+      titleMatch: 'band_parenthesized_series_name',
+      seriesName: 'Example Saga',
+      seriesKept: false,
+    })
+  })
+
+  it('refuses it off a recording scope or beside the chapter basis', async () => {
+    const inconsistent = new ApiError(502, 'inconsistent_audiobook_review_scope')
+    await expect(readCase(await recording({ audiobook_review_scope: 'work' }))).rejects.toThrow(
+      inconsistent,
+    )
+    await expect(
+      readCase(
+        await recording({
+          recording_identity_basis: {
+            basis: 'chapter_runtime_and_structure',
+            provider: 'catalogue',
+            candidate: 'audible-product-B0SYNE7P1K',
+          },
+        }),
+      ),
+    ).rejects.toThrow(inconsistent)
+  })
+
+  it('refuses a title rule outside the closed set', async () => {
+    await expect(
+      readCase(await recording({ recording_match_basis: { ...match, title_match: 'exact' } })),
+    ).rejects.toMatchObject(refused('enum@/recording_match_basis/title_match'))
+  })
+})

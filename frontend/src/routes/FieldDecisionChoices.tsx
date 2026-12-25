@@ -297,6 +297,7 @@ export function MetadataChoice({
   plainText = false,
   label,
   longDescription,
+  note,
   onChoose,
   pin,
   pinned = false,
@@ -325,6 +326,8 @@ export function MetadataChoice({
   plainText?: boolean
   label: string
   longDescription: boolean
+  // What choosing this value also does, said on the card (#1300).
+  note?: string | undefined
   onChoose: () => void
   // The pin at the card's foot, where the field offers one (#1346).
   pin?: PinControl | undefined
@@ -384,6 +387,7 @@ export function MetadataChoice({
     eyebrow: `${valueId}-eyebrow`,
     badge: `${valueId}-badge`,
     rationale: `${valueId}-rationale`,
+    note: `${valueId}-note`,
     recommendation: `${valueId}-recommendation`,
   }
   const describedBy =
@@ -391,6 +395,7 @@ export function MetadataChoice({
       eyebrow ? describedIds.eyebrow : null,
       badge ? describedIds.badge : null,
       rationale ? describedIds.rationale : null,
+      note ? describedIds.note : null,
       recommendation ? describedIds.recommendation : null,
     ]
       .filter((id) => id !== null)
@@ -464,6 +469,7 @@ export function MetadataChoice({
             : value}
         </strong>
         {rationale ? <span id={describedIds.rationale}>{rationale}</span> : null}
+        {note ? <span id={describedIds.note}>{note}</span> : null}
         {recommendation ? (
           <span id={describedIds.recommendation} className="choice-recommendation">
             {recommendation}

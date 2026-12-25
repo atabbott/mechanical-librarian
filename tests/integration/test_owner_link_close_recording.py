@@ -93,6 +93,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     admitted_recording_asin,
     owner_band_recordings,
     recording_identity_decides,
+    recording_match_basis,
     recording_runtime_refused,
     recording_unmatched,
 )
@@ -507,6 +508,15 @@ def test_the_band_is_a_recording_links_alone_and_leaves_its_digest() -> None:
         OwnerLinkLookup("audiobook", OwnerLinkScope.WORK, "audible_catalog", ASIN, True)
     with pytest.raises(OwnerLinkError):
         OwnerLinkLookup("ebook", OwnerLinkScope.EDITION, None, prep.ISBN, True)
+
+
+def test_a_recording_kept_on_the_owners_band_states_no_source_agreement(
+    tmp_path: Path,
+) -> None:
+    """Only the sources' tight band is said to agree (#1300)."""
+    report = _report(tmp_path)
+    assert owner_band_recordings(report)
+    assert recording_match_basis(report) is None
 
 
 def test_a_report_says_whose_band_kept_its_link_and_replays_from_itself(

@@ -79,6 +79,7 @@ type ProviderOutcomeDto = ResponseSchema<'_ProviderOutcome'>
 type MediaHealthDto = ResponseSchema<'_MediaHealthObservation'>
 type RecordingIdentityBasisDto = ResponseSchema<'_RecordingIdentityBasis'>
 type RecordingAdmissionBasisDto = ResponseSchema<'_RecordingAdmissionBasis'>
+type RecordingMatchBasisDto = ResponseSchema<'_RecordingMatchBasis'>
 type DecisionAcknowledgementDto =
   | ResponseSchema<'_DecisionAcknowledgement'>
   | ResponseSchema<'_DescriptionSelectionAcknowledgement'>
@@ -652,6 +653,22 @@ export interface RecordingAdmissionBasisView {
   provider: string
   candidate: string
 }
+// Why the sources admitted the recording (#1300): its source's running time
+// beside the file's, the band they agree within, and the title rule that
+// matched, with the series name a band rung removed.
+export interface RecordingMatchBasisView {
+  provider: string
+  candidate: string
+  source: string
+  fileSeconds: number
+  providerSeconds: number
+  bandSeconds: number
+  wholeMinutes: boolean
+  titleMatch: RecordingMatchBasisDto['title_match']
+  seriesName: string | null
+  /** The case's own Series already names it. */
+  seriesKept: boolean
+}
 export interface ReportDetailView {
   recordingIdentityBasis: RecordingIdentityBasisView | null
   recordingAdmissionBasis: RecordingAdmissionBasisView | null
@@ -995,6 +1012,8 @@ export interface CoverConsiderationView {
 export interface CaseDetailView {
   recordingIdentityBasis: RecordingIdentityBasisView | null
   recordingAdmissionBasis: RecordingAdmissionBasisView | null
+  /** Why the sources admitted the recording (#1300); absent on older fixtures. */
+  recordingMatchBasis?: RecordingMatchBasisView | null
   audiobookReviewScope: 'work' | 'recording' | null
   id: string
   current: boolean
@@ -3282,11 +3301,12 @@ const mapAudiobookReviewScope = (
   mediaKind: MediaKind,
   basis: RecordingIdentityBasisDto | null,
   admission: RecordingAdmissionBasisDto | null,
+  match: RecordingMatchBasisDto | null = null,
 ): 'work' | 'recording' | null => {
   if (
     (!['m4b', 'm4a', 'mp3'].includes(mediaKind) && value !== null) ||
-    ((basis !== null || admission !== null) && value !== 'recording') ||
-    (basis !== null && admission !== null)
+    ((basis !== null || admission !== null || match !== null) && value !== 'recording') ||
+    (basis !== null && (admission !== null || match !== null))
   )
     throw new ApiError(502, 'inconsistent_audiobook_review_scope')
   return value
@@ -3306,6 +3326,24 @@ const mapRecordingAdmissionBasis = (
         },
         provider: value.provider,
         candidate: value.candidate,
+      }
+
+const mapRecordingMatchBasis = (
+  value: RecordingMatchBasisDto | null,
+): RecordingMatchBasisView | null =>
+  value === null
+    ? null
+    : {
+        provider: value.provider,
+        candidate: value.candidate,
+        source: value.source,
+        fileSeconds: value.file_seconds,
+        providerSeconds: value.provider_seconds,
+        bandSeconds: value.band_seconds,
+        wholeMinutes: value.whole_minutes,
+        titleMatch: value.title_match,
+        seriesName: value.series_name,
+        seriesKept: value.series_kept,
       }
 
 // The report detail, the works list and the case detail are decoded centrally
@@ -3565,11 +3603,13 @@ export const mapCaseDetail = (value: CaseDetailDto): CaseDetailView => {
     sidecarsSetAside: value.sidecars_set_aside,
     recordingIdentityBasis: value.recording_identity_basis,
     recordingAdmissionBasis: mapRecordingAdmissionBasis(value.recording_admission_basis),
+    recordingMatchBasis: mapRecordingMatchBasis(value.recording_match_basis),
     audiobookReviewScope: mapAudiobookReviewScope(
       value.audiobook_review_scope,
       target.media_kind,
       value.recording_identity_basis,
       value.recording_admission_basis,
+      value.recording_match_basis,
     ),
     writesConsented: value.writes_consented,
     checking: value.checking,

@@ -541,6 +541,15 @@ brackets are GitHub issues.
   each metadata file beside the audio that was not fully used, and says why
   (#1795).
 
+## 0.34.0 — Living library (in progress)
+
+- An audiobook's case says on Evidence why its recording was accepted: the
+  source's running time beside the file's, the 90-second band they agree
+  within and, when the titles matched only once something was removed, what
+  that was, such as a series name in brackets. A Title choice that drops that
+  series name, with no Series choice offered, says so and says whether Series
+  already holds it (#1300).
+
 ## 0.33.0 — First library (in progress)
 
 - **Clean rebuild required** only for an install whose setup was interrupted.

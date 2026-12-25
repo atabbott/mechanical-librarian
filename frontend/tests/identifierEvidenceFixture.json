@@ -1,6 +1,18 @@
 {
   "detail": {
     "recording_admission_basis": null,
+    "recording_match_basis": {
+      "provider": "audnexus",
+      "candidate": "audnexus-book-B000000001",
+      "source": "Audnexus",
+      "file_seconds": 58200,
+      "provider_seconds": 58200,
+      "band_seconds": 90,
+      "whole_minutes": false,
+      "title_match": null,
+      "series_name": null,
+      "series_kept": false
+    },
     "recording_identity_basis": null,
     "audiobook_review_scope": "recording",
     "comparison_notices": [],
@@ -1233,7 +1245,7 @@
     "link_pending": null,
     "media_health": [],
     "review_case_id": "review_case_78061c2eb515acce026b378e3535f2adfb3f206eeb6f0f871457584d5fedcaa0",
-    "schema_version": "review-case-detail-v20",
+    "schema_version": "review-case-detail-v21",
     "sidecars_set_aside": [],
     "target": {
       "authors": ["Example Author"],

@@ -542,6 +542,7 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
               <RecordingIdentityBasis
                 value={data.recordingIdentityBasis}
                 admission={data.recordingAdmissionBasis}
+                runtime={data.recordingMatchBasis ?? null}
                 scope={data.audiobookReviewScope}
                 offered={data.fields.filter(railOffers).map((field) => field.destination)}
               />

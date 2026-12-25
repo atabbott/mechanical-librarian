@@ -60,6 +60,7 @@ from mechanical_librarian.domain.metadata_report import (
     TargetDestination,
     TargetFacts,
     TargetFieldState,
+    TargetSeries,
     alternative_lane_identity,
     candidate_admission_basis,
     candidate_asins,
@@ -81,6 +82,8 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
+    WorkTitleTransformationFamily,
+    band_stripped_series,
     comparison_author,
     work_title_extends,
     work_title_related,
@@ -1062,9 +1065,11 @@ __all__ = [
     "verified_carried_asin",
     "AdmissionSearched",
     "RecordingAdmissionBasis",
+    "RecordingMatchBasis",
     "asin_lane_admission_basis_replays",
     "lane_queried_asin",
     "recording_admission_basis",
+    "recording_match_basis",
 ]
 
 
@@ -2687,3 +2692,171 @@ def recording_admission_basis(
         "provider": observation.provider,
         "candidate": candidate.identity,
     }
+
+
+# The productions whose rung removed a series decoration from the title, so
+# the case names the series the product's own membership corroborated (#1300).
+_SERIES_TITLE_PRODUCTIONS: Final = frozenset(
+    {
+        f"band_{WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME.value}",
+        f"band_{WorkTitleTransformationFamily.ORDER_INVERTED_SERIES_PREFIX.value}",
+    }
+)
+
+
+class RecordingMatchBasis(TypedDict):
+    """Why a stated runtime admitted this recording, as the case states it (#1300)."""
+
+    provider: str
+    candidate: str
+    authority: str
+    file_seconds: int
+    provider_seconds: int
+    band_seconds: int
+    # The two agree inside the band only once the provider's whole minute is
+    # read as up to 59 seconds longer (#1307).
+    whole_minutes: bool
+    # The admitting production of a WORK lane on the target's own identity,
+    # or `None` for an exact title or where no lane retains one.
+    title_match: str | None
+    series_name: str | None
+    # The target's own Series already names it, so choosing the plain title
+    # loses nothing from the series.
+    series_kept: bool
+
+
+def _title_production(
+    report: MetadataReport,
+    observation: ProviderObservation,
+    candidate: ProviderCandidate,
+) -> str | None:
+    """The one production that admitted this product on the target's identity.
+
+    Only a WORK lane retains a lineage; an ASIN lane retains none, so a product
+    kept only by one says nothing here. A lane that admitted it with no
+    production admitted it exactly, which outranks any other lane, and two
+    lanes naming different productions name none.
+    """
+    if observation.lanes:
+        lineages = tuple(
+            lane.transformation_lineage
+            for lane in observation.lanes
+            if lane.kind is ProviderQueryKind.WORK
+            and any(
+                member.edition_identity == candidate.identity
+                and member.admission_basis == TARGET_ADMISSION_BASIS
+                for member in lane.candidates
+            )
+        )
+    elif observation.query_kind is ProviderQueryKind.WORK:
+        lineages = (observation.transformation_lineage,)
+    else:
+        lineages = ()
+    if not lineages or any(value is None for value in lineages):
+        return None
+    productions = {value.production for value in lineages if value is not None}
+    return productions.pop() if len(productions) == 1 else None
+
+
+def recording_match_basis(report: MetadataReport) -> RecordingMatchBasis | None:
+    """Say why the sources admitted this recording: runtime and title (#1300).
+
+    It reads only where a stated runtime admitted a recording and the owner's
+    band (#2220) keeps none, over the products `recording_admission_basis`
+    reads. Where an alternative route found the recording, it is that note's
+    product and no title rule is named: that note says how it was found.
+    Otherwise it is the first product in report order a production admitted,
+    or the first product. Every value is one the report already keeps.
+    """
+    if type(report) is not MetadataReport:
+        raise CorroborationValueError("provider observation is invalid")
+    local = local_claim_runtime_seconds(report.local_claims)
+    if (
+        report.audio is None
+        or local is None
+        or not _stated_runtime_admitted(report)
+        or owner_band_recordings(report)
+    ):
+        return None
+    withheld = carried_asin_precedence(report)
+    selected = tuple(
+        (observation, candidate)
+        for observation, candidate in _admitted_candidates(report)
+        if (observation.provider, candidate.identity) not in withheld
+    )
+    if not selected:
+        return None
+    admission = recording_admission_basis(report)
+    title_match: str | None = None
+    if admission is not None:
+        found = next(
+            (
+                (observation, candidate)
+                for observation, candidate in selected
+                if (observation.provider, candidate.identity)
+                == (admission["provider"], admission["candidate"])
+            ),
+            None,
+        )
+        # A note about a product this projection does not read is not this
+        # basis's to time; it says nothing rather than time another product.
+        if found is None:
+            return None
+        observation, candidate = found
+    else:
+        matched = tuple(
+            (observation, candidate, production)
+            for observation, candidate in selected
+            if (production := _title_production(report, observation, candidate))
+            is not None
+        )
+        if matched:
+            observation, candidate, title_match = matched[0]
+        else:
+            observation, candidate = selected[0]
+    stated = candidate_runtime_seconds(candidate)
+    if stated is None or observation.authority is None:
+        return None
+    series_name: str | None = None
+    series_kept = False
+    if title_match in _SERIES_TITLE_PRODUCTIONS:
+        stripped = band_stripped_series(
+            WorkTitleTransformationFamily(title_match.removeprefix("band_")),
+            report.target.current_title or "",
+        )
+        if stripped is None:
+            return None
+        series_name = stripped[0]
+        series_kept = _target_series_named(report.target, series_name)
+    return {
+        "provider": observation.provider,
+        "candidate": candidate.identity,
+        "authority": observation.authority,
+        "file_seconds": local,
+        "provider_seconds": stated,
+        "band_seconds": RUNTIME_BAND_TIGHT_SECONDS,
+        "whole_minutes": runtime_agreement(local, stated).outcome
+        is not CorroborationOutcome.CORROBORATED,
+        "title_match": title_match,
+        "series_name": series_name,
+        "series_kept": series_kept,
+    }
+
+
+def _target_series_named(target: TargetFacts, name: str) -> bool:
+    """Whether the target's current Series has this name, case and spacing aside."""
+    wanted = " ".join(name.casefold().split())
+    value = next(
+        (
+            field.value
+            for field in target.fields
+            if field.destination is TargetDestination.SERIES
+            and field.state is TargetFieldState.VALUE
+        ),
+        None,
+    )
+    return type(value) is tuple and any(
+        type(series) is TargetSeries
+        and " ".join(series.name.casefold().split()) == wanted
+        for series in value
+    )
