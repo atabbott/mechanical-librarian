@@ -356,6 +356,7 @@ def test_a_real_handshake_failure_names_its_connection_condition(
 
     def untrusted(connection: socket.socket) -> None:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(*synthetic_tls_identity(tmp_path))
         context.wrap_socket(connection, server_side=True).close()
 
