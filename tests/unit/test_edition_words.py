@@ -82,6 +82,7 @@ def test_only_a_closing_label_states_the_edition(title: str, kind: str | None) -
         ("Der Turm (Hörspiel)", "Hörspiel", None),
         ("Der Turm (Ungekürzt)", "Hörspiel", "recording_dramatization_conflict"),
         ("De Toren (Onverkort)", "Hoorspel", "recording_dramatization_conflict"),
+        ("Der Turm (Gekürzte Lesung)", "Hoorspel", "recording_dramatization_conflict"),
         ("Der Turm", "Gekürzte Lesung", None),
     ),
 )

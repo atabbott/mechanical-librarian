@@ -2202,7 +2202,8 @@ brackets are GitHub issues.
   you are no longer asked about it. An audiobook labelled in another language,
   such as "(Gekürzte Lesung)" or "(Version abrégée)", no longer matches an
   unabridged recording, and one labelled "(Ungekürzt)" no longer matches an
-  abridged one (#2784).
+  abridged one. A source that lists a radio play in one of these languages no
+  longer matches a recording labelled abridged or unabridged (#2784).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show
