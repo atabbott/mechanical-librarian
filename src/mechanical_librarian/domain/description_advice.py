@@ -172,12 +172,18 @@ def automatic_description_floor_met(text: str) -> bool:
     )
 
 
-# What in a rewrite can send its reader elsewhere (#2771): a domain or IP
-# address, wherever it stands; an email address; a scheme such as `https:`
-# or `javascript:`; and a Markdown link's or link definition's destination.
-# The text is read in one pass over its runs of word characters, dots and
-# hyphens, so no input takes longer than linear time to read.
+# What in a rewrite can send its reader elsewhere (#2771): a web address,
+# whole, from its scheme or host to the next space; a domain or IP address
+# wherever it stands; an email address; a scheme such as `javascript:`; and a
+# Markdown link's or link definition's destination. The text is read word by
+# word, each word's runs of word characters, dots and hyphens once, so no
+# input takes longer than linear time to read.
+_WORDS = re.compile(r"\S+")
 _RUNS = re.compile(r"[\w.\-]+")
+# What may follow a host in a web address: a path, port, query or fragment.
+_ADDRESS_TAILS = frozenset("/:?#")
+# The characters of an email address's local part (RFC 5322 atext and dots).
+_LOCAL_PART = frozenset("!#$%&'*+/=?^`{|}~.-")
 _SCHEMES = re.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]*(?=://)")
 _BARE_SCHEMES = re.compile(
     r"(?<![a-z0-9+.\-])(?:javascript|vbscript|data|file|mailto|tel|sms):"
@@ -219,14 +225,20 @@ def _readings(text: str) -> tuple[str, ...]:
 def _shown(text: str) -> str:
     """`text` as an address in it reads: NFKC, casefolded, with every full
     stop a browser takes for a dot read as one and every invisible character
-    left out, so none can split an address the text still shows."""
+    and combining mark left out, so none can split an address the text still
+    shows. Sources are read the same way, so a mark never tells two apart."""
     folded = unicodedata.normalize("NFKC", text).translate(_LABEL_DOTS).casefold()
     return "".join(
-        character for character in folded if not invisible_character(character)
+        character
+        for character in folded
+        if not invisible_character(character)
+        and unicodedata.category(character) not in {"Mn", "Mc", "Me"}
     )
 
 
 def _top_level(label: str) -> bool:
+    if label.startswith("xn--"):
+        return len(label) <= 63 and label.isascii()
     return (
         2 <= len(label) <= 63
         and label.isalpha()
@@ -280,26 +292,62 @@ def _hosts(run: str) -> tuple[list[str], bool]:
     return found, starts
 
 
-def _addresses(text: str) -> set[str]:
+def _word_addresses(word: str, found: set[str]) -> str | None:
+    """Add the addresses in one word to `found`, and return its web address,
+    whole, if it holds one: from its first scheme, or from a host that a
+    path, port, query or fragment follows, to the word's end."""
+    whole: int | None = None
+    scheme = _SCHEMES.search(word)
+    if scheme is not None:
+        whole = scheme.start()
+    runs = list(_RUNS.finditer(word))
+    for index, match in enumerate(runs):
+        hosts, _ = _hosts(match.group())
+        following = runs[index + 1] if index + 1 < len(runs) else None
+        if (
+            following is not None
+            and following.start() == match.end() + 1
+            and word[match.end()] == "@"
+        ):
+            domains, starts = _hosts(following.group())
+            if starts:
+                # The local part runs back over atext to the first character
+                # that cannot be in one; an `@` stops it, so no character is
+                # read for two addresses.
+                local = match.start()
+                while local and (
+                    word[local - 1] in _LOCAL_PART or word[local - 1].isalnum()
+                ):
+                    local -= 1
+                found.add(word[local : match.end()].strip(".-") + "@" + domains[0])
+                continue
+        found.update(hosts)
+        if (
+            whole is None
+            and hosts
+            and match.group().endswith(hosts[-1])
+            and word[match.end() : match.end() + 1] in _ADDRESS_TAILS
+        ):
+            whole = match.end() - len(hosts[-1])
+    found.update(_BARE_SCHEMES.findall(word))
+    if whole is None:
+        return None
+    address = word[whole:].rstrip(_DESTINATION_TRAIL)
+    found.add(address)
+    return address
+
+
+def _addresses(text: str, *, as_source: bool = False) -> set[str]:
+    """The addresses `text` holds. A source's also include each web
+    address's host alone and the address without its scheme, so a rewrite
+    may name the site, or the page without `https://`."""
     found: set[str] = set()
     for reading in _readings(text):
         shown = _shown(reading)
-        runs = list(_RUNS.finditer(shown))
-        for index, match in enumerate(runs):
-            hosts, _ = _hosts(match.group())
-            following = runs[index + 1] if index + 1 < len(runs) else None
-            if (
-                following is not None
-                and following.start() == match.end() + 1
-                and shown[match.end()] == "@"
-            ):
-                domains, starts = _hosts(following.group())
-                if starts:
-                    found.add(match.group().strip(".-") + "@" + domains[0])
-                    continue
-            found.update(hosts)
-        found.update(_SCHEMES.findall(shown))
-        found.update(_BARE_SCHEMES.findall(shown))
+        for word in _WORDS.finditer(shown):
+            address = _word_addresses(word.group(), found)
+            if as_source and address is not None and "://" in address:
+                found.add(address.split("://", 1)[1])
         for opening in _LINK_OPENINGS:
             at = shown.find(opening)
             while at != -1:
@@ -318,7 +366,7 @@ def adds_unsourced_address(text: str, sources: Iterable[str]) -> bool:
 
     Automatic never writes such a rewrite; the owner can still choose it.
     Addresses are read by `_addresses`, regardless of case, width and the
-    invisible characters around them; an invisible character is a format
+    invisible characters around them, and a web address must appear whole; an invisible character is a format
     character or another that shows nothing, such as a zero-width space or
     joiner, compared exactly. Text and sources are read as stated and with
     references decoded.
@@ -340,7 +388,9 @@ def adds_unsourced_address(text: str, sources: Iterable[str]) -> bool:
     added = _addresses(text)
     if not added:
         return False
-    return not added <= set().union(*(_addresses(source) for source in stated))
+    return not added <= set().union(
+        *(_addresses(source, as_source=True) for source in stated)
+    )
 
 
 DESCRIPTION_OUTPUT_SCHEMA = description_document(

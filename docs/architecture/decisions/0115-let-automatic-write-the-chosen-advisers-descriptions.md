@@ -158,7 +158,10 @@ elsewhere, or hides characters, could be written without anyone reading it.
 3. **Decision 4 narrows.** This is the one comparison with the sources. The
    product still does not judge what the text says.
 
-A rewrite that keeps a source's link can still be written. The check reads
+A rewrite that keeps a source's link can still be written, and so can one
+that names only that link's site or leaves out its `https://`. A web address
+counts whole, with its path, so a source's site with another page does not
+come from the source. The check reads
 the text as stated and as it is written, after markup spelled in character
 references is read. An address spelled out in words, such as "example dot
 com", is not found. Two sentences run together without a space, such as
