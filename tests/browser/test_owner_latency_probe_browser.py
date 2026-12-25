@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Route, expect, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from scripts import owner_latency_probe
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -45,6 +47,44 @@ def _opens_a_work_that_has_no_case(origin: str) -> None:
             browser.close()
 
 
+def _never_times_a_failed_evidence_read(origin: str) -> None:
+    """A work with no case shows its header at once; when its evidence read
+    fails, the probe records nothing for opening it."""
+
+    failed: list[str] = []
+
+    def failing(route: Route) -> None:
+        failed.append(route.request.url)
+        route.fulfill(status=500, body="{}", content_type="application/json")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            probe = owner_latency_probe._Probe(browser, origin, "synthetic-owner")
+            context = browser.new_context(service_workers="block")
+            context.route("**/*", probe._guard)
+            # Routes added later are tried first, so this answers before the guard.
+            context.route(
+                lambda url: urlsplit(url).path == "/api/v1/library/report", failing
+            )
+            context.add_init_script(owner_latency_probe._TIMING)
+            page = context.new_page()
+            page.goto(origin + "/library?lens=all")
+            probe._sign_in(page, "sign_in")
+            page.set_default_timeout(3_000)
+            page.locator("#library-query").fill("0119")
+            row = page.locator("button.library-work-row")
+            expect(row).to_have_count(1)
+            with pytest.raises(PlaywrightTimeoutError):
+                probe._measure(page, "selected_detail", row.click)
+            expect(
+                page.locator(".library-work-summary-reason[role=alert]")
+            ).to_be_visible()
+            assert "selected_detail" not in probe.samples, failed
+        finally:
+            browser.close()
+
+
 def test_the_probe_measures_each_interaction_and_only_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -77,6 +117,7 @@ def test_the_probe_measures_each_interaction_and_only_reads(
             origin, "synthetic-owner", cold=2, warm=1, search="Synthetic"
         )
         _opens_a_work_that_has_no_case(origin)
+        _never_times_a_failed_evidence_read(origin)
         with pytest.raises(owner_latency_probe.ProbeRefused, match="sign_in_refused"):
             owner_latency_probe.measure(
                 origin, "not-the-password", cold=1, warm=1, search="Synthetic"

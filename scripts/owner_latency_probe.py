@@ -77,11 +77,15 @@ _TIMING = """
         clear_search: () => query('q') === null && works(),
         search: () => query('q') !== null && count().startsWith('Found '),
         pagination: () => exact('.library-pager span', 'Page 2') && !one('.library-pager[aria-busy]'),
-        // A work the round opened with no other work open: one with a review
-        // case or, for a work that matched nothing, its report.
+        // A work the round opened: one with a review case or, for a work that
+        // matched nothing, its report. The pressed row is current once the
+        // page has rendered its selection, so the work open before it cannot
+        // answer for it.
         selected_detail: () => (query('preview') ?? query('work')) !== null
+            && probe.pressed?.getAttribute('aria-current') === 'true'
             && shown(one('.workspace-detail .selected-work-header'))
             && !one('.library-work-summary-reason[role=alert]')
+            && !one('.workspace-detail .stale-build-read')
             && !Array.from(document.querySelectorAll('.workspace-detail [role=status]'))
                 .some(element => element.textContent.trim().startsWith('Loading')),
         activity_navigation: () => exact('h1,h2,h3', 'Events') && settled(),
@@ -102,11 +106,14 @@ _TIMING = """
         preparation_status: () => shown(one('.preparation-popover h2')),
     };
     const probe = window.__ownerProbe = {
-        test: null, started: null, ready: null, first: {},
+        test: null, started: null, ready: null, first: {}, pressed: null,
         arm(test) { this.test = test; this.started = null; this.ready = null; },
     };
     for (const type of ['pointerdown', 'keydown', 'input']) addEventListener(type, event => {
-        if (probe.test && probe.started === null) probe.started = event.timeStamp;
+        if (probe.test && probe.started === null) {
+            probe.started = event.timeStamp;
+            probe.pressed = event.target.closest?.('.library-work-row') ?? null;
+        }
     }, true);
     new MutationObserver(() => {
         const now = performance.now();
@@ -151,6 +158,14 @@ def request_allowed(origin: str, method: str, url: str) -> bool:
     return method in {"GET", "HEAD"} or (
         method == "POST" and parts.path in {_LOGIN, _LOGOUT}
     )
+
+
+def search_word(label: str) -> str | None:
+    """The label's first word of three letters or more, which Activity's
+    search finds in the label. Composed first, since an accent stored as a
+    mark of its own would end the word before it."""
+    words = re.findall(r"\w{3,}", unicodedata.normalize("NFC", label))
+    return words[0] if words else None
 
 
 def summary(values: list[float]) -> dict[str, object]:
@@ -302,7 +317,8 @@ class _Probe:
         self._measure(page, "search", lambda: box.fill(search))
         box.fill("")
         page.wait_for_function("() => !new URL(location.href).searchParams.has('q')")
-        rows = page.locator("button.library-work-row")
+        # A work not already open, so opening it changes the page.
+        rows = page.locator("button.library-work-row:not([aria-current])")
         following = page.locator("button.library-pager-next")
         if following.count():
             self._measure(page, "pagination", following.click)
@@ -323,11 +339,10 @@ class _Probe:
         box = page.get_by_role("searchbox", name="Search activity", exact=True)
         # A word of an event the page shows, so the search finds one.
         label = page.locator(".cm-activity-events article strong").first.inner_text()
-        # Composed, since an accent stored on its own would end the word early.
-        words = re.findall(r"\w{3,}", unicodedata.normalize("NFC", label))
+        word = search_word(label)
         self._measure(page, "activity_negative", lambda: box.fill(_NO_SUCH_WORK))
-        if words:
-            self._measure(page, "activity_search", lambda: box.fill(words[0]))
+        if word is not None:
+            self._measure(page, "activity_search", lambda: box.fill(word))
             self._reach(page, "activity_negative", lambda: box.fill(_NO_SUCH_WORK))
         else:
             self.skipped.add("activity_search")

@@ -12,6 +12,8 @@ import json
 import pytest
 import scripts.owner_latency_probe as probe
 
+from mechanical_librarian.domain.search_fold import search_fold
+
 ORIGIN = "http://192.0.2.10:8080"
 
 
@@ -102,3 +104,27 @@ def test_a_failed_run_prints_a_code_and_never_the_browsers_words(
     assert given == [(ORIGIN, "synthetic-owner")]
     assert printed.out == ""
     assert json.loads(printed.err) == {"error": "browser_failed"}
+
+
+@pytest.mark.parametrize(
+    "label",
+    (
+        # Stored decomposed: without composing, the word would stop at "Cafe",
+        # which Activity's search does not find in "Café".
+        "Cafe\u0301 Society",
+        "Ra\u0308uber Hotzenplotz",
+        "\u0130stanbul",
+        "Stra\u00dfe",
+    ),
+)
+def test_the_activity_search_word_is_found_in_its_label(label: str) -> None:
+    word = probe.search_word(label)
+
+    assert word is not None
+    assert search_fold(word) in search_fold(label)
+
+
+def test_the_activity_search_word_keeps_a_composed_accent() -> None:
+    assert probe.search_word("Cafe\u0301 Society") == "Caf\u00e9"
+    # Marks alone are no word, so the probe leaves the search out.
+    assert probe.search_word("\u0915\u093f\u0924\u093e\u092c") is None
