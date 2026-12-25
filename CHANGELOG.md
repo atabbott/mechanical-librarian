@@ -575,6 +575,15 @@ brackets are GitHub issues.
   each metadata file beside the audio that was not fully used, and says why
   (#1795).
 
+## 0.34.0 — Living library (in progress)
+
+- An audiobook's case says on Evidence why its recording was accepted: the
+  source's running time, the file's, and that they are within 90 seconds of
+  each other. When the titles matched only once something was removed or
+  ignored, such as a series name in brackets, it says what. A Title choice
+  that removes that series name when the case offers no Series choice says so,
+  and says whether Series already has the name (#1300).
+
 ## 0.33.0 — First library (in progress)
 
 - Activity's Waiting for permission, and the prepared changes the permission

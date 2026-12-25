@@ -139,6 +139,7 @@ from mechanical_librarian.domain.audio_inspection import (
     SIDECAR_FIELDS,
     AudioSidecarRefusal,
 )
+from mechanical_librarian.domain.audiobook_corroboration import tight_runtime_distance
 from mechanical_librarian.domain.cover_taste import (
     MAX_TASTE_RULE_CODE_POINTS,
     MAX_TASTE_RULE_NUMBER,
@@ -1362,6 +1363,72 @@ class _RecordingAdmissionBasis(_ClosedModel):
         return self
 
 
+class _RecordingMatchBasis(_ClosedModel):
+    """Why the sources admitted the recording (#1300): its source's running
+    time beside the file's, the band they agree within, and the production
+    that matched its title, with the series name a band rung removed."""
+
+    provider: StrictStr = Field(
+        min_length=1, max_length=128, pattern=_RECORDING_REFERENCE
+    )
+    candidate: StrictStr = Field(
+        min_length=1, max_length=128, pattern=_RECORDING_REFERENCE
+    )
+    source: StrictStr = Field(min_length=1, max_length=64)
+    file_seconds: StrictInt = Field(ge=0)
+    provider_seconds: StrictInt = Field(ge=0)
+    band_seconds: StrictInt = Field(ge=1, le=3600)
+    whole_minutes: StrictBool
+    title_match: (
+        Literal[
+            "band_parenthesized_series_name",
+            "band_order_inverted_series_prefix",
+            "band_initials_fold",
+            "band_corroborated_title_relation",
+            "local_audiobook_unabridged",
+            "provider_associated_series_suffix",
+            "author_prefix_then_underscores",
+            "latin_combining_marks",
+        ]
+        | None
+    )
+    series_name: StrictStr | None = Field(min_length=1, max_length=512)
+    # The rung removed the series' number with its name; an inverted prefix
+    # always carries one.
+    series_numbered: StrictBool
+    # The target's own Series already names it.
+    series_kept: StrictBool
+
+    @model_validator(mode="after")
+    def agrees_inside_its_band(self) -> Self:
+        exact = abs(self.file_seconds - self.provider_seconds) <= self.band_seconds
+        series_production = self.title_match in {
+            "band_parenthesized_series_name",
+            "band_order_inverted_series_prefix",
+        }
+        if (
+            exact == self.whole_minutes
+            or tight_runtime_distance(
+                self.file_seconds, self.provider_seconds, provider_minutes=True
+            )
+            > self.band_seconds
+            or (self.series_name is not None) != series_production
+            or (self.series_kept and self.series_name is None)
+            or (self.series_numbered and self.series_name is None)
+            or (
+                self.title_match == "band_order_inverted_series_prefix"
+                and not self.series_numbered
+            )
+        ):
+            raise ValueError("recording match basis is inconsistent")
+        for value in (self.provider, self.candidate):
+            if not value.strip() or any(
+                ord(character) < 32 or ord(character) == 127 for character in value
+            ):
+                raise ValueError("recording match reference is invalid")
+        return self
+
+
 _OwnerLinkProvider = Literal[
     "audible_catalog", "google_books", "hardcover", "inventaire", "open_library"
 ]
@@ -1396,6 +1463,8 @@ class _CaseDetailResponse(_ClosedModel):
     recording_identity_basis: _RecordingIdentityBasis | None
     # How the matched recording was found when its title differs (#1723).
     recording_admission_basis: _RecordingAdmissionBasis | None
+    # Why the sources admitted it: runtime and title (#1300).
+    recording_match_basis: _RecordingMatchBasis | None
     audiobook_review_scope: Literal["work", "recording"] | None
     comparison_notices: list[str]
     current: bool
@@ -1430,13 +1499,17 @@ class _CaseDetailResponse(_ClosedModel):
                 (
                     self.recording_identity_basis is not None
                     or self.recording_admission_basis is not None
+                    or self.recording_match_basis is not None
                 )
                 and self.audiobook_review_scope != "recording"
             )
             or (
                 # The two notes never meet (#1723): a running-time match leaves
                 # no chapter basis to state.
-                self.recording_admission_basis is not None
+                (
+                    self.recording_admission_basis is not None
+                    or self.recording_match_basis is not None
+                )
                 and self.recording_identity_basis is not None
             )
             or (

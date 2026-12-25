@@ -28,6 +28,7 @@ from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
     recording_admission_basis,
     recording_identity_basis,
+    recording_match_basis,
 )
 from mechanical_librarian.application.operations import StageTimer
 from mechanical_librarian.application.review_pipeline import (
@@ -178,9 +179,11 @@ from mechanical_librarian.domain.value_flags import value_flags
 # says so in `link_pending` (#2219).
 # v20: Media health names the files beside the audio that were set aside, and
 # why, in `sidecars_set_aside` (#1795).
-ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v20"]
+# v21: a recording a stated runtime admitted says why in
+# `recording_match_basis` (#1300).
+ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v21"]
 REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
-    "review-case-detail-v20"
+    "review-case-detail-v21"
 )
 
 ReviewCaseEvidenceSchemaVersion = Literal["review-case-evidence-v6"]
@@ -2216,6 +2219,25 @@ class InspectCurrentReviewCase:
                 "sidecars_set_aside": _sidecars_set_aside(report),
                 "recording_identity_basis": recording_identity_basis(report),
                 "recording_admission_basis": recording_admission_basis(report),
+                # Why the sources admitted the recording, named for the owner
+                # by its source's label (#1300).
+                "recording_match_basis": (
+                    None
+                    if (match := recording_match_basis(report)) is None
+                    else {
+                        "provider": match["provider"],
+                        "candidate": match["candidate"],
+                        "source": provider_label(match["authority"]),
+                        "file_seconds": match["file_seconds"],
+                        "provider_seconds": match["provider_seconds"],
+                        "band_seconds": match["band_seconds"],
+                        "whole_minutes": match["whole_minutes"],
+                        "title_match": match["title_match"],
+                        "series_name": match["series_name"],
+                        "series_numbered": match["series_numbered"],
+                        "series_kept": match["series_kept"],
+                    }
+                ),
                 "audiobook_review_scope": audiobook_review_scope(report),
                 "review_case_id": case.review_case_id,
                 "schema_version": REVIEW_CASE_DETAIL_SCHEMA,

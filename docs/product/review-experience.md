@@ -411,8 +411,37 @@ has a Recording source:
   ISBN …, which is stated in the EPUB in this folder."
 
 Each is followed by "Its running time closely matches this audiobook's." (for
-the ISBN, "The matched recording's running time …"). No note appears when the
-audiobook's own title and authors also found the recording.
+the ISBN, "The matched recording's running time …"). No note appears there when
+the audiobook's own title and authors also found the recording.
+
+On the case's Evidence page the same section appears for every recording whose
+stated running time matched. It gives the source's running time and this
+audiobook's and says they are within 90 seconds of each other. When they are
+that close only because the source gives whole minutes, it says so.
+
+When the titles matched only by one of these rules, a sentence before the
+running times names it:
+
+- a series name in brackets is removed, with its number when the brackets held
+  one
+- a series name and its number before the title are removed
+- full stops and spaces in an author's initials are ignored
+- "(Unabridged)" is removed
+- a series name and book number after a colon are removed
+- an author's name at the start is removed and underscores are read as spaces
+- accents are ignored
+- the title is close and the narrator or series position agrees
+
+For a series name, the sentence quotes it and says the source lists the
+recording in that series. Beside a note above, the running times replace its
+last sentence.
+
+When the series name was removed this way and the case offers no Series
+choice, a Title choice without that name says "Choosing this removes “…” from
+the title. Series already has that name." when the work's Series has it, and
+otherwise "Choosing this removes “…” from the title, and no choice here adds
+that name to Series." When the number left the title with the name, both say
+"removes “…” and its number from the title".
 
 ## Covers
 

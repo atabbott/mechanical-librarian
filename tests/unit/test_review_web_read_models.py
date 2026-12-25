@@ -4240,6 +4240,132 @@ def test_an_alternative_admission_is_attributed_in_case_and_report(web) -> None:
             _ReportDetailResponse.model_validate({**report_body, **changed})
 
 
+def _band_case_body(web, report) -> dict[str, object]:
+    case = ReviewCase.create(evaluate_report(report), report)
+    web.client.close()
+    web.client = TestClient(
+        create_transport_test_app(
+            _CloseRecordingRepository(case, report),
+            ReviewWebConfiguration(
+                tls_certificate_file="/synthetic/review.crt",
+                tls_private_key_file="/synthetic/review.key",
+                canonical_origin="https://review.test",
+                owner_password_hash_file=str(web.hash_path),
+                session_lifetime_seconds=600,
+            ),
+            clock=lambda: web.now,
+        ),
+        base_url="https://review.test",
+    )
+    web.login()
+    response = web.client.get(f"/api/v1/review-cases/{case.review_case_id}")
+    assert response.status_code == 200
+    return cast("dict[str, object]", response.json())
+
+
+def test_a_band_admission_says_why_its_recording_was_accepted(web) -> None:
+    """The case states the runtime agreement and the production (#1300)."""
+    from mechanical_librarian.application.review_web import _report_detail
+    from mechanical_librarian.interfaces.web.app import _CaseDetailResponse
+    from tests.support.band_admission import band_report
+
+    report = band_report()
+    body = _band_case_body(web, report)
+    expected = {
+        "provider": "catalogue",
+        "candidate": "audible-product-B0SYNE7P1K",
+        "source": "Audible",
+        "file_seconds": 58244,
+        "provider_seconds": 58200,
+        "band_seconds": 90,
+        "whole_minutes": False,
+        "title_match": "band_parenthesized_series_name",
+        "series_name": "Example Saga",
+        "series_numbered": False,
+        "series_kept": False,
+    }
+    assert body["schema_version"] == REVIEW_CASE_DETAIL_SCHEMA
+    assert body["recording_match_basis"] == expected
+    assert body["recording_admission_basis"] is None
+    assert body["recording_identity_basis"] is None
+    assert body["audiobook_review_scope"] == "recording"
+    # Recorded evidence keeps its own notes; the basis is the case's (#1300).
+    assert "recording_match_basis" not in _report_detail(report.to_data(), report)
+
+    _CaseDetailResponse.model_validate(body)
+    chapter = {
+        "basis": "chapter_runtime_and_structure",
+        "provider": "catalogue",
+        "candidate": "audible-product-B0SYNE7P1K",
+    }
+    for changed in (
+        {"audiobook_review_scope": "work"},
+        {"recording_identity_basis": chapter},
+        {"recording_match_basis": {**expected, "series_name": None}},
+        {"recording_match_basis": {**expected, "title_match": None}},
+        {"recording_match_basis": {**expected, "title_match": "exact"}},
+        {"recording_match_basis": {**expected, "file_seconds": 58400}},
+        {"recording_match_basis": {**expected, "band_seconds": 0}},
+        {
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_initials_fold",
+                "series_name": None,
+                "series_kept": True,
+            }
+        },
+        # A number goes only with a series name, and an inverted prefix
+        # always carries one (#1300).
+        {
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_initials_fold",
+                "series_name": None,
+                "series_numbered": True,
+            }
+        },
+        {
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_order_inverted_series_prefix",
+            }
+        },
+        {"recording_match_basis": {**expected, "series_numbered": None}},
+    ):
+        with pytest.raises(ValidationError):
+            _CaseDetailResponse.model_validate({**body, **changed})
+    _CaseDetailResponse.model_validate(
+        {
+            **body,
+            "recording_match_basis": {
+                **expected,
+                "title_match": "band_order_inverted_series_prefix",
+                "series_numbered": True,
+            },
+        }
+    )
+    # A whole-minute reading may sit past the band from the stated value.
+    _CaseDetailResponse.model_validate(
+        {
+            **body,
+            "recording_match_basis": {
+                **expected,
+                "file_seconds": 58330,
+                "whole_minutes": True,
+            },
+        }
+    )
+
+
+def test_an_alternative_admission_states_its_running_times_too(web) -> None:
+    from tests.unit.test_recording_admission_basis import _companion_report
+
+    body = _band_case_body(web, _companion_report())
+    basis = cast("dict[str, object]", body["recording_match_basis"])
+    assert basis["candidate"] == "enrichment-B0LINKED01"
+    assert basis["title_match"] is None and basis["series_name"] is None
+
+
 @pytest.mark.parametrize(
     "searched",
     (
