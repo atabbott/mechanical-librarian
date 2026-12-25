@@ -391,6 +391,13 @@ class ReviewInput(_Closed):
     cover_taste_judge_daily_requests: Annotated[StrictInt, Field(ge=1, le=50_000)] = (
         5_000
     )
+    # The daily limits on paid cover and description requests (#2773).
+    cover_observation_daily_requests: Annotated[StrictInt, Field(ge=1, le=50_000)] = (
+        5_000
+    )
+    description_rewrite_daily_requests: Annotated[StrictInt, Field(ge=1, le=50_000)] = (
+        5_000
+    )
 
     @model_validator(mode="after")
     def validate_transport(self) -> ReviewInput:
@@ -497,6 +504,8 @@ def load_configuration_document(payload: bytes) -> ApplicationConfiguration:
                 work_identity=WorkIdentityLevel(value.review.work_identity),
                 cover_taste_build_daily_requests=value.review.cover_taste_build_daily_requests,
                 cover_taste_judge_daily_requests=value.review.cover_taste_judge_daily_requests,
+                cover_observation_daily_requests=value.review.cover_observation_daily_requests,
+                description_rewrite_daily_requests=value.review.description_rewrite_daily_requests,
             ),
         )
     except ConfigurationError:

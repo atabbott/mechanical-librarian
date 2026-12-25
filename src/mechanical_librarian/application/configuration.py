@@ -175,6 +175,9 @@ class ReviewWebConfiguration:
     cover_taste_build_daily_requests: int = 8
     # The taste judge's durable daily request ceiling (#1372 PR 4, Q6).
     cover_taste_judge_daily_requests: int = 5_000
+    # The daily limits on cover comparisons and description rewrites (#2773).
+    cover_observation_daily_requests: int = 5_000
+    description_rewrite_daily_requests: int = 5_000
 
     def __post_init__(self) -> None:
         if (
@@ -231,6 +234,13 @@ class ReviewWebConfiguration:
             or not 1 <= self.cover_taste_build_daily_requests <= 100
             or type(self.cover_taste_judge_daily_requests) is not int
             or not 1 <= self.cover_taste_judge_daily_requests <= 50_000
+            or any(
+                type(value) is not int or not 1 <= value <= 50_000
+                for value in (
+                    self.cover_observation_daily_requests,
+                    self.description_rewrite_daily_requests,
+                )
+            )
         ):
             raise ConfigurationError("review web configuration is invalid")
         try:
