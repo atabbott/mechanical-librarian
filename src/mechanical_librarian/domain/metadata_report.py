@@ -4916,11 +4916,12 @@ def provider_candidate_work_identity_contradiction(
             else WorkIdentityContradiction.NOT_CONTRADICTED
         )
     target_queries = {
-        query.title.casefold()
+        without_spelling_marks(query.title).casefold()
         for query in work_query_ladder(target_title, compared_authors)
     }
     candidate_queries = {
-        query.title.casefold() for query in work_query_ladder(title, authors)
+        without_spelling_marks(query.title).casefold()
+        for query in work_query_ladder(title, authors)
     }
     return (
         WorkIdentityContradiction.UNAVAILABLE

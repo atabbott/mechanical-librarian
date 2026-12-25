@@ -3521,18 +3521,20 @@ def _series_component_is_preserved(
 ) -> bool:
     if component is None:
         return False
+    # A component of a valid title can be marks alone, which `title_key`
+    # refuses; it then matches no series name (#2554).
+    key = " ".join(without_spelling_marks(component).split()).casefold()
     target = targets[TargetDestination.SERIES]
     if target.state is TargetFieldState.VALUE and type(target.value) is tuple:
         if any(
-            type(value) is TargetSeries
-            and title_key(value.name) == title_key(component)
+            type(value) is TargetSeries and title_key(value.name) == key
             for value in target.value
         ):
             return True
     return any(
         observed.value.kind is ProposalValueKind.SERIES
         and any(
-            title_key(value.name) == title_key(component)
+            title_key(value.name) == key
             for value in cast("tuple[TargetSeries, ...]", observed.value.value)
         )
         for observed in _series_observations(report)

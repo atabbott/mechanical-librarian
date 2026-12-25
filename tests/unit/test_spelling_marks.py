@@ -335,3 +335,42 @@ def test_a_sidecar_name_keys_as_the_plain_name(spelled: str, plain: str) -> None
     from mechanical_librarian.domain.audio_sidecar_association import _text_key
 
     assert _text_key(spelled) == _text_key(plain) is not None
+
+
+def test_a_title_component_of_marks_alone_preserves_no_series() -> None:
+    """A valid title can end in a bracket holding marks alone; its component
+    then matches no series name, and the evaluation goes on (#2554)."""
+    from mechanical_librarian.domain.metadata_report import TargetSeries
+
+    series = TargetField(
+        TargetDestination.SERIES,
+        TargetFieldState.VALUE,
+        (TargetSeries("The Sequence", None),),
+    )
+    report = _report(fields=_fields("Foo (\u00ad)", series=series))
+    targets = {field.destination: field for field in report.target.fields}
+    assert normalize_title("Foo (\u00ad)") == "Foo (\u00ad)"
+    for component in ("\u00ad", "\u200d", "The Se\u2060quence"):
+        preserved = proposal_set._series_component_is_preserved(
+            component, report, targets
+        )
+        assert preserved is (component == "The Se\u2060quence")
+
+
+def test_a_marked_target_title_is_not_an_explicit_contradiction() -> None:
+    """The level path compares the title queries with marks folded on both
+    sides, as it does without them."""
+    from mechanical_librarian.domain.metadata_report import (
+        WorkIdentityContradiction,
+        provider_candidate_work_identity_contradiction,
+    )
+    from tests.unit.test_work_identity_level_admission import _complete_record
+
+    record = _complete_record(("R.F. Example",))
+    for title in ("Synthetic Title", "Syn\u00adthetic Title", "Synthetic\u200d Title"):
+        assert (
+            provider_candidate_work_identity_contradiction(
+                record, title, ("R. F. Example",), fold_initials=True
+            )
+            is WorkIdentityContradiction.UNAVAILABLE
+        ), ascii(title)
