@@ -111,16 +111,25 @@ def _names(document: str) -> object:
 # An audit row written before the run kept sent writes for their read-back
 # (#2200) has no count of them, one written before ledger format 7 has no
 # consent counts (#2184), and a row may lack both; one written before report
-# list 4 had its count (#2154) has none of them. Each holds every other key.
+# list 4 had its count (#2154) has none of them. Each holds every other key,
+# and none written before a start's own rebuild was marked (#2462) has its
+# key.
 _READBACK = {"writes_kept_for_readback"}
 _CONSENTS = {"consents_added", "consents_carried"}
+_REBUILT = {"rebuilt_at_start"}
 _EARLIER_COUNT_KEYS = tuple(
     sorted(set(regeneration._COUNT_KEYS) - missing)
     for missing in (
-        _READBACK,
-        _CONSENTS,
-        _READBACK | _CONSENTS,
-        _READBACK | _CONSENTS | {"covers_unwritten"},
+        _REBUILT,
+        *(
+            _REBUILT | earlier
+            for earlier in (
+                _READBACK,
+                _CONSENTS,
+                _READBACK | _CONSENTS,
+                _READBACK | _CONSENTS | {"covers_unwritten"},
+            )
+        ),
     )
 )
 

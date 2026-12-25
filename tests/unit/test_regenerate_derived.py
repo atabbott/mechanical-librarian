@@ -1983,6 +1983,9 @@ class _Session:
         assert inspection is self.inspection
         self.written.append(f"regenerate retire_pending={retire_pending}")
 
+    def rebuilt_at_start(self) -> bool:
+        return False
+
     def close(self) -> None:
         pass
 
@@ -1991,7 +1994,8 @@ class _Store:
     def __init__(self, session: _Session) -> None:
         self.session = session
 
-    def admit(self) -> _Session:
+    def admit(self, *, refused: bool = False) -> _Session:
+        assert refused is False
         return self.session
 
 

@@ -169,6 +169,10 @@ _COUNT_KEYS = (
     "covers_unwritten",
     "derived_objects_dropped",
     "derived_objects_recreated",
+    # 1 when the run was a start's own rebuild of derived state the open
+    # refused (#2462), so the next start does not rebuild it again. An audit
+    # row written before it has no such key.
+    "rebuilt_at_start",
     "stopped_for_owner",
     # Writes that may have reached Audiobookshelf, kept for their read-back
     # (#2200). An audit row written before it has no such key.
@@ -432,7 +436,10 @@ class SQLiteRegenerationStore:
         self._clock = clock
         self._reset_key = secrets.token_bytes(32)
 
-    def admit(self) -> SQLiteRegenerationSession:
+    def admit(self, *, refused: bool = False) -> SQLiteRegenerationSession:
+        """With `refused`, the server's open refused this build's database:
+        admission checks it as for a run that regenerates, and the run's
+        audit row says it was the start's own rebuild (#2462)."""
         path = self._database
         if not os.path.lexists(path):
             raise RegenerationRefusal(Refusal.NO_DATABASE)
@@ -471,10 +478,16 @@ class SQLiteRegenerationStore:
         connection: sqlite3.Connection | None = None
         try:
             with _named_failures(binding.parent_descriptor, binding.descriptor):
-                connection, held = self._admitted(binding)
+                connection, held = self._admitted(binding, refused=refused)
             # Admission is never lent to a dependent: no schema attestation.
             session = SQLiteRegenerationSession(
-                connection, binding, self._clock, started_at, held, self._reset_key
+                connection,
+                binding,
+                self._clock,
+                started_at,
+                held,
+                self._reset_key,
+                refused=refused,
             )
         except BaseException:
             if connection is not None:
@@ -485,7 +498,7 @@ class SQLiteRegenerationStore:
 
     @staticmethod
     def _admitted(
-        binding: _LinuxDatabaseBinding,
+        binding: _LinuxDatabaseBinding, *, refused: bool
     ) -> tuple[sqlite3.Connection, _HeldCopy | None]:
         """Validation points 2 and 3 over the bound database; the connection
         they admit, ready for the run, and the held restore point the
@@ -508,7 +521,8 @@ class SQLiteRegenerationStore:
             held = None
             # A database of this build has nothing to regenerate: the run
             # writes nothing, so it needs neither the reserve nor the copy.
-            if not _up_to_date(connection):
+            # One the open refused is regenerated, so it needs both.
+            if refused or not _up_to_date(connection):
                 # The scratch copy is the run's first write: the free-space
                 # refusal comes before it, never a full volume met while copying.
                 free, needed = _space(binding.parent_descriptor, binding.descriptor)
@@ -854,9 +868,12 @@ class SQLiteRegenerationSession:
         started_at: int,
         held: _HeldCopy | None,
         reset_key: bytes,
+        *,
+        refused: bool = False,
     ) -> None:
         self._connection = connection
         self._reset_key = reset_key
+        self._refused = refused
         self._binding = binding
         self._clock = clock
         self._started_at = started_at
@@ -888,6 +905,19 @@ class SQLiteRegenerationSession:
         objects."""
         with self._named_failures():
             return _up_to_date(self._connection)
+
+    def rebuilt_at_start(self) -> bool:
+        """The derived state is from this build's own rebuild at a start
+        whose open refused it: no regeneration ran since, so another would
+        leave the same."""
+        with self._named_failures():
+            row = self._connection.execute(
+                "SELECT regeneration.build_version,json_extract("
+                "regeneration.counts_document,'$.rebuilt_at_start') "
+                "FROM derived_regenerations regeneration JOIN ledger_meta meta "
+                "ON regeneration.derived_epoch_after=meta.derived_epoch"
+            ).fetchone()
+        return row is not None and row[0] == __version__ and row[1] == 1
 
     def free_space(self) -> tuple[int, int]:
         """Free space counts the held restore point admission found the run
@@ -1376,6 +1406,7 @@ class SQLiteRegenerationSession:
             "derived_schema_digest FROM ledger_meta WHERE singleton=1"
         ).fetchone()
         counts = dict.fromkeys(_COUNT_KEYS, 0)
+        counts["rebuilt_at_start"] = int(self._refused)
         counts["derived_objects_dropped"] = _drop_derived(
             connection,
             ledger_objects_at(before[0], LEDGER_FORMAT_VERSION, build.ledger_objects),
