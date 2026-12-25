@@ -21,9 +21,9 @@ from mechanical_librarian.domain.work_identity import (
 
 _LEADING_MARKS: Final = re.compile(r"\A[^\w#]+")
 # Text after a number that names the series the number belongs to: "of the
-# Stormfall Saga", "(Stone Saga)".
+# Stormfall Saga", "(Stone Saga)". After a colon, "in" and "der" open a name.
 _SERIES_LABEL: Final = re.compile(
-    r"\W*(?:[(\[【「『《〈«]|\b(?:of|in|from|von|der|des|van|de|du|di|del|della)\b)"
+    r"\W*[(\[【「『《〈«]|\s*(?:of|in|from|von|der|des|van|de|du|di|del|della)\b"
 )
 
 
@@ -41,11 +41,11 @@ _COUNT_WORD = _either(
     | {"seventeen", "eighteen", "nineteen", "twenty"}
 )
 # One volume number at the start of a title's remaining text, in its comparison
-# form: "book 2", "book 2 of 3", "#2", "band ii", "part two", "t. 2",
+# form: "book 2", "book 2a", "book 2 of 3", "#2", "band ii", "part two", "t. 2",
 # "2. kötet", "第2巻", "上", "2" or "ii". Four digits are a year.
 _VOLUME: Final = re.compile(
-    rf"(?:{_MARKER} ?(?:{_COUNT}|[ivxl]{{1,7}}|{_COUNT_WORD})(?!\w)"
-    rf"|[tv]\.? ?{_COUNT}(?!\w)"
+    rf"(?:{_MARKER} ?(?:{_COUNT}[a-z]?|[ivxl]{{1,7}}|{_COUNT_WORD})(?!\w)"
+    rf"|[tv]\.? ?{_COUNT}[a-z]?(?!\w)"
     rf"|{_COUNT}\.? {_WORD}(?!\w)"
     rf"|(?:第|제) ?{_CJK_NUMBER} ?[巻卷部册冊集話话章篇權권부편]"
     rf"|{_CJK_NUMBER} ?[巻卷册冊권]"

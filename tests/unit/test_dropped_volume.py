@@ -38,6 +38,7 @@ from tests.support.evidence_led_titles import isbn_title_report, publish_title_c
         "Stone Saga, Book 2 of 3",
         "Stone Saga (Teil 2 von 3)",
         "Stone Saga, Nr. 2",
+        "Stone Saga, Vol. 1A",
         "Stone Saga «Tome 2»",
         "Stone Saga / Band 2",
     ),
@@ -122,7 +123,7 @@ def test_a_volume_with_its_own_name_is_not_reduced_to_its_series() -> None:
 
     assert leaves_only_the_series(current, "Stone Saga", ("Stone Saga",))
     # The book's own name may hold the series' name, whole or inside a word.
-    for own in ("Earthfall", "Earth-Born", "The Earth Returns"):
+    for own in ("Earthfall", "Earth-Born", "The Earth Returns", "In Earth"):
         assert leaves_only_the_series(f"Earth, Book 2: {own}", "Earth", ("Earth",))
     assert leaves_only_the_series("탑 제3권 탑돌이", "탑", ("탑",))
     # Nothing says "Stone Saga" is a series, so the rest may be a subtitle.
