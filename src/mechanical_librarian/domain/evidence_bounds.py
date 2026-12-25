@@ -367,8 +367,38 @@ def replace_forbidden_codepoints(value: str) -> str:
     return _FORBIDDEN_CODEPOINTS.sub(REPLACEMENT_CHARACTER, value)
 
 
+def is_source_text_sentinel(value: str) -> bool:
+    """`value` reads as the marker that stands for withheld source text."""
+    return _SOURCE_TEXT_SENTINEL.fullmatch(value) is not None
+
+
+# The fixed contributor roles a book's own evidence names
+# (opening-ebook-evidence.md). A contributor keeps all of them, joined with
+# `+`, which can pass the free-text role bound: every one is 94 characters.
+BIBLIOGRAPHIC_ROLES = frozenset(
+    {
+        "author",
+        "editor",
+        "translator",
+        "illustrator",
+        "foreword",
+        "designer",
+        "photographer",
+        "cartographer",
+        "adapter",
+        "other",
+    }
+)
+
+
+def _joined_bibliographic_roles(value: str) -> bool:
+    roles = value.split("+")
+    return len(set(roles)) == len(roles) and set(roles) <= BIBLIOGRAPHIC_ROLES
+
+
 def validate_role_projection(value: object, label: str = "contributor role") -> str:
-    """Accept a bounded public role or one exact source-text sentinel."""
+    """Accept a bounded public role, distinct fixed roles joined with `+`,
+    or one exact source-text sentinel."""
 
     if type(value) is not str:
         raise EvidenceValueError(f"{label} must be text")
@@ -376,6 +406,8 @@ def validate_role_projection(value: object, label: str = "contributor role") -> 
         return value
     if _SOURCE_TEXT_SENTINEL_PREFIX.match(value):
         raise EvidenceValueError(f"{label} has a malformed source-text sentinel")
+    if _joined_bibliographic_roles(value):
+        return value
     return validate_projection_text(value, label, 64)
 
 

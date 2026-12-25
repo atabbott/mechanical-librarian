@@ -1045,6 +1045,34 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Text boxes on the sign-in and setup pages have the darker edge the
+  workspace's text boxes already have, so their outline is clear in both
+  themes. Hint text in search boxes and fields, such as "Search works...", is
+  darker in light and lighter in dark, where it was hard to read. A work's
+  More menu now stays on screen: with large text on a phone, and on a work
+  that has no Find this book, it ran off the left edge and History could not
+  be read (#2353).
+- The stylesheet follows the design page again in four places. The text boxes
+  for your own value, Find this book, Settings and the Activity page number
+  stand on the same bright ground as the search boxes. An open dropdown list
+  and the Attention drawer cast the standard soft shadow, which in the dark
+  theme replaces a pale glow. A cover's key number and the dot beside the
+  preparation summary no longer cast a shadow of their own (#2431).
+- An EPUB that fails the same way on every scan no longer ends as "internal
+  failure", which tells the owner to scan again. One whose compressed
+  opening document is corrupt is read without evidence from that document
+  ("no applicable evidence"), and one whose archive has a file name holding
+  a control or text-direction character is refused as a malformed package
+  ("parser refused"). Folder entries are not affected (#2439).
+- **Derived regeneration required.** Four kinds of book content are handled
+  instead of ending the book as "internal failure" or "unknown": a
+  contributor keeps every role, up to all ten, joined with "+" and shown on
+  the report page; a series position
+  thousands of digits long is reported as oversized and withheld; text that
+  looks like the product's own withheld-text marker is withheld like other
+  unsafe text, in the opening and back pages; and a package identifier
+  in non-ASCII digits, such as fullwidth or superscript ones, is never read
+  as a valid ISBN, with a labelled one kept as an invalid ISBN (#2439).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).
@@ -1140,6 +1168,12 @@ brackets are GitHub issues.
   sources disagree. Choose the value yourself" says it once. A current value
   that no source confirms now gives its reason: "No source confirms the
   current value, so changing it is left to you." (#2321).
+- Pressing Tab just after typing a Library search now keeps focus on the
+  control you moved to. Library used to move focus to its header when the
+  search was applied, about 150 ms later, so your next key went there
+  instead. The same holds after Clear search, in Library or the Attention
+  queue, and after closing Attention with its toggle. Opening Attention
+  still moves focus to the queue's heading (#2287).
 - Resuming preparation now reads every work whose book link changed while
   preparation was paused: a work you linked, a link you changed or withdrew,
   and links from an imported identifiers file. Such a work waited, with no

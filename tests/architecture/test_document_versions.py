@@ -189,7 +189,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.application.review_web",
         "REVIEW_REPORT_DETAIL_SCHEMA",
-        "review-report-detail-v8",
+        "review-report-detail-v9",
     ),
     (
         "mechanical_librarian.domain.shadow_review_actions",
@@ -300,7 +300,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.epub_opening",
         "EPUB_OPENING_EXTRACTOR_VERSION",
-        "epub-opening-v5",
+        "epub-opening-v6",
     ),
     (
         "mechanical_librarian.domain.epub_opening",

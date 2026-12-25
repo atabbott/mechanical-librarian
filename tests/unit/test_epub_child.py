@@ -42,6 +42,7 @@ from mechanical_librarian.adapters.evidence_extractors.process import (
 from mechanical_librarian.adapters.persistence.cover_artifacts import CoverArtifactStore
 from mechanical_librarian.application.configuration import MediaMountConfiguration
 from mechanical_librarian.application.metadata_report import ItemInspectionError
+from mechanical_librarian.application.review_pipeline import inspection_failure_code
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain.cover_evidence import (
     CoverSource,
@@ -3327,3 +3328,227 @@ def test_an_archive_read_differently_from_its_validation_is_malformed(
     assert inspection.outcome is EpubInspectionOutcome.MALFORMED
     assert inspection.facts == ()
     assert cover == ({"state": "invalid_declaration"}, None)
+
+
+# --- Books the reader refuses must end in a named outcome ----------------------
+
+_TITLE_PAGE = (
+    '<section epub:type="titlepage"><h1 epub:type="fulltitle">{}</h1></section>'
+)
+
+
+def _book(
+    metadata: str = "",
+    *,
+    body: str = "<p>ordinary synthetic prose</p>",
+    extra: tuple[tuple[str, bytes, int], ...] = (),
+) -> bytes:
+    """A one-chapter EPUB 3 with `metadata` added to its package."""
+    package = _opening_package(
+        items=(("c", "c.xhtml", "application/xhtml+xml", ""),), spine=("c",)
+    ).replace(b"  </metadata>", metadata.encode("utf-8") + b"\n  </metadata>")
+    return _opening_epub(
+        package=package,
+        entries=(("EPUB/c.xhtml", _xhtml(body), zipfile.ZIP_DEFLATED), *extra),
+    )
+
+
+def _written_by_child(value: bytes) -> EpubInspection:
+    """What the child writes for `value`, in this process: its inspection
+    after the report's round trip, or `internal_failure` for any exception,
+    as `epub_child.main` does. A worktree's child would import another
+    checkout, so the real one is not run here."""
+    digest = hashlib.sha256(value).hexdigest()
+    request = replace(
+        _request(value),
+        target=TargetId(
+            AdapterId("local-epub"),
+            ConnectionId("local"),
+            LibraryId("local"),
+            ExternalItemId(digest),
+        ),
+        file=FileReference("local", digest + ".epub"),
+        expected_source=Fingerprint("sha256", SchemaVersion("local-file-v1"), digest),
+    )
+    try:
+        package, opening, *rear = child._inspect_bundle(
+            request,
+            replace(request, capability=EpubPackageCapability.PACKAGE),
+            EpubOpeningLimits(),
+        )
+        inspection = (
+            EpubInspection(opening.outcome, None)
+            if package is None
+            else child._inspection(package, opening, rear[0] if rear else ())
+        )
+        return EpubInspection.from_json(inspection.to_json())
+    except Exception:
+        return EpubInspection(EpubInspectionOutcome.INTERNAL_FAILURE, None)
+
+
+def _read_by_parent(tmp_path: Path, value: bytes) -> tuple[str, tuple[Any, ...]]:
+    """The owner-facing outcome code of `value` through the parent's own
+    inspector, and the claims it kept. A claim the parent refuses is the
+    pipeline's `unknown`."""
+    (tmp_path / "book.epub").write_bytes(value)
+    written = _written_by_child(value)
+    with patch.object(isolated_epub, "run_epub_inspector_child", return_value=written):
+        try:
+            result = composition.IsolatedEpubInspector(
+                CoverArtifactStore(tmp_path / "artifacts")
+            ).inspect(
+                MediaMountConfiguration("books", str(tmp_path), "/library", True),
+                "book.epub",
+                len(value) + 1,
+            )
+        except ItemInspectionError as error:
+            if isinstance(error.outcome, EpubInspectionOutcome):
+                return inspection_failure_code(error.outcome), ()
+            return "unknown", ()
+    return "success", result.claims
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "EPUB/a\x01b.png",
+        "EPUB/a\x7fb.png",
+        "EPUB/a\nb.png",
+        "EPUB/a\tb.png",
+        "EPUB/a\u202eb.png",
+    ],
+    ids=["c0", "delete", "line_feed", "tab", "direction_override"],
+)
+def test_a_member_name_with_a_control_or_direction_character_is_malformed(
+    tmp_path: Path, name: str
+) -> None:
+    """The archive check admitted names the opening pass then refused when
+    naming each document, which ended the book as an internal failure. The
+    archive check now refuses them: a malformed package."""
+    value = _book(extra=((name, b"\x89PNG\r\n\x1a\n", zipfile.ZIP_STORED),))
+    assert _read_by_parent(tmp_path, value)[0] == "parser_refused"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "EPUB/a\u200db.png",
+        "EPUB/a\u00adb.png",
+        "EPUB/caf\u00e9.png",
+        "EPUB/a\tb/",
+        "EPUB/dir\u202e/",
+    ],
+    ids=["joiner", "soft_hyphen", "accent", "folder_tab", "folder_direction"],
+)
+def test_a_member_name_the_opening_pass_reads_is_still_admitted(
+    tmp_path: Path, name: str
+) -> None:
+    """Names the rule admits, and folders, which get no resource identity,
+    whatever their name holds."""
+    data = b"" if name.endswith("/") else b"\x89PNG\r\n\x1a\n"
+    value = _book(extra=((name, data, zipfile.ZIP_STORED),))
+    assert _read_by_parent(tmp_path, value)[0] == "success"
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        "\uff19\uff17\uff18\uff10\uff13\uff10\uff16\uff14\uff10\uff16\uff11\uff15\uff17",
+        "\u00b2" * 10,
+        "\u00b2" * 13,
+        "978\u0660306406157",
+        "urn:isbn:\uff19\uff17\uff18\uff10\uff13\uff10\uff16\uff14\uff10\uff16\uff11\uff15\uff17",
+    ],
+    ids=[
+        "fullwidth_isbn_13",
+        "superscript_10",
+        "superscript_13",
+        "arabic_indic_digit",
+        "labelled_fullwidth",
+    ],
+)
+def test_an_identifier_in_other_digits_is_not_an_isbn(
+    tmp_path: Path, identifier: str
+) -> None:
+    """Only ASCII digits make an ISBN, as the report's own check says: a
+    package identifier written in other digits is never a valid ISBN, and
+    the book reads."""
+    value = _book(f"<dc:identifier>{identifier}</dc:identifier>")
+    outcome, claims = _read_by_parent(tmp_path, value)
+    assert outcome == "success"
+    assert not [claim for claim in claims if claim.checksum.startswith("valid_isbn")]
+
+
+# Longest first, so six already pass the old bound.
+_ALL_ROLES = ("pht", "ctg", "ill", "trl", "dsr", "aui", "adp", "edt", "aut", "zzz")
+
+
+@pytest.mark.parametrize("count", [6, 10], ids=["six", "every"])
+def test_a_contributor_keeps_every_role_however_many(
+    tmp_path: Path, count: int
+) -> None:
+    """A contributor keeps all their roles (opening-ebook-evidence.md). Six
+    or more did not fit the role bound and ended the book as an internal
+    failure."""
+    refinements = "".join(
+        f'<meta refines="#c1" property="role" scheme="marc:relators">{role}</meta>'
+        for role in _ALL_ROLES[:count]
+    )
+    value = _book(f'<dc:contributor id="c1">Many Hats</dc:contributor>{refinements}')
+    outcome, claims = _read_by_parent(tmp_path, value)
+    assert outcome == "success"
+    (role,) = [claim.role for claim in claims if claim.observed == "Many Hats"]
+    assert role is not None
+    assert len(role.split("+")) == count
+
+
+@pytest.mark.parametrize("digits", [5000, 4301], ids=["5000", "4301"])
+def test_a_group_position_past_the_integer_digit_limit_reads(
+    tmp_path: Path, digits: int
+) -> None:
+    """A collection position too long for Python to convert ended the book
+    as an internal failure. The book now reads."""
+    value = _book(
+        '<meta property="belongs-to-collection" id="s1">Saga</meta>'
+        '<meta refines="#s1" property="collection-type">series</meta>'
+        f'<meta refines="#s1" property="group-position">{"9" * digits}</meta>'
+    )
+    assert _read_by_parent(tmp_path, value)[0] == "success"
+
+
+def test_a_title_that_reads_as_the_withheld_text_marker_is_withheld(
+    tmp_path: Path,
+) -> None:
+    """Opening text equal to the marker that stands for withheld text was
+    written as a valid title, which the parent refuses, so the book ended as
+    unknown. It is withheld like any other unsafe text, and the book reads."""
+    marker = "unsafe-source-text-sha256:" + "a" * 64
+    value = _book(body=_TITLE_PAGE.format(marker))
+    outcome, claims = _read_by_parent(tmp_path, value)
+    assert outcome == "success"
+    assert all(
+        claim.observed != marker or claim.state is not FieldState.VALID
+        for claim in claims
+    )
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<h1 epub:type="fulltitle">{}</h1>',
+        "<p>Publisher: {}</p>",
+        "<p>Edited by {}</p>",
+    ],
+    ids=["title", "publisher", "credit"],
+)
+def test_back_matter_holding_the_withheld_text_marker_is_skipped(
+    tmp_path: Path, markup: str
+) -> None:
+    """The back pages are read like the opening: text holding the marker
+    is skipped like other unsafe text, and the book reads."""
+    marker = "unsafe-source-text-sha256:" + "a" * 64
+    request, _ = _bundle(_xhtml("<p>All rights reserved</p>" + markup.format(marker)))
+    value = request.source.read_at(0, request.source.length)
+    outcome, claims = _read_by_parent(tmp_path, value)
+    assert outcome == "success"
+    assert all(marker not in claim.observed for claim in claims)
