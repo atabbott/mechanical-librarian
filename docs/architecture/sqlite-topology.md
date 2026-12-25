@@ -416,9 +416,16 @@ rendered from. It grants no authority and feeds no write.
 Trigger classification reads the live schema with `pragma_table_list`
 (SQLite 3.37 or later).
 
-Activity also keeps its last prepared counts and the permission check's plan
-examples (a read of at most 100 rows) on that connection and serves them only
-while the revision and file identity are unchanged. A refusal is never kept.
+Activity also keeps its last prepared counts, its count of stopped writes to
+retry and the permission check's plan examples (a read of at most 100 rows) on
+that connection. It serves them while the revision and file identity are
+unchanged, or when only Library visits have committed since (#2517): a visit
+writes `library_visit` alone, which none of the three reads. The visit reads the
+file's change counter and identity under its write lock and, once committed,
+records on the root binding that its commit alone followed. The reader compares
+the state it reads under its own shared lock. Any other commit, a file whose
+identity moved or a reader with no binding counts again. A refusal is never
+kept.
 
 The write plan file has its own query-only reader, beside the history and
 permission readers, so a download neither waits for nor holds up either. A

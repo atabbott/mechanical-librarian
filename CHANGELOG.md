@@ -1894,6 +1894,11 @@ brackets are GitHub issues.
   write worker meets an error it did not expect, such as another task holding
   the database. The next pass tries again; a change sent while its record could
   not be saved is read back from Audiobookshelf, never sent twice (#2623).
+- On a large library, Library no longer recounts every prepared change each
+  time it is opened. The check for write permission that it waits for reads
+  only the counts it states, and opening Library no longer discards the count
+  kept from the last time. After any other saved change it still counts again
+  (#2517).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
