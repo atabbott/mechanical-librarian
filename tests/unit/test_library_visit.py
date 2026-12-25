@@ -28,8 +28,7 @@ from mechanical_librarian.domain.library_visit import (
     ListingPositions,
     record_library_use,
 )
-from tests.support.review_cases import _report
-from tests.unit.test_library_progress import _admit, _at
+from tests.support.review_cases import _admit, _at, _report
 from tests.unit.test_review_pipeline import (
     _PRODUCER,
     _entry,

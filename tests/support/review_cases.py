@@ -3,10 +3,15 @@
 Seven test modules published the same synthetic report through this
 builder by importing it from another module's tests. It lives here so a
 cohort can build a review case without importing a sibling cohort.
+`_at` moves a report to another library and item, and `_admit` publishes
+one and admits its review case, for tests that read Library across several.
 """
+
+from __future__ import annotations
 
 import hashlib
 import sqlite3
+from typing import TYPE_CHECKING
 
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
@@ -22,6 +27,12 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
     default_target_fields,
 )
+from mechanical_librarian.domain.proposal_set import evaluate_report
+
+if TYPE_CHECKING:
+    from mechanical_librarian.adapters.persistence.metadata_reports import (
+        SQLiteMetadataReportRepository,
+    )
 
 
 def _report(
@@ -130,3 +141,23 @@ def record_terminal_work(
         "report_id=?,outcome='evidence_only',updated_at=? WHERE work_id=?",
         (report.report_id, updated_at, work_id),
     )
+
+
+def _at(source: MetadataReport, library: str, item: str) -> MetadataReport:
+    return MetadataReport.create(
+        target=TargetFacts(
+            source.target.connection, library, item, source.target.fields
+        ),
+        file=source.file,
+        local_claims=source.local_claims,
+        local_reasons=source.local_reasons,
+        providers=source.providers,
+        cover_sources=source.cover_sources,
+    )
+
+
+def _admit(repository: SQLiteMetadataReportRepository, report: MetadataReport) -> None:
+    repository.publish(report, lambda: True)
+    proposal = evaluate_report(report)
+    repository.publish_proposal(proposal)
+    repository.admit_review_case(proposal)

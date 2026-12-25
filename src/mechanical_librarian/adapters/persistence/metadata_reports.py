@@ -999,10 +999,14 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._field_effect_activity.field_effect_authority_is_current(authority)
 
     def previous_field_values(
-        self, connection: str, library: str, work_id: str
+        self,
+        connection: str,
+        library: str,
+        work_id: str,
+        reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]:
         return self._field_effect_activity.previous_field_values(
-            connection, library, work_id
+            connection, library, work_id, reading
         )
 
     def written_field_values(
@@ -1495,9 +1499,15 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._field_effects.pending_field_effect_cleanups(limit)
 
     def pending_field_effect_plan_ids(
-        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+        self,
+        limit: int,
+        *,
+        served: frozenset[tuple[str, str]] | None = None,
+        interrupted: bool = False,
     ) -> tuple[str, ...]:
-        return self._field_effects.pending_field_effect_plan_ids(limit, served=served)
+        return self._field_effects.pending_field_effect_plan_ids(
+            limit, served=served, interrupted=interrupted
+        )
 
     def complete_field_effect_cleanup(self, plan_id: str, changed_at: int) -> None:
         self._field_effects.complete_field_effect_cleanup(plan_id, changed_at)
@@ -3593,7 +3603,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     @local_operation
     def has_first_boot_preparation(self) -> bool:
-        """Read explicit setup-origin scan identities without inferring store history."""
+        """Read whether setup's first preparation is still the one to show.
+
+        A scan setup started says so by its identity. A store with no scan at
+        all has not started one: a stop between saving setup and recording the
+        first scan leaves it so (#2588). A regeneration removes scans too, so
+        a store that has had one is not read that way.
+        """
         acknowledged = self._connection.execute(
             "SELECT first_boot_acknowledged FROM review_preparation_owner_control WHERE singleton=1"
         ).fetchone()
@@ -3602,6 +3618,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         rows = self._connection.execute(
             "SELECT scan_id,connection_name,library_name FROM review_preparation_scans"
         ).fetchall()
+        if not rows:
+            return (
+                self._connection.execute(
+                    "SELECT 1 FROM derived_regenerations LIMIT 1"
+                ).fetchone()
+                is None
+            )
         return any(
             is_first_boot_scan_id(scan_id, connection, library)
             for scan_id, connection, library in rows
