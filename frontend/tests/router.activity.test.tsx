@@ -2719,6 +2719,48 @@ describe('Activity route', () => {
     expect(fiction.previousElementSibling).toHaveTextContent(/^fiction2 prepared · /u)
   })
 
+  it('offers no library whose only prepared changes an earlier version decided (#1261)', async () => {
+    // Permission for fiction would write nothing, so the review does not offer
+    // it, while audio's one change it would write is offered.
+    const initial = activity({
+      configured_libraries: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          prepared: { automatic: 2, human: 0, total: 2, stale_manifest: 2 },
+        },
+        {
+          connection: 'primary',
+          library: 'audio',
+          prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
+        },
+      ],
+      capabilities: [
+        earlierVersionCapability('fiction', 0),
+        earlierVersionCapability('audio', 1),
+      ],
+      waiting: {
+        applying: 0,
+        awaiting_permission: 1,
+        held_for_recovery: 0,
+        retrying: 0,
+        scheduled: 0,
+      },
+    })
+    const user = userEvent.setup()
+    renderRoute('/activity', {
+      ...createHttp(),
+      getActivity: vi.fn(async () => initial),
+      getActivityPermissionReadiness: vi.fn(async () => permissionReadiness(initial)),
+      getActivityConsent: vi.fn(async () => consentOf(initial)),
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'Review write permissions' }))
+    const fiction = await screen.findByRole('checkbox', { name: /^fiction0 prepared · /u })
+    expect(fiction).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: /^audio1 prepared · /u })).toBeEnabled()
+  })
+
   it('never says no action is required while its own prepared work awaits consent', async () => {
     const user = userEvent.setup()
     const initial = activity({

@@ -422,7 +422,10 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const enabled = data.enabled_libraries
   const capability = (library: string) =>
     permission?.capabilities.find((item) => item.library === library)
-  const preparedCount = (library: ActivityLibraryView) => library.prepared?.total ?? 0
+  // What permission would write, as the review's library line says: a change
+  // an earlier version decided is never written, so it offers nothing (#1261).
+  const preparedCount = (library: ActivityLibraryView) =>
+    (library.prepared?.total ?? 0) - (library.prepared?.stale_manifest ?? 0)
   const consentCandidates = configured.filter((item) =>
     (capability(item.library)?.destinations ?? []).some(
       (destination) => destination.state === 'allowed' && !destination.consented,
