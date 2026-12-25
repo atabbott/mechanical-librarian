@@ -1108,6 +1108,11 @@ brackets are GitHub issues.
   "Reloading did not help. Check that the Mechanical Librarian service is
   running, then reload." The reload now asks for the page's files afresh.
   Pages load as fast as before (#2596).
+- In Firefox and Safari, moving keyboard focus to a control that sits behind
+  the floating bar for unsaved changes now scrolls the control clear of it.
+  The control used to stay partly covered, as with "Save cover settings" and
+  the Audiobook operations choices on Policy, Curation. Chrome already did
+  this and is unchanged (#2672).
 - A change that ends in an unexpected error is always undone and lets go of
   the database. Before, some of them could leave it held until a restart, and
   a change reported as saved after that could be lost (#2538, #2594).
