@@ -180,7 +180,7 @@ function WorkEvidence({ detailUrl }: { detailUrl: string }) {
             <div key={key}>
               <dt>{row.term}</dt>
               <dd>
-                {row.value}
+                <bdi>{row.value}</bdi>
                 <small>{row.note}</small>
               </dd>
             </div>
@@ -259,9 +259,11 @@ export function WorkSummary({ work }: { work: LibraryWorkView }) {
       <header className="selected-work-header" tabIndex={-1} data-route-focus="true">
         <BookMark title={work.title} cover={work.cover} />
         <div>
-          <h2>{work.title}</h2>
+          <h2>
+            <bdi>{work.title}</bdi>
+          </h2>
           <p>
-            {authorLine(work)} · {work.libraryDisplayName ?? work.library} ·{' '}
+            <bdi>{authorLine(work)}</bdi> · {work.libraryDisplayName ?? work.library} ·{' '}
             {mediaKindLabels[work.mediaKind]}
           </p>
         </div>
@@ -296,7 +298,7 @@ export function WorkSummary({ work }: { work: LibraryWorkView }) {
                     {field.value}
                   </FormattedDescription>
                 ) : field.state === 'value' ? (
-                  valueText(field.destination, field.value)
+                  <bdi>{valueText(field.destination, field.value)}</bdi>
                 ) : (
                   field.value
                 )}

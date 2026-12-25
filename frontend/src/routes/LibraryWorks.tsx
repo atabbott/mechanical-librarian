@@ -366,8 +366,12 @@ const LibraryWorkRow = ({
     <>
       <BookMark title={work.title} cover={work.cover} />
       <span className="library-work-copy">
-        <strong className="library-work-title">{work.title}</strong>
-        <span className="library-work-author">{authorLine(work)}</span>
+        <strong className="library-work-title">
+          <bdi>{work.title}</bdi>
+        </strong>
+        <span className="library-work-author">
+          <bdi>{authorLine(work)}</bdi>
+        </span>
         <span className="library-work-origin">
           {work.libraryDisplayName ?? work.library} · {mediaKindLabels[work.mediaKind]}
         </span>

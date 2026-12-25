@@ -1271,7 +1271,7 @@ describe('Policy route', () => {
     expect(within(group).getByText('Filled')).toBeVisible()
     expect(within(group).getByText('1 work')).toBeVisible()
     const row = within(group).getByRole('listitem')
-    expect(within(row).getByText('Recording book').tagName).toBe('STRONG')
+    expect(within(row).getByText('Recording book').closest('strong')).not.toBeNull()
     expect(within(row).getByText('Audiobook')).toBeVisible()
     // Under Ask me nothing is written: the value is left to the owner.
     expect(rowValues(row)).toEqual({

@@ -12,7 +12,7 @@ import type {
   UpgradeNoticeView,
 } from '../api/http'
 import { bookSearch } from '../coverDecision'
-import { destinationLabel, destinationPhrase, listPhrase } from '../labels'
+import { destinationLabel, destinationPhrase, isolated, listPhrase } from '../labels'
 import { useLibraryName } from '../libraryNames'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useKeptUntil } from '../restorePointDay'
@@ -190,7 +190,7 @@ const SetAsideWork = ({
   const text =
     item.title === null
       ? upgradeNoticeCopy.untitledWork(field, libraryName(item.library))
-      : `${item.title}${upgradeNoticeCopy.workField(field)}`
+      : `${isolated(item.title)}${upgradeNoticeCopy.workField(field)}`
   return (
     <li {...focusable}>
       {item.review_case_id === null ? (

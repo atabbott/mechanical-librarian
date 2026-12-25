@@ -2721,7 +2721,9 @@ describe('Library route', () => {
     await user.click(await screen.findByRole('button', { name: /^A Book\./u }))
     expect(await screen.findByRole('heading', { level: 2, name: 'A Book' })).toBeVisible()
     expect(screen.queryByText('item-1')).toBeNull()
-    expect(screen.getByText('Author details unavailable · Books · Ebook (EPUB)')).toBeVisible()
+    expect(
+      screen.getByText(wholeText('Author details unavailable · Books · Ebook (EPUB)')),
+    ).toBeVisible()
     expect(http.getCaseDetail).toHaveBeenCalledWith('case-1', expect.any(AbortSignal), 'foreground')
     expect(screen.getByRole('link', { name: 'Evidence' })).toHaveAttribute(
       'href',
@@ -3628,7 +3630,7 @@ describe('Library route', () => {
       ...createHttp(),
       getLibrary: vi.fn(async () => ({ ...library, works: [...library.works, unread] })),
     })
-    const title = await screen.findByText('Oversized book', { selector: 'strong' })
+    const title = await screen.findByText('Oversized book', { selector: 'strong *' })
     const row = title.closest('article')
     if (!row) throw new Error('the unread work renders as an inert row')
     expect(within(row).getByRole('link', { name: 'Settings → Background work' })).toHaveAttribute(
@@ -3778,7 +3780,7 @@ describe('Library route', () => {
     )
     // Every other field stays text.
     expect(title?.textContent).toBe('A <b>title</b>')
-    expect(title?.querySelector('*')).toBeNull()
+    expect(title?.querySelector(':not(bdi)')).toBeNull()
   })
 
   it('keeps the latest case-less selection when an older navigation settles last', async () => {
@@ -3885,7 +3887,7 @@ describe('Library route', () => {
     }
     const mark = (title: string) => {
       const row = screen
-        .getAllByText(title, { selector: '.library-work-title' })[0]
+        .getAllByText(title, { selector: '.library-work-title *' })[0]
         ?.closest('.library-work-row')
       const found = row?.querySelector('.library-book-mark')
       if (!(found instanceof HTMLElement)) throw new Error(`no mark for ${title}`)
@@ -4583,13 +4585,13 @@ describe('Library route', () => {
     expect(
       screen.getByRole('region', { name: 'Evidence for Current value: Old title' }),
     ).toHaveTextContent('Local library record')
-    expect(screen.getByText('Title: Old title')).toBeVisible()
+    expect(screen.getByText(wholeText('Title: Old title'))).toBeVisible()
     expect(screen.getByText('Already in the library')).toBeVisible()
     expect(screen.queryByText('No recommendation retained')).toBeNull()
     expect(screen.queryByText('Source ledger')).not.toBeInTheDocument()
     await user.click(proposedEvidence)
     expect(await screen.findByText('Open Library')).toBeVisible()
-    expect(screen.getByText('Title: New title')).toBeVisible()
+    expect(screen.getByText(wholeText('Title: New title'))).toBeVisible()
     expect(screen.getByText('Confirms this value')).toBeVisible()
     expect(screen.queryByText('Preserved catalogue record')).not.toBeInTheDocument()
     expect(
@@ -5335,7 +5337,7 @@ describe('Library route', () => {
     })
     expect(
       await screen.findByText(
-        'Sources write the names as Ada Example. The library has Example, Ada.',
+        wholeText('Sources write the names as Ada Example. The library has Example, Ada.'),
       ),
     ).toBeVisible()
     expect(screen.getByRole('radio', { name: /Choose current value/u })).toBeVisible()
@@ -8606,7 +8608,7 @@ describe('Library route', () => {
     if (!evidenceButton) throw new Error('current choice evidence control is missing')
     await user.click(evidenceButton)
     expect(screen.getByText('Local library record')).toBeVisible()
-    expect(screen.getByText('Title: retained current value')).toBeVisible()
+    expect(screen.getByText(wholeText('Title: retained current value'))).toBeVisible()
     expect(http.getEvidence).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: 'Try again' })).toBeVisible()
     expect(screen.queryByLabelText('Comparison condition')).not.toBeInTheDocument()
@@ -9886,7 +9888,7 @@ describe('Library route', () => {
         await user.click(evidence)
       }
       expect(
-        await within(canvas).findByText('Description: A voyage reveals a hidden city.'),
+        await within(canvas).findByText(wholeText('Description: A voyage reveals a hidden city.')),
       ).toBeVisible()
       expect(canvas.textContent).not.toMatch(/choose the value yourself/iu)
       expect(canvas.textContent).not.toContain('so a change needs you')
@@ -16963,7 +16965,7 @@ it('counts linked corroborating authorities once and keeps observations separate
   renderRoute('/library?lens=all&preview=case-1&field=title', http)
   await user.click(await screen.findByRole('button', { name: /^Evidence for Current value:/u }))
   expect(screen.getByText('1 source confirms this choice.')).toBeVisible()
-  expect(screen.getByText('Title: Other title')).toBeVisible()
+  expect(screen.getByText(wholeText('Title: Other title'))).toBeVisible()
   expect(screen.getByText('Reports this value')).toBeVisible()
   expect(http.recordDecision).not.toHaveBeenCalled()
 })
@@ -17022,8 +17024,8 @@ it('names a language observation as Detail does, in choice evidence and recorded
   }))
   renderRoute('/library?lens=all&preview=case-1&field=language', http)
   await user.click(await screen.findByRole('button', { name: /^Evidence for Current value:/u }))
-  expect(screen.getByText('Language: Brazilian Portuguese (pt-BR)')).toBeVisible()
-  expect(screen.queryByText('Language: pt-BR')).toBeNull()
+  expect(screen.getByText(wholeText('Language: Brazilian Portuguese (pt-BR)'))).toBeVisible()
+  expect(screen.queryByText(wholeText('Language: pt-BR'))).toBeNull()
   // Under the Language heading the source values drop their "Language: " prefix.
   const region = await screen.findByRole('region', { name: 'Other source values' })
   expect(

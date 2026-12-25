@@ -389,7 +389,9 @@ export const PreparationDetail = ({
                 <li key={`${book.name}:${String(index)}`}>
                   <BookMark title={book.name} cover={undefined} />
                   <span>
-                    <strong>{book.name}</strong>
+                    <strong>
+                      <bdi>{book.name}</bdi>
+                    </strong>
                     <small>{book.stage}</small>
                   </span>
                 </li>
@@ -478,7 +480,9 @@ export const PreparationDetail = ({
                     to="/library"
                     search={{ lens: 'all', q: boundedSearchName(completion.name) }}
                   >
-                    <span>{completion.name}</span>
+                    <span>
+                      <bdi>{completion.name}</bdi>
+                    </span>
                   </Link>
                   {/*
                    * First-finish history, so never the run count's phrase for

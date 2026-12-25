@@ -30,7 +30,7 @@ import { calibrationQuery, picksDue, picksOffered, readySet, tasteQuery } from '
 import { audioMedia, showKeeps, useSwitchedShow } from '../coverShow'
 import { formatClock } from '../dates'
 import type { ReviewField } from '../fieldDecision'
-import { coverFaultLabel, coverReasonLine } from '../labels'
+import { coverFaultLabel, coverReasonLine, isolated } from '../labels'
 import {
   invalidateForegroundQueries,
   queryWorkClass,
@@ -155,11 +155,11 @@ const focusBook = (reviewCaseId: string) =>
 
 const outcomeCopy = (outcome: Outcome, title: string) =>
   ({
-    switched: `Switched ${title}.`,
-    kept: `Kept ${title}.`,
-    changed: `Changed ${title}.`,
-    put_back: `Put back ${title}.`,
-    skipped: `Skipped ${title}.`,
+    switched: `Switched ${isolated(title)}.`,
+    kept: `Kept ${isolated(title)}.`,
+    changed: `Changed ${isolated(title)}.`,
+    put_back: `Put back ${isolated(title)}.`,
+    skipped: `Skipped ${isolated(title)}.`,
   })[outcome]
 const donePills = {
   switched: 'Changed',
@@ -477,10 +477,12 @@ function SwitchedRow({
             search={bookSearch(work.review_case_id)}
             data-cover-index={index}
           >
-            {work.title}
+            <bdi>{work.title}</bdi>
           </Link>
         </h3>
-        <p>{byline(work)}</p>
+        <p>
+          <bdi>{byline(work)}</bdi>
+        </p>
         <p>{switchedLead(switched.at, new Date())}</p>
         {switched.taste ? (
           <p>{`Taste profile version\u00a0${String(switched.taste.version)}`}</p>
@@ -545,8 +547,12 @@ function QueueItem({
       >
         <CoverImage cover={work.cover} unreadable={work.unreadable_cover} quiet />
         <span>
-          <strong>{work.title}</strong>
-          <small>{byline(work)}</small>
+          <strong>
+            <bdi>{work.title}</bdi>
+          </strong>
+          <small>
+            <bdi>{byline(work)}</bdi>
+          </small>
           {/* The 48 px frame is too small for the words, so the state is read here. */}
           {work.cover ? null : (
             <small>{work.unreadable_cover ? 'Image unavailable' : 'No cover'}</small>
@@ -641,8 +647,12 @@ function CoverWall({
               >
                 {done[work.review_case_id] ? 'Reviewed' : groupLabels[work.group]}
               </StatusPill>
-              <strong>{work.title}</strong>
-              <small>{work.authors.join(', ')}</small>
+              <strong>
+                <bdi>{work.title}</bdi>
+              </strong>
+              <small>
+                <bdi>{work.authors.join(', ')}</bdi>
+              </small>
               <CoverStateText work={work} />
             </button>
           </li>

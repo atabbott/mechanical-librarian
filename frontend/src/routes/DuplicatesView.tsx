@@ -91,8 +91,10 @@ function Others({ read }: { read: DuplicatesRead }) {
           <ul>
             {read.pairs.map((pair, i) => (
               <li key={`${pair.title}-${String(i)}`}>
-                <strong>{pair.title}</strong> by {byAuthors(pair.authors)}:{' '}
-                {andList(pair.formats.map(formatLabel))}
+                <strong>
+                  <bdi>{pair.title}</bdi>
+                </strong>{' '}
+                by <bdi>{byAuthors(pair.authors)}</bdi>: {andList(pair.formats.map(formatLabel))}
               </li>
             ))}
           </ul>

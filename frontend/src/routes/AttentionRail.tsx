@@ -119,9 +119,13 @@ const AttentionWorkGroup = ({
       <div className="attention-work-identity">
         <span className="attention-position">{String(position)}</span>
         <span>
-          <strong>{work.title}</strong>
+          <strong>
+            <bdi>{work.title}</bdi>
+          </strong>
           <small>
-            {work.authors.length ? work.authors.join(', ') : 'Author details unavailable'}
+            <bdi>
+              {work.authors.length ? work.authors.join(', ') : 'Author details unavailable'}
+            </bdi>
           </small>
           <small>
             {work.libraryDisplayName ?? work.library} · {mediaKindLabels[work.mediaKind]}

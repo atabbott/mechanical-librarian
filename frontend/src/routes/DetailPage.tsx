@@ -133,12 +133,12 @@ function HistoryValue({
     <div className="diagnostic-value">
       <span>{label}</span>{' '}
       <FormattedDescription value={formatted}>
-        <p>{text}</p>
+        <p dir="auto">{text}</p>
       </FormattedDescription>
     </div>
   ) : (
     <p className="diagnostic-value">
-      <span>{label}</span> {text}
+      <span>{label}</span> <bdi>{text}</bdi>
     </p>
   )
 }
@@ -165,12 +165,12 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
           // copy, else its visible text, else, unreadable, its text as written.
           item.formatted ? (
             <FormattedDescription value={item.formatted} className="description-advice-text">
-              <p className="description-advice-text">
+              <p className="description-advice-text" dir="auto">
                 {item.visibleText ?? item.candidate.output.description}
               </p>
             </FormattedDescription>
           ) : (
-            <p className="description-advice-text">
+            <p className="description-advice-text" dir="auto">
               {item.visibleText ?? item.candidate.output.description}
             </p>
           )

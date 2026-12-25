@@ -463,8 +463,13 @@ function FindThisBookDialog({
             {headingText}
           </h2>
           <p>
-            {work.title}
-            {work.authors.length ? ` · ${work.authors.join(', ')}` : ''}
+            <bdi>{work.title}</bdi>
+            {work.authors.length ? (
+              <>
+                {' '}
+                · <bdi>{work.authors.join(', ')}</bdi>
+              </>
+            ) : null}
           </p>
         </div>
         <Button type="button" onClick={() => end()}>
@@ -631,6 +636,7 @@ function SearchForm({
             <span>Title</span>
             <input
               type="text"
+              dir="auto"
               value={draft.title}
               maxLength={512}
               onChange={(event) => setDraft({ title: event.target.value })}
@@ -644,6 +650,7 @@ function SearchForm({
               <div key={index} className="find-book-author">
                 <input
                   type="text"
+                  dir="auto"
                   aria-label={`Author ${String(index + 1)}`}
                   value={author}
                   maxLength={512}

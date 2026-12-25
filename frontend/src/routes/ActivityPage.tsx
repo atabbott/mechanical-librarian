@@ -855,6 +855,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
               data-activity-focus="search"
               aria-label="Search activity"
               type="search"
+              dir="auto"
               value={queryText}
               placeholder="Work, field or result"
               onChange={(event) => changeQuery(event.target.value)}
@@ -952,7 +953,9 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                       {categoryLabel.automatic}
                     </span>
                     <div className="cm-activity-work">
-                      <strong title={first.work_label}>{first.work_label}</strong>
+                      <strong title={first.work_label}>
+                        <bdi>{first.work_label}</bdi>
+                      </strong>
                       <span>{names.name(first.library)}</span>
                     </div>
                     <div className="cm-activity-change">
@@ -1346,7 +1349,8 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
             <span className="cm-activity-pulse" aria-hidden="true" />
             <div>
               <strong>
-                {waitingEvent.work_label} · {destinationLabel(waitingEvent.destination)} update
+                <bdi>{waitingEvent.work_label}</bdi> · {destinationLabel(waitingEvent.destination)}{' '}
+                update
               </strong>
               <span>
                 {data.paused

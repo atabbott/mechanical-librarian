@@ -71,7 +71,7 @@ export function LinkPendingCanvas({
               {field.destination === 'description' ? (
                 <FormattedDescription value={shown.value}>{shown.value}</FormattedDescription>
               ) : (
-                shown.value
+                <bdi>{shown.value}</bdi>
               )}
             </div>
           </section>

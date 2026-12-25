@@ -109,7 +109,7 @@ export function ContextValue({
                 value={field.currentFormatted ?? field.currentValue}
               />
             ) : (
-              valueText(field.destination, field.currentValue)
+              <bdi>{valueText(field.destination, field.currentValue)}</bdi>
             )}
           </dd>
         </div>
@@ -120,7 +120,7 @@ export function ContextValue({
               {field.destination === 'description' ? (
                 <FormattedDescription value={earlier}>{earlier}</FormattedDescription>
               ) : (
-                valueText(field.destination, earlier)
+                <bdi>{valueText(field.destination, earlier)}</bdi>
               )}
             </dd>
           </div>
@@ -162,7 +162,8 @@ export function ProviderConsensusAutomaticStatement({ field }: { field: ReviewFi
   }
   return (
     <p>
-      Sources write the names as {decisionValue(field)}. The library has {field.currentValue}.
+      Sources write the names as <bdi>{decisionValue(field)}</bdi>. The library has{' '}
+      <bdi>{field.currentValue}</bdi>.
     </p>
   )
 }
@@ -325,7 +326,7 @@ export function RecordedOutcome({
             {field.destination === 'description' ? (
               <DescriptionText key={answer.value} value={answer.value} />
             ) : (
-              answer.value
+              <bdi>{answer.value}</bdi>
             )}
           </dd>
         </div>

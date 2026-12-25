@@ -17,7 +17,7 @@ import { RecordedTime } from '../components/RecordedTime'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import { formatWhen } from '../dates'
 import { focusAfterRetry, retryInPlace } from '../focusAfterRetry'
-import { languageName } from '../labels'
+import { isolated, languageName } from '../labels'
 import {
   invalidateForegroundQueries,
   queryWorkClass,
@@ -378,6 +378,9 @@ export function ActivityEventRow({
   const language = event.destination === 'language'
   const change = language ? languageChange(event.change) : event.change
   const changeDetail = language ? languageChange(event.change_detail) : event.change_detail
+  // Each side of the arrow keeps its own direction, so two right-to-left
+  // values never change places around it (#2558).
+  const shownChange = change.split(' → ').map(isolated).join(' → ')
   const advice =
     event.destination === 'description' && event.origin === 'adviser'
       ? 'description'
@@ -396,7 +399,9 @@ export function ActivityEventRow({
         {categoryLabel[event.category]}
       </span>
       <div className="cm-activity-work">
-        <strong title={event.work_label}>{event.work_label}</strong>
+        <strong title={event.work_label}>
+          <bdi>{event.work_label}</bdi>
+        </strong>
         <span>
           {event.field_label} · {library}
         </span>
@@ -410,13 +415,13 @@ export function ActivityEventRow({
     */}
       <div className="cm-activity-change">
         {change === changeDetail ? (
-          <span>{change}</span>
+          <span>{shownChange}</span>
         ) : (
           <>
             {/* First, so the hidden sentence sits where the cell starts and
                 never past a clipped change. */}
             <span className="sr-only">{changeDetail}</span>
-            <span aria-hidden="true">{change}</span>
+            <span aria-hidden="true">{shownChange}</span>
           </>
         )}
       </div>
@@ -496,7 +501,7 @@ export function ActivityEventRow({
                         {item.value}
                       </FormattedDescription>
                     ) : (
-                      item.value
+                      <bdi>{item.value}</bdi>
                     )}
                   </dd>
                 </div>
