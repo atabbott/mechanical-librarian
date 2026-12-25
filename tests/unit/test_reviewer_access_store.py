@@ -827,8 +827,8 @@ def test_a_count_outside_its_contract_is_refused(
 def test_a_limited_description_day_is_resumed_once_after_its_midnight(
     tmp_path: Path,
 ) -> None:
-    """A description day at its limit is resumed once, and only after its
-    UTC midnight; a day that refused nothing, a cover day and a taste day
+    """A description day at its limit is resumed once, and only a minute
+    after its UTC midnight; a day that refused nothing, a cover day and a taste day
     are never resumed (#2773)."""
     from mechanical_librarian.adapters.persistence.metadata_reports import (
         open_repository,
@@ -842,12 +842,12 @@ def test_a_limited_description_day_is_resumed_once_after_its_midnight(
     store.count_request("description_rewrite", day + 86_400, 9)
     store.count_request("cover_observation", day, 1)
     store.count_request("cover_observation", day + 10, 1)
-    assert store.resume_limited_descriptions(day + 86_399) is False
-    assert store.resume_limited_descriptions(day + 86_400) is True
+    assert store.resume_limited_descriptions(day + 86_459) is False
+    assert store.resume_limited_descriptions(day + 86_460) is True
     assert store.resume_limited_descriptions(day + 2 * 86_400) is False
     assert [row[0:2] + row[4:] for row in _counts(store)] == [
         ("cover_observation", 5, day + 10, None),
-        ("description_rewrite", 5, day + 10, day + 86_400),
+        ("description_rewrite", 5, day + 10, day + 86_460),
         ("description_rewrite", 6, None, None),
     ]
     repository.close()

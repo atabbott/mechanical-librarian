@@ -421,12 +421,12 @@ class ReviewerAccessStore(ConnectionScoped):
         return self._serialized(read)
 
     def resume_limited_descriptions(self, now: int) -> bool:
-        """After the UTC midnight that ends a day the description limit
-        refused requests on, ask once more each current case whose
+        """A minute after the UTC midnight that ends a day the description
+        limit refused requests on, ask once more each current case whose
         description failed unavailable from when it was first refused to that
-        midnight, and record the day as resumed; whether a day was. An
-        attempt is recorded just after its refusal, so one refused at the end
-        of the day may carry a time in the minute after it."""
+        minute, and record the day as resumed; whether a day was. An attempt
+        is recorded just after its refusal, so one refused at the end of the
+        day may be recorded in the minute after it."""
 
         def resume() -> bool:
             transaction = self._transaction("resume_limited_descriptions")
@@ -436,7 +436,7 @@ class ReviewerAccessStore(ConnectionScoped):
                     "SELECT day,reached_at FROM reviewer_task_requests "
                     "WHERE task='description_rewrite' AND day<? "
                     "AND reached_at IS NOT NULL AND resumed_at IS NULL ORDER BY day",
-                    (now // 86_400,),
+                    ((now - 60) // 86_400,),
                 ).fetchall()
                 cases: set[str] = set()
                 for day, reached_at in days:

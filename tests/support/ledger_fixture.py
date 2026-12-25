@@ -337,7 +337,7 @@ def _count_daily_requests(repository: SQLiteMetadataReportRepository) -> None:
     day = 86_400
     assert store.count_request("description_rewrite", day + 10, 1)
     assert store.at_limit("description_rewrite", day + 20, 1)
-    assert store.resume_limited_descriptions(2 * day)
+    assert store.resume_limited_descriptions(2 * day + 60)
     assert store.count_request("cover_observation", 2 * day + 10, 1)
     assert not store.count_request("cover_observation", 2 * day + 20, 1)
 

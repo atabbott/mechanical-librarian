@@ -3887,8 +3887,8 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
     that failed from the first refusal on is asked again once, as a retry.
 
     DP1: the limit and the attempt read one clock here, as in production.
-    One refused at the very end of the day is recorded just after midnight,
-    and is asked again too. Negative controls: an attempt that failed before
+    One refused at the very end of the day may be recorded just after
+    midnight, so the day resumes a minute later and that one is asked too. Negative controls: an attempt that failed before
     the first refusal, or a minute into the next day, is not asked again."""
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceSettings,
@@ -3967,10 +3967,10 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
         ).fetchall()
 
     connection.execute("DELETE FROM description_preparation_pending")
-    clock[0] = (day + 1) * 86_400 - 1
+    clock[0] = (day + 1) * 86_400 + 59
     assert limited.resume_after_daily_limits() is False
     assert pending() == []
-    clock[0] = (day + 1) * 86_400
+    clock[0] = (day + 1) * 86_400 + 60
     assert limited.resume_after_daily_limits() is True
     assert pending() == ([(fresh.review_case_id, 1)] if again else [])
     connection.execute("DELETE FROM description_preparation_pending")
