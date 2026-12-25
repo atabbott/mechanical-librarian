@@ -567,6 +567,7 @@ class Sources(httpx.BaseTransport):
         """In place of `fetch_remote_cover`, which does not use this transport."""
         at, host = time.time(), httpx.URL(address).host
         failing = self._failing(_COVER_HOSTS[host], at)
+        # By host: the source's published limit is for its API, not its covers.
         self._count(host, 1, "failed" if failing else "answered", at)
         found = _COVER_ADDRESS.search(address)
         if failing or found is None:

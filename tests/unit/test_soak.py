@@ -90,6 +90,17 @@ def test_a_source_fails_only_between_the_days_of_its_fault(
     assert answers == [200, 503, 200]
 
 
+def test_covers_are_counted_apart_from_the_source_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("time.time", lambda: _START)
+    sources = _sources()
+
+    sources.cover("https://covers.openlibrary.org/b/id/100001-L.jpg")
+
+    assert [row["source"] for row in sources.take_day(0)] == ["covers.openlibrary.org"]
+
+
 def test_a_resumed_shelf_has_every_change_the_stopped_one_took(tmp_path: Path) -> None:
     stopped = Shelf(tmp_path, 12)
     key = next(iter(stopped.items))

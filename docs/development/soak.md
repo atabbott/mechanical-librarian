@@ -47,6 +47,13 @@ day, the most requests a source got in a day and in any 60 seconds, the time
 each start took, and every change of the [owner word](../operations/observability.md).
 Judge growth against what the calendar added: reports and write history grow
 with changed books, and nothing removes superseded reports.
+
+Cover downloads are counted under the host they come from and not under their
+source, because the published limits are for a source's API and covers have a
+pace of their own. Keep `--step` under 300: the owner word turns to
+`needs_owner` when it is five minutes old, so a longer jump shows changes that
+no owner would see.
+
 `log.jsonl` in the run's folder has the figures of every day.
 
 The process also holds the fakes, so its memory reads about 40 MiB higher than
