@@ -44,7 +44,8 @@ class _AnsweringProcess:
     """A cover child, started in place of the real one, with a fixed answer.
 
     The answer goes down the descriptor the parent handed over for the child's
-    output, and the child has exited by the time ``communicate`` returns.
+    output, any cover bytes down the cover descriptor named last in its
+    command, and the child has exited by the time ``communicate`` returns.
     """
 
     pid = 999_999
@@ -52,16 +53,25 @@ class _AnsweringProcess:
     stdout = None
     stderr = None
 
-    def __init__(self, answer: bytes) -> None:
+    def __init__(self, answer: bytes, cover: bytes = b"") -> None:
         self._answer = answer
+        self._cover = cover
         self._stdout = -1
+        self._cover_descriptor = -1
         self.returncode = 0
 
-    def __call__(self, *_: object, stdout: int, **__: object) -> "_AnsweringProcess":
+    def __call__(
+        self, command: list[str], *_: object, stdout: int, **__: object
+    ) -> "_AnsweringProcess":
         self._stdout = os.dup(stdout)
+        if self._cover:
+            self._cover_descriptor = os.dup(int(command[-1]))
         return self
 
     def communicate(self, *_: object, **__: object) -> tuple[None, None]:
+        if self._cover_descriptor >= 0:
+            with open(self._cover_descriptor, "wb", buffering=0) as cover:
+                cover.write(self._cover)
         with open(self._stdout, "wb", buffering=0) as stream:
             try:
                 stream.write(self._answer)
@@ -856,3 +866,33 @@ def test_an_answer_reader_that_cannot_start_leaves_no_child_or_descriptor() -> N
         after = len(os.listdir("/dev/fd"))
     assert [child.poll() is not None for child in children] == [True]
     assert before == after
+
+
+@pytest.mark.parametrize(
+    "length,state",
+    (
+        (b"1", None),
+        (b"true", CoverSourceState.INVALID_DECLARATION),
+        (b"1.0", CoverSourceState.INVALID_DECLARATION),
+    ),
+    ids=("integer", "boolean", "float"),
+)
+def test_a_declared_cover_length_is_an_exact_integer(
+    length: bytes, state: CoverSourceState | None
+) -> None:
+    answer = (
+        b'{"state":"declared","media_type":"image/jpeg","length":'
+        + length
+        + b',"identity":"cover"}'
+    )
+    with (
+        patch.object(
+            epub_cover.subprocess,
+            "Popen",
+            side_effect=_AnsweringProcess(answer, cover=b"x"),
+        ),
+        patch.object(epub_cover, "_stop"),
+    ):
+        result = read_declared_cover(-1, "0" * 64)
+    assert result.state is state
+    assert result.data == (b"x" if state is None else None)
