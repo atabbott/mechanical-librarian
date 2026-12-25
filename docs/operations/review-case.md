@@ -116,7 +116,8 @@ refused as a command, never planned, and stale on an ebook case
 Library, Attention and case detail share one closed field classification:
 
 - `needs_attention` and `manual_fallback` are the only states that join
-  Attention and that Next visits. An automatic abstention is `manual_fallback`.
+  Attention and that Next visits. An automatic abstention is `manual_fallback`,
+  unless an [offer rule](proposal-set.md#evaluation-rules) answers it.
 - `automatic_recorded` stays inspectable and editable but is not owner work.
 - `human_recorded` is a recorded owner decision or a pin in force. A pinned
   field whose library value changed is `needs_attention` until the owner pins
@@ -124,9 +125,10 @@ Library, Attention and case detail share one closed field classification:
   is not yet written leaves the field as its decision reads.
 - `unsupported` explains the missing capability without offering an empty
   value.
-- `owner_choosable` is an editable settled fill that is neither queued nor
-  counted, such as a tag or ASIN fill under Ask me, or a recording's narrators
-  outside "Authors and narrators: Ask me".
+- `owner_choosable` is an editable field that is neither queued nor counted,
+  such as a tag or ASIN fill under Ask me, a recording's narrators outside
+  "Authors and narrators: Ask me", or a choice an offer rule names, such as an
+  audiobook ASIN a source confirms beside another offered ASIN.
 
 The list and both counts always agree.
 
@@ -191,11 +193,12 @@ decision, plan, write or deletion.
   (`authentication`, `configuration`) is not tried again by itself. A library
   whose discovery fails keeps its reason, shown in Background activity.
   Requesting description advice, or resuming preparation while advice waits,
-  starts a scan. Advice requested while a scan runs, or left waiting by a
-  Book matching check, gets one more scan once that scan ends, as long as the
-  run has not already scanned the library three times. So does a Current
-  covers save made while a scan runs. Fix the cause and use Scan now; never
-  edit SQLite.
+  starts a scan. Resuming preparation also starts a scan of each library
+  holding a work whose changed book link no scan has read yet. Advice
+  requested while a scan runs, or left waiting by a Book matching check,
+  gets one more scan once that scan ends, as long as the run has not already
+  scanned the library three times. So does a Current covers save made while
+  a scan runs. Fix the cause and use Scan now; never edit SQLite.
 - **Pause** stops new admissions without cancelling committed work.
 
 A target connection failure (TLS, authentication, authorization or
@@ -318,8 +321,14 @@ generation no longer decides its field. Confirming Automatic requeues every
 complete current work to projection, so the field is decided again from what
 Preview showed, and so is a work first prepared in Preview.
 A queued write whose authority is withdrawn only for now waits rather than
-going stale: an automatic write waits outside Automatic, and an owner's write
-waits while its case is retired by that reactivation and not yet returned.
+going stale, and a waiting write holds no other write back. An automatic write
+waits outside Automatic and while automatic decisions are paused or suspended
+for its field, and an owner's write waits while its case is retired by that
+reactivation and not yet returned. An automatic write also waits while its
+work has a newer current report than its case was admitted from: preparation
+has read the work again and not yet admitted that report. Admission then
+closes the write with its case, and Automatic decides the field from the new
+reading.
 A write waiting for Audiobookshelf to come back closes when it could never be
 written: on a change of policy, whose case does not return, and for an
 automatic field write when leaving Automatic, whose earlier-generation decision
@@ -373,6 +382,13 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   case's new comparison: it stays chosen where the same picture is offered,
   and is asked again otherwise. A larger copy or Put back is asked again
   even then, as the check cannot match its picture.
+  A reading with no cover comparison, such as a work kept unchanged after a
+  recent write (ADR-0105), checks nothing: the choice is kept, Covers does
+  not show it as chosen, nobody is asked, and the next reading that offers
+  covers checks it. A cover compared while a source was still answering is
+  compared once more at the first library scan that finds no source
+  answering for that work, which checks the choice then. A source waiting
+  for its next retry after a failure is not answering.
 - Identity contradictions, unavailable artifacts and active searches are
   refused. Keep current stays available when every alternative is ineligible.
 - A choice can be revised until a cover effect is claimed. Each revision

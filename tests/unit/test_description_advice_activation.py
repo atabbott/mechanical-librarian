@@ -306,8 +306,10 @@ _BELOW_FLOOR = pytest.mark.parametrize(
         '"A triumph." \u2014 Critic',
         "A story that ends...",
         "<p>A story.</p>",
+        "\u200b\u2060",
+        "\u3164\u2800",
     ],
-    ids=["placeholder", "praise", "cutoff", "markup"],
+    ids=["placeholder", "praise", "cutoff", "markup", "zero_width", "fillers"],
 )
 
 
@@ -387,13 +389,40 @@ def test_authority_refuses_automatic_decision_below_floor(
         tmp_path, description=description
     )
     with monkeypatch.context() as floor:
-        floor.setattr(
-            description_advice, "automatic_description_floor_met", lambda _text: True
-        )
+        floor.setattr(description_advice, "automatic_floor_met", lambda _text: True)
         decision = store.admit(
             candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
         )
     assert decision.origin == "automatic_policy"
+    with pytest.raises(FieldEffectError, match="authority_binding"):
+        PersistedFieldEffectAuthority(repository).resolve(decision)
+    repository.close()
+
+
+@pytest.mark.parametrize(
+    "description",
+    ["&#8203;", "&nbsp;&#x2060;", "&lt;br&gt;&#8203;", "&lt;hr&gt;\u3164"],
+    ids=["zero_width", "spaces", "encoded_line_break", "encoded_rule"],
+)
+def test_advice_whose_references_show_nothing_is_never_automatic(
+    tmp_path: Path, description: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The floor judges the text the reader writes, after its references are
+    decoded and any markup they spell is read, at admission and again at the
+    write (#2347)."""
+    from mechanical_librarian.adapters.persistence import description_advice
+    from mechanical_librarian.domain.field_effect import FieldEffectError
+
+    repository, store, binding, candidate, _ = _prepared(
+        tmp_path, description=description
+    )
+    with pytest.raises(ValueError, match="description automatic admission unavailable"):
+        store.admit(candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11)
+    with monkeypatch.context() as floor:
+        floor.setattr(description_advice, "automatic_floor_met", lambda _text: True)
+        decision = store.admit(
+            candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
+        )
     with pytest.raises(FieldEffectError, match="authority_binding"):
         PersistedFieldEffectAuthority(repository).resolve(decision)
     repository.close()
@@ -1205,6 +1234,59 @@ def test_an_automatic_description_writes_only_in_the_automatic_posture(
         (decision.review_case_id,),
     ).fetchone() == (decision.decision_id,)
     assert not pending() and not automatic_counted()
+    repository.close()
+
+
+def test_a_paused_automatic_description_waits_unclaimed(tmp_path: Path) -> None:
+    """While Automatic is paused a planned automatic description waits rather
+    than going stale, and is sent once Automatic is resumed (#2338)."""
+    from mechanical_librarian.application.field_effects import (
+        GuardedApplicationError,
+    )
+    from tests.support.field_effects import CAPABILITY
+
+    repository, store, binding, candidate, _ = _prepared(tmp_path)
+    decision = store.admit(
+        candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
+    )
+    authority = PersistedFieldEffectAuthority(repository)
+    snapshot = authority.resolve(decision)
+    application, target = _guarded_application(repository, tmp_path, authority)
+    operation = application.plan(
+        decision,
+        connection=snapshot.connection,
+        library=snapshot.library,
+        work_id=snapshot.work_id,
+        destination=snapshot.destination,
+        pre_value=snapshot.pre_value,
+        desired_value=snapshot.decision_value,
+        target_fingerprint=snapshot.target_fingerprint,
+        target_version=snapshot.target_version,
+        dependency_digests=snapshot.dependency_digests,
+        capability_digest=CAPABILITY,
+    )
+    assert operation is not None
+    plan_id = operation.plan.plan_id
+    target.seed(operation.plan)
+    repository.pause_automatic_safety(True, 40)
+    assert repository.field_effect_deferred(plan_id)
+    assert repository.next_field_effect_plan_id(None) is None
+    with pytest.raises(GuardedApplicationError, match="^deferred$"):
+        application.apply(plan_id)
+    assert repository.get_field_effect(plan_id).state == "planned"
+    assert repository.field_effect_activity_summary()["counts"] == {}
+    repository.pause_automatic_safety(False, 50)
+    assert repository.next_field_effect_plan_id(None) == (plan_id, snapshot.library)
+    # Paused again after the guards ran, the claim refuses its binding and
+    # the plan still waits.
+    application._claim_hook = lambda _plan: repository.pause_automatic_safety(True, 60)
+    with pytest.raises(GuardedApplicationError, match="^deferred$"):
+        application.apply(plan_id)
+    assert repository.get_field_effect(plan_id).state == "planned"
+    application._claim_hook = lambda _plan: None
+    repository.pause_automatic_safety(False, 70)
+    assert application.apply(plan_id).state == "verified"
+    assert target.read(operation.plan).value == "Authored synthetic description."
     repository.close()
 
 

@@ -289,6 +289,23 @@ def test_post_commit_paused_library_addition_keeps_successor_available_until_res
     assert pipeline.requests == [("primary", "added", PreparationTrigger.LIBRARY_ADDED)]
 
 
+def test_request_shutdown_asks_the_bound_listener_owner_and_changes_nothing() -> None:
+    """A waiting page's confirmation stops its server (#2156): the request
+    reaches the owner bound last, and the current generation keeps serving
+    until the server drains it."""
+    first: list[str] = []
+    bound: list[str] = []
+    generation = RuntimeGeneration(_app)
+    dispatcher = MutableRuntimeDispatcher(
+        generation, request_shutdown=lambda: first.append("first")
+    )
+    dispatcher.bind_outer_server(lambda: bound.append("bound"), lambda _seconds: None)
+    dispatcher.start()
+    dispatcher.request_shutdown()
+    assert (first, bound) == ([], ["bound"])
+    assert dispatcher.current() is generation and generation.admitting
+
+
 def test_initial_budget_failure_closes_dormant_generation() -> None:
     events: list[str] = []
     generation = RuntimeGeneration(

@@ -26,10 +26,10 @@ This module imports nothing from the project, so any layer may depend on it.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from ipaddress import ip_address
 from re import Pattern, fullmatch, search
-from typing import cast
+from typing import Literal, cast, get_args, get_origin
 from unicodedata import category, normalize
 from urllib.parse import urlsplit
 
@@ -53,6 +53,35 @@ text = exact_type(str)
 def nonempty_text(value: object) -> bool:
     """Accept exact text carrying at least one character."""
     return text(value) and bool(value)
+
+
+# Code points that show nothing on their own, beyond whitespace and the
+# control, format, surrogate and unassigned categories (unassigned code points
+# include reserved default-ignorable ones): Unicode's other default-ignorable
+# code points (the combining grapheme joiner, the Hangul fillers, the Khmer
+# inherent vowels, the Mongolian free variation selectors and the variation
+# selectors) and the blank braille pattern.
+_SHOWS_NOTHING = frozenset(
+    "\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180f\u2800\u3164\uffa0"
+    + "".join(map(chr, range(0xFE00, 0xFE10)))
+    + "".join(map(chr, range(0xE0100, 0xE01F0)))
+)
+
+
+def shows_visible_character(value: object) -> bool:
+    """Accept exact text with at least one character a reader can see.
+
+    Whitespace, control, format, surrogate and unassigned code points and the
+    other characters that render as nothing do not count, so text made only of
+    zero-width or filler characters is refused. One visible character is
+    enough: this is not a length check.
+    """
+    return type(value) is str and any(
+        not character.isspace()
+        and category(character) not in {"Cc", "Cf", "Cs", "Cn"}
+        and character not in _SHOWS_NOTHING
+        for character in value
+    )
 
 
 def owner_text_value(value: object) -> bool:
@@ -138,6 +167,28 @@ def literal(expected: object) -> FieldCheck:
     compares equal — the one hole the module exists to close.
     """
     return lambda value: type(value) is type(expected) and value == expected
+
+
+def _boolean_constant(annotation: object) -> bool:
+    """Whether an annotation is ``Literal[True]`` or ``Literal[False]``."""
+    arguments = get_args(annotation) if get_origin(annotation) is Literal else ()
+    return len(arguments) == 1 and type(arguments[0]) is bool
+
+
+def boolean_constants_hold_booleans(
+    annotations: Mapping[str, object], value: object
+) -> bool:
+    """Whether each field annotated ``Literal[True]`` or ``Literal[False]``
+    that a decoded mapping carries holds a ``bool``.
+
+    Pydantic compares a boolean ``Literal`` by equality even in strict mode,
+    so 1, 0 and 0.0 pass it; a schema's ``const`` admits the boolean alone.
+    Anything but a mapping is left to the model's own checks.
+    """
+    if not isinstance(value, Mapping):
+        return True
+    constants = {name for name, kind in annotations.items() if _boolean_constant(kind)}
+    return all(type(item) is bool for name, item in value.items() if name in constants)
 
 
 def one_of(*values: str) -> FieldCheck:

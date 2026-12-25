@@ -36,8 +36,9 @@ A readable current cover with no detectable issue is kept. When the fault is
 the art's own (wrong shape, edition language), the first candidate in that order
 outside its art is taken; only when there is none may a sharper copy of the art
 be taken, recorded as ``sharper_copy``. Otherwise a sharper copy is taken when
-one exists, an undersized cover may take any copy that clears the floor, and
-anything else takes the first candidate outside its art. ``current_cover_protection`` then decides
+one exists, an undersized cover takes a copy of its art that clears the floor
+before any other art, and anything else takes the first candidate outside its
+art. ``current_cover_protection`` then decides
 whether a replacement is automatic or a suggestion. A library title that names
 another work holds selection in every mode.
 
@@ -649,8 +650,11 @@ def elect_measured_covers(
         elif sharper is not None:
             choice = sharper.reference
         elif issues == [CoverIssue.BELOW_FLOOR]:
-            # An undersized cover is cured by any copy that clears the floor.
-            choice = ranked[0] if ranked else None
+            # An undersized cover is cured by a copy of its own art at or above
+            # the floor (every eligible candidate clears it) before other art,
+            # which takes it only when there is no such copy (#2381).
+            own_art = next((ref for ref in ranked if ref in current_art), None)
+            choice = own_art if own_art is not None else other_art
         else:
             choice = other_art
         if choice is None:
