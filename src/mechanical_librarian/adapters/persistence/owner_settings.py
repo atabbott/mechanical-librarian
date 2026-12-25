@@ -67,7 +67,14 @@ class OwnerSettingsStore(ConnectionScoped):
         self._book_matching = book_matching
         # Book matching's last counts, with the level they were counted for
         # and the committed state they were read from (#2517).
-        self._kept_matching: tuple[str, DatabaseState, MatchingCheck] | None = None
+        self._kept_matching: (
+            tuple[
+                tuple[str, tuple[tuple[str, str], ...] | None],
+                DatabaseState,
+                MatchingCheck,
+            ]
+            | None
+        ) = None
 
     def read(self) -> SettingsView:
         def read() -> SettingsView:
@@ -396,9 +403,16 @@ class OwnerSettingsStore(ConnectionScoped):
     def _matching_check(self, document: OwnerSettingsDocument) -> MatchingCheck | None:
         if not self._book_matching:
             return None
-        return self.matching_check(document.matching.work_identity)
+        # Only configured libraries' works are checked against the setting
+        # (#2647).
+        return self.matching_check(
+            document.matching.work_identity,
+            tuple((library.connection, library.name) for library in document.libraries),
+        )
 
-    def matching_check(self, level: str) -> MatchingCheck:
+    def matching_check(
+        self, level: str, libraries: tuple[tuple[str, str], ...] | None = None
+    ) -> MatchingCheck:
         """Book matching's counts for `level`, counted once per committed state.
 
         A Library visit writes `library_visit` alone, which the count never
@@ -407,7 +421,7 @@ class OwnerSettingsStore(ConnectionScoped):
         inside an open transaction nothing is served or kept.
         """
         if self._binding is None or self._connection.in_transaction:
-            return self._count_matching(level)
+            return self._count_matching(level, libraries)
         transaction = self._transaction("read_matching_check", deferred=True)
         transaction.begin()
         try:
@@ -419,7 +433,7 @@ class OwnerSettingsStore(ConnectionScoped):
             kept = self._kept_matching
             if (
                 kept is not None
-                and kept[0] == level
+                and kept[0] == (level, libraries)
                 and (
                     kept[1] == state
                     or self._binding.only_library_visits_between(kept[1], state)
@@ -427,19 +441,23 @@ class OwnerSettingsStore(ConnectionScoped):
             ):
                 check = kept[2]
             else:
-                check = self._count_matching(level)
+                check = self._count_matching(level, libraries)
             if (
                 state is not None
                 and self._connection.in_transaction
                 and state == self._binding.committed_state()
             ):
-                self._kept_matching = level, state, check
+                self._kept_matching = (level, libraries), state, check
         finally:
             transaction.rollback()
         return check
 
-    def _count_matching(self, level: str) -> MatchingCheck:
-        current, checking, failed = matching_check_counts(self._connection, level)
+    def _count_matching(
+        self, level: str, libraries: tuple[tuple[str, str], ...] | None
+    ) -> MatchingCheck:
+        current, checking, failed = matching_check_counts(
+            self._connection, level, libraries
+        )
         return MatchingCheck(current_works=current, checking=checking, failed=failed)
 
     @staticmethod

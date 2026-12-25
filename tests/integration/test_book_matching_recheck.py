@@ -633,8 +633,12 @@ def test_a_save_counts_its_own_rows_and_keeps_nothing(
     counted: list[tuple[int, int, int]] = []
     original = owner_settings.matching_check_counts
 
-    def counting(connection: sqlite3.Connection, level: str) -> tuple[int, int, int]:
-        counted.append(original(connection, level))
+    def counting(
+        connection: sqlite3.Connection,
+        level: str,
+        libraries: tuple[tuple[str, str], ...] | None = None,
+    ) -> tuple[int, int, int]:
+        counted.append(original(connection, level, libraries))
         return counted[-1]
 
     def refused(_scope: TransactionScope, **_: object) -> None:

@@ -52,10 +52,11 @@ aggregate moves, as long as its delegating stub stays on the repository.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sqlite3
 import sys
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from typing import cast
 
@@ -745,7 +746,9 @@ def matching_check_given_up(
 
 
 def matching_check_counts(
-    connection: sqlite3.Connection, work_identity_level: str
+    connection: sqlite3.Connection,
+    work_identity_level: str,
+    libraries: Iterable[tuple[str, str]] | None = None,
 ) -> tuple[int, int, int]:
     """Current works, works being checked, and works whose check gave up.
 
@@ -759,15 +762,36 @@ def matching_check_counts(
     item's current report or the current report for its item's file, because
     the next scan replaces it, is not counted as either: only that scan, not
     a save, can bring it up to date.
+
+    With `libraries`, only those (connection, library) pairs count: a removed
+    library's cases stay in the store, and no scan of it will check them
+    (#2647).
     """
+    configured = (
+        None
+        if libraries is None
+        else json.dumps(
+            sorted([list(pair) for pair in libraries]), separators=(",", ":")
+        )
+    )
+
+    def in_configured(lineage: str) -> str:
+        return (
+            "AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+            f"WHERE json_extract(configured.value,'$[0]')={lineage}connection_name "
+            f"AND json_extract(configured.value,'$[1]')={lineage}library_name))"
+        )
+
     current = connection.execute(
         "SELECT count(*) FROM current_review_case_lineages "
-        "WHERE review_case_id IS NOT NULL"
+        "WHERE review_case_id IS NOT NULL " + in_configured(""),
+        (configured, configured),
     ).fetchone()[0]
     unchecked, checking = connection.execute(
         "SELECT count(*),coalesce(sum(w.state IN ('queued','delayed','running')),0) "
-        + _MATCHING_UNCHECKED_SQL,
-        (work_identity_level, work_identity_level),
+        + _MATCHING_UNCHECKED_SQL
+        + in_configured("c."),
+        (work_identity_level, work_identity_level, configured, configured),
     ).fetchone()
     return int(current), int(checking), int(unchecked) - int(checking)
 
