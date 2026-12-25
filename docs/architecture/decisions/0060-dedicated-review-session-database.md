@@ -128,3 +128,22 @@ placement and its absent-or-exact-current restart contract remain accepted.
 - The topology map's session rows describe state that now lives in the
   dedicated session database; ADR-0057 continues to govern the aggregates
   that remain in the application database.
+
+## Amendment: the catalogue uses a write-ahead log (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This corrects "no WAL is adopted anywhere", which the Decision says twice. The
+catalogue database uses a write-ahead log, and did before this record was
+written (#308, 2026-07-24). It is the only store the product puts in that
+mode. The session database this record creates uses `journal_mode=DELETE`, as
+decided.
+
+The first-boot rule is unchanged: while setup states are classified, a `-wal`
+or `-shm` file in `private` still keeps the volume failing closed. Its reason
+is that the session database uses no write-ahead log, not that no store does.
+The catalogue is not in `private`.
+
+The record changes because moving the catalogue to another journal mode would
+gain the owner nothing. No owner decision was found on record before
+2026-12-24.

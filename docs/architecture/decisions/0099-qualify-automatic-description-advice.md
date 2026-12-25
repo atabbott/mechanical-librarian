@@ -1,6 +1,6 @@
 # ADR-0099: Qualify automatic description advice on the owner's decisions
 
-- Status: accepted (accepted by the owner on 2026-12-07)
+- Status: superseded (this record was accepted by the owner on 2026-12-07)
 - Date: 2026-11-15
 - Owners: project maintainers
 - Issues: #1886

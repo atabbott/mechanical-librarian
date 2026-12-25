@@ -35,7 +35,7 @@ land on `main` only.
 
 ## Security promises
 
-- AI processes cannot access library-service credentials or invoke production
+- AI models receive no library-service credentials and cannot invoke production
   writes.
 - Media mounts are read-only by default.
 - Normal writes use supported service APIs.

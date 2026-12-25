@@ -5,6 +5,10 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0070](0070-isbn-backed-series-identity.md) (Automatic series
+  applicability only);
+  [ADR-0096](0096-owner-chosen-work-identity-strictness.md) (accepted
+  2026-11-15: work-identity admission behind `review.work_identity`)
 
 Amends [ADR-0018](0018-closed-title-creator-comparison.md).
 
@@ -529,3 +533,36 @@ only by ADR-0096's level path under the same one-work and sibling-veto rules
 over that set; a set its bound or byte budget truncated admits nothing, and
 the records are never live evidence.
 
+## Amendment: two more title productions (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24; the sentence on
+  #1878 was added, and accepted by a decision card, on 2026-12-25)
+
+This amends "One production is enabled: `author_prefix_then_underscores`", and
+supplies the amendment that "Enabling a further production requires". The
+band productions have their own amendments above, and `latin_combining_marks`
+its own record ([ADR-0068](0068-latin-combining-mark-work-identity.md)). Two
+more were enabled without one. Each applies one title change, combines with no
+other transformation, and keeps the variant-marker and author checks.
+
+- `local_audiobook_unabridged`, since #1059 (2026-09-14). On an audiobook, a
+  library title that ends in exactly ` (Unabridged)`, once, is compared
+  without it. The rest must equal the provider's title under the closed
+  comparison, with the same complete authors in any order and no author
+  repeated on either side. Since #1878 a local translator credit that the
+  product also lists is left out of that comparison
+  ([ADR-0018](0018-closed-title-creator-comparison.md) as amended). A
+  provider's title is never stripped.
+- `provider_associated_series_suffix`, since #1045 (2026-09-13), on ebooks and
+  audiobooks. It is tried only when the ordinary comparison admits nothing.
+  The provider's product must state exactly one series, with a valid name and
+  position, and any subtitle it states must be exactly `<name>, Book
+  <position>`. The provider's title, or else the library's, must end in
+  exactly `: <name>, Book <position>`. Without that ending the titles must be
+  equal, with the same complete authors in any order.
+
+The record changes because both rules match books on purpose and neither had
+its amendment. Issue #1047 lists the first under "Accepted matching
+corrections" and says the owner approved the combined implementation on
+2026-09-14. ADR-0073 mentions the second. For the second, no owner decision
+was found on record before 2026-12-24.
