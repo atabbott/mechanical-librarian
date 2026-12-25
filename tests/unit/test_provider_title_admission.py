@@ -122,8 +122,8 @@ def test_a_name_repeated_with_a_stray_space_is_one_name() -> None:
             "Lucy Ng",
             "Ada Marlowe",
         )
-        for stated in ("Lucy Ng", "Lucy  Ng", " Lucy Ng"):
-            assert read([stated, stated], 8) == ("Lucy Ng", "Lucy Ng")
+        for name in ("Lucy Ng", "Lucy  Ng", " Lucy Ng"):
+            assert read([name, name], 8) == ("Lucy Ng", "Lucy Ng")
         for stated in permutations(("Lucy Ng", "Lucy Ng", "Lucy Ng ")):
             assert read(list(stated), 8) == ("Lucy Ng",)
         assert read(["Zoe\u0301 Ng", "Zoé Ng"], 8) == ("Zoé Ng",)
