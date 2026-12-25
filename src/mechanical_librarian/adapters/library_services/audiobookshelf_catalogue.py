@@ -129,7 +129,7 @@ class AudiobookshelfCatalogueReader:
                     if reported > remaining:
                         raise CatalogueLibraryError("library_too_large")
                     total = reported if total is None else total
-                    if total != reported or len(summaries) + len(rows) > total:
+                    if total != reported:
                         raise CatalogueLibraryError("response_unreadable")
                     # A row with no item identity names nothing to record, so
                     # it stays a condition of the whole list (#2013).
@@ -139,13 +139,23 @@ class AudiobookshelfCatalogueReader:
                     ):
                         raise CatalogueLibraryError("response_unreadable")
                     summaries.extend(rows)
-                    if len(summaries) == total:
+                    if len(summaries) > remaining:
+                        raise CatalogueLibraryError("library_too_large")
+                    # Audiobookshelf can keep a count lower than what it lists
+                    # until it restarts (#2621), so the count alone never ends
+                    # the list: a page that isn't full does. A list shorter
+                    # than the count is incomplete and must not read as books
+                    # removed.
+                    if len(summaries) >= total and len(rows) < 100:
                         break
                     if not rows:
                         raise CatalogueLibraryError("response_unreadable")
                     page += 1
                     if page > 100:
                         raise CatalogueLibraryError("library_too_large")
+                # A book added between two pages moves a row onto the next one.
+                if len({row["id"] for row in summaries}) != len(summaries):
+                    raise CatalogueLibraryError("response_unreadable")
                 mount = None if library.mount is None else self._mounts[library.mount]
                 return tuple(
                     self._read_item(client, connection, library, mount, summary)
