@@ -2110,7 +2110,8 @@ This amends decision 1 of the amendment on deleting the restore point after
 30 days (#2187), "A copy's time is the later of the time its list records and
 its file's modification time, on the container's clock", and the sentence "A
 set-aside folder is deleted at the first start 30 days after it was made" in
-the amendment on three stores set aside on start (#2202).
+the amendment on three stores set aside on start (#2202), and the same
+sentence in the amendment on kept answers set aside on start (#2244).
 
 Both times came from the container's clock when the copy was made. When that
 clock was behind, the 30 days had already passed once it was right again, and
@@ -2128,8 +2129,9 @@ the copy was deleted at once.
    with the time that passed. When the clock moved more than a minute further,
    the check first sets each copy, each list and each set-aside folder to the
    permissions it already has. That renews the status-change time and nothing
-   else, so each counts 30 days from then. A step before the first check of a
-   process is not seen. A renewal that fails leaves the times as they were.
+   else, so each counts 30 days from then. The container takes its first
+   reading when it starts, before an upgrade may take a restore point. A
+   renewal that fails leaves the times as they were.
 4. A clock that ran ahead, or steps back, only moves the day later.
 
 **Effect on the product boundary.** Copies are kept longer, never shorter.

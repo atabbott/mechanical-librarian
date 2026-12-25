@@ -383,3 +383,28 @@ def test_the_elapsed_clock_counts_suspend_where_the_system_has_one(
     monkeypatch.setattr(restore_point_lapse, "_BOOTTIME", None)
     monkeypatch.setattr(restore_point_lapse.time, "monotonic", lambda: 5.0)
     assert restore_point_lapse._elapsed() == 5.0
+
+
+def test_a_step_after_the_container_started_is_seen_at_the_first_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The container samples the clock before an upgrade may take a restore
+    point, so a step during the upgrade or the waiting page renews the copies
+    before the first served check decides."""
+    clocks = _Clocks()
+    monkeypatch.setattr(restore_point_lapse, "_PROCESS_STEPS", clocks.steps())
+    restore_point_lapse.sample_process_clock()
+    clocks.move(wall=40 * 86_400, elapsed=600)
+    calls: list[str] = []
+
+    def lapse() -> bool:
+        calls.append("lapse")
+        return False
+
+    RestorePointLapse(
+        lapse=lapse,
+        deletes_at=lambda: None,
+        restamp=lambda: calls.append("restamp"),
+        clock=lambda: _NOW,
+    ).check()
+    assert calls == ["restamp", "lapse"]

@@ -83,6 +83,13 @@ class ClockSteps:
 _PROCESS_STEPS = ClockSteps()
 
 
+def sample_process_clock() -> None:
+    """Take the process watcher's first sample when the container starts,
+    before an upgrade may take a restore point, so a step during the upgrade
+    or while the waiting page shows is seen at the first check."""
+    _PROCESS_STEPS.forward_step()
+
+
 class RestorePointLapse:
     """Delete the restore point once its day has come, while a generation
     serves. `lapse` deletes it if due under the gate and says whether it
@@ -175,4 +182,4 @@ class RestorePointLapse:
         return _HOUR
 
 
-__all__ = ["ClockSteps", "RestorePointLapse"]
+__all__ = ["ClockSteps", "RestorePointLapse", "sample_process_clock"]

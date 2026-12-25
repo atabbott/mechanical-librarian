@@ -31,6 +31,7 @@ from mechanical_librarian.application.regenerate_derived import (
     upgrade_on_start,
     wait_for_upgrade,
 )
+from mechanical_librarian.application.restore_point_lapse import sample_process_clock
 from mechanical_librarian.bootstrap.composition import (
     run_review_server,
     serve_upgrade_waiting,
@@ -116,6 +117,7 @@ def _data_volume() -> None:
 
 def _serve() -> None:
     signal.signal(signal.SIGTERM, _exit_on_container_stop)
+    sample_process_clock()
     _data_volume()
     store = SQLiteRegenerationStore(DATABASE, lambda: int(time.time()))
     # A reset's page hands back the owner's confirmation for one more attempt.

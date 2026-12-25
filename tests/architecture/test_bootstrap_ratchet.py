@@ -83,7 +83,10 @@ ENTRY_POINTS = {
     # (straight-line wiring; two import lines are shared with #2379).
     # 166 since #2370 prints a refused compose.yaml variable's own line: one
     # import and one except clause (straight-line wiring).
-    "container.py": 166,
+    # 168 since #2769 samples the clock before the upgrade, so a clock step
+    # during it is seen by the restore point's first check: one import and
+    # one call (straight-line wiring).
+    "container.py": 168,
     # 115 since the probe reads the store-mode bootstrap from the container's
     # variables when no file is mounted: two imports, the resolver's import
     # wrapped over four lines, and one parameter (straight-line wiring).

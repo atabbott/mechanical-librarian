@@ -346,7 +346,8 @@ def _tidy(data: Path, folder: Path, now: float) -> None:
                 try:
                     shutil.rmtree(entry, dir_fd=descriptor)
                 except OSError:
-                    # Kept, and tried again at the next start.
+                    # Kept. What is left counts its 30 days again from the
+                    # failed delete, which changed its folder.
                     continue
                 emit_store_set_aside("set_aside_deleted", match[1])
     finally:
