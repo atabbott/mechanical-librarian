@@ -3657,11 +3657,14 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     def restamp_kept_copies(self) -> None:
         """After a clock step forward, start the restore point's copies and
-        the set-aside copies beside the database counting from now (#2769)."""
+        the set-aside copies beside the database counting from now (#2769).
+        A failure in one still renews the other, then raises."""
         with database_parent(self._connection, self._binding) as parent:
             if parent is not None:
-                restamp_restore_point(parent)
-                restamp_set_aside(parent)
+                try:
+                    restamp_restore_point(parent)
+                finally:
+                    restamp_set_aside(parent)
 
     def setup_state_store(self) -> SetupStateStore:
         """The setup-only composition is the sole caller of this incomplete-state port."""

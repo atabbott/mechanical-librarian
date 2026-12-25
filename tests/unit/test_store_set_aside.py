@@ -1987,18 +1987,29 @@ def test_a_restamp_that_cannot_renew_a_copy_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A copy the renewal could not renew raises, so its caller deletes
-    nothing (#2769)."""
+    nothing, and every other copy is renewed all the same (#2769)."""
     data = _volume(tmp_path)
     folder = data / "set-aside"
     folder.mkdir(mode=0o700)
-    (folder / f"catalogue-{STAMP}").mkdir(mode=0o700)
+    copies = [folder / f"{store}-{STAMP}" for store in ("catalogue", *CACHES)]
+    for copy in copies:
+        copy.mkdir(mode=0o700)
+    since = _tick(tmp_path)
+    changed = os.fchmod
+    calls = 0
 
-    def refused(descriptor: int, mode: int) -> None:
-        raise PermissionError(errno.EPERM, "refused")
+    def refused_once(descriptor: int, mode: int) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise PermissionError(errno.EPERM, "refused")
+        changed(descriptor, mode)
 
-    monkeypatch.setattr(store_set_aside.os, "fchmod", refused)
+    monkeypatch.setattr(store_set_aside.os, "fchmod", refused_once)
     with pytest.raises(PermissionError):
         _restamp(data)
+    renewed = [copy for copy in copies if copy.lstat().st_ctime_ns >= since]
+    assert len(renewed) == len(copies) - 1
 
 
 def test_a_start_whose_renewal_fails_deletes_no_old_copy(

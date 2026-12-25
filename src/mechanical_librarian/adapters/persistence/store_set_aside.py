@@ -219,7 +219,7 @@ def set_aside_stores(
             try:
                 restamp_set_aside(volume)
             except OSError:
-                # Kept at this start; the server's first check renews them.
+                # Kept at this start; the server's first check tries again.
                 renewed = False
         _set_aside(data, clock(), delete_old=renewed)
     except BlockingIOError:
@@ -377,13 +377,14 @@ def restamp_set_aside(
 ) -> None:
     """Renew the status-change time of each copy's folder in the set-aside
     folder under the opened volume, so it counts 30 days from now: the
-    start and the server call this after the clock stepped forward. Each folder is set to
-    the mode it has, so nothing else changes. A folder whose status-change
-    time is already now or later, as after the clock stepped back, is left as
+    start and the server call this after the clock stepped forward. Each
+    folder is set to the mode it has, so nothing else changes. A folder whose
+    status-change time is already now or later, as after the clock stepped back, is left as
     it is, so a renewal never shortens its wait. Only the private folders
     this module makes, the only ones a start deletes, are touched; an absent
     set-aside folder, or one this module does not make, is left as it is.
-    Any other failure raises, so the caller deletes nothing."""
+    Any other failure raises once every other folder is renewed, so the
+    caller deletes nothing."""
     now = clock()
     try:
         information = os.stat(
@@ -397,9 +398,15 @@ def restamp_set_aside(
     try:
         if not _private(os.fstat(folder)):
             return
+        failure: OSError | None = None
         for entry in os.listdir(folder):
             if _FOLDER.fullmatch(entry):
-                _restamp(folder, entry, now)
+                try:
+                    _restamp(folder, entry, now)
+                except OSError as error:
+                    failure = error
+        if failure is not None:
+            raise failure
     finally:
         os.close(folder)
 

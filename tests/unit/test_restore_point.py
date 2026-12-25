@@ -1117,3 +1117,28 @@ def test_the_repository_restamps_the_restore_point_and_the_set_aside_copies(
     for renewed in (backup / "epoch-0.sqlite3", backup / "epoch-0.files", moved):
         assert renewed.lstat().st_ctime_ns >= since, renewed.name
     assert _sha(path) == database
+
+
+def test_a_failed_restore_point_restamp_still_renews_the_set_aside_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next start sees no step, so a set-aside copy must be renewed now
+    even when the restore point cannot be; the failure still raises (#2769)."""
+    path = _regenerated(tmp_path)
+    moved = path.parent / "set-aside" / "catalogue-2020-01-01T000000Z"
+    moved.parent.mkdir(mode=0o700)
+    moved.mkdir(mode=0o700)
+    opened = os.open
+
+    def refused(name: Any, flags: int, *rest: Any, **options: Any) -> int:
+        if name == "regeneration-backup":
+            raise PermissionError(errno.EACCES, "refused")
+        return opened(name, flags, *rest, **options)
+
+    with _repository(path, "root") as repository:
+        since = _tick(tmp_path)
+        monkeypatch.setattr(regeneration_backup.os, "open", refused)
+        with pytest.raises(PermissionError):
+            repository.restamp_kept_copies()
+        monkeypatch.undo()
+    assert moved.lstat().st_ctime_ns >= since
