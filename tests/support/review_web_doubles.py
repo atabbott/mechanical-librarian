@@ -938,7 +938,7 @@ class FakeReviewRepository:
             )
         ]
         if lens != "needs_attention":
-            query = None if search is None else search.casefold()
+            query = None if search is None else _review_casefold(search)
             rows.extend(
                 (None, report)
                 for report in self.browse_without_cases
@@ -950,30 +950,35 @@ class FakeReviewRepository:
                 and (
                     query is None
                     or query
-                    in " ".join(
-                        (
-                            report.target.current_title or "",
-                            " ".join(
-                                value
-                                for field in report.target.fields
-                                if field.destination is TargetDestination.AUTHORS
-                                and type(field.value) is tuple
-                                for value in cast(tuple[str, ...], field.value)
-                            ),
-                            next(
-                                (
-                                    label
-                                    for connection, library, label in library_labels
-                                    if (connection, library)
-                                    == (report.target.connection, report.target.library)
+                    in _review_casefold(
+                        " ".join(
+                            (
+                                report.target.current_title or "",
+                                " ".join(
+                                    value
+                                    for field in report.target.fields
+                                    if field.destination is TargetDestination.AUTHORS
+                                    and type(field.value) is tuple
+                                    for value in cast(tuple[str, ...], field.value)
                                 ),
-                                "",
-                            ),
-                            report.target.library,
-                            report.target.item,
-                            report.file.format,
+                                next(
+                                    (
+                                        label
+                                        for connection, library, label in library_labels
+                                        if (connection, library)
+                                        == (
+                                            report.target.connection,
+                                            report.target.library,
+                                        )
+                                    ),
+                                    "",
+                                ),
+                                report.target.library,
+                                report.target.item,
+                                report.file.format,
+                            )
                         )
-                    ).casefold()
+                    )
                 )
             )
         rows.sort(

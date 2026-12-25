@@ -56,8 +56,7 @@ def apply_limits() -> None:
         # SIGXCPU ends the probe at its CPU budget, a second before the hard
         # limit would. That one is SIGKILL, which the parent reads as the
         # machine stopping the probe, not as the file costing too much (#2573).
-        soft = max(1, hard - 1) if limit == resource.RLIMIT_CPU else hard
-        resource.setrlimit(limit, (soft, hard))
+        resource.setrlimit(limit, (hard - (limit == resource.RLIMIT_CPU), hard))
     try:
         current_soft, current_hard = resource.getrlimit(resource.RLIMIT_AS)
         hard = (
