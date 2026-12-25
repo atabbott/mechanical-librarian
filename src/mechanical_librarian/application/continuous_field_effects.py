@@ -2915,13 +2915,16 @@ class ContinuousGuardedApplication:
         scheduler would take it. A failure leaves the recovery owed.
         """
         failures: list[Exception] = []
-        self._drain_recovery(
+        if self._drain_recovery(
             lambda limit: self._repository.pending_field_effect_plan_ids(
                 limit, served=frozenset(self._applications), interrupted=True
             ),
             self.apply,
             failures,
-        )
+        ):
+            # A write this settled is progress, as one the pass applies is,
+            # even if another write's recovery fails after it.
+            self._pass_progressed = True
         for failure in failures:
             if isinstance(failure, AdmissionClosedError):
                 raise failure

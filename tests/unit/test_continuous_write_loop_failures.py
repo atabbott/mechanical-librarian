@@ -425,6 +425,26 @@ def _counted_passes(effects: _EffectEnvironment) -> list[int]:  # noqa: F811
     return reads
 
 
+def _passes_counted_at(
+    service: ContinuousGuardedApplication, clock: _Clock
+) -> list[float]:
+    """The clock reading of each pass whose failure accounting has finished.
+
+    A negative assertion waits for one of these at the clock it set, rather
+    than sleeping and hoping the worker has evaluated it.
+    """
+    seen: list[float] = []
+    count_pass = service._count_pass  # noqa: SLF001
+
+    def counted(unexpected: bool, *, completed: bool = False) -> None:
+        at = clock.now
+        count_pass(unexpected, completed=completed)
+        seen.append(at)
+
+    service._count_pass = counted  # type: ignore[method-assign]  # noqa: SLF001  # reason: observes the instance under test.
+    return seen
+
+
 @pytest.mark.usefixtures("short_busy_timeout")
 @pytest.mark.parametrize("pending", [True, False], ids=["pending", "nothing_pending"])
 def test_a_database_another_connection_keeps_locked_counts(
@@ -480,6 +500,7 @@ def test_writes_failing_after_30_minutes_and_cleared_by_a_completed_pass(
         return cleanups(limit)
 
     service = _service(effects, clock)
+    counted = _passes_counted_at(service, clock)
     announced: list[bool] = []
     service.attach_updates(
         lambda topic, _: (
@@ -493,8 +514,8 @@ def test_writes_failing_after_30_minutes_and_cleared_by_a_completed_pass(
             service.wake()
             _until(lambda: service._failing_since == 0.0)  # noqa: SLF001
             clock.now = 1799.0
-            _until(lambda: service._last_failure == "unavailable")  # noqa: SLF001
-            time.sleep(0.5)
+            _until(lambda: 1799.0 in counted)
+            assert service._last_failure == "unavailable"  # noqa: SLF001
             assert not service.writes_failing
             assert service.activity()["writes_failing"] is False
             clock.now = 1800.0
@@ -520,6 +541,7 @@ def test_a_lock_that_clears_before_30_minutes_stays_quiet(
     _plan(effects, suffix="1")
     clock = _Clock()
     service = _service(effects, clock)
+    counted = _passes_counted_at(service, clock)
     service.set_paused(True)
     try:
         service.start()
@@ -527,7 +549,7 @@ def test_a_lock_that_clears_before_30_minutes_stays_quiet(
             service.wake()
             _until(lambda: service._failing_since == 0.0)  # noqa: SLF001
             clock.now = 1799.0
-            time.sleep(0.5)
+            _until(lambda: 1799.0 in counted)
             assert not service.writes_failing
         _until(lambda: service._failing_since is None)  # noqa: SLF001
         with _held(effects, "BEGIN EXCLUSIVE"):
@@ -535,7 +557,7 @@ def test_a_lock_that_clears_before_30_minutes_stays_quiet(
             _until(lambda: service._failing_since == 1799.0)  # noqa: SLF001
             # 30 minutes since this fault began, not since the first one.
             clock.now = 3598.0
-            time.sleep(0.5)
+            _until(lambda: 3598.0 in counted)
             assert not service.writes_failing
             clock.now = 3599.0
             _until(lambda: service.writes_failing)
@@ -751,6 +773,32 @@ def test_a_write_that_lands_clears_a_report(
         _until(lambda: not service.writes_failing)
     finally:
         service.begin_drain()
+
+
+@pytest.mark.parametrize("settled", [1, 0], ids=["settled", "none_settled"])
+def test_a_recovery_that_settles_a_write_is_progress_though_another_fails(
+    effects: _EffectEnvironment,  # noqa: F811
+    settled: int,
+) -> None:
+    """Recovery that settles a write before another's fails clears the run as
+    a write the pass applies does; one that settles nothing does not."""
+    service = _service(effects)
+
+    def drain(
+        pending: Callable[[int], tuple[str, ...]],
+        recover: Callable[[str], object],
+        failures: list[Exception],
+    ) -> int:
+        failures.append(OSError("restore point unreadable"))
+        return settled
+
+    service._pass_progressed = False  # noqa: SLF001
+    with (
+        patch.object(service, "_drain_recovery", drain),
+        pytest.raises(GuardedApplicationError, match="recovery"),
+    ):
+        service._recover_interrupted()  # noqa: SLF001
+    assert service._pass_progressed is bool(settled)  # noqa: SLF001
 
 
 def test_an_audiobookshelf_outage_never_counts(

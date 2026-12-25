@@ -265,8 +265,9 @@ def test_the_same_bare_isbn_at_the_back_keeps_the_election(
         " authorized electronic editions.",
         "No part may be reproduced by any means, digital, electronic or"
         " mechanical, without permission.",
+        "Thank you for buying only an authorized electronic edition.",
     ],
-    ids=["comma_list", "or_list", "electronic_sharing", "digital_list"],
+    ids=["comma_list", "or_list", "electronic_sharing", "digital_list", "buy_only"],
 )
 @pytest.mark.parametrize("record", [None, H], ids=["page", "source"])
 def test_a_rights_notice_above_the_same_isbn_at_the_back_keeps_the_election(
@@ -294,6 +295,7 @@ def test_a_rights_notice_above_the_same_isbn_at_the_back_keeps_the_election(
         f"<p>Electronic/digital edition ISBN {H_PAGE}</p>",
         f"<p>ISBN {H_PAGE} (electronic or digital)</p>",
         f"<p>Authorized electronic edition ISBN {H_PAGE}</p>",
+        f"<p>The only authorized electronic edition ISBN {H_PAGE}</p>",
         "<p>Also available in print, electronic, and digital editions</p>"
         f"<p>ISBN {H_PAGE}</p>",
     ],
@@ -304,6 +306,7 @@ def test_a_rights_notice_above_the_same_isbn_at_the_back_keeps_the_election(
         "ebook_words_joined",
         "ebook_words_in_brackets",
         "authorized_electronic_edition",
+        "only_authorized_electronic_edition",
         "other_editions_line_before",
     ],
 )

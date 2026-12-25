@@ -478,9 +478,13 @@ _NOTICE_LIST = re.compile(
 )
 _NOTICE_PHRASE = re.compile(
     r"(?<![\w])electronic\s+(?:sharing|piracy|means|retrieval|storage|systems?)(?![\w])"
-    # "Please purchase only authorized electronic editions": "only" keeps an
-    # "Authorized electronic edition ISBN …" label a label.
-    r"|(?<![\w])only\s+authori[sz]ed\s+electronic\s+editions?(?![\w])",
+    # "Please purchase only authorized electronic editions": a request to buy
+    # them, or the plural, which names no one edition. "Authorized electronic
+    # edition ISBN …" and "The only authorized electronic edition ISBN …" stay
+    # labels.
+    r"|(?<![\w])(?:(?:purchas(?:e|ing)|buy(?:ing)?)\s+only\s+(?:an?\s+)?"
+    r"authori[sz]ed\s+electronic\s+editions?"
+    r"|only\s+authori[sz]ed\s+electronic\s+editions)(?![\w])",
     re.I,
 )
 

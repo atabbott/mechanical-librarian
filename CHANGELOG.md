@@ -1186,7 +1186,9 @@ brackets are GitHub issues.
   the two as the same language and settled the decision as needing no change,
   so Audiobookshelf kept the old spelling. This is what the policy says
   ("respelled automatically, as a fill is") and what a respelling you accept
-  already did. A language already spelled exactly as decided is still not
+  already did. On an audiobook, a regional spelling such as "en-GB" is not
+  rewritten automatically: Automatic offers no decision for it, so it still
+  waits for yours. A language already spelled exactly as decided is still not
   written (#2714).
 - Text boxes on the sign-in and setup pages have the darker edge the
   workspace's text boxes already have, so their outline is clear in both
