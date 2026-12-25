@@ -288,6 +288,10 @@ class OwnerSettingsStore(ConnectionScoped):
                     self._connection,
                     document.matching.work_identity,
                     updated_at=accepted_at,
+                    libraries=tuple(
+                        (library.connection, library.name)
+                        for library in document.libraries
+                    ),
                 )
             committed = _settings_view(document, values, self._matching_check(document))
             transaction.commit()
