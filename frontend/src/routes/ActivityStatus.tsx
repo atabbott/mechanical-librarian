@@ -24,12 +24,21 @@ const recoveryDispatchLabel: Record<ProviderRecoveryDispatchReason, string> = {
   blanket_scan: 'general retry',
 }
 
+// Writes that have failed for 30 minutes (#2711): the pill, then the status
+// heading and paragraph. Each is said here once.
+export const writesFailingPill = 'Writes failing'
+export const writesFailingHeading = 'Writes are failing'
+export const writesFailingParagraph =
+  'Mechanical Librarian has not been able to use its own database for at least 30 minutes. Nothing is being written to Audiobookshelf. It tries again every few seconds, and writes the waiting changes once the database works. Check that the disk that holds /data has free space and that no other program has the database open.'
+
 // What most needs the owner, said once: the heading and paragraph name the
 // first condition that applies, in this order. A reviewer out of credit comes
-// after the owner's own pause and a lapse, which only the owner can end (#2279). A checking or failed library
-// connection is said by the shell's connection notice, so the page renders
-// none of this while one holds (#1765).
+// after the owner's own pause and a lapse, which only the owner can end
+// (#2279). A checking or failed library connection is said by the shell's connection notice, so the page renders
+// none of this while one holds (#1765), unless writes are failing, which that
+// notice does not say (#2711).
 export function ActivityStatusCopy({
+  writesFailing,
   recoveryCount,
   dormantRecovery,
   ownerAction,
@@ -41,6 +50,8 @@ export function ActivityStatusCopy({
   writesHeld,
   lapse,
 }: {
+  /** Passes have failed unexpectedly for 30 minutes (#2711). */
+  writesFailing: boolean
   recoveryCount: number
   dormantRecovery: number
   /** Changes stopped until the owner acts on their ledger entry (#1430). */
@@ -55,61 +66,77 @@ export function ActivityStatusCopy({
   writesHeld: boolean
   lapse: string | null
 }) {
+  // The reviewer pause speaks only when nothing above it does.
+  const pauseHeading =
+    reviewerPause !== null &&
+    !writesFailing &&
+    !recoveryCount &&
+    !ownerAction &&
+    !throttled &&
+    !throttleRemedy &&
+    !paused &&
+    !lapse
+      ? reviewerPause
+      : null
   return (
     <>
       <h2 id="activity-status-title">
-        {recoveryCount
-          ? 'Recovery needs attention'
-          : ownerAction
-            ? ownerAction === 1
-              ? 'A stopped change needs you'
-              : `${String(ownerAction)} stopped changes need you`
-            : throttleRemedy
-              ? 'A source needs attention'
-              : throttled
-                ? 'A source is limiting lookups'
-                : paused
-                  ? 'Writes are paused'
-                  : lapse
-                    ? writesHeld
-                      ? 'Some writes are off'
-                      : 'Writes are off'
-                    : reviewerPause
-                      ? reviewerPause.heading
-                      : !writesHeld
-                        ? 'Writes are off'
-                        : 'No action needed'}
-      </h2>
-      <p>
-        {dormantRecovery
-          ? `${String(dormantRecovery)} ${dormantRecovery === 1 ? 'source needs' : 'sources need'} a settings change before lookups retry.`
+        {writesFailing
+          ? writesFailingHeading
           : recoveryCount
-            ? 'Affected works are held until they can be checked again.'
+            ? 'Some writes or lookups are on hold'
             : ownerAction
               ? ownerAction === 1
-                ? `Its ledger entry, marked Closed, says why. Nothing retries it on its own: follow its advice, or choose the field again. If it isn’t listed, ${filtered ? 'widen the range or clear filters' : 'widen the range'}.`
-                : `Each one’s ledger entry, marked Closed, says why. Nothing retries them on their own: follow its advice, or choose the field again. If one isn’t listed, ${filtered ? 'widen the range or clear filters' : 'widen the range'}.`
-              : throttled
-                ? throttleRemedy
-                  ? 'A source needs its API key added or checked. Its lookups wait until then.'
-                  : 'Some lookups wait until the source allows them again.'
-                : paused
-                  ? 'No new write starts until you resume writes. Writes already under way finish.'
-                  : (lapse ??
-                    (reviewerPause
-                      ? reviewerPause.paragraph
-                      : writesHeld
-                        ? ''
-                        : 'No library has write permission. Nothing is written until you give it.'))}
+                ? 'A stopped change needs you'
+                : `${String(ownerAction)} stopped changes need you`
+              : throttleRemedy
+                ? 'A source needs you'
+                : throttled
+                  ? 'A source is limiting lookups'
+                  : paused
+                    ? 'Writes are paused'
+                    : lapse
+                      ? writesHeld
+                        ? 'Some writes are off'
+                        : 'Writes are off'
+                      : pauseHeading
+                        ? pauseHeading.heading
+                        : !writesHeld
+                          ? 'Writes are off'
+                          : 'No action needed'}
+      </h2>
+      <p>
+        {writesFailing
+          ? writesFailingParagraph
+          : dormantRecovery
+            ? `${String(dormantRecovery)} ${dormantRecovery === 1 ? 'source needs' : 'sources need'} a settings change before lookups retry.`
+            : recoveryCount
+              ? 'Affected works are held until they can be checked again.'
+              : ownerAction
+                ? ownerAction === 1
+                  ? `Its entry in Events, marked Closed, says why. Nothing retries it on its own: follow its advice, or choose the field again. If it is not listed, ${filtered ? 'widen the range or clear filters' : 'widen the range'}.`
+                  : `Each one’s entry in Events, marked Closed, says why. Nothing retries them on their own: follow its advice, or choose the field again. If one is not listed, ${filtered ? 'widen the range or clear filters' : 'widen the range'}.`
+                : throttled
+                  ? throttleRemedy
+                    ? 'A source needs its API key added or checked. Its lookups wait until then.'
+                    : 'Some lookups wait until the source allows them again.'
+                  : paused
+                    ? 'No new write starts until you resume writes. Writes already under way finish.'
+                    : (lapse ??
+                      (pauseHeading
+                        ? pauseHeading.paragraph
+                        : writesHeld
+                          ? ''
+                          : 'No library has write permission. Nothing is written until you give it.'))}
       </p>
       {/* Both paragraphs that send you to Settings link it (#1765). */}
-      {dormantRecovery || (throttled && !recoveryCount && !ownerAction) ? (
+      {!writesFailing && (dormantRecovery || (throttled && !recoveryCount && !ownerAction)) ? (
         <Link to="/settings" search={{ group: 'providers' }}>
           Check sources in Settings
         </Link>
-      ) : reviewerPause && !recoveryCount && !ownerAction && !paused && !lapse ? (
+      ) : pauseHeading ? (
         <Link to="/settings" search={{ group: 'reviewer' }}>
-          {reviewerPause.link}
+          {pauseHeading.link}
         </Link>
       ) : null}
     </>
@@ -122,8 +149,8 @@ export function ProviderRecoveryPanel({
 }) {
   if (!recovery.length) return null
   return (
-    <section className="activity-recovery" aria-label="Source recovery">
-      <h3>Source recovery</h3>
+    <section className="activity-recovery" aria-label="Source retries">
+      <h3>Source retries</h3>
       {recovery.map((item, index) => (
         <p key={`${item.state}:${String(index)}`}>
           <strong>

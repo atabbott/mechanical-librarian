@@ -271,15 +271,16 @@ class OpenRouterReviewer:
             result = json.loads(content_value)
             if type(result) is not dict:
                 raise ValueError
+            # Text that cannot be encoded is an unusable reply too (#2584).
+            return cover_envelope(profile, request.digest, packet, images, result)
         except (
             IndexError,
             KeyError,
             TypeError,
             ValueError,
-            json.JSONDecodeError,
+            RecursionError,
         ) as error:
             raise OpenRouterReviewerError("malformed_response") from error
-        return cover_envelope(profile, request.digest, packet, images, result)
 
     def run_description(
         self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes
@@ -343,7 +344,7 @@ class OpenRouterReviewer:
             result = DescriptionAdviceOutput.model_validate(
                 json.loads(content, object_pairs_hook=unique_json_object)
             )
-        except (ValueError, TypeError, KeyError, IndexError):
+        except (ValueError, TypeError, KeyError, IndexError, RecursionError):
             raise OpenRouterReviewerError("malformed_response") from None
         return canonical_json(
             {"request_sha256": request.digest, "result": result.model_dump()}

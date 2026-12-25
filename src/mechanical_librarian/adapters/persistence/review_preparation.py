@@ -55,7 +55,7 @@ import hashlib
 import re
 import sqlite3
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from typing import cast
 
@@ -63,6 +63,8 @@ from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBind
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
 from mechanical_librarian.adapters.persistence.level_sql import _reconciled_level_sql
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
+    follow_requeued_works,
+    mark_preparation_recovery,
     record_preparation_names,
     refresh_preparation_presentation,
     refresh_preparation_run_state,
@@ -88,7 +90,10 @@ from mechanical_librarian.adapters.persistence.transactions import (
     local_operation,
 )
 from mechanical_librarian.application.catalogue import CatalogueEntry
-from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.metadata_report import (
+    CurrentnessError,
+    MetadataReportError,
+)
 from mechanical_librarian.application.review_pipeline import (
     DISCOVERY_FAILURE_CODES,
     PipelineAction,
@@ -103,7 +108,9 @@ from mechanical_librarian.domain.metadata_policy import (
 )
 from mechanical_librarian.domain.metadata_report import (
     PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
+    CarriedRecord,
     MetadataReport,
+    ProviderStatus,
 )
 from mechanical_librarian.domain.preparation_presentation import (
     PreparationTrigger,
@@ -111,6 +118,7 @@ from mechanical_librarian.domain.preparation_presentation import (
 from mechanical_librarian.domain.proposal_set import (
     ProposalSet,
     ProposalValueError,
+    admitted_source_records,
     evaluate_report,
     proposal_set_content_address,
 )
@@ -260,7 +268,8 @@ def recover_stranded_preparation_work(
             (scan_id, connection_name, library_name, scan_id),
         ).rowcount
         connection.execute(
-            "UPDATE review_preparation_scans SET state='processing',updated_at="
+            "UPDATE review_preparation_scans SET state='processing',refresh_count=0,"
+            "updated_at="
             + _REOPENED_AT_SQL
             + " WHERE scan_id=? AND state IN ('completed','completed_with_failures') "
             "AND EXISTS(SELECT 1 FROM review_preparation_work w "
@@ -281,7 +290,11 @@ def requeue_projection_work(
 
     With no ``trigger`` nothing new is recorded for Preparation to show: the
     work joins its library's latest scan as any requeued work does, with no
-    trigger and no run reopened for it (ADR-0108, Resume's request).
+    trigger and no run reopened for it (ADR-0108, Resume's request). A work
+    an open run already shows still has its row follow it back to the queue,
+    keeping the stage and outcome it reached as a recovery high water, as a
+    triggered requeue keeps them: the store refuses a row of an open run
+    that says complete over queued work with neither.
     """
     for work_id, _scan_id in rows:
         connection.execute(
@@ -298,6 +311,8 @@ def requeue_projection_work(
             connection, tuple(row[0] for row in rows), updated_at, trigger
         )
         refresh_preparation_presentation(connection, updated_at)
+    elif rows:
+        follow_requeued_works(connection, (row[0] for row in rows), updated_at)
 
 
 def requeue_case_projection(
@@ -346,6 +361,7 @@ def request_matching_check(
     *,
     updated_at: int,
     review_case_id: str | None = None,
+    libraries: Collection[tuple[str, str]] | None = None,
 ) -> None:
     """Check current cover comparisons against Book matching (#1355).
 
@@ -367,7 +383,13 @@ def request_matching_check(
     fields were reconciled at another level waits for this check, which
     reconciles it (#1355, amendment 5). ``review_case_id`` checks only that
     case: a refused decision asks for its own case's check again, ahead of
-    nothing (amendment 4).
+    nothing (amendment 4). ``libraries``, the (connection, library) pairs
+    Settings lists, leaves the works of any other library alone: checking a
+    removed library's works reopens its closed scan, which stays open until
+    preparation recovers in the generation that save starts, and the
+    library's addition, if it is added back before then, conflicts with it
+    (#2657). A library added back is checked when it is enrolled: when the
+    save that adds it takes effect, or at Resume while preparation is paused.
     """
     connection.execute(
         "UPDATE review_preparation_owner_control SET work_identity_level=? WHERE singleton=1",
@@ -376,16 +398,38 @@ def request_matching_check(
     rows = connection.execute(
         "SELECT DISTINCT w.work_id,w.scan_id,w.stage,w.state,"
         "w.review_case_id=c.review_case_id AND w.proposal_set_id=c.proposal_set_id "
-        "AND w.report_id=c.report_id,c.review_case_id,c.proposal_set_id,c.report_id "
+        "AND w.report_id=c.report_id,c.review_case_id,c.proposal_set_id,c.report_id,"
+        "w.connection_name,w.library_name "
         + _MATCHING_UNCHECKED_SQL
         + "AND w.state IN ('complete','failed','stale') "
+        # A library added back while preparation is paused is enrolled at
+        # Resume, which checks its works then: checking them now would reopen
+        # its old scan before it is enrolled (#2569).
+        + "AND NOT EXISTS(SELECT 1 FROM review_preparation_presentation AS deferred "
+        "WHERE deferred.row_kind='deferred_enrollment' "
+        "AND deferred.connection_name=w.connection_name "
+        "AND deferred.library_name=w.library_name) "
         + ("" if review_case_id is None else "AND c.review_case_id=? ")
         + "ORDER BY w.work_id",
         (work_identity_level, work_identity_level)
         + (() if review_case_id is None else (review_case_id,)),
     ).fetchall()
     projections: list[tuple[str, str]] = []
-    for work_id, scan_id, stage, state, same_case, case_id, proposal, report in rows:
+    retried_scans: set[str] = set()
+    if libraries is not None:
+        listed = frozenset(libraries)
+        rows = [row for row in rows if (row[8], row[9]) in listed]
+    for (
+        work_id,
+        scan_id,
+        stage,
+        state,
+        same_case,
+        case_id,
+        proposal,
+        report,
+        *_,
+    ) in rows:
         if same_case and (
             (stage, state) == ("complete", "complete")
             or (stage == "projection" and state in {"failed", "stale"})
@@ -393,6 +437,13 @@ def request_matching_check(
             projections.append((work_id, scan_id))
         elif state == "failed" and stage in _STORED_DATA_STAGES:
             _retry_failed_stage(connection, work_id, updated_at)
+            retried_scans.update(
+                cast(str, scan[0])
+                for scan in connection.execute(
+                    "SELECT scan_id FROM review_preparation_work WHERE work_id=?",
+                    (work_id,),
+                )
+            )
         else:
             connection.execute(
                 "UPDATE review_preparation_work SET stage='projection',state='queued',"
@@ -402,6 +453,11 @@ def request_matching_check(
                 (report, proposal, case_id, updated_at, work_id),
             )
             projections.append((work_id, scan_id))
+    # A retried work an open run shows keeps the stage and outcome its row
+    # reached as a recovery high water, as a requeued projection does: the
+    # store refuses a row that says failed over queued work with neither.
+    for scan_id in sorted(retried_scans):
+        mark_preparation_recovery(connection, scan_id)
     requeue_projection_work(
         connection, projections, updated_at, PreparationTrigger.MATCHING_CHANGED
     )
@@ -481,6 +537,43 @@ _COVER_DUE_SQL = (
     "json_extract(consideration.document,'$.replay_reference') IS NOT :replay) "
     "OR " + _FAILED_ANSWER_DUE_SQL + ")"
 )
+# Whether the current comparison `consideration` was made while a source was
+# still answering for its report and no source is answering now, even one
+# that ended by failing (#2268). The live test is the bound currentness
+# function read against the comparison's own replay reference, so only a
+# change in the sources answering, or a document that grants nothing, makes
+# it inactive. A comparison made while sources answered is never read by the
+# cover check, and a failed retry makes no new report, so without this its
+# work is not compared again until the owner asks.
+_ANSWERING_ENDED_SQL = (
+    "(json_extract(consideration.currentness_document,'$.provider_fetching') IS 1 "
+    "AND ml_cover_consideration_current(consideration.currentness_document,"
+    "json_extract(consideration.currentness_document,'$.replay_reference'))=0)"
+)
+
+
+def _cover_check_waits(connection: sqlite3.Connection, review_case_id: str) -> bool:
+    """Whether case ``review_case_id`` owes the cover check a chosen cover
+    (`cover_answer_owed`) that waited on its current comparison, made while
+    a source was still answering, and that source has ended
+    (`_ANSWERING_ENDED_SQL`): its work is projected again, which compares
+    the cover once more and runs the check (#2268). The comparison that
+    follows is made with no source answering, so it waits on nothing and
+    the work is compared once. Imported here: the check reads Book
+    matching's level, whose module imports the schema."""
+    from mechanical_librarian.adapters.persistence.cover_question_check import (
+        cover_answer_owed,
+    )
+
+    return connection.execute(
+        "SELECT 1 FROM current_cover_considerations pointer "
+        "JOIN cover_considerations consideration "
+        "ON consideration.consideration_id=pointer.consideration_id "
+        "WHERE pointer.review_case_id=? AND " + _ANSWERING_ENDED_SQL,
+        (review_case_id,),
+    ).fetchone() is not None and cover_answer_owed(connection, review_case_id)
+
+
 # The current case works with the current comparison of their case as
 # `consideration`.
 _CURRENT_COVER_WORK_SQL = (
@@ -836,20 +929,73 @@ def _research_mark(work_id: str, completed_at: int, recording_unmatched: bool) -
     return next_research_slot(work_id, completed_at + RESEARCH_INTERVAL_SECONDS)
 
 
-def _report_failed(report: MetadataReport) -> bool:
-    """Whether a provider or lane of this report could not answer.
+# What a scheduled search counts as a source that could not answer: what
+# provider recovery retries, and an answer that could not be read (the
+# automation policy: malformed responses are never evidence of absence).
+# Provider recovery's own set stays as it is (#2357).
+_SEARCH_FAILURES = PROVIDER_RECOVERY_ELIGIBLE_STATUSES | {
+    ProviderStatus.MALFORMED,
+    ProviderStatus.OVERSIZED,
+}
 
-    These are the statuses provider recovery retries, because a later ask may
-    answer differently; any other status is an answer.
+
+def _newly_failed(report: MetadataReport, prior: MetadataReport) -> bool:
+    """Whether a source that answered in `prior` could not answer in `report`.
+
+    The two reports are compared source by source (ADR-0102 decision 5, as
+    amended by #2357). A failure is a status provider recovery retries,
+    because a later ask may answer differently, or an unreadable answer,
+    which is never evidence that a value is absent; any other status, a
+    candidate or query limit among them, is an answer. A source that asked lanes is compared lane by lane, by lane
+    identity, because its own status is an aggregate in which one failing
+    lane can outrank another's `no_match`; a source that asked none is
+    compared by its status. A source fails anew when it answered in `prior`
+    and now fails where it had not failed there: on a lane that was not a
+    failing lane in `prior`, or, without lanes, as a whole. It also fails
+    anew when a lane fails now and a record it matched in `prior`, or that
+    `report` carried, is no longer matched, because a source with a failed
+    lane is not asked for a record its search let go (ADR-0111). A source
+    absent from `prior`, or one that answered nothing there, supported no
+    value in it, so its failure now changes nothing.
     """
-    return any(
-        provider.status in PROVIDER_RECOVERY_ELIGIBLE_STATUSES
-        or any(
-            lane.status in PROVIDER_RECOVERY_ELIGIBLE_STATUSES
-            for lane in provider.lanes
-        )
-        for provider in report.providers
-    )
+    failing = _SEARCH_FAILURES
+    before = {provider.provider: provider for provider in prior.providers}
+    matched_before = admitted_source_records(prior)
+    matched_now = admitted_source_records(report)
+
+    def records(values: tuple[CarriedRecord, ...], name: str) -> set[str]:
+        return {value.identity for value in values if value.provider == name}
+
+    for provider in report.providers:
+        earlier = before.get(provider.provider)
+        if earlier is None or (
+            all(lane.status in failing for lane in earlier.lanes)
+            if earlier.lanes
+            else earlier.status in failing
+        ):
+            continue
+        if not provider.lanes:
+            if provider.status in failing:
+                return True
+            continue
+        failed_lanes = {
+            lane.identity for lane in earlier.lanes if lane.status in failing
+        }
+        now_failing = [lane for lane in provider.lanes if lane.status in failing]
+        if any(lane.identity not in failed_lanes for lane in now_failing):
+            return True
+        # A source with a failed lane is not asked for a record its search
+        # let go (ADR-0111, `record_lookup_permitted`), so a record it matched
+        # in `prior`, or carried into `report`, and no longer matches beside a
+        # failing lane was never checked. Matching is ADR-0111's own
+        # (`admitted_source_records`), not a candidate still being listed: an
+        # edition can stay listed while its book is no longer admitted.
+        name = provider.provider
+        if now_failing and (
+            records(matched_before, name) | records(report.carried_records, name)
+        ) - records(matched_now, name):
+            return True
+    return False
 
 
 _FAILURE_CODES = frozenset(
@@ -1021,6 +1167,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         self._current_resolved_metadata_policy = current_resolved_metadata_policy
         self._check_published_cover = check_published_cover
         self._review_pipeline_claim: PipelineAction | None = None
+        # Set with the claim an extraction prepares, and known only once that
+        # publication has committed (#2349).
+        self._extraction_ending = False
         self._extraction_ended = False
         self._claim_owner: Callable[[PipelineAction | None], None] | None = None
         self._pending_claim: tuple[PipelineAction | None] | None = None
@@ -1053,11 +1202,14 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         finally:
             self._publication_admitted = False
             self._pending_claim = None
+            self._extraction_ending = False
 
     def commit_review_pipeline_claim(self) -> None:
         """Transfer the prepared receipt before post-commit reads or releases."""
         pending = self._pending_claim
         self._pending_claim = None
+        self._extraction_ended = self._extraction_ending
+        self._extraction_ending = False
         if pending is not None and self._claim_owner is not None:
             self._claim_owner(pending[0])
 
@@ -1092,12 +1244,15 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 raise MetadataReportError("review preparation control is invalid")
             # Promote due work before the eligible library/ordinal claim. The
             # due index bounds this transition even when a cohort begins with
-            # many delayed rows.
-            self._connection.execute(
+            # many delayed rows. Each promoted work's Preparation row follows
+            # it, not only the one claimed: an open run's row that says
+            # delayed over queued work makes a store the next start refuses.
+            for (promoted,) in self._connection.execute(
                 "UPDATE review_preparation_work SET state='queued',updated_at=? "
-                "WHERE state='delayed' AND retry_not_before<=?",
+                "WHERE state='delayed' AND retry_not_before<=? RETURNING work_id",
                 (claimed_at, claimed_at),
-            )
+            ).fetchall():
+                refresh_preparation_work(self._connection, promoted, claimed_at)
             # Before any scan settles below, in this transaction (#2023).
             recover_stranded_preparation_work(self._connection, claimed_at)
             scan = self._connection.execute(
@@ -1110,7 +1265,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ).fetchone()
             if scan is not None:
                 self._connection.execute(
-                    "UPDATE review_preparation_scans SET state='discovering',updated_at=? "
+                    "UPDATE review_preparation_scans SET state='discovering',"
+                    "updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=? AND state='queued'",
                     (claimed_at, scan[0]),
                 )
@@ -1292,7 +1448,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
-                    "qualification_epoch=NULL,refresh_count=0,rescan_requested=0,updated_at=? "
+                    "qualification_epoch=NULL,refresh_count=0,rescan_requested=0,"
+                    "updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=?",
                     (claimed_at, scan_id),
                 )
@@ -1302,7 +1459,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
-                    "qualification_epoch=NULL,rescan_requested=0,updated_at=? WHERE scan_id=?",
+                    "qualification_epoch=NULL,rescan_requested=0,"
+                    "updated_at=MAX(?,updated_at) WHERE scan_id=?",
                     (claimed_at, scan_id),
                 )
             else:
@@ -1320,7 +1478,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     self._commit_review_absences(scan_id, claimed_at)
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET state=?,rescan_requested=0,"
-                    "updated_at=? WHERE scan_id=?",
+                    "updated_at=MAX(?,updated_at) WHERE scan_id=?",
                     (state, claimed_at, scan_id),
                 )
                 # A completed scan fails only the Resume of a book whose own
@@ -1468,7 +1626,10 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ),
         ).fetchone()
         if row is None:
-            raise MetadataReportError("provider retry staging is stale")
+            # Another lane took the work back to prepare, so this answer no
+            # longer has settled work to attach to, even while the current
+            # report has not changed yet (#2316).
+            raise CurrentnessError("provider retry staging is stale")
         if (
             self._connection.execute(
                 "UPDATE review_preparation_work SET stage='provider',state='queued',attempt=0,"
@@ -1488,9 +1649,10 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ).rowcount
             != 1
         ):
-            raise MetadataReportError("provider retry staging changed")
+            raise CurrentnessError("provider retry staging changed")
         _join_latest_scan(self._connection, (row[0],))
         _reopen_latest_scan(self._connection, row[0], staged_at)
+        follow_requeued_works(self._connection, (row[0],), staged_at)
         return cast(str, row[0])
 
     def mark_owner_link_work_fresh(self, report: MetadataReport) -> None:
@@ -1524,6 +1686,39 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         if row is None:
             raise MetadataReportError("provider retry staging is stale")
         return cast(str, row[0])
+
+    @local_operation
+    def provider_retry_awaits_discovery(self, work_id: str) -> bool:
+        """Whether queued work waits on its scan's discovery to be claimable."""
+        return self._queued_retry_waits(
+            work_id,
+            "JOIN review_preparation_scans s ON s.scan_id=w.scan_id "
+            "AND s.state IN ('queued','discovering')",
+        )
+
+    @local_operation
+    def provider_retry_awaits_target(self, work_id: str) -> bool:
+        """Whether queued work waits on its paused target connection (#2336)."""
+        return self._queued_retry_waits(
+            work_id,
+            "JOIN review_preparation_connection_conditions c "
+            "ON c.connection_name=w.connection_name "
+            "AND c.state IN ('paused','checking')",
+        )
+
+    def _queued_retry_waits(self, work_id: str, waits_on: str) -> bool:
+        """Whether `waits_on`, one of the joins above, finds the queued work."""
+        try:
+            row = self._connection.execute(
+                f"SELECT 1 FROM review_preparation_work w {waits_on} "
+                "WHERE w.work_id=? AND w.state='queued'",
+                (work_id,),
+            ).fetchone()
+        except sqlite3.Error as error:
+            raise MetadataReportError(
+                "provider retry staging is unavailable"
+            ) from error
+        return row is not None
 
     @local_operation
     def provider_retry_complete(self, report_id: str) -> bool:
@@ -1699,7 +1894,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 "catalogue_generation=?,catalogue_fingerprint=?,total=?,"
                 "refresh_count=refresh_count+1,rescan_requested="
                 "CASE WHEN ? THEN 1 ELSE rescan_requested END,"
-                "updated_at=? "
+                "updated_at=MAX(?,updated_at) "
                 "WHERE scan_id=?",
                 (
                     generation,
@@ -2032,8 +2227,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
 
         It stays complete while its current case or answer stands, is projected
         again for a pending description or a cover compared under another
-        policy, due again (`_COVER_DUE_SQL`) or asked again by the owner
-        (`cover_answer_due`) when its ProposalSet has
+        policy, due again (`_COVER_DUE_SQL`), asked again by the owner
+        (`cover_answer_due`) or owing a chosen cover a check that waited on
+        a source now ended (`_cover_check_waits`) when its ProposalSet has
         anything actionable (a kept case asks no advice), and is otherwise
         admitted again. Returns its stage, state, outcome and case.
         """
@@ -2109,6 +2305,16 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 },
             ).fetchone()
             is not None
+        )
+        # A chosen cover whose check waited on a source that has since
+        # ended is compared again (#2268). Only with the live replay
+        # reference: discovery read it by composing the cover service over
+        # this store, which binds the live test of the sources answering.
+        stale_cover = stale_cover or (
+            pointer_matches
+            and review_case_id is not None
+            and replay is not None
+            and _cover_check_waits(self._connection, review_case_id)
         )
         # A case kept for a recent write goes back to admission once
         # the write is 30 days old, which retires it (#1523).
@@ -2530,8 +2736,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         Every prepared work is marked to be searched again at its next slot
         (ADR-0102); `recording_unmatched` is an audiobook report that admitted
         no recording, whose work is searched again weekly unless its slot comes
-        first (#1451). A scheduled search that changes nothing keeps the
-        case: see `_keep_after_research`.
+        first (#1451). A scheduled search that changes nothing, and any reading
+        in which a source could not answer (#2713), keeps the case: see
+        `_keep_after_research`.
         """
         if (
             not self._connection.in_transaction
@@ -2694,7 +2901,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             )
         self._settle_extracted_transition_item(action, report_id, completed_at)
         refresh_preparation_work(self._connection, action.action_id, completed_at)
-        self._extraction_ended = kept or provider_failure_code in {
+        self._extraction_ending = kept or provider_failure_code in {
             "evidence_only",
             "authentication",
             "configuration",
@@ -2728,8 +2935,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         if row is None:
             return
         transition_id, item_report_id, work_state, work_report_id = row
-        # A scheduled search that kept the previous report leaves the work on
-        # it, not on the report just published: the item is not rebound.
+        # A reading that kept the previous report leaves the work on it, not
+        # on the report just published: the item is not rebound.
         rebound = (
             report_id != item_report_id
             and work_report_id == report_id
@@ -2782,13 +2989,17 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         evidence_only: bool,
         recording_unmatched: bool,
     ) -> bool:
-        """Keep what a scheduled search did not change (#1451, ADR-0102).
+        """Keep what a scheduled search did not change (#1451, ADR-0102), and
+        what any reading of the same file read while a source was down.
 
-        Only a claim that holds a fired mark is considered, and only while the
+        A claim that holds a fired mark is a scheduled search; any other claim
+        keeps only when a source could not answer (#2713), and every other rule
+        below is the scheduled search's alone. Either is considered only while the
         item's current package and case lineage agree on a report of this file
         that the publication just replaced. Everything stays, and the new report
         is history only, when the search proposes what the package's proposal
-        set proposes, when it failed at a provider over a complete report, when
+        set proposes, when a source that answered in the kept report could not
+        answer now (compared source by source, #2357), when
         a weekly search of an audiobook again admits no recording and a case is
         open (ADR-0089), or when a search that now identifies nothing would
         take a case away. A search that read another book link than the kept
@@ -2802,9 +3013,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             "WHERE work_id=? AND stage='extraction' AND state='running' AND attempt=?",
             (action.action_id, action.attempt),
         ).fetchone()
-        # Only a mark that has fired makes this a scheduled search.
-        if marked is None or marked[0] is None or marked[0] > completed_at:
+        if marked is None:
             return False
+        # Only a mark that has fired makes this a scheduled search. Any other
+        # reading of the same file keeps only when a source could not answer.
+        scheduled = marked[0] is not None and marked[0] <= completed_at
         package = self._connection.execute(
             "SELECT p.proposal_set_id,p.report_id,p.review_case_id,p.outcome,"
             "l.proposal_set_id,l.report_id,l.review_case_id,l.outcome "
@@ -2842,19 +3055,27 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         )
         if read != kept:
             return False
-        failed = _report_failed(new_report) and not _report_failed(kept_report)
-        slot_search = _slot_passed(action.action_id, marked[0], completed_at)
+        failed = _newly_failed(new_report, kept_report)
+        if not scheduled:
+            if not failed:
+                return False
+            slot_search = False
+        else:
+            slot_search = _slot_passed(action.action_id, marked[0], completed_at)
         # A weekly search of an audiobook that still admits no recording keeps
         # its case (ADR-0089), and a search of any kind that now identifies
         # nothing never takes a case away (ADR-0102).
-        case_kept = review_case_id is not None and (
-            evidence_only or (recording_unmatched and not slot_search)
+        case_kept = (
+            scheduled
+            and review_case_id is not None
+            and (evidence_only or (recording_unmatched and not slot_search))
         )
         if not (
             failed
             or case_kept
             or (
-                not evidence_only
+                scheduled
+                and not evidence_only
                 and proposal_set_id is not None
                 and self._proposes_the_same(new_report, kept_report_id, proposal_set_id)
             )
@@ -2978,7 +3199,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     "THEN NULL ELSE ? END,"
                     "refresh_count=CASE WHEN rescan_requested=1 AND ? "
                     "THEN 0 ELSE refresh_count END,"
-                    "rescan_requested=0,updated_at=? "
+                    "rescan_requested=0,updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=? AND state='discovering'",
                     (
                         pending_manual_return,
@@ -3084,9 +3305,13 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     (action.action_id,),
                 )
             if state == "stale":
+                # Past the run's three rediscoveries a stale book asks for
+                # none, but a Scan now already pending keeps its request: its
+                # pending cycle is kept too, and needs it (#2480).
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET rescan_requested="
-                    "CASE WHEN refresh_count<3 THEN 1 ELSE 0 END,updated_at=? "
+                    "CASE WHEN refresh_count<3 THEN 1 ELSE rescan_requested END,"
+                    "updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=?",
                     (completed_at, action.scan_id),
                 )
@@ -3206,6 +3431,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             )
         _join_latest_scan(self._connection, (row[0],))
         _reopen_latest_scan(self._connection, row[0], updated_at)
+        follow_requeued_works(self._connection, (row[0],), updated_at)
 
     def _requeue_title_projections(self, updated_at: int) -> None:
         """Reconsider completed current titles inside the safety recovery transaction."""

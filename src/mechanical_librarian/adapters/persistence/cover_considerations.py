@@ -90,6 +90,7 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.human_decision import (
     AUTOMATIC_COVER_SELECTION_AUTHORITY_SCHEMA,
     COVER_SELECTION_AUTHORITY_SCHEMA,
+    OWNER_COVER_EVENT_KINDS,
     HumanDecision,
     HumanDecisionError,
     keeps_unread_cover,
@@ -1087,7 +1088,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             result = call()
             transaction.commit()
             return result
-        except Exception:
+        except BaseException:
             transaction.rollback()
             raise
 
@@ -1218,7 +1219,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         except sqlite3.Error as error:
             transaction.rollback()
             raise MetadataReportError("cover consideration is unavailable") from error
-        except MetadataReportError:
+        except BaseException:
             transaction.rollback()
             raise
         return document
@@ -1258,11 +1259,7 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
             return
         if consideration_id is None:
             raise HumanDecisionError("stale")
-        kind = {
-            "accept": "selected",
-            "keep_current": "kept_incumbent",
-            "reject": "no_action",
-        }.get(decision.outcome)
+        kind = OWNER_COVER_EVENT_KINDS.get(decision.outcome)
         if kind is None:
             raise HumanDecisionError("invalid_choice")
         existing = self._connection.execute(

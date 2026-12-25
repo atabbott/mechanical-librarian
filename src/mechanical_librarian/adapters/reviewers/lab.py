@@ -181,9 +181,14 @@ class LabReviewer:
         if response.get("model") != self._model:
             return None
         text = self.reply_text(response)
-        if text is None or len(text.encode("utf-8")) > _MAX_REPLY_TEXT:
+        if text is None:
             return None
-        return text
+        try:
+            usable = len(text.encode("utf-8")) <= _MAX_REPLY_TEXT
+        except UnicodeEncodeError:
+            # Half of a surrogate pair is not text any caller can keep (#2584).
+            return None
+        return text if usable else None
 
     def run(
         self,
@@ -217,9 +222,10 @@ class LabReviewer:
             result = json.loads(text, object_pairs_hook=unique_json_object)
             if type(result) is not dict:
                 raise ValueError
+            # Text that cannot be encoded is an unusable reply too (#2584).
+            return cover_envelope(profile, request.digest, packet, images, result)
         except (ValueError, RecursionError) as error:
             raise OpenRouterReviewerError("malformed_response") from error
-        return cover_envelope(profile, request.digest, packet, images, result)
 
     def run_description(
         self, profile: bytes, instruction: bytes, packet: bytes, schema: bytes

@@ -14,11 +14,12 @@ ledger's fold.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import re
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -60,12 +61,22 @@ from mechanical_librarian.application.review_web import (
 )
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain import cover_qualification_policy
+from mechanical_librarian.domain.cover_evidence import (
+    CoverArtifact,
+    CoverSourceKind,
+    CoverSourceState,
+)
 from mechanical_librarian.domain.field_effect import (
     FieldEffectError,
     FieldEffectOperation,
 )
 from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecisionError
-from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.domain.metadata_report import (
+    MetadataReport,
+    TargetDestination,
+    TargetField,
+    TargetFieldState,
+)
 from mechanical_librarian.domain.owner_link import OwnerLinkTarget
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.cli import regenerate as cli
@@ -82,11 +93,17 @@ from tests.integration.test_regenerate_derived_owner_state import (
     _another_build,
     _run,
 )
+from tests.support.activity_reading import activity_paths, regenerated_reading
 from tests.support.audiobook_covers import SYNTHETIC_MEASURED_RECORD
+from tests.support.cover_producers import _preview
 from tests.support.cover_reviewer_results import _observer_result
 from tests.support.field_effects import CAPABILITY, Clock
-from tests.support.ledger_partition import rewrite
-from tests.support.owner_field_record import assert_record_recomputes, request_resume
+from tests.support.ledger_partition import copied_store, rewrite
+from tests.support.owner_field_record import (
+    assert_record_recomputes,
+    request_resume,
+    resume,
+)
 from tests.support.owner_links import OTHER_LINK, WORK_LINK, read_under, set_link
 from tests.support.prepared_library import current_proposal
 from tests.unit.test_review_attention_facts import _derived, _facts
@@ -176,6 +193,42 @@ def _without(report: MetadataReport, artifact_id: str) -> MetadataReport:
     )
 
 
+def _with_new_current_cover(
+    root: Path, report: MetadataReport, *, moved: bool = False
+) -> MetadataReport:
+    """The report a later reading makes after the owner put another picture
+    on the work as its cover in Audiobookshelf itself: other bytes in the
+    same cover file, or (`moved`) in another file."""
+    payload = _preview(9)
+    original = b"owner-uploaded-in-audiobookshelf"
+    artifact = CoverArtifact.create(original, payload, "image/png", 1600, 2400)
+    CoverArtifactStore(root / "artifacts").stage(artifact, original, payload)
+    target = report.target
+    if moved:
+        target = dataclasses.replace(
+            target,
+            fields=tuple(
+                TargetField(TargetDestination.COVER, TargetFieldState.VALUE, "e" * 64)
+                if field.destination is TargetDestination.COVER
+                else field
+                for field in target.fields
+            ),
+        )
+    return MetadataReport.create(
+        target=target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+        cover_sources=tuple(
+            dataclasses.replace(source, artifact=artifact)
+            if source.kind is CoverSourceKind.ABS
+            else source
+            for source in report.cover_sources
+        ),
+    )
+
+
 def _read_again(
     root: Path,
     repository: SQLiteMetadataReportRepository,
@@ -210,6 +263,7 @@ def _upgraded(
     candidate_size: tuple[int, int] = (3000, 4500),
     epoch_never_increments: bool = False,
     read_again: bool = True,
+    cover_moved: bool = False,
 ) -> Iterator[_Upgraded]:
     """Choose a cover of `kind` and leave it unwritten, upgrade, then read
     the work again with the chosen picture still offered or (`gone`) not.
@@ -220,7 +274,9 @@ def _upgraded(
     control (contract S9): a test-side rewrite puts the epoch back after the
     run, so every real reader addresses derived rows as before it. Without
     `read_again` the work is not read after the run, and `later` is the
-    work as chosen, its repository the reopened one."""
+    work as chosen, its repository the reopened one. With `cover_moved`,
+    the owner has put another picture in another file as the work's cover
+    in Audiobookshelf before that reading."""
     monkeypatch.setattr(
         cover_qualification_policy,
         "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
@@ -252,11 +308,11 @@ def _upgraded(
     repository = open_repository(path, create=False, cross_thread=True)
     try:
         if read_again:
-            later, service = _read_again(
-                tmp_path,
-                repository,
-                _without(report, chosen["artifact_id"]) if gone else report,
-            )
+            if gone:
+                report = _without(report, chosen["artifact_id"])
+            elif cover_moved:
+                report = _with_new_current_cover(tmp_path, report, moved=True)
+            later, service = _read_again(tmp_path, repository, report)
         else:
             later = dataclasses.replace(prepared, repository=repository)
             service = None
@@ -441,6 +497,139 @@ def test_an_unwritten_cover_stands_when_its_picture_is_offered_again(
             (upgraded.root.decision_id,),
         ).fetchone() == (0,)
         assert _automatic_covers(repository) == []
+
+
+# --- The cover Audiobookshelf holds changed (#2332) ----------------------------
+
+
+def test_a_chosen_cover_is_asked_again_when_the_current_cover_changed(
+    tmp_path: Path,
+) -> None:
+    """The owner chooses a cover over the current one and it is not written,
+    then puts another picture on the work in Audiobookshelf. The next
+    reading offers the chosen picture again, but over a cover the owner did
+    not choose it over, so the check asks again (`target_changed`), as every
+    other field does: the cover is in Attention, and the earlier choice
+    writes nothing over the owner's new cover.
+
+    Negative control (main at 0b1290a): the choice was carried and its write
+    replaced the cover the owner had just set."""
+    with _cover_prepared(tmp_path, duplicate_size=(1200, 1800)) as prepared:
+        repository = prepared.repository
+        _service(prepared)
+        decision, _chosen = _choose(prepared)
+        chosen_over = json.loads(
+            str(
+                repository.current_cover_consideration_document(prepared.review_case_id)
+            )
+        )["incumbent_digest"]
+        report = _with_new_current_cover(prepared.root, prepared.report)
+        later, service = _read_again(prepared.root, repository, report, prepared.report)
+        assert later.review_case_id != prepared.review_case_id
+        document = repository.current_cover_consideration_document(later.review_case_id)
+        assert document is not None
+        (incumbent,) = (
+            row for row in json.loads(document)["candidates"] if row["incumbent"]
+        )
+        assert incumbent["original_sha256"] != chosen_over
+
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome, carried) == (
+            decision.decision_id,
+            later.review_case_id,
+            "target_changed",
+            None,
+        )
+        assert "cover" in [item["destination"] for item in _attention(repository)]
+        detail = InspectCurrentReviewCase(repository, service).run(later.review_case_id)
+        cover = next(
+            row
+            for row in cast("list[dict[str, Any]]", detail["fields"])
+            if row["destination"] == "cover"
+        )
+        assert cover["asked_again"] is not None
+        assert cover["asked_again"]["earlier"]["outcome"] == "accept"
+        with pytest.raises(FieldEffectError, match="authority"):
+            PersistedFieldEffectAuthority(repository).resolve(decision)
+        assert_record_recomputes(repository._connection)
+
+
+def test_a_chosen_cover_is_asked_again_when_an_unread_cover_changed(
+    tmp_path: Path,
+) -> None:
+    """The cover Audiobookshelf holds does not decode, so no comparison
+    reads a picture for it. The owner chooses another cover over it, then
+    other bytes that do not decode either are saved under the same file.
+    The bytes it serves still differ, so the check asks again
+    (`target_changed`) and the earlier choice writes nothing.
+
+    Negative control (the branch before this test): with no picture read on
+    either side and the same file, the choice was carried."""
+    with _cover_prepared(
+        tmp_path,
+        duplicate_size=(1200, 1800),
+        readable_current=False,
+        abs_state=CoverSourceState.DECODE_FAILED,
+        abs_digest=hashlib.sha256(b"first undecodable cover").hexdigest(),
+    ) as prepared:
+        repository = prepared.repository
+        _service(prepared)
+        decision, _chosen = _choose(prepared)
+        report = MetadataReport.create(
+            target=prepared.report.target,
+            file=prepared.report.file,
+            local_claims=prepared.report.local_claims,
+            local_reasons=prepared.report.local_reasons,
+            providers=prepared.report.providers,
+            cover_sources=tuple(
+                dataclasses.replace(
+                    source,
+                    original_digest=hashlib.sha256(
+                        b"second undecodable cover"
+                    ).hexdigest(),
+                )
+                if source.kind is CoverSourceKind.ABS
+                else source
+                for source in prepared.report.cover_sources
+            ),
+        )
+        later, _ = _read_again(prepared.root, repository, report, prepared.report)
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome, carried) == (
+            decision.decision_id,
+            later.review_case_id,
+            "target_changed",
+            None,
+        )
+        assert "cover" in [item["destination"] for item in _attention(repository)]
+        with pytest.raises(FieldEffectError, match="authority"):
+            PersistedFieldEffectAuthority(repository).resolve(decision)
+        assert_record_recomputes(repository._connection)
+
+
+@pytest.mark.parametrize("retire_pending", [False, True], ids=["command", "on_start"])
+def test_after_an_upgrade_a_cover_in_another_file_asks_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retire_pending: bool
+) -> None:
+    """`regenerate-derived` keeps the owner's choice but not the comparison
+    it was made on, so the check compares the cover file Audiobookshelf
+    names instead: another file asks again, and nothing writes the earlier
+    choice. The same file is carried, as
+    `test_an_unwritten_cover_stands_when_its_picture_is_offered_again`
+    shows."""
+    with _upgraded(
+        tmp_path, monkeypatch, retire_pending=retire_pending, cover_moved=True
+    ) as upgraded:
+        repository = upgraded.later.repository
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome, carried) == (
+            upgraded.root.decision_id,
+            upgraded.later.review_case_id,
+            "target_changed",
+            None,
+        )
+        assert "cover" in [item["destination"] for item in _attention(repository)]
+        assert _pending(repository) == []
 
 
 # --- AC2, AC4, AC6: the picture is gone -------------------------------------------
@@ -1237,6 +1426,59 @@ def test_a_cover_compared_again_after_a_reviewer_change_keeps_the_choice(
         assert _write(prepared, HumanDecision.from_json(document)).state == "verified"
 
 
+def test_a_carried_cover_starts_from_the_cover_its_case_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's first cover is written and Resume hands the cover back,
+    then the owner chooses another on the same case. When a reviewer change
+    compares the case again, the carried choice follows the first write, as
+    the choice did, so its own write replaces the cover that one left."""
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _cover_prepared(
+        tmp_path, duplicate_size=(1200, 1800), candidate_size=(250, 375), link=None
+    ) as prepared:
+        _service(prepared)
+        repository = prepared.repository
+        first, larger = _choose(prepared, "larger_copy")
+        _write(prepared, first)
+        assert resume(repository, prepared.review_case_id, "cover", 45)
+        second, chosen = _choose(
+            prepared, at=60, key="synthetic-owner-carried-cover-0002"
+        )
+        assert second.follows == first.decision_id
+
+        review = _pipeline_configuration().review
+        assert review is not None
+        _reprepare(
+            composition._compose_cover_considerations(
+                repository,
+                prepared.root / "artifacts",
+                review,
+                _test_reviewer_access(
+                    repository, _observer_result, "synthetic/cover-reviewer-1"
+                ),
+            ),
+            prepared,
+        )
+        ((answer, _, _, outcome, carried_id),) = _outcomes(repository)
+        assert (answer, outcome) == (second.decision_id, "carried")
+        (document,) = repository._connection.execute(
+            "SELECT document FROM human_decisions WHERE decision_id=?", (carried_id,)
+        ).fetchone()
+        carried = HumanDecision.from_json(document)
+        assert carried.follows == first.decision_id
+        written = _write(prepared, carried).plan
+        assert (written.pre_value, written.desired_value) == (
+            larger["artifact_id"],
+            chosen["artifact_id"],
+        )
+        assert_record_recomputes(repository._connection)
+
+
 def test_a_larger_copy_chosen_on_the_case_is_asked_again_there(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1519,3 +1761,343 @@ def test_a_cover_resume_under_way_puts_the_check_off(
         assert repository.retry_question_checks(None, 60, provisional_only=True) == 1
         assert [row[3] for row in _outcomes(repository)] == ["asked_again"]
         assert "cover" in {i["destination"] for i in _attention(repository)}
+
+
+def _admitted_again(
+    prepared: _Prepared, report: MetadataReport, replaces: MetadataReport
+) -> _Prepared:
+    """Read the work again as `_read_again` does, but leave its cover
+    uncompared, as preparation leaves a case that takes no comparison: one
+    kept for a recent write or a changed pin asks no advice (ADR-0105,
+    `prepare_advice`)."""
+    repository = prepared.repository
+    repository.publish(report, lambda: True, replaces.report_id)
+    proposal = current_proposal(repository, report)
+    repository.publish_proposal(proposal)
+    admitted = json.loads(repository.admit_review_case(proposal))
+    assert "review_case_id" in admitted, admitted
+    return _Prepared(
+        prepared.root, repository, report, admitted["review_case_id"], proposal
+    )
+
+
+def _other_source(prepared: _Prepared, *besides: str) -> str:
+    """A picture of the work's report that its comparison does not offer,
+    from a source other than Audiobookshelf, and none of `besides`: a later
+    reading without it changes the report and nothing the comparison or the
+    check reads."""
+    document = prepared.repository.current_cover_consideration_document(
+        prepared.review_case_id
+    )
+    offered = {
+        row["artifact_id"]
+        for row in cast(
+            "list[dict[str, Any]]", json.loads(document or "{}").get("candidates", [])
+        )
+    }
+    return next(
+        source.artifact.artifact_id
+        for source in prepared.report.cover_sources
+        if source.artifact is not None
+        and source.kind is not CoverSourceKind.ABS
+        and source.artifact.artifact_id not in offered | set(besides)
+    )
+
+
+def test_a_chosen_cover_on_a_case_that_takes_no_comparison_waits_for_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A case that takes no cover comparison carries no chosen cover and asks
+    nothing: the publish-time check writes no row, and the choice and its
+    pointer stay. Covers does not show it as the owner's choice there, since
+    nothing will be written; the next reading that offers covers carries it
+    and Covers shows it as their choice again (ADR-0108, #2268).
+
+    Negative control: with `_CHOSEN_SQL` reading the pointer alone (main
+    before #2268), Covers lists the work as chosen on the uncompared case."""
+    with _chosen(tmp_path, monkeypatch, link=None) as prepared:
+        repository = prepared.repository
+        decision, chosen = _choose(prepared)
+        assert _cover_group(repository) == "chosen"
+        # The file was rewritten since, as a recent write leaves it.
+        first = prepared.report
+        kept_report = MetadataReport.create(
+            target=first.target,
+            file=dataclasses.replace(first.file, content_digest="d" * 64),
+            local_claims=first.local_claims,
+            local_reasons=first.local_reasons,
+            providers=first.providers,
+            cover_sources=first.cover_sources,
+        )
+        kept = _admitted_again(prepared, kept_report, prepared.report)
+        assert kept.review_case_id != prepared.review_case_id
+        assert (
+            repository.current_cover_consideration_document(kept.review_case_id) is None
+        )
+        assert cover_answer_owed(repository._connection, kept.review_case_id)
+        repository._cover_considerations.check_published_cover_answer(
+            kept.review_case_id, 50
+        )
+        assert _outcomes(repository) == []
+        # Listed as a work with no comparison is, by whether its case offers
+        # a choice (this one, admitted without being kept, does).
+        assert _cover_group(repository) == "kept"
+        assert "cover" not in {item["destination"] for item in _attention(repository)}
+        (selection,) = _selections(repository)
+        assert selection["decision_id"] == decision.decision_id
+        assert selection["candidate_artifact_id"] == chosen["artifact_id"]
+
+        # The next reading, the first with covers since the choice, differs
+        # only in a picture no comparison offered.
+        later, _ = _read_again(
+            prepared.root,
+            repository,
+            _without(kept_report, _other_source(prepared, chosen["artifact_id"])),
+            kept_report,
+        )
+        assert later.review_case_id not in {
+            prepared.review_case_id,
+            kept.review_case_id,
+        }
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome) == (
+            decision.decision_id,
+            later.review_case_id,
+            "carried",
+        )
+        assert _cover_group(repository) == "chosen"
+        assert _pending(repository) == [carried]
+
+
+def _settled_stage(
+    later: _Prepared, document: str, replay: str | None
+) -> tuple[str, str, str | None, str | None]:
+    """Where discovery leaves the work's finished preparation, unchanged
+    since it was read, under the live `replay` reference: complete, or
+    queued for projection, which compares its cover again."""
+    report = later.report
+    return cast(Any, later.repository)._review_preparation._settled_work_stage(
+        SimpleNamespace(
+            connection=report.target.connection, library=report.target.library
+        ),
+        report.target.item,
+        (later.proposal.proposal_set_id, report.report_id, later.review_case_id),
+        (json.loads(document)["policy_reference"], replay, None),
+        100,
+    )
+
+
+def test_a_chosen_cover_compared_while_a_source_answered_is_compared_once_it_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new case compared while a source was still answering leaves its
+    chosen cover unchecked, and a source that then fails makes no new
+    report. Once no source is answering, discovery projects the work again,
+    whose comparison runs the check, and then leaves it complete: one
+    comparison more, not one at every scan. While the source is still
+    answering, or with no live replay reference, discovery leaves it
+    (#2268).
+
+    Negative control: without `_cover_check_waits` (main before #2268),
+    discovery leaves the work complete, no outcome is recorded and Covers
+    lists the work as chosen with nothing to write."""
+    with _chosen(tmp_path, monkeypatch, link=None) as prepared:
+        repository = prepared.repository
+        decision, chosen = _choose(prepared)
+        report = _without(
+            prepared.report, _other_source(prepared, chosen["artifact_id"])
+        )
+        later = _admitted_again(prepared, report, prepared.report)
+        answering = _service(later, fetching=True)
+        document = _reprepare(answering, later)
+        assert json.loads(document)["provider_fetching"] is True
+        assert _outcomes(repository) == []
+        replay = answering.replay_reference
+        # The source is still answering: the comparison is not due.
+        assert _settled_stage(later, document, replay)[:2] == ("complete", "complete")
+        # The source has ended, by failing: binding the live test again reads
+        # no source answering, as discovery's composition does.
+        ended = _service(later)
+        assert ended.replay_reference == replay
+        assert _settled_stage(later, document, None)[:2] == ("complete", "complete")
+        assert _settled_stage(later, document, replay) == (
+            "projection",
+            "queued",
+            None,
+            later.review_case_id,
+        )
+        again = _reprepare(ended, later)
+        assert json.loads(again)["provider_fetching"] is False
+        ((answer, case, _, outcome, carried),) = _outcomes(repository)
+        assert (answer, case, outcome) == (
+            decision.decision_id,
+            later.review_case_id,
+            "carried",
+        )
+        assert _settled_stage(later, again, replay)[:2] == ("complete", "complete")
+        assert _cover_group(repository) == "chosen"
+        assert _pending(repository) == [carried]
+
+
+def test_a_cover_compared_while_a_source_answered_owing_no_choice_is_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no chosen cover owed the check, a comparison made while a source
+    was answering is not compared again once the source ends: only a check
+    that waited on it costs the extra comparison (#2268).
+
+    Negative control: with `cover_answer_owed` left out of
+    `_cover_check_waits`, discovery projects the work again."""
+    with _chosen(tmp_path, monkeypatch, link=None) as prepared:
+        report = _without(prepared.report, _other_source(prepared))
+        later = _admitted_again(prepared, report, prepared.report)
+        answering = _service(later, fetching=True)
+        document = _reprepare(answering, later)
+        assert json.loads(document)["provider_fetching"] is True
+        assert not cover_answer_owed(
+            prepared.repository._connection, later.review_case_id
+        )
+        _service(later)
+        assert _settled_stage(later, document, answering.replay_reference)[:2] == (
+            "complete",
+            "complete",
+        )
+
+
+# --- Activity keeps the owner's cover choices (#2649) ---------------------------
+
+
+def _decide(prepared: _Prepared, outcome: str) -> None:
+    """The owner keeps the current cover or leaves the work's as it is."""
+    repository = prepared.repository
+    case = ReviewCase.create_from_data(
+        json.loads(repository.get_review_case(prepared.review_case_id))["case"]
+    )
+    document = repository.current_cover_consideration_document(prepared.review_case_id)
+    assert document is not None
+    proposal = next(row for row in case.proposals if row["destination"] == "cover")
+    repository.record_human_decision(
+        HumanDecision.create(
+            case,
+            proposal_id=str(proposal["proposal_id"]),
+            target_fingerprint=case.target_fingerprint,
+            destination="cover",
+            actor="owner",
+            outcome=outcome,
+            selected_value=None,
+            idempotency_key="synthetic-owner-cover-activity-0001",
+            occurred_at=11,
+        ),
+        cover_consideration_id=json.loads(document)["consideration_id"],
+        cover_confirmation={
+            "expected_selection_id": None,
+            "confirm_unverified_match": False,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("outcome", "state", "change"),
+    [
+        ("accept", "selected", "Chose a different cover"),
+        ("keep_current", "kept_incumbent", "Kept the current cover"),
+        ("reject", "no_action", "Left the cover unchanged"),
+    ],
+)
+def test_an_owner_cover_choice_keeps_its_row_across_an_upgrade(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    state: str,
+    change: str,
+) -> None:
+    """A cover chosen and written, kept or left reads the same before and
+    after the regeneration that takes its comparison, and has one row."""
+    monkeypatch.setattr(
+        cover_qualification_policy, "MEASURED_REPLACEMENT_QUALIFICATION_SHA256", None
+    )
+    with _cover_prepared(tmp_path) as prepared:
+        _service(prepared)
+        if outcome == "accept":
+            decision, _ = _choose(prepared)
+            _write(prepared, decision)
+        else:
+            _decide(prepared, outcome)
+        (selection,) = _selections(prepared.repository)
+        path = copied_store(prepared.repository, tmp_path / "store")
+    assert activity_paths(path)[selection["selection_id"]]["change"] == change
+    owner, _ = regenerated_reading(path)
+    assert selection["selection_id"] in owner
+    states = [event["state"] for event in activity_paths(path).values()]
+    assert states.count(state) == 1
+
+
+def test_a_carried_cover_choice_has_one_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A choice the first comparison after the upgrade carried to its new case
+    is still the one the owner made, on the day they made it."""
+    with _upgraded(tmp_path, monkeypatch, retire_pending=True) as upgraded:
+        repository = upgraded.later.repository
+        assert (
+            len(
+                repository._connection.execute(
+                    "SELECT 1 FROM owner_cover_selections"
+                ).fetchall()
+            )
+            == 2
+        )
+        path = copied_store(repository, tmp_path / "store")
+        chosen = [
+            (row, event["occurred_at"])
+            for row, event in activity_paths(path).items()
+            if event["state"] == "selected"
+        ]
+        assert chosen == [
+            (upgraded.root_selection["selection_id"], upgraded.root.occurred_at)
+        ]
+
+
+def test_a_closed_cover_choice_shows_the_choice_and_its_closing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row that says a chosen cover was closed before its write names the
+    same decision as the choice; each has its own row."""
+    monkeypatch.setattr(
+        cover_qualification_policy, "MEASURED_REPLACEMENT_QUALIFICATION_SHA256", None
+    )
+    with _cover_prepared(tmp_path) as prepared:
+        _service(prepared)
+        decision, _ = _choose(prepared)
+        assert prepared.repository.retire_stale_cover_decision(decision.decision_id, 12)
+        path = copied_store(prepared.repository, tmp_path / "store")
+    changes = [
+        event["change"]
+        for event in activity_paths(path).values()
+        if event["state"] in {"selected", "stale"}
+    ]
+    assert changes == ["Prepared cover closed", "Chose a different cover"]
+
+
+def test_a_cover_choice_reaches_an_activity_already_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fact file Activity filled before the choice gains the choice's row,
+    as the canonical reading does."""
+    monkeypatch.setattr(
+        cover_qualification_policy, "MEASURED_REPLACEMENT_QUALIFICATION_SHA256", None
+    )
+    with _cover_prepared(tmp_path) as prepared:
+        _service(prepared)
+        path = copied_store(prepared.repository, tmp_path / "store")
+        before = activity_paths(path)
+        _choose(prepared)
+        (selection,) = _selections(prepared.repository)
+        later = copied_store(prepared.repository, tmp_path / "later")
+    with (
+        closing(sqlite3.connect(later)) as source,
+        closing(sqlite3.connect(path)) as store,
+    ):
+        source.backup(store)
+    after = activity_paths(path)
+    assert selection["selection_id"] in set(after) - set(before)

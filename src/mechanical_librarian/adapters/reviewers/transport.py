@@ -107,7 +107,7 @@ class BoundedTransport:
             if type(value) is not dict:
                 raise ValueError
             return value
-        except (UnicodeError, ValueError, json.JSONDecodeError) as error:
+        except (UnicodeError, ValueError, RecursionError) as error:
             raise OpenRouterReviewerError("malformed_response") from error
 
     def charged_request(
@@ -195,6 +195,10 @@ class BoundedTransport:
             raise OpenRouterReviewerError(
                 "timed_out" if self._monotonic() >= deadline else "unreachable"
             ) from error
+        except (httpx.InvalidURL, UnicodeError) as error:
+            # A redirect that names no address, or a cookie the next request
+            # cannot carry (#2583): httpx keeps neither under `HTTPError`.
+            raise OpenRouterReviewerError("transport") from error
 
     def _refused(self, response: httpx.Response, deadline: float) -> OpenRouterFailure:
         """A non-200 answer's one code: the recogniser's, read from a body of

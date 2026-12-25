@@ -80,6 +80,12 @@ _CREDIT_LINES = (
     "Narrated by Example Narrator; Unabridged.",
     "Translated by Ann Example | Read by Bea O'Example-Smith",
     "Written by Ann O’Example. Read by Bea Example.",
+    # The longest name and the most segments one credit line may hold.
+    pytest.param("Narrated by Ann Bea Cy Dee Example", id="five_word_name"),
+    pytest.param(
+        "Read by; Publisher: Example Audio; Unabridged; Abridged; Audiobook; Audio CD",
+        id="six_segments",
+    ),
 )
 _SHORT_FRAGMENTS = (
     "Unabridged",
@@ -169,6 +175,10 @@ _STILL_SYNOPSES = (
     "Narrated by " + " and ".join(f"{'Long' * 12} Example" for _ in range(4)),
     "Narrated by Ann Example; Unabridged; Abridged; Audiobook; Audio CD; MP3 CD;"
     " Audiobooks",
+    pytest.param(
+        "Read by; Unabridged; Abridged; Audiobook; Audio CD; MP3 CD; Audiobooks",
+        id="seven_segments_without_a_name",
+    ),
     "Narrated by Ann Bea Cy Dee Eve Example",
     "Narrated by Ann Example, Bob loses everything tonight",
     "Narrated by Example Narrator. Set in 1920, a voyage reveals a hidden city"
@@ -900,6 +910,11 @@ def test_historical_automatic_queue_cannot_reach_scheduler_authority(effects):
         for p in sorted(root.glob("useful-automatic-*.json"))
     )
     assert len(documents) == 2
+    # Only manifest currency refuses them: an earlier version's qualification.
+    for document in documents:
+        with pytest.raises(AutomaticDecisionError):
+            AutomaticDecision.from_json(document)
+        AutomaticDecision.from_history_json(document)
     authority = PersistedFieldEffectAuthority(effects.repository)
     lane = ContinuousGuardedApplication(
         effects.repository,
@@ -921,8 +936,8 @@ def test_historical_automatic_queue_cannot_reach_scheduler_authority(effects):
             "resolve",
             side_effect=AssertionError("historical decision reached authority"),
         ),
-        pytest.raises(AutomaticDecisionError),
     ):
+        # The scheduler steps over them (#1261): nothing is planned or written.
         lane.schedule()
     assert effects.repository._connection.execute(
         "SELECT count(*) FROM field_effects"

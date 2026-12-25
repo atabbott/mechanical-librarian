@@ -13,7 +13,7 @@ import json
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -47,6 +47,12 @@ from mechanical_librarian.application.metadata_policy import (
     PolicyTransition,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.name_variants import (
+    NameGroupsPage,
+    NameRole,
+    NameVariantCount,
+    NameWorksPage,
+)
 from mechanical_librarian.application.owner_search import OwnerSearchRefused
 from mechanical_librarian.application.regeneration_notice import (
     RegenerationNotice,
@@ -261,6 +267,10 @@ class FakeReviewRepository:
         self.library_read_clocks: list[int] = []
         self.progress_read_clocks: list[int] = []
         self.duplicate_candidates = DuplicateCandidates((), (), ())
+        self.name_variant_counts: tuple[NameVariantCount, ...] = ()
+        self.name_groups = NameGroupsPage(0, 0, ())
+        self.name_works = NameWorksPage(None, 0, ())
+        self.name_reads: list[tuple[object, ...]] = []
         # The durable safety posture a fresh store starts with (#780). The
         # double previously had none, so every safety read through it was
         # "automatic safety is unavailable" whether or not a test meant it.
@@ -318,7 +328,11 @@ class FakeReviewRepository:
         raise MetadataReportError("automatic posture qualification is unavailable")
 
     def previous_field_values(
-        self, _connection: str, _library: str, _work_id: str
+        self,
+        _connection: str,
+        _library: str,
+        _work_id: str,
+        _reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]:
         return self.previous_values
 
@@ -938,7 +952,7 @@ class FakeReviewRepository:
             )
         ]
         if lens != "needs_attention":
-            query = None if search is None else search.casefold()
+            query = None if search is None else _review_casefold(search)
             rows.extend(
                 (None, report)
                 for report in self.browse_without_cases
@@ -950,30 +964,35 @@ class FakeReviewRepository:
                 and (
                     query is None
                     or query
-                    in " ".join(
-                        (
-                            report.target.current_title or "",
-                            " ".join(
-                                value
-                                for field in report.target.fields
-                                if field.destination is TargetDestination.AUTHORS
-                                and type(field.value) is tuple
-                                for value in cast(tuple[str, ...], field.value)
-                            ),
-                            next(
-                                (
-                                    label
-                                    for connection, library, label in library_labels
-                                    if (connection, library)
-                                    == (report.target.connection, report.target.library)
+                    in _review_casefold(
+                        " ".join(
+                            (
+                                report.target.current_title or "",
+                                " ".join(
+                                    value
+                                    for field in report.target.fields
+                                    if field.destination is TargetDestination.AUTHORS
+                                    and type(field.value) is tuple
+                                    for value in cast(tuple[str, ...], field.value)
                                 ),
-                                "",
-                            ),
-                            report.target.library,
-                            report.target.item,
-                            report.file.format,
+                                next(
+                                    (
+                                        label
+                                        for connection, library, label in library_labels
+                                        if (connection, library)
+                                        == (
+                                            report.target.connection,
+                                            report.target.library,
+                                        )
+                                    ),
+                                    "",
+                                ),
+                                report.target.library,
+                                report.target.item,
+                                report.file.format,
+                            )
                         )
-                    ).casefold()
+                    )
                 )
             )
         rows.sort(
@@ -1218,10 +1237,11 @@ class FakeReviewRepository:
         *,
         before: CoverKey | None = None,
         search: str | None = None,
+        show: int | str | None = None,
     ) -> CoverPageSnapshot:
         # The served double holds no cover groups; the Covers view's own
         # suite reads them from real reports (tests/unit/test_review_covers.py).
-        del view, limit, after, review_case_id, before, search
+        del view, limit, after, review_case_id, before, search, show
         return CoverPageSnapshot((), {"decide": 0, "kept": 0, "switched": 0, "all": 0})
 
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]:
@@ -1237,9 +1257,40 @@ class FakeReviewRepository:
         del review_case_id
         return None
 
+    def read_history_cover_choice(
+        self, review_case_id: str, consideration_id: str, decision_id: str
+    ) -> tuple[str, str, str] | None:
+        # No cover comparisons here, so History names no cover picture.
+        del review_case_id, consideration_id, decision_id
+        return None
+
     def read_duplicate_candidates(self) -> DuplicateCandidates:
         # The copies a test sets; a fresh double holds none (#1342).
         return self.duplicate_candidates
+
+    def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]:
+        # The counts a test sets; a fresh double holds none (#1522).
+        return self.name_variant_counts
+
+    def read_name_groups(
+        self, connection: str, library: str, role: NameRole, limit: int, offset: int
+    ) -> NameGroupsPage:
+        self.name_reads.append(("groups", connection, library, role, limit, offset))
+        return self.name_groups
+
+    def read_name_works(
+        self,
+        connection: str,
+        library: str,
+        role: NameRole,
+        form_digest: str,
+        limit: int,
+        offset: int,
+    ) -> NameWorksPage:
+        self.name_reads.append(
+            ("works", connection, library, role, form_digest, limit, offset)
+        )
+        return self.name_works
 
 
 class FakePreparation:
@@ -1462,12 +1513,22 @@ class FakeActivityApplication(ContinuousGuardedApplication):
                 {
                     "connection": "primary",
                     "library": "fiction",
-                    "prepared": {"automatic": 1, "human": 1, "total": 2},
+                    "prepared": {
+                        "automatic": 1,
+                        "human": 1,
+                        "total": 2,
+                        "stale_manifest": 0,
+                    },
                 },
                 {
                     "connection": "primary",
                     "library": "history",
-                    "prepared": {"automatic": 1, "human": 0, "total": 1},
+                    "prepared": {
+                        "automatic": 1,
+                        "human": 0,
+                        "total": 1,
+                        "stale_manifest": 0,
+                    },
                 },
             ],
             "consented_libraries": [
@@ -1511,11 +1572,17 @@ class FakeActivityApplication(ContinuousGuardedApplication):
             "example": None,
             "lapsed_consents": [],
             "last_failure": None,
+            "writes_failing": False,
             "paused": self.paused,
             "ledger": projected["ledger"],
             "current_waiting": None,
             "owner_action_required": projected["owner_action_required"],
-            "prepared": {"automatic": 1, "human": 1, "total": 2},
+            "prepared": {
+                "automatic": 1,
+                "human": 1,
+                "total": 2,
+                "stale_manifest": 0,
+            },
             "schema_version": CONTINUOUS_FIELD_ACTIVITY_SCHEMA,
             "suspensions": [],
             "waiting": {

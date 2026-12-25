@@ -72,6 +72,7 @@ FIXTURE_SHA256 = {
     5: "e1d6d1aa2a4a00870881a94dd594d4fef6b62956ef19bdc0ab937801875e6fed",
     6: "76b9eafb4b3a5217fc5bd56cc0c94b31aaffd1ef99b4f35d213f29cdc21dddc4",
     7: "50e28cbe8ecbf1553aa6ad21fdfba9547a56df843923899ae9d9d1ce7d660a44",
+    8: "a6c0311b1efb10a022188021c0d8895a960e973f57cb1999940b7998ad242d31",
 }
 # Ledger rows a regeneration without the flag writes (its record and every
 # current authority revoked); every other ledger row stays.

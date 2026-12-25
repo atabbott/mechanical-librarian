@@ -141,12 +141,13 @@ export const detail: CaseDetailView = {
   authors: [],
   comparisonNotices: [],
   mediaHealth: [],
+  sidecarsSetAside: [],
   writesConsented: false,
   fields: [
     {
       classification: 'needs_attention',
       classificationCause: 'review_needed',
-      classificationReason: 'This field needs your review.',
+      classificationReason: 'This field needs your choice.',
       destination: 'title',
       decisionActions: ['keep_current', 'accept'],
       editable: true,
@@ -202,7 +203,7 @@ export const activity = (
 ): ActivityView => {
   const { events = [], ...rest } = value
   return {
-    schema_version: 'continuous-field-activity-v7',
+    schema_version: 'continuous-field-activity-v8',
     backup_ready: null,
     owner_action_required: 0,
     paused: false,
@@ -214,6 +215,7 @@ export const activity = (
     example: null,
     lapsed_consents: [],
     last_failure: null,
+    writes_failing: false,
     current_waiting: null,
     waiting: {
       applying: 0,
@@ -231,7 +233,7 @@ export const activity = (
       range_days: 30,
       total: events.length,
     },
-    prepared: { automatic: 0, human: 0, total: 0 },
+    prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
     provider_recovery: [],
     suspensions: [],
     ...rest,
@@ -454,7 +456,8 @@ export const createHttp = (): ReviewHttp => ({
     page: 1,
     previous_cursor: null,
     query: null,
-    schema_version: 'review-covers-v4' as const,
+    schema_version: 'review-covers-v5' as const,
+    show_options: view === 'switched' ? { reasons: [], versions: [] } : null,
     view,
   })),
   getDuplicates: vi.fn(async (match: DuplicatesMatch) => ({
@@ -465,6 +468,34 @@ export const createHttp = (): ReviewHttp => ({
     resolved: [],
     left_out: 0,
   })),
+  getNameVariants: vi.fn(async () => ({
+    schema_version: 'review-name-variants-v1' as const,
+    libraries: [],
+  })),
+  getNameGroups: vi.fn(
+    async (at: { connection: string; library: string; role: 'authors' | 'narrators' }) => ({
+      schema_version: 'review-name-variants-v1' as const,
+      ...at,
+      groups: [],
+      total_groups: 0,
+      total_works: 0,
+      next_cursor: null,
+      previous_cursor: null,
+    }),
+  ),
+  getNameWorks: vi.fn(
+    async (at: { connection: string; library: string; role: 'authors' | 'narrators' }) => ({
+      schema_version: 'review-name-variants-v1' as const,
+      connection: at.connection,
+      library: at.library,
+      role: at.role,
+      form: null,
+      works: [],
+      total: 0,
+      next_cursor: null,
+      previous_cursor: null,
+    }),
+  ),
   getCoverCalibration: vi.fn(async () => ({
     items: [],
     schema_version: 'review-cover-calibration-v3' as const,
@@ -492,7 +523,7 @@ export const createHttp = (): ReviewHttp => ({
   preparationAction: vi.fn(async (): Promise<PreparationView> => idlePreparation),
   dismissPreparation: vi.fn(async (): Promise<PreparationView> => idlePreparation),
   getUpgradeNotice: vi.fn(async () => ({
-    schema_version: 'upgrade-notice-v4' as const,
+    schema_version: 'upgrade-notice-v5' as const,
     notice: null,
   })),
   dismissUpgradeNotice: vi.fn(async () => undefined),
@@ -642,6 +673,7 @@ export const loadRouteModules = async () => {
     import('../src/routes/LibraryPage'),
     import('../src/routes/CoversView'),
     import('../src/routes/DuplicatesView'),
+    import('../src/routes/NamesView'),
     import('../src/routes/DetailPage'),
     import('../src/routes/PolicyPage'),
     import('../src/routes/ActivityPage'),
@@ -676,5 +708,5 @@ export const renderRoute = (entry: string, http = createHttp(), updates?: LiveUp
 }
 
 export const openActivityAuthority = async (user: ReturnType<typeof userEvent.setup>) => {
-  await user.click(await screen.findByText('Writes and recovery'))
+  await user.click(await screen.findByText('Write controls'))
 }

@@ -94,7 +94,7 @@ class OpenAIReviewer(LabReviewer):
             if type(item) is dict and item.get("type") == "message"
         ]
         if len(messages) != 1 or any(
-            type(item) is not dict or item.get("type") not in {"message", "reasoning"}
+            type(item) is not dict or item.get("type") not in ("message", "reasoning")
             for item in output
         ):
             return None

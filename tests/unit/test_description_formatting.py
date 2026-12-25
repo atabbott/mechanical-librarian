@@ -211,6 +211,48 @@ def test_generated_markup_meets_the_copy_invariants() -> None:
         ("a<div><p>b</p>c</div>d", "a • b • c • d", "a<p>b</p>c<br>d", False),
         # Empty elements are dropped.
         ("<p>a</p><p></p><p>b<b></b></p>", "a • b", "<p>a</p><p>b</p>", False),
+        # A dropped element keeps the break or the space it stood for.
+        pytest.param("a<p></p>b", "a • b", "a<br>b", False, id="empty_paragraph"),
+        pytest.param(
+            "<p>a</p><p><br></p><p>b</p>",
+            "a • b",
+            "<p>a</p><p>b</p>",
+            False,
+            id="paragraph_of_one_break",
+        ),
+        pytest.param(
+            "a<b> </b><i>b</i>", "a b", "a <i>b</i>", False, id="space_in_bold"
+        ),
+        pytest.param(
+            "<ul><li>a</li><li> </li></ul>",
+            "a",
+            "<ul><li>a</li></ul>",
+            False,
+            id="blank_list_item",
+        ),
+        # One boundary is one break, however many ways the markup states it.
+        pytest.param(
+            "<p>a<br>\nb</p>", "a • b", "<p>a<br>b</p>", True, id="break_then_line"
+        ),
+        pytest.param("<p>a</p><hr>b", "a • b", "<p>a</p>b", False, id="paragraph_rule"),
+        # Space between a list's items is layout, not text.
+        pytest.param(
+            "<ul>\n  <li>a</li>\n  <li>b</li>\n</ul>",
+            "a • b",
+            "<ul><li>a</li><li>b</li></ul>",
+            True,
+            id="indented_list",
+        ),
+        # A self-closed element is opened and closed.
+        pytest.param("a<p/>b", "a • b", "a<br>b", False, id="self_closed_paragraph"),
+        # The deepest nesting a copy may have.
+        pytest.param(
+            "<b>" * MAX_FORMATTED_DEPTH + "a" + "</b>" * MAX_FORMATTED_DEPTH,
+            "a",
+            "<b>" * MAX_FORMATTED_DEPTH + "a" + "</b>" * MAX_FORMATTED_DEPTH,
+            True,
+            id="deepest_nesting",
+        ),
     ),
 )
 def test_a_copy_is_our_own_serialisation(
@@ -231,6 +273,15 @@ def test_a_copy_is_our_own_serialisation(
         "<ul>loose<li>item</li></ul>",
         # Nesting deeper than the bound.
         "<i>" * (MAX_FORMATTED_DEPTH + 1) + "deep" + "</i>" * (MAX_FORMATTED_DEPTH + 1),
+        # Markup nested deeper than the bound, though its kept tags are not.
+        pytest.param(
+            "<span>" * MAX_FORMATTED_DEPTH
+            + "<b>deep</b>"
+            + "</span>" * MAX_FORMATTED_DEPTH,
+            id="deep_in_dropped_tags",
+        ),
+        # Text that shows nothing once decoded.
+        pytest.param("&nbsp;", id="shows_nothing"),
         # A copy over the bound is dropped, never cut: each `&` grows to `&amp;`.
         "<p>" + "&" * (MAX_DESCRIPTION_CHARACTERS // 2) + "</p>",
         # A copy failing the description checks once its tags are removed.
@@ -239,6 +290,19 @@ def test_a_copy_is_our_own_serialisation(
 )
 def test_no_copy_where_one_cannot_meet_its_rules(value: str) -> None:
     assert read_description(value)[2] is None
+    # Nor does a copy that is not there keep every piece of the markup.
+    assert read_description(value)[3] is False
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        pytest.param("<p>Two < three.</p>", id="bare_bracket"),
+        pytest.param("<p>Two</p> <", id="unended_tag"),
+    ),
+)
+def test_markup_the_renderer_cannot_read_whole_is_refused(value: str) -> None:
+    assert read_description(value) == (None, True, None, False)
 
 
 def test_the_visible_text_never_changes() -> None:
@@ -346,6 +410,38 @@ def test_a_copy_that_does_not_nest_as_a_copy_is_refused(copy: str) -> None:
     # the reader would refuse (#1995).
     with pytest.raises(EvidenceValueError):
         validate_formatted_description(copy, "copy", MAX_DESCRIPTION_CHARACTERS)
+
+
+@pytest.mark.parametrize(
+    "copy",
+    (
+        f"<p>Words &#{'1' * 5_000};</p>",
+        # Removing the inline tag joins the digits, as reading the text does.
+        f"<p>Words &#{'1' * 3_000}<b>{'1' * 3_000}</b>;</p>",
+    ),
+    ids=("whole", "split_by_a_tag"),
+)
+def test_a_copy_holding_a_reference_that_cannot_be_decoded_is_refused(
+    copy: str,
+) -> None:
+    # Python reads no decimal number this long, so the copy has no visible
+    # text to compare; the reader writes no such copy (#2495).
+    from mechanical_librarian.domain.metadata_report import (
+        ReportValueError,
+        TargetDestination,
+        TargetField,
+        TargetFieldState,
+    )
+
+    with pytest.raises(EvidenceValueError, match="copy is not a formatted copy"):
+        validate_formatted_description(copy, "copy", MAX_DESCRIPTION_CHARACTERS)
+    with pytest.raises(ReportValueError):
+        TargetField(
+            TargetDestination.DESCRIPTION,
+            TargetFieldState.VALUE,
+            "Words",
+            formatted=copy,
+        )
 
 
 def test_the_deepest_copy_the_serialiser_writes_is_admitted() -> None:

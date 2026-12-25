@@ -10,7 +10,8 @@ import { UpgradeNotice } from '../components/UpgradeNotice'
 import { focusAfterRetry } from '../focusAfterRetry'
 import type { ReviewField } from '../fieldDecision'
 import { askedAgainSentence } from '../fieldReasons'
-import { destinationLabel, mediaKindLabels } from '../labels'
+import { Isolates } from '../components/Isolates'
+import { destinationLabel, isolated, mediaKindLabels } from '../labels'
 import { useReviewContext } from '../router'
 
 /** An attention row, with the cursor of the page that listed it. */
@@ -119,9 +120,13 @@ const AttentionWorkGroup = ({
       <div className="attention-work-identity">
         <span className="attention-position">{String(position)}</span>
         <span>
-          <strong>{work.title}</strong>
+          <strong>
+            <bdi>{work.title}</bdi>
+          </strong>
           <small>
-            {work.authors.length ? work.authors.join(', ') : 'Author details unavailable'}
+            <bdi>
+              {work.authors.length ? work.authors.join(', ') : 'Author details unavailable'}
+            </bdi>
           </small>
           <small>
             {work.libraryDisplayName ?? work.library} · {mediaKindLabels[work.mediaKind]}
@@ -316,9 +321,11 @@ export const AttentionRail = ({
         // earlier pages hold works, so only the first page speaks (#2224).
         <div className="attention-empty">
           <p>
-            {search.q
-              ? `No works matching “${search.q}” need a decision.`
-              : 'No works need a decision.'}
+            {search.q ? (
+              <Isolates text={`No works matching “${isolated(search.q)}” need you.`} />
+            ) : (
+              'No works need you.'
+            )}
           </p>
           {search.q ? (
             <button

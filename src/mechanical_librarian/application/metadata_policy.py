@@ -100,6 +100,21 @@ class PolicyContentionError(MetadataReportError):
         super().__init__(message)
 
 
+class PolicyDraftNotFoundError(MetadataReportError):
+    """No policy has the identity asked for, which is not a store fault."""
+
+
+def _storable_text(value: object) -> bool:
+    """Text the store can hold: not empty, and with no lone surrogate."""
+    if type(value) is not str or not value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 class AutomaticSafetyRepository(Protocol):
     """The narrow durable seam the owner-only safety controls depend upon."""
 
@@ -151,10 +166,8 @@ class AutomaticSafetyControls:
     def suspend(
         self, reason: str, updated_at: int, category: str | None = None
     ) -> AutomaticSafetyState:
-        if (
-            type(reason) is not str
-            or not reason
-            or (category is not None and (type(category) is not str or not category))
+        if not _storable_text(reason) or not (
+            category is None or _storable_text(category)
         ):
             raise MetadataPolicyApplicationError("automatic safety is invalid")
         current = self.state()
@@ -440,9 +453,15 @@ class PolicyImpactRepository(PolicyPreviewRepository, Protocol):
 
 
 # Why Automatic leaves a value it could name to the owner, in the stored
-# outcome's own words.
+# outcome's own words. A file-stated ISBN is held until its record exists
+# (#2253).
 _LEFT_TO_OWNER_REASONS: Final = frozenset(
-    {"automatic_unqualified", "owner_link_unqualified"}
+    {
+        "automatic_unqualified",
+        "owner_link_unqualified",
+        "file_isbn_unqualified",
+        "file_page_isbn_unqualified",
+    }
 )
 
 
@@ -1173,7 +1192,7 @@ class PolicyNotebook:
 
     def read(self, policy_id: object) -> MetadataPolicyProfile:
         if type(policy_id) is not str or not policy_id.startswith("policy_"):
-            raise MetadataPolicyApplicationError("policy draft is unavailable")
+            raise MetadataPolicyApplicationError("policy draft is not found")
         try:
             profile = MetadataPolicyProfile.from_data(
                 json.loads(self._repository.get_metadata_policy_draft(policy_id))
@@ -1183,6 +1202,8 @@ class PolicyNotebook:
             return profile
         except MetadataPolicyApplicationError:
             raise
+        except PolicyDraftNotFoundError as error:
+            raise MetadataPolicyApplicationError("policy draft is not found") from error
         except Exception as error:
             raise MetadataPolicyApplicationError(
                 "policy draft is unavailable"
@@ -1450,6 +1471,14 @@ class PolicyNotebook:
             return self._repository.acknowledge_metadata_policy_transition(
                 transition_id, acknowledged_at
             )
+        except PolicyContentionError as error:
+            # The change was replaced, never existed, or is still running, so
+            # sending the same request again cannot succeed (#2579).
+            raise MetadataPolicyApplicationError(
+                "policy transition is processing"
+                if error.condition == "processing"
+                else "policy transition is stale"
+            ) from error
         except Exception as error:
             raise MetadataPolicyApplicationError(
                 "policy transition is unavailable"

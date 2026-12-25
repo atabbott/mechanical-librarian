@@ -97,7 +97,7 @@ _OWNER_TIMING = """
         library_navigation: () => exact('.library-works-heading>span', '2,300 works'),
         attention_status: () => exact('button', 'Load more attention'),
         preparation_status: () => heading('Background activity'),
-        activity_navigation: () => heading('Ledger') && !!document.querySelector('.cm-activity-events article'),
+        activity_navigation: () => heading('Events') && !!document.querySelector('.cm-activity-events article'),
         activity_negative: () => new URL(location.href).searchParams.get('q') === 'absent-search-term'
             && exact('strong', 'No activity matches these filters'),
         activity_clear: () => !new URL(location.href).searchParams.has('q')
@@ -478,10 +478,13 @@ def test_complete_cover_rendered_owner_journey(tmp_path: Path) -> None:
                                     expect(
                                         page.get_by_text("Page 2", exact=True)
                                     ).to_be_visible()
+                                # The name carries the row's library and format.
                                 row = page.get_by_role(
                                     "button",
-                                    name="Synthetic title. Author details unavailable. 1 field needs attention",
-                                    exact=True,
+                                    name=re.compile(
+                                        r"^Synthetic title\. Author details unavailable\. "
+                                        r".+\. 1 field needs you$"
+                                    ),
                                 ).first
                                 measured(
                                     "selected_detail",
@@ -531,7 +534,7 @@ def test_complete_cover_rendered_owner_journey(tmp_path: Path) -> None:
                                         )
                                     )
                                     .get_by_text(
-                                        "You kept the current value.", exact=True
+                                        "You kept the current cover.", exact=True
                                     )
                                 ).to_be_visible()
                                 if actors is not None:
@@ -685,7 +688,7 @@ def test_complete_cover_rendered_owner_journey(tmp_path: Path) -> None:
                                 status_button = page.get_by_role(
                                     "button",
                                     name=re.compile(
-                                        r"^(Preparing libraries|Preparation needs attention)$"
+                                        r"^(Preparing libraries|Preparation needs you)$"
                                     ),
                                 )
                                 measured(
@@ -865,7 +868,7 @@ def test_next_work_and_fresh_tab_field_choice(tmp_path: Path) -> None:
                     ).to_be_visible()
                     page.evaluate("() => window.__ownerTiming.armOnInput('next_case')")
                     page.get_by_role(
-                        "button", name="Review next work →", exact=True
+                        "button", name="Review next work", exact=True
                     ).click()
                     page.wait_for_function("() => window.__ownerTiming.ready !== null")
                     state = page.evaluate("() => window.__ownerTiming")

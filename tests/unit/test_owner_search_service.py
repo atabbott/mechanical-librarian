@@ -207,14 +207,18 @@ def _harness(
     providers: tuple[ProviderConnectionConfiguration, ...] = _PROVIDERS,
     preview: Callable[[OwnerSearchCover], bytes] = lambda _: b"preview-bytes",
     limits: OwnerSearchLimits | None = None,
+    pacer_type: type[ProviderRequestPacer] = ProviderRequestPacer,
+    interval: float = 60.0,
 ) -> _Harness:
     clocks = _Clocks()
     source = _Source(
         answer or (lambda _: OwnerSearchAnswer((_record("/works/OL1W"),), more=False))
     )
     works = _Works()
-    pacer = ProviderRequestPacer(
-        60.0, clock=lambda: clocks.mono, sleep=lambda seconds: clocks.advance(seconds)
+    pacer = pacer_type(
+        interval,
+        clock=lambda: clocks.mono,
+        sleep=lambda seconds: clocks.advance(seconds),
     )
     fetched: list[OwnerSearchCover] = []
     throttling: dict[str, object] = {"entries": []}
@@ -549,12 +553,34 @@ def test_the_pacer_wait_is_busy_at_exactly_ten_seconds_and_not_before() -> None:
     assert len(harness.source.queries) == 2
 
 
-def test_a_burst_hold_on_the_shared_pacer_is_a_deferral() -> None:
+class _PricedPacer(ProviderRequestPacer):
+    """A pacer that prices a title search at three starts, as Hardcover's
+    ISBN document is (#2300)."""
+
+    def owner_search_cost(self, lane: str) -> int:
+        return 3 if lane == "title_authors" else 1
+
+
+def test_the_one_pacer_wait_reserves_the_whole_price_of_the_search() -> None:
+    harness = _harness(pacer_type=_PricedPacer, interval=1.0)
+    harness.service.search(TOKEN, _request())
+    start = harness.clocks.mono
+    # Nothing else may start until the reserved three seconds have passed.
+    assert harness.pacer.wait()
+    assert 3.0 == harness.clocks.mono - start
+
+
+def test_a_hold_on_the_shared_pacer_is_a_deferral() -> None:
     harness = _harness()
     harness.pacer.hold_burst(30)
     refusal = _refusal(lambda: harness.service.search(TOKEN, _request()))
     assert (refusal.code, refusal.reason) == ("provider_deferred", "rate_limited")
     assert refusal.retry_at == int(WALL) + 30
+    # A spent daily quota is said as one, with the reset it waits for (#2652).
+    harness.pacer.hold_quota(7_200)
+    refusal = _refusal(lambda: harness.service.search(TOKEN, _request()))
+    assert (refusal.code, refusal.reason) == ("provider_deferred", "quota_exhausted")
+    assert refusal.retry_at == int(WALL) + 7_200
     assert harness.source.queries == []
 
 

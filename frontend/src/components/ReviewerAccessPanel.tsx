@@ -18,6 +18,7 @@ import {
   labsKey,
   reviewerMutationFailure,
   reviewerServiceNames,
+  reviewerTasks,
   useReviewerAccess,
 } from '../reviewerAccess'
 import type { ReviewerAccessController, ReviewerService, TaskChoice } from '../reviewerAccess'
@@ -29,12 +30,6 @@ import { useEffect, useRef, useState } from 'react'
 
 const services: readonly ReviewerService[] = ['anthropic', 'openai', 'openrouter']
 const labs: readonly LabEngine[] = ['anthropic', 'openai']
-const tasks: readonly ReviewerTask[] = [
-  'cover_observation',
-  'description_rewrite',
-  'cover_taste_build',
-  'cover_taste_judge',
-]
 const familyLists = {
   anthropic: 'Claude Haiku, Sonnet and Opus',
   openai: 'GPT Luna, Terra and Sol',
@@ -68,7 +63,7 @@ const tasksOn = (
   labView: ReviewerLabAccessView,
   service: ReviewerService,
 ) =>
-  tasks.filter((task) =>
+  reviewerTasks.filter((task) =>
     service === 'openrouter'
       ? openRouterMapping(view, task) !== null
       : labView.mappings[task]?.engine === service,
@@ -368,14 +363,14 @@ function CoverOpenRouter({
         </div>
         <div>
           <dt>Capabilities</dt>
-          <dd>Image input, text output and structured output. Validating checks all three.</dd>
+          <dd>Image input, text output and structured output. Testing checks all three.</dd>
         </div>
         <div>
           <dt>Prices in USD</dt>
           <dd>
             {view.cover_metadata?.model === effectiveModel
               ? `${view.cover_metadata.prompt_price ?? 'Unavailable'} per input token, ${view.cover_metadata.completion_price ?? 'Unavailable'} per output token, ${view.cover_metadata.image_price ?? 'Unavailable'} per image, ${view.cover_metadata.request_price ?? 'Unavailable'} per request.`
-              : 'Validate this model to see its prices.'}
+              : 'Test this model to see its prices.'}
           </dd>
         </div>
         <ReviewerCost view={view} model={effectiveModel} task="cover" />
@@ -521,7 +516,7 @@ function TaskWords({ task, view }: { task: ReviewerTask; view: ReviewerAccessVie
         <p>Suggests cleaner descriptions from your sources.</p>
         <p>
           Only the descriptions from your sources and your cleanup choices are sent. Titles, IDs,
-          file paths, keys and your decisions on books are not.
+          file paths, keys and your choices on works are not.
         </p>
         <p>
           <a href="/policy?section=curation#description-advice">Set description advice in Policy</a>
@@ -537,7 +532,7 @@ function TaskWords({ task, view }: { task: ReviewerTask; view: ReviewerAccessVie
       <>
         <p>Writes your taste profile from the covers you chose.</p>
         <p>
-          The model receives those covers with their sizes and the book’s format, never its title or
+          The model receives those covers with their sizes and the work’s format, never its title or
           files.
         </p>
         <p>
@@ -550,8 +545,8 @@ function TaskWords({ task, view }: { task: ReviewerTask; view: ReviewerAccessVie
     <>
       <p>Compares covers with your taste profile.</p>
       <p>
-        The model receives those covers with their sizes, the book’s format and your taste profile’s
-        rules. It never receives the book’s title or files.
+        The model receives those covers with their sizes, the work’s format and your taste profile’s
+        rules. It never receives the work’s title or files.
       </p>
       <p>
         Mechanical Librarian asks for at most {view.judge_daily_requests.toLocaleString('en-GB')}{' '}
@@ -625,7 +620,7 @@ export const ReviewerAccessPanel = ({ http }: { http: ReviewHttp }) => {
         <h3 id="reviewer-tasks-heading" className="settings-reviewer-heading">
           Tasks
         </h3>
-        {tasks.map((task) => (
+        {reviewerTasks.map((task) => (
           <TaskRow
             key={task}
             access={access}

@@ -80,6 +80,7 @@ source_paths = [
 ]
 also_copy = [
   "docs",
+  "release",
   "scripts",
   "workbench",
   "frontend",
@@ -91,6 +92,7 @@ also_copy = [
   "Dockerfile",
   "GOVERNANCE.md",
   "LICENSE",
+  "LICENSES",
   "MANIFEST.in",
   "PRODUCT.md",
   "README.md",

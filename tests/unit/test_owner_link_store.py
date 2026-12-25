@@ -41,6 +41,10 @@ from mechanical_librarian.domain.owner_link import (
 )
 from mechanical_librarian.domain.proposal_set import POLICY_VERSION
 from mechanical_librarian.domain.reviewer_access import REVIEWER_ACCESS_SCHEMA
+from mechanical_librarian.domain.shadow_decision import (
+    DECISION_POLICY_SHA256,
+    DECISION_POLICY_VERSION,
+)
 from tests.support.metadata_report_schemas import (
     PRE_2038_COVER_SELECTION_AUTHORITIES_SQL,
     PRIOR_FOLLOWS_HUMAN_DECISIONS_SQL,
@@ -50,6 +54,7 @@ from tests.support.metadata_report_schemas import (
     WITHOUT_UNREAD_REVIEW_WORK_SQL,
     set_pre_2038_schema,
     undo_2038_tables,
+    undo_2252_field_facts,
 )
 
 ITEM = OwnerLinkItem("abs", "Books", "item-1")
@@ -787,6 +792,22 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
                 f"'{POLICY_VERSION}'", "'fixed-conservative-v48'"
             ),
         )
+    # Its decision CHECKs named decision policy v29, before titles that could
+    # replace each other were left to the owner (#2634).
+    for name in ("_SHADOW_DECISION_OUTCOMES_SQL", "_LEVEL_DECISION_NOTES_SQL"):
+        monkeypatch.setattr(
+            schema,
+            name,
+            getattr(schema, name)
+            .replace(
+                f"'{DECISION_POLICY_VERSION}'",
+                "'deterministic-shadow-decision-policy-v29'",
+            )
+            .replace(
+                f"'{DECISION_POLICY_SHA256}'",
+                "'28a3b5cb36f06d96bdbc3bb21066dd5ed4dbd7e600423429eac3e6e2d96c8a04'",
+            ),
+        )
     open_repository(path).close()
     monkeypatch.undo()
     connection = sqlite3.connect(path, isolation_level=None)
@@ -824,6 +845,16 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             "DROP TABLE reviewer_access;"
             # A reviewer service's pause for credit came later (#2279).
             "DROP TABLE reviewer_service_holds;"
+            # Nor did it derive name forms (#1522).
+            "DROP TRIGGER metadata_reports_project_browse_facts;"
+            "DROP TABLE metadata_report_name_forms;"
+            + schema._REPORT_BROWSE_FACTS_INSERT_SQL.replace(
+                "; INSERT INTO metadata_report_name_forms(report_id,destination,form,"
+                "form_key,form_digest) SELECT DISTINCT NEW.report_id,"
+                + schema._report_name_form_values_sql("", "NEW.document"),
+                "",
+            )
+            + ";"
             + schema._COVER_TASTE_TABLES["reviewer_task_requests"].replace(
                 "('cover_taste_build','cover_taste_judge')", "('cover_taste_build')"
             )
@@ -836,6 +867,7 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             + ";"
             + "".join(sql + ";" for (sql,) in kept)
         )
+        undo_2252_field_facts(connection)
         rows = connection.execute(
             "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' "
             "ORDER BY type,name"

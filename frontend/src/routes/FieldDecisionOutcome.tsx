@@ -1,6 +1,7 @@
 // A Library field's settled reading: its current value, its recorded outcome
 // and the automatic statements beside it. Moved out of the Library route under
 // the route-size rule (#1571).
+import { Isolates } from '../components/Isolates'
 import { displayValue, isClear } from '../api/http'
 import {
   completionOutcome,
@@ -18,7 +19,7 @@ import {
   ownerContext,
   selectedAutomaticLanguageForm,
 } from '../fieldReasons'
-import { clearedSentence, destinationLabel } from '../labels'
+import { clearedSentence, destinationLabel, isolated } from '../labels'
 import { ChoiceEvidencePanel, DescriptionText } from './FieldDecisionChoices'
 import { FormattedDescription, visibleText } from '../descriptionFormatting'
 import type { PinControl } from '../fieldPin'
@@ -56,13 +57,17 @@ export function SettledFieldContext({
     <>
       {reasonShown ? (
         <p className={actionable ? 'decision-recorded' : 'decision-context'}>
-          {actionable
-            ? `${fieldReason(field)}${field.humanDecision || field.automaticDecision ? ` ${recordedValueSentence(field)}` : ''}`
-            : held
-              ? fieldReason(field)
-              : field.earlierAutomaticValue
-                ? 'Automatic chose a value before you entered Preview mode. Automatic doesn’t write in Preview, and turning it on decides this field again.'
-                : 'No source offered a different value.'}
+          {actionable ? (
+            <Isolates
+              text={`${fieldReason(field)}${field.humanDecision || field.automaticDecision ? ` ${recordedValueSentence(field)}` : ''}`}
+            />
+          ) : held ? (
+            fieldReason(field)
+          ) : field.earlierAutomaticValue ? (
+            'Automatic chose a value before you entered Preview mode. Automatic does not write in Preview, and turning it on decides this field again.'
+          ) : (
+            'No source offered a different value.'
+          )}
         </p>
       ) : null}
       {!actionable || field.pin ? (
@@ -76,7 +81,7 @@ export function SettledFieldContext({
 const recordedValueSentence = (field: ReviewField) =>
   isClear(field.humanDecision?.selected_value)
     ? clearedSentence(field.destination)
-    : `The recorded value remains ${field.destination === 'description' ? visibleText(decisionValue(field)) : decisionValue(field)}.`
+    : `The recorded value remains ${isolated(field.destination === 'description' ? visibleText(decisionValue(field)) : decisionValue(field))}.`
 
 export function ContextValue({
   field,
@@ -109,7 +114,7 @@ export function ContextValue({
                 value={field.currentFormatted ?? field.currentValue}
               />
             ) : (
-              valueText(field.destination, field.currentValue)
+              <bdi>{valueText(field.destination, field.currentValue)}</bdi>
             )}
           </dd>
         </div>
@@ -120,7 +125,7 @@ export function ContextValue({
               {field.destination === 'description' ? (
                 <FormattedDescription value={earlier}>{earlier}</FormattedDescription>
               ) : (
-                valueText(field.destination, earlier)
+                <bdi>{valueText(field.destination, earlier)}</bdi>
               )}
             </dd>
           </div>
@@ -162,7 +167,8 @@ export function ProviderConsensusAutomaticStatement({ field }: { field: ReviewFi
   }
   return (
     <p>
-      Sources write the names as {decisionValue(field)}. The library has {field.currentValue}.
+      Sources write the names as <bdi>{decisionValue(field)}</bdi>. The library has{' '}
+      <bdi>{field.currentValue}</bdi>.
     </p>
   )
 }
@@ -325,7 +331,7 @@ export function RecordedOutcome({
             {field.destination === 'description' ? (
               <DescriptionText key={answer.value} value={answer.value} />
             ) : (
-              answer.value
+              <bdi>{answer.value}</bdi>
             )}
           </dd>
         </div>

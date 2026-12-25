@@ -755,7 +755,7 @@ builder('CaseDetail', 'coverConsideration.matched-book', COVER, () =>
 )
 // One item of each kind mapHistory reads: transition, preview, two owner
 // decisions (text and authors, then series) and a cover consideration.
-builder('CaseDetail', 'caseHistory.items', HISTORY, () =>
+const historyItems = builder('CaseDetail', 'caseHistory.items', HISTORY, () =>
   caseHistory({
     items: [
       { checkpoint: 1, kind: 'admitted', reason: 'actionable', transition_id: 'transition-1' },
@@ -1082,6 +1082,14 @@ const CROSS_FIELD: readonly (readonly [string, Case, string, unknown, string, st
     false,
     'mapCoverConsideration http.ts:3801-3820: ready follows provider_fetching and the candidates; cross-field',
     'reject:mutation_outcome_unknown:invariant@contradictory_cover_readiness',
+  ],
+  [
+    'check:mapCoverHistoryItem.picture-decision',
+    historyItems,
+    '/items/4/picture_url',
+    `/api/v1/covers/history-choice?case=review_case_${'1'.repeat(64)}&consideration=cover_consideration_${'2'.repeat(64)}&decision=human_decision_${'3'.repeat(64)}`,
+    'mapCoverHistoryItem http.ts:3696-3704: a picture needs a choice or a keep; cross-field',
+    'reject:invalid_history_item_4_picture',
   ],
   [
     'check:mapDecisionAcknowledgement.case-identity',

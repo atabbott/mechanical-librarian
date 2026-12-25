@@ -264,6 +264,38 @@ def test_batch_failed_completion_and_events_are_preserved() -> None:
     assert "batch-run failed" in result.summary
 
 
+def test_an_interrupted_batch_keeps_the_events_it_emitted() -> None:
+    """The ids of the reports already published are in them (#2541)."""
+    emitted: list[dict[str, object]] = [
+        {"item": "one", "outcome": "completed", "report": "report_one"},
+        {"summary": {"completed": 1, "stopped": True}},
+    ]
+
+    def batch(*arguments: object) -> bool:
+        emit = arguments[-1]
+        assert callable(emit)
+        for event in emitted:
+            emit(event)
+        raise KeyboardInterrupt
+
+    with WorkbenchContext.temporary() as context:
+        context.network = IsolatedNetworkProfile(
+            "isolated-test", True, True, _network_files(context)
+        )
+        operations = replace(_operations(), run_batch=batch)
+        request = BatchRequest("run", manifest_id="a" * 64)
+        result = execute(context, request, operations)
+        payload = json.loads(
+            context.path("artifacts/" + result.artifacts[0]).read_text(encoding="utf-8")
+        )
+        assert payload == {"completed": False, "events": emitted}
+        assert result.data["status"] == "failed"
+        # Interrupted before anything ran, there is nothing to keep.
+        emitted.clear()
+        with pytest.raises(KeyboardInterrupt):
+            execute(context, request, operations)
+
+
 @pytest.mark.parametrize(
     ("workbench_request", "operation_name"),
     (

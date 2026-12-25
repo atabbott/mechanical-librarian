@@ -43,13 +43,13 @@ export const labsKey = ['reviewer-access', 'labs'] as const
 export const tasteProfileKey = ['covers', 'taste'] as const
 
 export const failureCopy: Readonly<Record<string, string>> = {
-  invalid_key: 'OpenRouter rejected this key. Replace it and validate again.',
+  invalid_key: 'OpenRouter rejected this key. Paste another key, then check it again.',
   quota_exhausted: 'OpenRouter is out of credit. Add credit, then refresh the status.',
   spend_limit_reached:
     'This OpenRouter key reached its credit limit. Raise the limit on OpenRouter, then refresh the status.',
   request_refused: 'OpenRouter refused the request. Retry later, or choose another model.',
-  rate_limited: 'OpenRouter is rate limited. Wait, then refresh the status.',
-  model_unavailable: 'That model is unavailable. Choose another vision model and validate again.',
+  rate_limited: 'OpenRouter is limiting requests. Wait, then refresh the status.',
+  model_unavailable: 'That model is unavailable. Choose another vision model and test it.',
   model_text_only: 'That model cannot inspect covers. Choose a model with image input.',
   malformed_response:
     'OpenRouter’s answer could not be read. Retry later, or choose another model.',
@@ -69,11 +69,11 @@ export const failureCopy: Readonly<Record<string, string>> = {
 // model, the family that was checked.
 const labFailureCopy = (code: string, service: string, family: string) =>
   ({
-    invalid_key: `${service} rejected this key. Replace it and check it again.`,
+    invalid_key: `${service} rejected this key. Paste another key, then check it again.`,
     quota_exhausted: `${service} is out of credit. Add credit, then check the key again.`,
     spend_limit_reached: `${service} reached the spending limit set on your account. Raise the limit, or wait for it to reset, then check the key again.`,
     request_refused: `${service} refused the request. Retry later.`,
-    rate_limited: `${service} is rate limited. Wait, then try again.`,
+    rate_limited: `${service} is limiting requests. Wait, then try again.`,
     model_unavailable: `${service} does not offer ${family} to this key. Choose another model.`,
     unreachable: `${service} could not be reached. Check network access, then retry.`,
     timed_out: `${service} did not answer in time. Check network access, then retry.`,
@@ -86,12 +86,22 @@ export const staleCopy =
 const lostCopy =
   'No answer came back. Check whether the reviewer change was saved before trying again.'
 
-// The family a lab's key is checked on: the family named, else one a task
-// already uses on that lab, else the lab's setup family (as the server picks).
+// Every task, in the order the server looks for one that uses a lab.
+export const reviewerTasks: readonly ReviewerTask[] = [
+  'cover_observation',
+  'description_rewrite',
+  'cover_taste_build',
+  'cover_taste_judge',
+]
+
+// The family a lab's key is checked on: the family named, else the first task's
+// that uses that lab, else the lab's setup family (as the server picks).
 export const checkedFamily = (labs: ReviewerLabAccessView, action: Action): ModelFamily => {
   if (action.kind === 'family') return action.family
   const engine = action.kind === 'key' || action.kind === 'remove' ? action.service : null
-  const used = Object.values(labs.mappings).find((mapping) => mapping?.engine === engine)
+  const used = reviewerTasks
+    .map((task) => labs.mappings[task])
+    .find((mapping) => mapping?.engine === engine)
   return used?.family ?? (engine === 'anthropic' ? 'claude_sonnet' : 'gpt_luna')
 }
 

@@ -39,6 +39,7 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     make_failed_cover_answers_due,
     make_failed_preparation_work_due,
     recover_stranded_preparation_work,
+    request_matching_check,
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _NOT_MATCHED_PACKAGE_SQL,
@@ -46,6 +47,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     local_operation,
+    released_plain_busy,
 )
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_pipeline import (
@@ -53,6 +55,8 @@ from mechanical_librarian.application.review_pipeline import (
     PipelineProgress,
     ReviewPipelineError,
     ReviewPipelineGuardContention,
+    ReviewPipelineScanRequestContention,
+    ReviewPipelineStartContention,
     TargetConnectionCondition,
     is_first_boot_scan_id,
     pipeline_scan_id,
@@ -310,6 +314,21 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             elif isinstance(error, (MetadataReportError, ReviewPipelineError)):
                 raise
             elif isinstance(error, sqlite3.Error):
+                # Only plain SQLITE_BUSY after a proven release of the scope and
+                # its connection leaves the scans exactly as they were (#2463),
+                # so the scheduler may ask again on its next pass. Every other
+                # failure, or an unprovable release, keeps the recovery latch.
+                try:
+                    released = (
+                        not transaction.started and not self._connection.in_transaction
+                    )
+                except sqlite3.Error:
+                    released = False
+                if (
+                    released
+                    and getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY
+                ):
+                    raise ReviewPipelineScanRequestContention() from error
                 raise MetadataReportError(
                     "review preparation persistence failed"
                 ) from error
@@ -331,17 +350,22 @@ class SQLiteReviewScanRepository(ConnectionScoped):
         presentation_accepted_at: int | None = None,
         waiting_work: bool = False,
     ) -> PipelineProgress:
-        if trigger is PreparationTrigger.MANUAL_SCAN:
-            make_failed_preparation_work_due(self._connection, connection, library)
-            make_failed_cover_answers_due(
-                self._connection, connection, library, requested_at
-            )
+        # The scan as the owner's request finds it, read before a failed
+        # cover answer is made due: that requeue opens a closed scan to
+        # project its work, and a Scan now of a library at rest is a fresh
+        # scan, not a request for a scan already running past its
+        # rediscoveries (#2062).
         row = self._connection.execute(
             "SELECT scan_id,state,producer_fingerprint,rescan_requested FROM review_preparation_scans "
             "WHERE connection_name=? AND library_name=? "
             "ORDER BY requested_at DESC,scan_id DESC LIMIT 1",
             (connection, library),
         ).fetchone()
+        if trigger is PreparationTrigger.MANUAL_SCAN:
+            make_failed_preparation_work_due(self._connection, connection, library)
+            make_failed_cover_answers_due(
+                self._connection, connection, library, requested_at
+            )
         if (
             row is not None
             and row[1] in {"completed", "completed_with_failures"}
@@ -373,7 +397,14 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 if progress is None:
                     raise MetadataReportError("review preparation state is invalid")
                 return progress
-            row = None
+            # The library's ordinary scan, if it has one, takes the request:
+            # it can sort below the first-preparation scan when both were
+            # requested in the same second (#2509).
+            row = self._connection.execute(
+                "SELECT scan_id,state,producer_fingerprint,rescan_requested "
+                "FROM review_preparation_scans WHERE scan_id=?",
+                (pipeline_scan_id(connection, library),),
+            ).fetchone()
             first_boot = False
         if row is not None:
             if row[1] in {"queued", "discovering", "processing"}:
@@ -384,18 +415,24 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 if row[1] == "queued":
                     self._connection.execute(
                         "UPDATE review_preparation_scans SET requested_at=?,"
-                        "updated_at=? WHERE scan_id=?",
+                        "updated_at=MAX(?,updated_at) WHERE scan_id=?",
                         (requested_at, requested_at, row[0]),
                     )
                 else:
                     self._connection.execute(
-                        "UPDATE review_preparation_scans SET rescan_requested=1,updated_at=? WHERE scan_id=?",
+                        "UPDATE review_preparation_scans SET rescan_requested=1,"
+                        "updated_at=MAX(?,updated_at) WHERE scan_id=?",
                         (requested_at, row[0]),
                     )
             else:
+                # A closed scan queued again moves past its close, as any
+                # reopen does: a request with no trigger, such as a Current
+                # covers change, leaves its finished cycle as history even
+                # within the second the scan closed.
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',discovery_failure=NULL,"
-                    "library_id=?,producer_fingerprint=?,requested_at=?,updated_at=?,"
+                    "library_id=?,producer_fingerprint=?,requested_at=?,"
+                    "updated_at=MAX(?,updated_at+(updated_at<9223372036854775807)),"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
                     "qualification_epoch=NULL,refresh_count=0,"
                     "rescan_requested=0 WHERE scan_id=?",
@@ -617,6 +654,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             raise MetadataReportError(
                 "review preparation persistence failed"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def review_pipeline_paused(self) -> bool:
@@ -699,6 +739,11 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             failure = error
         else:
             failure = None
+        if isinstance(failure, sqlite3.Error) and released_plain_busy(
+            failure, transaction
+        ):
+            # Nothing was taken in, so the start tries again (#2466).
+            raise ReviewPipelineStartContention() from failure
         if isinstance(failure, Exception):
             raise MetadataReportError("review preparation persistence failed") from None
         if failure is not None:
@@ -775,19 +820,7 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             ):
                 self._connection.execute("DELETE FROM review_preparation_presentation")
         else:
-            for ordinal, (row_id, row_kind, scan_id, cycle_id) in enumerate(
-                authorities
-            ):
-                self._connection.execute(
-                    "UPDATE review_preparation_presentation SET ordinal=? WHERE row_id=? AND ordinal<>?",
-                    (ordinal, row_id, ordinal),
-                )
-                if row_kind == "enrollment" and cycle_id is not None:
-                    self._connection.execute(
-                        "UPDATE review_preparation_presentation SET enrollment_ordinal=? "
-                        "WHERE row_kind='work' AND scan_id=? AND cycle_id=? AND enrollment_ordinal<>?",
-                        (ordinal, scan_id, cycle_id, ordinal),
-                    )
+            self._renumber_enrollments()
         if clear_pause:
             self._connection.execute(
                 "UPDATE review_preparation_owner_control SET paused=0 WHERE singleton=1"
@@ -813,9 +846,43 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 promoting_deferred=True,
                 presentation_accepted_at=accepted_at,
             )
+        if surviving:
+            # A library added back joins its earlier enrollment, which leaves
+            # a gap where its waiting addition stood (#2569).
+            self._renumber_enrollments()
+        level = self._connection.execute(
+            "SELECT work_identity_level FROM review_preparation_owner_control "
+            "WHERE singleton=1"
+        ).fetchone()[0]
+        if surviving and level is not None:
+            # The Book matching check a save made skipped these libraries
+            # while they waited (#2569).
+            request_matching_check(
+                self._connection, level, updated_at=updated_at, libraries=configured
+            )
         if clear_pause and bool(paused[0]):
             self._request_pending_description_scans(configured, updated_at)
+            self._request_scans_waiting_for_resume(configured, updated_at)
         refresh_preparation_run_state(self._connection, updated_at)
+
+    def _renumber_enrollments(self) -> None:
+        """Number the enrollments and waiting additions from zero, in order."""
+        authorities = self._connection.execute(
+            "SELECT row_id,row_kind,scan_id,cycle_id FROM review_preparation_presentation "
+            "WHERE row_kind IN ('enrollment','deferred_enrollment') "
+            "ORDER BY ordinal,row_id"
+        ).fetchall()
+        for ordinal, (row_id, row_kind, scan_id, cycle_id) in enumerate(authorities):
+            self._connection.execute(
+                "UPDATE review_preparation_presentation SET ordinal=? WHERE row_id=? AND ordinal<>?",
+                (ordinal, row_id, ordinal),
+            )
+            if row_kind == "enrollment" and cycle_id is not None:
+                self._connection.execute(
+                    "UPDATE review_preparation_presentation SET enrollment_ordinal=? "
+                    "WHERE row_kind='work' AND scan_id=? AND cycle_id=? AND enrollment_ordinal<>?",
+                    (ordinal, scan_id, cycle_id, ordinal),
+                )
 
     def _request_pending_description_scans(
         self,
@@ -840,6 +907,40 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 first_boot=False,
                 trigger=None,
                 waiting_work=True,
+            )
+
+    def _request_scans_waiting_for_resume(
+        self,
+        configured: dict[tuple[str, str], tuple[str, str]],
+        updated_at: int,
+    ) -> None:
+        """Read in the resume commit the book links changed during a pause (#2259).
+
+        A link, change or withdrawal (by search or an identifiers file) marks
+        its work to be prepared afresh, but the `book_linked` scan it asks for
+        is refused while preparation is paused. Each library holding a linked
+        work still marked is asked for that scan now; a scan already running
+        is asked to look again.
+        """
+        for connection, library in self._connection.execute(
+            "SELECT DISTINCT w.connection_name,w.library_name "
+            "FROM review_preparation_work w WHERE w.refresh_requested=1 "
+            "AND EXISTS(SELECT 1 FROM owner_links link "
+            "WHERE link.connection_name=w.connection_name "
+            "AND link.library_name=w.library_name AND link.item_id=w.item_id) "
+            "ORDER BY 1,2"
+        ).fetchall():
+            if (connection, library) not in configured:
+                continue
+            library_id, fingerprint = configured[(connection, library)]
+            self._request_review_scan_unpaused(
+                connection,
+                library,
+                library_id,
+                fingerprint,
+                updated_at,
+                first_boot=False,
+                trigger=PreparationTrigger.BOOK_LINKED,
             )
 
     @local_operation
@@ -959,17 +1060,26 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                         "WHERE scan_id=?",
                         (library_id, producer_fingerprint, row[0]),
                     )
-            refresh_preparation_presentation(self._connection, latest)
+            # What preparation shows never moves back in time: a library added
+            # while paused is stamped at its own time, which can be later than
+            # any scan or work (#2471).
+            presented = self._connection.execute(
+                "SELECT COALESCE(MAX(updated_at),0) FROM review_preparation_presentation"
+            ).fetchone()[0]
+            refresh_preparation_presentation(self._connection, max(latest, presented))
             transaction.commit()
         except BaseException as error:
             transaction.rollback()
             if isinstance(error, sqlite3.Error):
-                sqlite_failure = True
+                sqlite_failure: sqlite3.Error | None = error
             else:
                 raise
         else:
-            sqlite_failure = False
-        if sqlite_failure:
+            sqlite_failure = None
+        if sqlite_failure is not None:
+            if released_plain_busy(sqlite_failure, transaction):
+                # Nothing was reset, so the start tries again (#2466).
+                raise ReviewPipelineStartContention() from sqlite_failure
             raise MetadataReportError("review preparation recovery failed") from None
 
     @local_operation
@@ -1008,8 +1118,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 return True
             if action.stage == "discovery":
                 updated = self._connection.execute(
-                    "UPDATE review_preparation_scans SET state='queued',updated_at=? "
-                    "WHERE scan_id=? AND state='discovering'",
+                    "UPDATE review_preparation_scans SET state='queued',"
+                    "updated_at=MAX(?,updated_at) WHERE scan_id=? AND state='discovering'",
                     (checked_at, action.scan_id),
                 ).rowcount
             else:
@@ -1022,6 +1132,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 raise MetadataReportError("review preparation state changed")
             if action.stage != "discovery":
                 refresh_preparation_work(self._connection, action.action_id, checked_at)
+            # The held connection changes the run's state even for a scan or a
+            # book the run does not show (#2568).
+            refresh_preparation_run_state(self._connection, checked_at)
             transaction.commit(after_commit=claim_released)
             return False
         except BaseException as error:
@@ -1095,17 +1208,19 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             ).fetchone()
             if condition is not None and condition[0] in {"paused", "checking"}:
                 updated = self._connection.execute(
-                    "UPDATE review_preparation_scans SET state='queued',updated_at=? "
-                    "WHERE scan_id=? AND state='discovering'",
+                    "UPDATE review_preparation_scans SET state='queued',"
+                    "updated_at=MAX(?,updated_at) WHERE scan_id=? AND state='discovering'",
                     (qualified_at, action.scan_id),
                 ).rowcount
                 if updated != 1:
                     raise MetadataReportError("review preparation state changed")
+                refresh_preparation_run_state(self._connection, qualified_at)
                 transaction.commit(after_commit=claim_released)
                 return False
             epoch = 0 if condition is None else condition[1]
             updated = self._connection.execute(
-                "UPDATE review_preparation_scans SET qualification_epoch=?,updated_at=? "
+                "UPDATE review_preparation_scans SET qualification_epoch=?,"
+                "updated_at=MAX(?,updated_at) "
                 "WHERE scan_id=? AND state='discovering' AND qualification_epoch IS NULL",
                 (epoch, qualified_at, action.scan_id),
             ).rowcount
@@ -1156,7 +1271,8 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             )
             if action.stage == "discovery":
                 updated = self._connection.execute(
-                    "UPDATE review_preparation_scans SET state='queued',qualification_epoch=NULL,updated_at=? "
+                    "UPDATE review_preparation_scans SET state='queued',qualification_epoch=NULL,"
+                    "updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=? AND state='discovering'",
                     (updated_at, action.scan_id),
                 ).rowcount
@@ -1170,6 +1286,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 raise MetadataReportError("review preparation state changed")
             if action.stage != "discovery":
                 refresh_preparation_work(self._connection, action.action_id, updated_at)
+            # The held connection changes the run's state even for a scan or a
+            # book the run does not show (#2568).
+            refresh_preparation_run_state(self._connection, updated_at)
             affected = self._target_connection_affected(action.connection)
             self._connection.execute(
                 "UPDATE review_preparation_connection_conditions SET affected=? "
@@ -1364,11 +1483,14 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             ).rowcount
             if updated == 1 and code is None:
                 self._connection.execute(
-                    "UPDATE review_preparation_scans SET qualification_epoch=?,updated_at=? "
+                    "UPDATE review_preparation_scans SET qualification_epoch=?,"
+                    "updated_at=MAX(?,updated_at) "
                     "WHERE connection_name=? AND state='queued' "
                     "AND qualification_epoch IS NULL",
                     (epoch, checked_at, connection),
                 )
+            if updated == 1:
+                refresh_preparation_run_state(self._connection, checked_at)
             transaction.commit()
             return updated == 1
         except BaseException as error:

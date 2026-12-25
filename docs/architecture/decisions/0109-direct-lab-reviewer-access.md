@@ -224,6 +224,40 @@ not scale.
 - The hosted AppArmor probe (scratch workflow) shows a reviewer request
   completing under Docker's default confinement.
 
+## Amendment: Settings reports only whether a key is present (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "Views report only whether each key is present and its last
+checked status" in section 5. The words "and its last checked status" no
+longer apply. A key is still checked before it is saved, and the reply to that
+check says how it went. No status or check time is kept for a key. Choosing
+an OpenRouter model, or refreshing the description model, stores that model's
+prices and when they were read. A failed refresh of the description model
+clears them. A saved key that is
+later revoked shows when reviewer work fails or when the owner checks again in
+Settings.
+
+The engines have worked this way since they were built (#2113, 2026-12-07).
+The record changes because showing a key's health would be a feature of its
+own, with something new to store. No owner decision was found on record before
+2026-12-24.
+
+## Amendment: the image-token rule is unknown for the GPT families (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "gives every family its exact current model ID, its standard
+prices ... and its image-token rule" in section 2. The table states an
+image-token rule for Claude Haiku, Claude Sonnet and Claude Opus. For GPT
+Luna, GPT Terra and GPT Sol it states `unknown`, which means that OpenAI's
+rule for the model has not been verified. Every family still has its model ID
+and prices.
+
+The table has read this way since it was added (#2113, 2026-12-07). The record
+changes because `unknown` is the true statement until the rule is verified. No
+owner decision was found on record before 2026-12-24.
+
 ## Amendment: a service out of credit (#2279)
 
 Status: accepted (accepted by the owner on 2026-12-25) (#2279)

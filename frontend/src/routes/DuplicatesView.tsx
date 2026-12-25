@@ -1,3 +1,4 @@
+import { Isolates } from '../components/Isolates'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useRef, useState, useSyncExternalStore } from 'react'
 
@@ -5,8 +6,8 @@ import type { DuplicateGroup, DuplicatesMatch, DuplicatesView as DuplicatesRead 
 import { Dropdown } from '../components/Dropdown'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { ListSearch } from '../components/ListControls'
-import { byAuthors, count, formatLabel, pageOf, tierLabel } from '../duplicates'
-import { workIdentityLabels } from '../labels'
+import { byAuthors, count, formatLabel, pageOf, searchFold, tierLabel } from '../duplicates'
+import { isolated, workIdentityLabels } from '../labels'
 import { queryWorkClass, useRetainedQuery } from '../queryWork'
 import { librarySearchIdentity } from '../libraryPreparation'
 import { useLibrarySearchNavigation } from '../librarySearchNavigation'
@@ -91,8 +92,10 @@ function Others({ read }: { read: DuplicatesRead }) {
           <ul>
             {read.pairs.map((pair, i) => (
               <li key={`${pair.title}-${String(i)}`}>
-                <strong>{pair.title}</strong> by {byAuthors(pair.authors)}:{' '}
-                {andList(pair.formats.map(formatLabel))}
+                <strong>
+                  <bdi>{pair.title}</bdi>
+                </strong>{' '}
+                by <bdi>{byAuthors(pair.authors)}</bdi>: {andList(pair.formats.map(formatLabel))}
               </li>
             ))}
           </ul>
@@ -101,7 +104,9 @@ function Others({ read }: { read: DuplicatesRead }) {
       <p>{copy.notListed}</p>
       {read.left_out ? <p className="dup-left-out">{copy.leftOut(read.left_out)}</p> : null}
       {read.resolved.length ? (
-        <p className="dup-resolved">{copy.resolved(read.resolved.map((work) => work.title))}</p>
+        <p className="dup-resolved">
+          <Isolates text={copy.resolved(read.resolved.map((work) => isolated(work.title)))} />
+        </p>
       ) : null}
     </div>
   )
@@ -119,9 +124,8 @@ const isPhone = () =>
 
 /** Whether a group's title or authors hold every word of the search. */
 const matches = (group: DuplicateGroup, q: string) => {
-  const text = `${group.title} ${group.authors.join(' ')}`.toLocaleLowerCase()
-  return q
-    .toLocaleLowerCase()
+  const text = searchFold(`${group.title} ${group.authors.join(' ')}`)
+  return searchFold(q)
     .split(/\s+/)
     .every((word) => text.includes(word))
 }

@@ -1979,3 +1979,24 @@ def test_a_pinned_clear_that_asks_again_fails_going_back(
 
     with pytest.raises(QualificationError, match="installed_going_back_pin_not_quiet"):
         _going_back(client)
+
+
+def test_the_scratch_root_signs_in_with_its_access_token() -> None:
+    """The canary's root user signs in with the short-lived `accessToken`
+    Audiobookshelf returns from 2.26.0, since 3.0.0 removed the legacy
+    per-user `token`; an answer without one stops the run."""
+    assert (
+        qualification._root_access_token(
+            {"user": {"accessToken": "access-jwt", "token": "legacy"}}
+        )
+        == "access-jwt"
+    )
+    logins: tuple[object, ...] = (
+        {"user": {"token": "legacy"}},
+        {"user": {"accessToken": ""}},
+        {"user": None},
+        [],
+    )
+    for login in logins:
+        with pytest.raises(QualificationError, match="root_login_invalid"):
+            qualification._root_access_token(login)

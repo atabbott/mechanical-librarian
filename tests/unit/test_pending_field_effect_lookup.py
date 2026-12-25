@@ -994,6 +994,11 @@ def test_live_and_target_reads_reach_effects_by_their_indexes(
             ["SCAN effect USING INDEX field_effects_waiting"],
             "field_effects_waiting",
         ),
+        "consent counts": (
+            repository.field_effect_consent_summary,
+            ["SCAN effect USING INDEX field_effects_waiting"],
+            "field_effects_waiting",
+        ),
         "description target": (
             _quietly(lambda: repository._description_advice._target_unchanged(binding)),
             [
@@ -1009,6 +1014,8 @@ def test_live_and_target_reads_reach_effects_by_their_indexes(
             traced
             for traced in _traced_selects(connection, call)
             if "FROM field_effects" in traced
+            # The consent summary's count of stopped writes is its own read.
+            and "effect.state='stale'" not in traced
         )
         statements[name] = statement
         assert _effect_steps(_plan(connection, statement, ())) == expected, name
@@ -1033,6 +1040,7 @@ def test_live_and_target_reads_reach_effects_by_their_indexes(
     for name, states in (
         ("claim", _FIELD_EFFECT_READY_STATES_SQL),
         ("waiting", _FIELD_EFFECT_WAITING_STATES_SQL),
+        ("consent counts", _FIELD_EFFECT_WAITING_STATES_SQL),
     ):
         respelled = "(" + ",".join(reversed(states[1:-1].split(","))) + ")"
         altered = statements[name].replace(states, respelled)
@@ -1668,6 +1676,49 @@ def _before_2040(statement: str) -> str:
     )
 
 
+# #1261's additions to the pending relation and the counts statement: each
+# arm carries an automatic field decision's qualification, and the counts
+# group by it.
+_QUALIFICATION_1261 = (
+    "json_array(json_extract(automatic.document,'$.policy_category'),"
+    "json_extract(automatic.document,'$.policy_option'),"
+    "json_extract(automatic.document,'$.qualification_manifest_sha256')) "
+)
+# Once in each arm of every statement over the pending relation.
+_ARMS_1261 = (
+    ("'human' origin,NULL qualification ", "'human' origin "),
+    ("'automatic' origin," + _QUALIFICATION_1261, "'automatic' origin "),
+    ("'cover','automatic',NULL ", "'cover','automatic' "),
+    ("'description','human',NULL ", "'description','human' "),
+    ("'description','automatic',NULL ", "'description','automatic' "),
+)
+# Only in the counts statement.
+_COUNTS_1261 = (
+    (
+        "pending.destination,pending.qualification,count(*) ",
+        "pending.destination,count(*) ",
+    ),
+    (
+        "pending.destination,pending.qualification ORDER BY",
+        "pending.destination ORDER BY",
+    ),
+)
+
+
+def _before_1261(statement: str) -> str:
+    """Remove #1261's qualification column from the statements that read the
+    pending relation; the documents statements never carried it."""
+    if "WITH pending AS (" not in statement:
+        return statement
+    counts = _COUNTS_1261[0][0] in statement
+    for added, original in _ARMS_1261 + _COUNTS_1261:
+        assert statement.count(added) == (
+            1 if counts or (added, original) in _ARMS_1261 else 0
+        )
+        statement = statement.replace(added, original)
+    return statement
+
+
 def _before_2153(statement: str) -> str:
     """Remove #2153's owner-description tests: a carried description waits
     for its case's package, as a carried owner decision does, which only
@@ -1768,7 +1819,11 @@ def test_lineage_membership_restores_the_1204_text(
                             _before_1205(
                                 name,
                                 _before_2038(
-                                    _before_2038b(_before_2040(_before_2153(statement)))
+                                    _before_2038b(
+                                        _before_2040(
+                                            _before_2153(_before_1261(statement))
+                                        )
+                                    )
                                 ),
                             )
                         )

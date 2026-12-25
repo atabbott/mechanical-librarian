@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import random
 import time
+from dataclasses import replace
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -29,7 +30,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
-    bounded_retry_after,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -42,8 +43,10 @@ from mechanical_librarian.adapters.providers.sdk import (
 )
 from mechanical_librarian.adapters.providers.visible_text import (
     HTML_VISIBLE_TEXT_VERSION,
+    claim_text,
     formatted_claim,
     projected_description,
+    trimmed_text,
 )
 from mechanical_librarian.application.failure_diagnostics import (
     merge_provider_diagnostics,
@@ -97,6 +100,7 @@ from mechanical_librarian.domain.metadata_report import (
     claim_scope,
     comparison_links,
     finalize_candidate_comparisons,
+    provider_candidate_work_identity_admission,
     validate_observed_title,
 )
 from mechanical_librarian.domain.work_identity import (
@@ -199,7 +203,7 @@ class ITunesSearchMetadataProvider(SchemaRejections):
         maximum_bytes: int,
         timeout_seconds: float = 5.0,
         *,
-        pacer: ProviderRequestPacer | None = None,
+        pacer: ITunesSearchPacer | None = None,
         responses: ProviderResponseReuse | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
@@ -452,10 +456,21 @@ class ITunesSearchMetadataProvider(SchemaRejections):
                 payload,
                 lookup.local_claims,
                 schema_rejections=self._reject_schema_members,
+                matching=(
+                    None
+                    if lookup.audio is None
+                    else lambda listed: _matching_listings(listed, lookup, query)
+                ),
             )
             self._cover_descriptors = _cover_descriptors(
                 self._name, payload.get("results", []), self._cover_wait
             )
+            if lookup.audio is not None:
+                # The cover observer takes four, so the store's order decides.
+                self._cover_descriptors = tuple(
+                    replace(value, order=index)
+                    for index, value in enumerate(self._cover_descriptors)
+                )
         except ProviderFailure as error:
             return self._result(lookup, error.status)
         except _AmbiguousIdentity:
@@ -483,8 +498,8 @@ class ITunesSearchMetadataProvider(SchemaRejections):
         )
 
     def _cover_wait(self, deadline: float | None = None) -> bool:
-        """Pace a cover fetch on the same shared start pacer the search uses."""
-        return True if self._pacer is None else self._pacer.wait(deadline)
+        """Pace a cover fetch on the shared pacer's own cover clock."""
+        return True if self._pacer is None else self._pacer.asset_wait(deadline)
 
     def _result(
         self,
@@ -561,13 +576,18 @@ def _classify(facts: ProviderResponseFacts) -> ProviderFailure | None:
     429 is stated explicitly because the session treats an unrecognised status
     as terminal, and a throttled adapter that never retries reads as an outage.
     Only the `Retry-After` value is projected out of the headers.
+
+    The store throttles with an empty 403 and no `Retry-After`, which clears
+    within seconds; it sends no credential, so a 403 is never an authorisation
+    failure the owner could fix. It is a rate limit, retried after the
+    session's backoff on the same pacer.
     """
     if facts.status_code == 429:
         return ProviderFailure(
             ProviderStatus.RATE_LIMITED,
             category="http_429",
             retryable=True,
-            retry_after=bounded_retry_after(
+            retry_after=retry_after_seconds(
                 facts.headers.get("retry-after"), now=facts.now
             ),
         )
@@ -576,7 +596,9 @@ def _classify(facts: ProviderResponseFacts) -> ProviderFailure | None:
     if facts.status_code == 401:
         return ProviderFailure(ProviderStatus.AUTHENTICATION, category="http_401")
     if facts.status_code == 403:
-        return ProviderFailure(ProviderStatus.AUTHORIZATION, category="http_403")
+        return ProviderFailure(
+            ProviderStatus.RATE_LIMITED, category="http_403_throttled", retryable=True
+        )
     return None
 
 
@@ -586,12 +608,16 @@ def _candidates(
     local_claims: tuple[LocalClaim, ...],
     *,
     schema_rejections: Callable[[int], None],
+    matching: Callable[[tuple[ProviderCandidate, ...]], tuple[ProviderCandidate, ...]]
+    | None = None,
 ) -> tuple[ProviderCandidate, ...]:
+    """Read one page. `matching` picks an audiobook's listings out of it, so
+    its length refuses nothing (#2640); without it a wide page is refused."""
     schema_rejections(len(set(payload) - _SEARCH_TOP_LEVEL))
     results = payload.get("results", [])
     if type(results) is not list:
         raise ValueError("provider candidate list is malformed")
-    if len(results) > _MAX_RETURNED_RESULTS:
+    if matching is None and len(results) > _MAX_RETURNED_RESULTS:
         # The store reads `limit` as approximate and overshoots it, so a page
         # wider than the one asked for states a match set that is too broad --
         # not a response missing required identity.  ADR-0061's vocabulary
@@ -624,7 +650,32 @@ def _candidates(
             raise _AmbiguousIdentity("provider candidate identity is ambiguous")
     if duplicated:
         raise ValueError("provider candidates are duplicated")
-    return tuple(sorted(admitted, key=lambda value: value.identity))
+    kept = tuple(admitted) if matching is None else matching(tuple(admitted))
+    return tuple(sorted(kept, key=lambda value: value.identity))
+
+
+def _matching_listings(
+    listed: tuple[ProviderCandidate, ...], lookup: MetadataLookup, query: WorkQuery
+) -> tuple[ProviderCandidate, ...]:
+    """The first five listings, in store order, that match an audiobook (#2640).
+
+    A lane records one production, so of the listings that need one, only
+    those needing the same as the first are kept.
+    """
+    lineage = WorkDispatchLineage.from_query(query)
+    matched = [
+        (candidate, admission.transformation)
+        for candidate in listed
+        if (
+            admission := provider_candidate_work_identity_admission(
+                candidate, lookup.title or "", lookup.authors, lineage, audiobook=True
+            )
+        ).admitted
+    ]
+    production = next((value for _, value in matched if value is not None), None)
+    return tuple(
+        candidate for candidate, value in matched if value in (None, production)
+    )[:_MAX_RESULTS]
 
 
 def _candidate(
@@ -828,7 +879,7 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
         else MAX_SCALAR_CHARACTERS
     )
     try:
-        text = _text(value, maximum)
+        text = claim_text(kind, value, maximum)
         if kind in {ClaimKind.TITLE, ClaimKind.SUBTITLE}:
             validate_observed_title(text)
         return FieldState.VALID, text
@@ -842,10 +893,31 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
 
 
 def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(value, "provider evidence value", maximum)
+    return validate_projection_text(
+        trimmed_text(value), "provider evidence value", maximum
+    )
 
 
-ITunesSearchPacer = ProviderRequestPacer
+class ITunesSearchPacer(ProviderRequestPacer):
+    """iTunes Search's shared request pacer, with a second one for covers.
+
+    Apple limits the Search API to about 20 calls a minute, so searches start
+    at most once every three seconds. Covers come from Apple's image hosts,
+    not the Search API, and keep their own one-second clock.
+    """
+
+    def __init__(
+        self,
+        minimum_interval_seconds: float = 3.0,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        super().__init__(minimum_interval_seconds, clock=clock, sleep=sleep)
+        self._assets = ProviderRequestPacer(1.0, clock=clock, sleep=sleep)
+
+    def asset_wait(self, deadline: float | None = None) -> bool:
+        return self._assets.wait(deadline)
 
 
 __all__ = [

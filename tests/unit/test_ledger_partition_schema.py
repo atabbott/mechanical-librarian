@@ -86,6 +86,7 @@ DERIVED_TABLES = frozenset(
         "metadata_report_browse_authors",
         "metadata_report_browse_facts",
         "metadata_report_cover_references",
+        "metadata_report_name_forms",
         "metadata_report_value_flags",
         "metadata_reports",
         "proposal_set_browse_facts",
@@ -217,6 +218,7 @@ def test_triggers_writing_derived_state_are_derived_and_ledger_triggers_read_led
         "owner_cover_pointers",
         "owner_field_answers",
         "owner_field_events",
+        "owner_library_edits",
     }
 
 
