@@ -25,7 +25,7 @@ and could increase downstream evidence authority.
 
 ## Decision
 
-`closed-title-creator-publication-work-identity-v6` is the only current
+`closed-title-creator-publication-work-identity-v7` is the only current
 comparison policy. It records a
 truthful deterministic method on every agreement link:
 
