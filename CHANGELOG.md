@@ -186,6 +186,12 @@ brackets are GitHub issues.
   only a placeholder, or cut off with "…" where the new text completes it,
   counts as empty for a fill, and that
   a library's policy override comes only from a configuration file (#2725).
+- **Derived regeneration required.** Setting Series or Subtitle to Ignore no
+  longer changes how a book's title is decided. The title is decided as it is
+  with that field on Ask me, and the ignored field is still never changed or
+  offered (#2722). A subtitle that does not come from splitting the title now
+  follows the Subtitle setting alone, whatever "Title and subtitle" is set to.
+  Splitting a title still needs both on Automatic (#2729).
 - When Open Library or Google Books limits requests and names a time to come
   back, recovery now waits that long, up to a day, before it tries the source
   again, as it already does for every other source. The time was ignored, so
