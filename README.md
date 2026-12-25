@@ -38,6 +38,7 @@ What works today:
   Audiobook catalogue evidence comes from Audible, Audnexus, AudioSilo,
   Hardcover and Open Library. iTunes Search also supplies an audiobook's cover
   while its Cover evidence switch in Settings is on.
+  Books in any language can be prepared, and matching is tuned for English.
 - The workspace you sign in to: Library (with Attention and work detail),
   Policy, Activity and Settings. Attention holds only the fields that need a
   decision.
