@@ -276,7 +276,10 @@ _POLICY_ASK_ATTENTION_SQL = (
     "(result.destination='language' AND result.has_owner_decision_actions=1 AND "
     "json_extract(policy_resolution.document,'$.destinations.language_rendering')='ask') OR "
     "(result.destination='subtitle' AND "
-    "json_extract(policy_resolution.document,'$.destinations.subtitle')='ask')))"
+    "(json_extract(policy_resolution.document,'$.destinations.title_layout')='ask' OR "
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')='ask') AND "
+    "json_extract(policy_resolution.document,'$.destinations.title_layout')<>'automatic' AND "
+    "json_extract(policy_resolution.document,'$.destinations.subtitle')<>'automatic')))"
 )
 _SHADOW_ABSTENTION_SQL = (
     "(" + _NO_OFFER_RULE_SQL + " AND "

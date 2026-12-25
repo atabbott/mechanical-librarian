@@ -21,8 +21,8 @@ from mechanical_librarian.domain.metadata_report import (
 )
 from mechanical_librarian.domain.proposal_set import (
     EVIDENCE_LED_TITLE_REASON,
-    BibliographicCombination,
     ProposalOutcome,
+    ProposalSet,
     narrator_candidate_set_agrees,
     owner_link_reached,
     provider_candidate_represents_target_recording,
@@ -232,10 +232,10 @@ def _known_correlations(report: MetadataReport) -> tuple[str, set[str]]:
 
 
 def compatibility_by_candidate(
-    combinations: tuple[BibliographicCombination, ...],
+    proposal_set: ProposalSet,
 ) -> dict[str, list[str]]:
     result: dict[str, set[str]] = {}
-    for combination in combinations:
+    for combination in proposal_set.bibliographic_combinations:
         data = combination.to_data()
         # BibliographicCombination.to_data always projects "selections" as a
         # list of BibliographicSelection.to_data dicts and "combination_id" as

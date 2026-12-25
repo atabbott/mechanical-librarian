@@ -1368,20 +1368,6 @@ class ShadowOutcomeSet:
                 ),
             )
             if decision.destination == "subtitle":
-                # A subtitle stands alone unless a split carries it, and a split
-                # is written only when both settings are Automatic; so Ask me
-                # and Ignore on Subtitle govern it whatever Title and subtitle
-                # is set to (#2729). Automatic takes the subtitle fill below.
-                if field_outcome.disposition != "candidate" and destinations[
-                    "subtitle"
-                ] in {"ask", "ignore"}:
-                    field_outcome = _decision_field_outcome(
-                        decision,
-                        catalogue_sha256=decisions.catalogue_sha256,
-                        category="subtitle",
-                        policy_option=options["subtitle"],
-                        policy_destination=destinations["subtitle"],
-                    )
                 title_layout_subtitle = field_outcome
             else:
                 fields.append(field_outcome)

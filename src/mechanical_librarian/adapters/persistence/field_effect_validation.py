@@ -390,9 +390,7 @@ def _automatic_decision_value(
                         report, result.destination.value, alternative.to_data()
                     )[1]
                 )
-                # A combination may name an ignored series kept only for the
-                # title decision (#2722).
-                for result in proposal_set.decision_results
+                for result in proposal_set.results
                 for alternative in result.alternatives
             }
             combination_citations = {

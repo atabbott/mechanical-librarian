@@ -2311,13 +2311,6 @@ def test_automatic_keep_current_is_a_single_no_change_fact_without_guards(
                 row[2]
                 for row in repository.list_current_attention_documents(None, 50, 0)
             } == {"title"}
-        elif scenario in {"exact_title", "canonical_title"}:
-            # The subtitle beside a kept title is no split, so Subtitle on
-            # Ask me asks about it whatever Title and subtitle is (#2729).
-            assert {
-                row[2]
-                for row in repository.list_current_attention_documents(None, 50, 0)
-            } == {"subtitle"}
         elif category in {"title_layout", "contributor_names", "isbn_form"}:
             assert expected_attention == 0
 
@@ -4235,13 +4228,12 @@ def test_preview_automatic_matrix_preserves_human_policy_and_records_outcomes() 
         )
         recorded.update(value.disposition for value in outcome.outcomes)
         repository.close()
-    # A subtitle beside Title and subtitle on Automatic was once filed as
-    # unsupported; it now follows Subtitle, here Ask me (#2729).
     assert {
         "candidate",
         "keep_current",
         "conflict",
         "abstention",
+        "unsupported",
         "ignore",
         "manual",
     } == recorded
@@ -8067,9 +8059,9 @@ def test_paused_or_category_suspended_actionless_tuple_stays_context_only() -> N
             assert 1 == library.total
             assert 1 == library.attention_total
             attention = repository.read_review_attention(None, 50, 0)
-            # The subtitle has an exact eligible alternative and no split
-            # carries it, so Subtitle on Ask me asks about it whatever Title
-            # and subtitle is or the safety state (#2729).
+            # The subtitle has an exact eligible alternative, so a suspended
+            # automatic tuple remains in every Attention projection when an
+            # owner decision is actually available.
             subtitle = next(
                 field
                 for field in detail["fields"]
@@ -8079,7 +8071,7 @@ def test_paused_or_category_suspended_actionless_tuple_stays_context_only() -> N
             assert subtitle["needs_attention"]
             assert 1 == attention.total
             assert ("subtitle",) == tuple(row[2] for row in attention.rows)
-            assert attention.rows[0][5] is None
+            assert "automatic_safety_suspended" == attention.rows[0][5]
             projected = BrowseReviewLibrary(repository).attention(
                 search=None,
                 limit=50,
@@ -8087,7 +8079,7 @@ def test_paused_or_category_suspended_actionless_tuple_stays_context_only() -> N
             )
             assert attention.total == projected["total"]
             assert ["subtitle"] == [item["destination"] for item in projected["items"]]
-            assert "This field needs your choice." == next(
+            assert "Automatic is paused, so this field needs your choice." == next(
                 item["classification_reason"]
                 for item in projected["items"]
                 if item["destination"] == "subtitle"

@@ -40,11 +40,7 @@ Each result has one outcome:
 
 The active metadata profile is replayed from its persisted per-library
 resolution. Ask leaves results for owner review. Ignore turns the category
-into a non-actionable `policy_ignored` result. For subtitle and series this
-happens after the title combinations are formed, so the title is decided as
-it is on Ask me. The result each would have had on Ask me is kept in
-`policy_withheld` for that decision only. It is never offered to the owner or
-sent to the reviewer.
+into a non-actionable `policy_ignored` result before combinations are formed.
 Automatic applies only where the active policy and safety posture qualify, and
 creates no plan or write. The ID is derived from the canonical bytes, not
 stored in the document.

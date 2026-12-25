@@ -76,18 +76,3 @@ no selective purge or export operation. Pre-release ADR-0013 applies: absent or
 exact-current schema only, with no migration, import, or compatibility reader.
 The database table binds its document check to the exact v3 contract, so a
 database created for v2 is rejected at startup before any outcome is read.
-
-## Amendment: Decision preview also reads ignored and withheld results (2026-12-25)
-
-- Status: accepted (accepted by the owner on 2026-12-25)
-
-This narrows the sentence saying the persistence projection "alone" includes
-`policy_ignored` proposals (#2722). Title, subtitle and series are decided
-together as combinations, and a Subtitle or Series on Ignore is reduced to
-`policy_ignored` only after they are formed, so the title is decided exactly
-as with that field on Ask me. That field's Ask me result is kept as
-`policy_withheld`. Two readers now include both: the persistence projection,
-recording the Ignore disposition, and the decision preview, which must show
-the decision the projection stores. The ordinary AI packet, human queue and
-external-review packet still exclude both. An ignored field is never changed
-or offered.

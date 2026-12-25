@@ -118,9 +118,6 @@ PINNED: dict[int, tuple[str, int]] = {
     # A title that loses the current title's accents or marks, or all of its
     # writing systems, is never automatic (#2555; decision policy v31).
     40: ("1cf0249516bc045d35d489607aab9fe1fba234e8b1402f69b62cc4a95bd7e446", 2555),
-    # Series or Subtitle on Ignore leaves the title decided as on Ask me, and a
-    # subtitle not split from the title follows its own setting (#2722, #2729).
-    41: ("f4416b2059f82a7266cea6907277b34a060e0967543d6fe2a3b6a49ab6e103c5", 2722),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

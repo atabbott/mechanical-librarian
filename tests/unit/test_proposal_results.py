@@ -53,14 +53,14 @@ from tests.support.proposal_evidence import (
             id="title_layout_ignores",
         ),
         pytest.param(
-            {"title_layout": "ask", "subtitle": "ignore"}, True, id="subtitle_ignores"
+            {"title_layout": "ask", "subtitle": "ignore"}, False, id="subtitle_ignores"
         ),
         pytest.param(
             {"title_layout": "ignore", "subtitle": "ignore"}, True, id="both_ignore"
         ),
     ),
 )
-def test_a_subtitle_is_ignored_exactly_when_subtitle_is_on_ignore(
+def test_shared_title_subtitle_destination_requires_every_owner_to_ignore(
     overrides: dict[str, str], ignored: bool
 ) -> None:
     from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile

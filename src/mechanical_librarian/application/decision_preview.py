@@ -18,9 +18,7 @@ class DecisionPreviewError(RuntimeError):
 
 
 class DecisionPreviewRepository(Protocol):
-    def preview_shadow_packet(
-        self, review_case_id: str, *, include_policy_ignored: bool = False
-    ) -> ShadowReviewPacket: ...
+    def preview_shadow_packet(self, review_case_id: str) -> ShadowReviewPacket: ...
 
 
 def preview_shadow_decision(
@@ -28,13 +26,7 @@ def preview_shadow_decision(
     review_case_id: str,
 ) -> ShadowDecisionSet:
     try:
-        # The engine decides on ignored fields too, so the preview is the
-        # decision set the stored decision records, before policy (#2722).
-        return decide_shadow_packet(
-            repository.preview_shadow_packet(
-                review_case_id, include_policy_ignored=True
-            )
-        )
+        return decide_shadow_packet(repository.preview_shadow_packet(review_case_id))
     except MetadataReportError as error:
         raise DecisionPreviewError("persistence") from error
     except ShadowDecisionError as error:
