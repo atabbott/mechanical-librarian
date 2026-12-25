@@ -93,7 +93,12 @@ string, and changes a result only in the case the last point below describes.
   any source, or more than 256 do, each affected destination with alternatives
   is `unresolved_choice` with `no_safe_bibliographic_combination`, and review
   marks all three fields manual. A title elected with
-  `isbn_creator_supported_title` stays elected and is not manual.
+  `isbn_creator_supported_title` stays elected and is not manual. A subtitle
+  row whose offer only repeats the title (`subtitle_repeats_title`,
+  [evaluation rules](#evaluation-rules)) is offered without asking too, and the
+  title and series keep their review
+  ([ADR-0097](../architecture/decisions/0097-keep-the-bibliographic-combination-gate.md),
+  Amendment).
 
 ## Evaluation rules
 
@@ -108,9 +113,39 @@ AI.
 - **Single-source choices** are a choice, to fill or to replace, whose reasons
   are exactly `insufficient_independent_corroboration` and whose only
   alternative that does not preserve the target comes from one correlation
-  group. They stay the owner's to choose but are not queued, on every medium.
-  An explicit Ask, a manual requirement and an unsafe bibliographic combination
-  still queue them (#1310).
+  group. They stay the owner's to choose but are not queued, on every medium,
+  and Automatic's abstention over one (`insufficient_support`) does not queue
+  it either. An explicit Ask, a manual requirement and an unsafe bibliographic
+  combination still queue them (#1310).
+- **Choices no offered value answers** stay the owner's to choose and are not
+  queued (#2252). `review_case_field_facts.offer_rule` names the rule:
+  - `isbn_editions`: an empty ebook ISBN, `unresolved_choice` with
+    `manifestation_verification_required`, with two or more alternatives of
+    which the file attests none or more than one. A file that attests exactly
+    one still queues.
+  - `asin_confirmed`: a populated audiobook ASIN, `unresolved_choice` with
+    `competing_evidence`, where a source's claim preserves the target and
+    another alternative is offered. It holds under an explicit Ask too,
+    because ASIN is Ask me by default.
+  - `date_year_kept`: a populated audiobook `publishedDate` with any
+    `unresolved_choice`.
+  - `subtitle_repeats_title` and `subtitle_single_source`: an empty subtitle
+    whose only alternative has fewer than two correlation groups and no local
+    attestation. The first repeats the current title by the combination
+    veto's own tokens, under `unique_typed_candidate` or
+    `no_safe_bibliographic_combination`. The second is any other one under
+    `unique_typed_candidate`, including one that restates the series.
+
+  An explicit Ask for the field queues every rule but the ASIN's and
+  `single_source`'s, which, as #1310's choice, asks only where the policy's
+  Ask names its field. Subtitle or Title and subtitle on Ask me turns the
+  subtitle rules off, and the subtitle then reads as it would without them:
+  the policy's Ask queues it only when neither control is Automatic, and the
+  combination's manual review still queues it. Only `subtitle_repeats_title`
+  lifts the combination's manual review, and only from the subtitle row. A
+  safety pause still queues, and so does Automatic abstaining for a reason the
+  rule does not answer, such as a link it cannot qualify. A new case whose
+  evidence no longer fits the rule queues as any other.
 - **Linked fields** stay whole: ordered author and narrator lists, series name
   and sequence, and date and year are never edited piecemeal. Untyped
   contributor evidence never becomes a partial narrator list.
@@ -240,12 +275,17 @@ source's evidence and keeps the order given by the most distinct sources, where
 several records from one source count once; a tie takes the list whose canonical
 document sorts first. Numbers are compared as written, so `1` and `1.0` stay
 apart, and a list that names a series twice differs from one that names it once.
-A list that orders the current series differently is still a change. Provider
-series output with no name is not evidence. A named incomplete or unpositioned
-membership, a real competing alternative, or a failed ISBN, WORK or ASIN
-lookup that could have contributed keeps the field abstained, and the reason
-names the failed kind. A series may share its name with a preserved title
-(kept, held or set to Ignore) when it fills an empty series.
+A list with the same memberships as the current value, in any order, is offered
+in the current order, each series as a source spells it, and is never offered as
+a reorder. A different number or a different set of series is still a change.
+Provider series output with no name is not evidence. A blank or whitespace-only
+position from Audible, Audnexus or AudioSilo is read as no number, like a
+position the source leaves out, so the rest of that source's list still counts.
+A named incomplete or unpositioned membership, a real competing alternative, or
+a failed ISBN, WORK or ASIN lookup that could have contributed keeps the field
+abstained, and the reason names the failed kind. A series may share its name
+with a preserved title (kept, held or set to Ignore) when it fills an empty
+series.
 
 ### Covers
 

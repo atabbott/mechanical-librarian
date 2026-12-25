@@ -46,6 +46,7 @@ from tests.support.metadata_report_schemas import (
     PRIOR_REVIEW_WORK_SQL,
     pre_2038_attention_objects,
     undo_2038_tables,
+    undo_2252_field_facts,
 )
 from tests.support.report_schema_version import CURRENT_REPORT_SCHEMA
 
@@ -317,6 +318,7 @@ def test_actual_embedded_predecessor_refused_without_mutation(
         "DROP TABLE cover_taste_builds;"
         "DROP TABLE reviewer_task_requests;"
     )
+    undo_2252_field_facts(connection)
     rows = connection.execute(
         "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
     ).fetchall()
@@ -422,7 +424,10 @@ def test_selected_read_and_activity_refuse_corrupt_canonical_report(
                     )
                 )
             )
-            reader.configure_activity_page_reader(ActivityFactStore())
+            reader.configure_activity_page_reader(
+                ActivityFactStore(tmp_path / "activity-facts.sqlite")
+            )
+            reader.initialize_activity_facts()
         assert reader.field_effect_activity_page(
             search=None, event_type="all", occurred_after=0, page=1, page_size=25
         )["events"]

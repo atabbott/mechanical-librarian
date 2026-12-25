@@ -399,6 +399,25 @@ def test_the_schema_refuses_values_keep_never_writes(tmp_path: Path) -> None:
     connection.close()
 
 
+def test_a_store_with_damaged_schema_text_degrades_with_one_event(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One damaged bit in an index's statement: SQLite's complaint quotes
+    bytes that are not UTF-8, and the store is still only unavailable."""
+    path = _path(tmp_path)
+    _store(tmp_path).close()
+    content = bytearray(path.read_bytes())
+    content[content.index(b"CREATE INDEX cover_downloads_by_age") + 8] ^= 0x80
+    path.write_bytes(bytes(content))
+    capsys.readouterr()
+
+    assert open_cover_download_store(path) is None
+    assert path.read_bytes() == bytes(content)
+    assert [event["store_fault"] for event in _events(capsys.readouterr().err)] == [
+        "unavailable"
+    ]
+
+
 def test_a_store_that_cannot_be_used_degrades_with_one_event(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -427,6 +446,51 @@ def test_a_store_that_cannot_be_used_degrades_with_one_event(
         "write_failed",
         "read_failed",
     ]
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        "older_download",
+        "same_download_again",
+        "refusal_of_other_bytes",
+        "removal_before_it",
+    ],
+)
+def test_a_withdrawn_download_is_a_miss_until_it_is_removed_or_replaced(
+    tmp_path: Path, later: str
+) -> None:
+    """A later write that leaves the withdrawn download in place commits, and
+    the download whose removal could not commit is still not reused."""
+    store = _store(tmp_path)
+    store._connection.execute("PRAGMA busy_timeout=0")
+    _keep(store, _URL, b"withdrawn", at=100)
+    blocker = sqlite3.connect(_path(tmp_path), isolation_level=None)
+    blocker.execute("BEGIN IMMEDIATE")
+    store.discard(_URL, _NONE)
+    blocker.execute("ROLLBACK")
+    blocker.close()
+    assert store.get(_URL, _NONE) is None
+
+    if later == "older_download":
+        # Fetched before the withdrawn one, so it does not replace it.
+        assert store.keep(_URL, _NONE, b"older", "image/jpeg", None, 50)
+    elif later == "same_download_again":
+        # The same fetch kept again, at its own time, is not a newer download.
+        _keep(store, _URL, b"withdrawn", at=100)
+    elif later == "refusal_of_other_bytes":
+        store.discard(_URL, _NONE, refused=b"other bytes")
+    else:
+        store.discard(_URL, _NONE, before_us=100)
+
+    assert _count(store, "cover_downloads") == 1
+    assert store.get(_URL, _NONE) is None
+    # Removed for good, or replaced by a later download, it is no miss.
+    store.discard(_URL, _NONE)
+    assert _count(store, "cover_downloads") == 0
+    _keep(store, _URL, b"fresh", at=101)
+    assert store.get(_URL, _NONE) == KeptCover(b"fresh", "image/jpeg", None)
+    store.close()
 
 
 def test_a_hit_writes_nothing(tmp_path: Path) -> None:

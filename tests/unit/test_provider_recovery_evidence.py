@@ -917,10 +917,13 @@ def test_enrollment_keys_every_job_by_its_package_report() -> None:
         store.close()
 
 
-def test_first_enrollment_gives_a_503_wait_only_to_an_unavailable_source() -> None:
+@pytest.mark.parametrize("drained_at", (1, 600))
+def test_first_enrollment_gives_a_503_wait_only_to_an_unavailable_source(
+    drained_at: int,
+) -> None:
     """An incomplete answer never takes a 503's wait at enrolment (#2432).
 
-    Both sources' pacers hold a day-long transient wait. The policy hands it
+    Both sources' pacers hold an hour-long transient wait. The policy hands it
     to the unavailable source's scope; the incomplete one keeps the two-hour
     fallback, as it would on a later retry.
     """
@@ -949,7 +952,7 @@ def test_first_enrollment_gives_a_503_wait_only_to_an_unavailable_source() -> No
 
     def remaining(adapter: str, kind: str) -> int | None:
         read.append((adapter, kind))
-        return 86_400 if kind == "transient" else None
+        return 3_600 if kind == "transient" else None
 
     with tempfile.TemporaryDirectory() as directory:
         store = SQLiteProviderRecoveryStore.open(Path(directory) / "recovery.sqlite")
@@ -963,7 +966,7 @@ def test_first_enrollment_gives_a_503_wait_only_to_an_unavailable_source() -> No
             enqueue=lambda jobs, enqueued_at, outcomes, holds: store.enqueue_jobs(
                 jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=holds
             ),
-            clock=lambda: 1,
+            clock=lambda: drained_at,
             retry_after_remaining=remaining,
         )
         proposal = evaluate_report(report)
@@ -983,9 +986,11 @@ def test_first_enrollment_gives_a_503_wait_only_to_an_unavailable_source() -> No
             "SELECT connection,state,next_eligible_at FROM provider_recovery_health "
             "ORDER BY connection"
         ).fetchall()
+        # The row was written at 0 and drained later: the source's wait
+        # still runs from the drain, when it was read (#2432).
         assert [
             ("catalogue-a", "waiting", 7_200),
-            ("catalogue-b", "waiting", 86_400),
+            ("catalogue-b", "waiting", drained_at + 3_600),
         ] == health
         assert [("open_library", "transient")] == read
         repository.close()

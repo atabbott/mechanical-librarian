@@ -1296,7 +1296,9 @@ def _signed_in_updates(
     _signed_in(web)
     # A closed channel ends an admitted stream at once, so the read is finite.
     web.client.app.state.review_application.updates.close()
-    return web.client.get("/api/v1/updates", headers=headers)
+    return web.client.get(
+        "/api/v1/updates", headers={"Accept": "text/event-stream", **headers}
+    )
 
 
 def _expired_read(web: ReviewWebContext[FakeReviewRepository]) -> object:
@@ -2311,6 +2313,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": False,
+                "reset": [],
             },
         ),
         (
@@ -2324,6 +2327,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": False,
+                "reset": [],
             },
         ),
         # Answers not yet checked can stay so for good, so they never make it
@@ -2340,6 +2344,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": [],
                 "restore_point_kept": False,
+                "reset": [],
             },
         ),
         # What the run set aside, in its order, with the record's title and
@@ -2404,6 +2409,7 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 "writes_kept_for_readback": 4,
                 "added_destinations": [],
                 "restore_point_kept": False,
+                "reset": [],
             },
         ),
         # The fields the upgrade's build writes for the first time (#2184).
@@ -2420,6 +2426,29 @@ _NOTHING_SET_ASIDE: dict[str, object] = {
                 **_NOTHING_SET_ASIDE,
                 "added_destinations": ["explicit", "narrators"],
                 "restore_point_kept": False,
+                "reset": [],
+            },
+        ),
+        # What the upgrade's ledger migrations reset, in the steps' words
+        # (#2156).
+        (
+            replace(
+                _regeneration(kept=0, asked_again=0),
+                reset=("the test shelf and its labels", "notes you made on test items"),
+            ),
+            {
+                "regeneration_id": "7-900",
+                "preparing": False,
+                "kept": 0,
+                "asked_again": 0,
+                "not_yet_checked": 0,
+                **_NOTHING_SET_ASIDE,
+                "added_destinations": [],
+                "restore_point_kept": False,
+                "reset": [
+                    "the test shelf and its labels",
+                    "notes you made on test items",
+                ],
             },
         ),
         (replace(_regeneration(kept=2, asked_again=1), dismissed=True), None),

@@ -68,8 +68,11 @@ ENTRY_POINTS = {
     # dispatch (straight-line wiring). 113 since #2155 passes the command's
     # configuration callable to the run on start (one straight-line line).
     # 114 since #2202 sets stores of another schema aside after the upgrade:
-    # one import and one call (straight-line wiring).
-    "container.py": 114,
+    # one import and one call (straight-line wiring). 121 since #2156 hands
+    # the upgrade and the waiting page to wait_for_upgrade, which gives a
+    # reset's confirmation one more attempt: one import, the store named once
+    # and two lambdas (straight-line wiring).
+    "container.py": 121,
     "container_health.py": 110,
 }
 CEILING = {
@@ -152,7 +155,21 @@ CEILING = {
     # _compose_review_generation, instead of its own copy. Then +3 since
     # #2432 passes each source's Retry-After hold to the stages and the
     # recovery activation: one import and two keywords, no decision added.
-    "composition.py": 3261,
+    # Then +17 since #2156 builds a reset's confirmation for the waiting page from
+    # the listener's owner password, stops the server through the dispatcher
+    # and returns the confirmed digest, in serve_upgrade_waiting: three
+    # imports, one constructor call, the dispatcher named once and one
+    # return. It adds three conditional expressions, which the measure does
+    # not count as decisions: the hash file in file mode or none in store
+    # mode, a reset's confirmation or the plain reason as the page, and the
+    # confirmed digest or None as the return. It also adds one closure, the
+    # lambda that stops the server through the dispatcher. Each picks or
+    # passes a value already decided elsewhere, so we count them as wiring.
+    # Then +12 since #2108 names the Activity facts file in the private
+    # directory and closes it where it is owned: the activation's close, the
+    # generation's own file when no activation holds one, and store mode's
+    # close once served.
+    "composition.py": 3290,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -167,8 +184,9 @@ DEF_COUNT = {
     # removed the Codex bindings, runners and lease. 105 since #2163's
     # _review_listener and serve_upgrade_waiting. 104 since #2225 moved the
     # description identity to application. 103 since #1700 shared one
-    # generation builder between the store and file modes.
-    "composition.py": 103,
+    # generation builder between the store and file modes. 104 since #2108's
+    # _StoreRuntimeActivation.close, which closes the Activity facts file.
+    "composition.py": 104,
 }
 # Set to the measured size only by an owner review; lowered by a refactor
 # stage's own net change; raised only on the owner's instruction.
@@ -186,8 +204,10 @@ RESIDUAL: dict[str, int | None] = {
     # swaps it in; it calls compose_store_runtime_generation, so it stays here.
     # 121 since #1385 gave it the live owner verifier its generations share.
     # 123 since #1477 gave it the owner search limits its generations share.
-    # 119 since #2056 removed its Codex sign-in manager.
-    _C + "_StoreRuntimeActivation": 119,
+    # 119 since #2056 removed its Codex sign-in manager. 121 since #2108
+    # names its Activity facts file in the private directory, over three
+    # lines. 125 since it closes that file once its generations have closed.
+    _C + "_StoreRuntimeActivation": 125,
     # Builds each configured library's Audiobookshelf target, capability
     # observer and guarded application from adapters: construction only.
     _C + "compose_continuous_guarded_application": 97,
@@ -255,8 +275,9 @@ RESIDUAL: dict[str, int | None] = {
     # One generation's pipeline, guarded writes, Activity readers and review
     # application over an open repository, for the store and the configuration
     # file alike; all adapter construction (#1700, owner's instruction,
-    # 2026-12-24).
-    _C + "_compose_review_generation": 227,
+    # 2026-12-24). 230 since #2108 names the Activity facts file when no
+    # activation holds one, and that generation owns it: one keyword.
+    _C + "_compose_review_generation": 230,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file branch reads the configuration file's
@@ -275,8 +296,9 @@ RESIDUAL: dict[str, int | None] = {
     # into _review_listener. 369 since #2187 asks file mode's generation to
     # delete the restore point after 30 days: one keyword. 370 since #2208
     # hands status the provider recovery rows: one keyword. 189 since #1700
-    # shares the store's generation builder.
-    _C + "run_review_server": 189,
+    # shares the store's generation builder. 191 since #2108 closes store
+    # mode's activation, and its Activity facts file, once served.
+    _C + "run_review_server": 191,
     # Opens the cover artifact store and binds the SQLite repository's cover
     # hooks to CoverConsiderationService; both are adapter calls. 84 since
     # #1363 passed the Current covers settings as two keyword arguments. 79

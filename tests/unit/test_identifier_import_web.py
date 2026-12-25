@@ -296,6 +296,19 @@ def test_a_preview_decides_every_row_and_records_nothing(live: _Live) -> None:
     assert live.published == []
 
 
+def test_thirteen_digits_that_are_no_isbn_refuse_their_row_only(live: _Live) -> None:
+    """The check digit is valid, but the prefix is not an ISBN's (978 or 979)."""
+    body = _previewed(
+        live,
+        b"path\tidentifier\n"
+        b"Shelf/Book 1\t1234567890128\n" + f"Shelf/Book 2\t{ISBN13}\n".encode(),
+    )
+    assert body["refused"] == [{"row": 2, "reason": "invalid_isbn"}]
+    assert [(row["row"], row["identifier"]) for row in body["will_link"]] == [
+        (3, ISBN13)
+    ]
+
+
 @pytest.mark.parametrize(
     "content_type", ["application/json", "text/csv", "text/plain; charset=latin-1"]
 )

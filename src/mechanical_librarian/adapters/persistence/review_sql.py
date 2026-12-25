@@ -19,6 +19,7 @@ from mechanical_librarian.domain.field_effect import (
     FIELD_EFFECT_RETRY_ROUNDS,
     FIELD_EFFECT_ROUND_EVENTS,
 )
+from mechanical_librarian.domain.offer_without_asking import OFFER_RULE_ABSTENTIONS
 
 # The owner's authored descriptions are ledger and Automatic's derived
 # (ADR-0108). A statement that reads a description decision of either origin
@@ -216,7 +217,38 @@ _CURRENT_LIBRARY_FROM_SQL = (
     "LEFT JOIN review_cases rc INDEXED BY review_cases_listing "
     "ON rc.review_case_id=ml.review_case_id"
 )
-_REVIEW_MANUAL_BIBLIOGRAPHIC_SQL = "result.manual_bibliographic_attention=1"
+# A field an offer rule names is the owner's choice without asking (#2252):
+# its choice and Automatic's abstention do not ask about it, and a subtitle
+# that only repeats the title leaves the title, subtitle and series
+# combination's manual review; its title and series keep theirs, and every
+# other rule keeps that review (ADR-0097). The policy's Ask, a safety pause
+# and the record still ask. Automatic abstaining on the field
+# for a reason its rule does not answer voids the rule.
+_OFFER_RULE_VOIDED_SQL = (
+    "EXISTS (SELECT 1 FROM shadow_outcome_field_facts void_outcome "
+    "JOIN shadow_decision_outcomes void_set "
+    "ON void_set.outcome_set_id=void_outcome.outcome_set_id, "
+    "json_each(void_set.document,'$.outcomes') void_stated "
+    "WHERE void_outcome.review_case_id=rc.review_case_id "
+    "AND void_outcome.destination=result.destination "
+    "AND void_outcome.disposition='abstention' "
+    "AND json_extract(void_stated.value,'$.destination')=result.destination "
+    "AND NOT CASE result.offer_rule "
+    + "".join(
+        f"WHEN '{rule}' THEN json_extract(void_stated.value,'$.reason_code') IN ("
+        + ",".join(f"'{reason}'" for reason in reasons)
+        + ") "
+        for rule, reasons in OFFER_RULE_ABSTENTIONS.items()
+        if reasons
+    )
+    + "ELSE 0 END)"
+)
+_NO_OFFER_RULE_SQL = "(result.offer_rule IS NULL OR " + _OFFER_RULE_VOIDED_SQL + ")"
+_REVIEW_MANUAL_BIBLIOGRAPHIC_SQL = (
+    "(result.manual_bibliographic_attention=1 AND ("
+    + _NO_OFFER_RULE_SQL
+    + " OR result.offer_rule<>'subtitle_repeats_title'))"
+)
 # Original case-bound policy only: automatic projection must not become Ask.
 # "Authors and narrators" is one Policy control, so narrators asks under the
 # key authors does; an EPUB never reaches it (#1249).
@@ -250,9 +282,10 @@ _POLICY_ASK_ATTENTION_SQL = (
     "json_extract(policy_resolution.document,'$.destinations.subtitle')<>'automatic')))"
 )
 _SHADOW_ABSTENTION_SQL = (
+    "(" + _NO_OFFER_RULE_SQL + " AND "
     "EXISTS (SELECT 1 FROM shadow_outcome_field_facts outcome WHERE "
     "outcome.review_case_id=rc.review_case_id AND "
-    "outcome.destination=result.destination AND outcome.disposition='abstention')"
+    "outcome.destination=result.destination AND outcome.disposition='abstention'))"
 )
 # The one stored safety row, read as (paused, global, category document).
 _AUTOMATIC_SAFETY_ROW_SQL = (
@@ -845,7 +878,7 @@ _ASKED_BESIDE_PROPOSAL_SQL = (
 # as does a withdrawal beside Automatic's decision on the case.
 _REVIEW_FIELD_ATTENTION_REASON_SQL = (
     "(result.has_owner_decision_actions=1 AND ((result.unresolved_choice=1 "
-    "AND NOT " + _COVER_SUGGESTED_SQL + ") "
+    "AND " + _NO_OFFER_RULE_SQL + " AND NOT " + _COVER_SUGGESTED_SQL + ") "
     "OR (result.destination='cover' AND EXISTS (SELECT 1 "
     "FROM current_cover_considerations current_cover "
     "JOIN cover_considerations consideration "
@@ -1204,7 +1237,9 @@ _LIBRARY_LATEST_SCAN_SQL = (
 # When a closed scan opened again was last written: after the close its
 # finished enrollment recorded, even within the same second, and never past
 # SQLite's largest integer, where adding one would store a real. Binds the
-# time.
+# time. Every later write of the scan's time takes `MAX(?,updated_at)`, so a
+# write within that second never puts it back to the close's: the finished
+# cycle is history only while the scan's time is past it.
 _REOPENED_AT_SQL = "MAX(?,updated_at+(updated_at<9223372036854775807))"
 # Work queued again needs its library's latest scan open (#2023). A latest
 # scan whose discovery failed never listed the library, so it is not opened:
@@ -1221,8 +1256,12 @@ _REDISCOVER_FAILED_LATEST_SCAN_SQL = (
     + _LIBRARY_LATEST_SCAN_SQL
     + " AND discovery_failure IS NOT NULL"
 )
+# A closed scan opened again for requeued work starts with none of the three
+# rediscoveries a run may make (#2062): those were the closed run's, so a
+# Scan now made while the scan is open again still rediscovers its library.
 _REOPEN_LATEST_SCAN_SQL = (
-    "UPDATE review_preparation_scans SET state='processing',updated_at="
+    "UPDATE review_preparation_scans SET state='processing',refresh_count=0,"
+    "updated_at="
     + _REOPENED_AT_SQL
     + " WHERE scan_id="
     + _LIBRARY_LATEST_SCAN_SQL

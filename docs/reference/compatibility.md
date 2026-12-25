@@ -26,7 +26,11 @@ when it starts and keeps every row, as the command does. A build that
 changes the ledger is marked
 **Ledger migration**, and the container converts it when it starts, in the
 same run. A
-ledger change that cannot be converted is marked **Clean rebuild required**.
+ledger migration that cannot keep some records names what it resets, and the
+container resets them only after the owner password is entered on its waiting
+page; settings, write permissions, API keys, the owner password and write
+history are always kept. A ledger change that cannot keep those is marked
+**Clean rebuild required**.
 Startup refuses a ledger this build cannot convert. It also refuses one a
 newer build upgraded, and its waiting page says to go back to that build or
 its restore point.
@@ -120,7 +124,7 @@ refused.
 | --- | --- |
 | `metadata-report-v88` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
 | `proposal-set-v8` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
-| `fixed-conservative-v52` | The proposal policy |
+| `fixed-conservative-v53` | The proposal policy |
 | `closed-title-creator-publication-work-identity-v6` | The work-identity comparison |
 | `metadata-policy-profile-v3` | A library's metadata policy profile |
 | `review-case-v3` | A review case built from a proposal set ([Review cases](../operations/review-case.md)) |
@@ -171,9 +175,12 @@ refused.
 The session database (`/data/private/review-sessions.sqlite`), the provider
 recovery database (`/data/private/provider-recovery.sqlite`), the
 provider-response database (`/data/private/provider-responses.sqlite`), the
-reviewer-answer database (`/data/private/reviewer-answers.sqlite`) and the
-cover-download database (`/data/private/cover-downloads.sqlite`) have exact
-schemas of their own and no separate version string.
+reviewer-answer database (`/data/private/reviewer-answers.sqlite`), the
+cover-download database (`/data/private/cover-downloads.sqlite`) and the
+Activity-facts file (`/data/private/activity-facts.sqlite`) have exact schemas
+of their own and no separate version string. The Activity-facts file also
+records the build that wrote it; a file of another format or build is
+discarded and written again, so it never needs a clean rebuild.
 
 ### HTTP API
 

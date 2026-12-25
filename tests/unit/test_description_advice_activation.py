@@ -3185,7 +3185,7 @@ def test_configured_activity_reprojects_authored_dependents_before_search(
     )
     assert operation is not None
     target.seed(operation.plan)
-    facts = ActivityFactStore()
+    facts = ActivityFactStore(tmp_path / "activity-facts.sqlite")
     reader = open_repository(
         tmp_path / "reports.sqlite", create=False, authority=repository.authority
     )
@@ -3204,8 +3204,9 @@ def test_configured_activity_reprojects_authored_dependents_before_search(
 
     try:
         reader.configure_activity_page_reader(facts)
+        reader.initialize_activity_facts()
         assert application(reader).activity() == application(repository).activity()
-        admitted = facts.snapshot()
+        admitted = facts.contents()
         assert admitted is not None
         assert {key[0] for key in admitted.facts} >= {
             "description_preparation",
@@ -3215,9 +3216,9 @@ def test_configured_activity_reprojects_authored_dependents_before_search(
         projected = []
         original = reader._field_effect_activity._project_activity_facts
 
-        def project(candidates, maximum):
+        def project(candidates):
             projected.append(candidates)
-            return original(candidates, maximum)
+            return original(candidates)
 
         monkeypatch.setattr(
             reader._field_effect_activity, "_project_activity_facts", project
