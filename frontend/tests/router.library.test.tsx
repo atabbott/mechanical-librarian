@@ -10414,6 +10414,60 @@ describe('Library route', () => {
     },
   )
 
+  it('keeps the page where it was when the reviewer chooses another field of the work', async () => {
+    // Safari shortens the page while the field's canvas is replaced, which
+    // moves it up; the position held when the field was chosen is put back (#2590).
+    const user = userEvent.setup()
+    const titleField = detail.fields[0]
+    if (!titleField) throw new Error('workspace fixture requires a title field')
+    const authorsField = {
+      ...titleField,
+      destination: 'authors' as const,
+      currentValue: 'Ada Example',
+      proposalId: 'proposal-authors',
+      targetFingerprint: 'fingerprint-authors',
+    }
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        fields: [titleField, authorsField],
+      })),
+    }
+    const scrollTo = vi.mocked(window.scrollTo)
+    renderRoute('/library?lens=all&preview=case-1&field=title', http)
+    const authors = await screen.findByRole('button', { name: /Authors.*Needs you/u })
+    const title = screen.getByRole('button', { name: /Title.*Needs you/u })
+    // The page is shortened between the choice and the new field's layout.
+    let position = 687
+    const scrollY = vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => position)
+    try {
+      scrollTo.mockClear()
+      // After the choice is handled (React listens at its root), before the next layout.
+      document.addEventListener(
+        'click',
+        () => {
+          position = 393
+        },
+        { once: true },
+      )
+      await user.click(authors)
+      await waitFor(() => expect(authors).toHaveAttribute('aria-current', 'true'))
+      expect(scrollTo).toHaveBeenCalledWith({ top: 687 })
+      // Choosing the field already shown moves nothing.
+      scrollTo.mockClear()
+      await user.click(authors)
+      expect(scrollTo).not.toHaveBeenCalled()
+      // Where the page did not move, nothing is scrolled.
+      position = 412
+      await user.click(title)
+      await waitFor(() => expect(title).toHaveAttribute('aria-current', 'true'))
+      expect(scrollTo).not.toHaveBeenCalled()
+    } finally {
+      scrollY.mockRestore()
+    }
+  })
+
   it('preserves final completion when the reviewer moves on while a decision settles', async () => {
     const user = userEvent.setup()
     const titleField = detail.fields[0]

@@ -878,7 +878,11 @@ export default function LibraryPage({
     const kept = advanceScroll.current
     if (kept === null) return
     advanceScroll.current = null
-    if (kept.reviewCaseId === selectedReviewCaseId && kept.destination === selected?.destination)
+    if (
+      kept.reviewCaseId === selectedReviewCaseId &&
+      kept.destination === selected?.destination &&
+      window.scrollY !== kept.top
+    )
       window.scrollTo({ top: kept.top })
   }, [selected?.destination, selectedReviewCaseId])
   const automaticHandling = useAutomaticHandling(selected, selectedReviewCaseId)

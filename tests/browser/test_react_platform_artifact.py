@@ -6599,6 +6599,12 @@ _UNDER_THE_DRAFT_BAR = """() => {
 }"""
 
 
+_TASTE_LINK_HEIGHT = """() => {
+  const link = document.querySelector('a.cm-policy-settings-value');
+  return [link.getBoundingClientRect().height, parseFloat(getComputedStyle(link).minHeight)];
+}"""
+
+
 def test_policy_curation_sections_share_the_field_grid() -> None:
     """Current covers, Description advice and Book matching sit on the policy
     field grid: every control and Save start at the Setting column (or the
@@ -6670,6 +6676,11 @@ def test_policy_curation_sections_share_the_field_grid() -> None:
                 bar = page.evaluate(_UNDER_THE_DRAFT_BAR)
                 if bar["hidden"] or bar["end"] < 0:
                     failures.append(f"{where}: under the draft bar {bar}")
+                # Switching by taste's one-line link keeps the height of a
+                # segmented track, also in Safari's engine (#2591).
+                link, least = page.evaluate(_TASTE_LINK_HEIGHT)
+                if abs(link - least) > 1:
+                    failures.append(f"{where}: taste link {link}px, not {least}px")
         # Enlarged text makes segments taller and wraps long names; first
         # lines stay level wherever a name sits beside its control.
         page.set_viewport_size({"width": 1440, "height": 900})
