@@ -333,6 +333,32 @@ def _create_owner_library_edits(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
 
 
+# --- Format 8 -> 9: a daily limit on cover and description requests (#2773) -
+# `reviewer_task_requests` as format 8 stored it, which counted only the
+# taste tasks, and as format 9 creates it, which counts cover comparisons and
+# description rewrites too and records when a limit was reached and when the
+# descriptions it refused were asked again. A CHECK cannot be altered, so the
+# table is dropped and created again, never renamed, and every row is kept in
+# stored order with neither time: no earlier build refused at these limits.
+_V8_REVIEWER_TASK_REQUESTS_SQL = "CREATE TABLE reviewer_task_requests (task TEXT NOT NULL CHECK(task IN ('cover_taste_build','cover_taste_judge')), day INTEGER NOT NULL CHECK(typeof(day)='integer' AND day>=0), requests INTEGER NOT NULL CHECK(typeof(requests)='integer' AND requests>=0), stopped TEXT CHECK(stopped IS NULL OR stopped='unknown_charge'), PRIMARY KEY(task,day))"
+V9_REVIEWER_TASK_REQUESTS_SQL = "CREATE TABLE reviewer_task_requests (task TEXT NOT NULL CHECK(task IN ('cover_taste_build','cover_taste_judge','cover_observation','description_rewrite')), day INTEGER NOT NULL CHECK(typeof(day)='integer' AND day>=0), requests INTEGER NOT NULL CHECK(typeof(requests)='integer' AND requests>=0), stopped TEXT CHECK(stopped IS NULL OR stopped='unknown_charge'), reached_at INTEGER CHECK(reached_at IS NULL OR (typeof(reached_at)='integer' AND reached_at>=0 AND task IN ('cover_observation','description_rewrite'))), resumed_at INTEGER CHECK(resumed_at IS NULL OR (typeof(resumed_at)='integer' AND reached_at IS NOT NULL AND resumed_at>=reached_at)), PRIMARY KEY(task,day))"
+
+
+def _task_requests_admit_daily_limits(connection: sqlite3.Connection) -> None:
+    """Create `reviewer_task_requests` again from the frozen format-9 DDL,
+    with every row in stored order and neither limit time set."""
+    rows = connection.execute(
+        "SELECT task,day,requests,stopped FROM reviewer_task_requests ORDER BY task,day"
+    ).fetchall()
+    connection.execute("DROP TABLE reviewer_task_requests")
+    connection.execute(V9_REVIEWER_TASK_REQUESTS_SQL)
+    connection.executemany(
+        "INSERT INTO reviewer_task_requests(task,day,requests,stopped,reached_at,"
+        "resumed_at) VALUES(?,?,?,?,NULL,NULL)",
+        rows,
+    )
+
+
 # Each format's consent envelope inputs, frozen as that format's build had
 # them: (envelope schema, sorted destination set). A run reads the earlier
 # format's entry to know which consents were current before it, and which
@@ -367,6 +393,7 @@ CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
     6: _V1_CONSENT_ENVELOPE,
     7: _V1_CONSENT_ENVELOPE,
     8: _V1_CONSENT_ENVELOPE,
+    9: _V1_CONSENT_ENVELOPE,
 }
 
 
@@ -445,6 +472,19 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
                 *(("trigger", name) for name in V8_OWNER_LIBRARY_EDIT_TRIGGERS),
             }
         ),
+    ),
+    LedgerMigration(
+        8,
+        _task_requests_admit_daily_limits,
+        replaced=(
+            (
+                "table",
+                "reviewer_task_requests",
+                "reviewer_task_requests",
+                _V8_REVIEWER_TASK_REQUESTS_SQL,
+            ),
+        ),
+        created=frozenset({("table", "reviewer_task_requests")}),
     ),
 )
 

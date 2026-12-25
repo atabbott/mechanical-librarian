@@ -1224,6 +1224,12 @@ brackets are GitHub issues.
   comparison waits, one question is tried 1, 2, 4, 8 and 16 hours on, then
   daily. Once the service answers, the covers and descriptions it left are
   asked again. Any other refusal reads "refused the request" (#2279).
+- **Ledger migration.** Cover comparisons and description suggestions each
+  have a daily limit, `review.cover_observation_daily_requests` and
+  `review.description_rewrite_daily_requests`, 5,000 by default. At a limit
+  nothing more is asked until UTC midnight, books are prepared without that
+  advice, and Activity and Settings → Reviewer say so. After midnight each
+  question left out is asked once more (#2773).
 - Tooling: a read-only workbench script says whether a copied install has
   finished its work and whether anything waits for you. It also counts, per
   library and medium, the questions asked per 100 books, the automatic
