@@ -78,7 +78,7 @@ The root connection and its dependent writers run with:
 
 - `foreign_keys=ON`
 - `journal_mode=DELETE` (a rollback journal; WAL is not used)
-- `synchronous=FULL`
+- `synchronous=EXTRA`
 - `busy_timeout=5000` (milliseconds)
 
 The connection that serves owner requests also holds a 64 MiB page cache
@@ -454,10 +454,16 @@ repository uses the application coordinator.
 
 ### Journal and sync
 
-Application, session and provider-response databases use a rollback journal
-(`DELETE` mode) with `synchronous=FULL`. A committed transaction is on disk before commit returns.
-The catalogue uses WAL. No other store uses WAL, and the application opener
-refuses `-wal` and `-shm` files.
+Every database but the catalogue uses a rollback journal (`DELETE` mode), and
+the application opener refuses `-wal` and `-shm` files. The catalogue uses WAL.
+
+A commit removes the journal, and the removal counts only once the folder is
+written too. The application, session and provider-recovery databases use
+`synchronous=EXTRA`, which writes the folder before commit returns, so a power
+cut cannot undo a committed step. The files that hold only copies (provider
+responses, reviewer answers, cover downloads and the Activity facts) use
+`synchronous=FULL`, which leaves that write to the file system: a power cut can
+undo their last commit, and what it held is asked for or worked out again.
 
 ### Crash recovery
 
@@ -521,7 +527,7 @@ container is stopped; see
 Every session operation touches both tables, so they form one aggregate in
 one database. It is separate from the application database so owner sign-in
 never waits behind a scan's write transaction. Settings are `DELETE` journal,
-`synchronous=FULL` and a 5,000 ms busy timeout. A corrupt or foreign file
+`synchronous=EXTRA` and a 5,000 ms busy timeout. A corrupt or foreign file
 stops startup without being changed; removing it signs every browser out and
 forgets at most five minutes of throttle history (see
 [Backups and recovery](../operations/backups-and-recovery.md)).

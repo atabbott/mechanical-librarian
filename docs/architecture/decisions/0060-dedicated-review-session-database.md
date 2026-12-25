@@ -128,3 +128,17 @@ placement and its absent-or-exact-current restart contract remain accepted.
 - The topology map's session rows describe state that now lives in the
   dedicated session database; ADR-0057 continues to govern the aggregates
   that remain in the application database.
+
+## Amendment: a commit also writes the folder (#2587)
+
+- Status: proposed
+
+The session database uses `synchronous=EXTRA` in place of `synchronous=FULL`,
+as the application and provider-recovery databases do. The journal mode stays
+`DELETE`.
+
+With `FULL`, a commit removes the rollback journal but does not write the
+folder it was in. After a power cut the journal can be back, and the next open
+then undoes the last commit. `EXTRA` writes the folder before commit returns.
+It costs one more disk write for each commit. A kill of the process never lost
+a commit under either setting.
