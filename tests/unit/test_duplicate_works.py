@@ -118,7 +118,7 @@ def test_a_volume_naming_its_series_position_joins_its_plain_title() -> None:
 
 def test_one_title_stored_in_two_unicode_forms_is_one_group() -> None:
     """#2543: the apostrophe folds after a letter whose marks stand alone."""
-    for letter in ("\u00e9", "\u304c"):
+    for letter in ("\u00e9", "\u304c", "\u095c"):
         composed = f"Her{letter}\u2019s Journey"
         titles = (
             composed,

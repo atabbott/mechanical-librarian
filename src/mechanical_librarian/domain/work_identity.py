@@ -620,7 +620,6 @@ _MARKED_PAREN_POSITION = re.compile(
     rf"(?:{_SERIES_WORD}|#) ?\d+(?:\.\d+)?\)",
     re.IGNORECASE,
 )
-_RANGE_JOINS = frozenset({"&", "+", "-", "\u2013", "\u2014", "and", "through", "to"})
 # A leading position token: "3. Title", "Book 2: Title", "#4 - Title".  At
 # most three digits, so a year-shaped or four-digit title ("1984", "2001: A
 # Space Odyssey") never matches, and a colon or stop must be followed by a
@@ -1808,14 +1807,11 @@ def series_label_segment(segment: str) -> bool:
 def paren_series_position(title: str) -> tuple[str, str] | None:
     """A title and the series its trailing "(Saga, #1)" gives one position in.
 
-    None unless a marker names the number: "(Saga Trilogy, 1979)" states a year.
-    A series name that holds a digit or ends in a joining word is not read,
-    because "(Books 1 - 3)" and "(Books One to Book 3)" are ranges (#2545).
+    None unless a marker names the number, because "(Saga Trilogy, 1979)" states
+    a year, and None for a series name that holds a digit (#2545).
     """
     matched = _MARKED_PAREN_POSITION.fullmatch(" ".join(title.split()))
-    if matched is None or matched["series"].split()[-1].casefold() in _RANGE_JOINS:
-        return None
-    return matched["title"], matched["series"]
+    return None if matched is None else (matched["title"], matched["series"])
 
 
 def series_label_name(segment: str) -> str:
@@ -2150,8 +2146,8 @@ def _balanced_typographic_preserving_case(
     return None if stack else "".join(result)
 
 
-# A typographic apostrophe with a letter on each side: "Journey’s" (#1307).
-_LONE_APOSTROPHE = re.compile(r"(?<=[^\W\d_])\u2019(?=[^\W\d_])")
+# A right single quotation mark before a letter: "Journey’s" (#1307).
+_APOSTROPHE_BEFORE_LETTER = re.compile(r"\u2019(?=[^\W\d_])")
 
 
 def fold_lone_apostrophes(value: str) -> str:
@@ -2159,10 +2155,18 @@ def fold_lone_apostrophes(value: str) -> str:
 
     ADR-0018 step 4 as amended by #1307: between letters the mark is an
     apostrophe, never a closing quotation mark, so it needs no partner. A mark
-    anywhere else still pairs, and a lone or reversed one still disagrees.
-    Step 3 comes first, so a letter stored apart from its marks folds too (#2543).
+    anywhere else still pairs, and a lone or reversed one still disagrees. The
+    letter before may be stored apart from its combining marks (#2543).
     """
-    return _LONE_APOSTROPHE.sub("'", unicodedata.normalize("NFC", value))
+
+    def fold(mark: re.Match[str]) -> str:
+        before = mark.start() - 1
+        while before >= 0 and unicodedata.category(value[before]).startswith("M"):
+            before -= 1
+        letter = value[before] if before >= 0 else ""
+        return "'" if letter.isalnum() and not letter.isdecimal() else mark[0]
+
+    return _APOSTROPHE_BEFORE_LETTER.sub(fold, value)
 
 
 def _identity_tokens(value: str) -> tuple[str, ...]:

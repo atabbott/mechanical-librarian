@@ -239,29 +239,43 @@ _COLLECTION_WORDS = frozenset(
         "volumes",
     }
 )
-# The collection words a series is also named with: "(Example Trilogy, #1)".
-_SERIES_NAME_WORDS = frozenset({"books", "duology", "quartet", "tetralogy", "trilogy"})
+# The two shapes in which one of those words names a series, not a collection:
+# "Example Trilogy" and "The Books of Example".
+_SERIES_NAMED = re.compile(
+    r"(?:.* )?(?:duology|quartet|tetralogy|trilogy)|(?:the )?books of .+",
+    re.IGNORECASE,
+)
+# Words that say how many volumes a parenthetical holds: a name with one of them
+# is read as a collection, because a false join is worse than a missed one.
+_VOLUME_COUNT_WORDS = frozenset(
+    "boxset bundle set to thru through one two three four five six seven eight nine "
+    "ten i ii iii iv v vi vii viii ix x".split()
+)
 _COLLECTION_RANGE = re.compile(
     r"[0-9]{1,3}[\t\n\r\f\v ]*[-\u2013\u2014][\t\n\r\f\v ]*[0-9]{1,3}"
 )
 _TITLE_WORD = re.compile(r"\w+")
 
 
-def _collection_words(value: str) -> frozenset[str]:
-    return _COLLECTION_WORDS.intersection(_TITLE_WORD.findall(value.casefold()))
+def _names_one_series(name: str) -> bool:
+    words = _TITLE_WORD.findall(name.casefold())
+    return (
+        _SERIES_NAMED.fullmatch(name) is not None
+        and sum(word in _COLLECTION_WORDS for word in words) == 1
+        and _VOLUME_COUNT_WORDS.isdisjoint(words)
+    )
 
 
 def _collection_marked(title: str) -> bool:
     if _COLLECTION_RANGE.search(title) is not None:
         return True
     positioned = paren_series_position(title)
-    if positioned is None:
-        return bool(_collection_words(title))
-    # A title that states one position in a series is that volume, whatever
-    # the series is called (#2545).
-    volume, series = positioned
-    return bool(
-        _collection_words(volume) | (_collection_words(series) - _SERIES_NAME_WORDS)
+    # A title that states one position in a series is that volume, though the
+    # series is named with one collection word (#2545).
+    if positioned is not None and _names_one_series(positioned[1]):
+        title = positioned[0]
+    return any(
+        word in _COLLECTION_WORDS for word in _TITLE_WORD.findall(title.casefold())
     )
 
 
