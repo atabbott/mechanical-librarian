@@ -1504,6 +1504,8 @@ describe('owner settings route', () => {
       ...idlePreparation,
       reviewer_limits: [
         { task: 'description_rewrite', limit: 3_000, reached_at: reached, resumes_at: resume },
+        // Its questions have resumed since the view was read, so it is over.
+        { task: 'cover_observation', limit: 4_000, reached_at: reached, resumes_at: now - 60 },
       ],
     }))
     http.getSettings = vi.fn(async () => view())

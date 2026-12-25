@@ -6367,7 +6367,12 @@ describe('owner language in Activity (#1286)', () => {
         ...idlePreparation,
         reviewer_pauses: [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: null }],
         reviewer_limits: [
-          { task: 'cover_observation', limit: 5_000, reached_at: 0, resumes_at: 86_400 },
+          {
+            task: 'cover_observation',
+            limit: 5_000,
+            reached_at: Math.floor(Date.now() / 1000) - 7_200,
+            resumes_at: Math.floor(Date.now() / 1000) + 18_000,
+          },
         ],
       })),
     }
@@ -6376,6 +6381,120 @@ describe('owner language in Activity (#1286)', () => {
     expect(screen.queryByText('Cover comparisons reached their daily limit')).toBeNull()
     expect(screen.queryByText(/daily limit of 5,000 cover comparisons/u)).toBeNull()
     expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Action needed$/u)
+  })
+
+  // The owner acts on writes being off and not on a daily limit, so the
+  // limit gives way; and a limit whose questions have resumed since the view
+  // was read is over. The third case is the control: the same limit is said.
+  it.each([
+    ['writes are off', 'consent_required', 18_000, 'Writes are off', /^Writes are off$/u],
+    ['its questions have resumed', 'none', -60, 'No action needed', /^No action needed$/u],
+    [
+      'control',
+      'none',
+      18_000,
+      'Cover comparisons reached their daily limit',
+      /^Daily limit reached$/u,
+    ],
+  ] as const)(
+    'says a daily limit only while it holds and nothing needs the owner: %s',
+    async (name, state, resumes, heading, pill) => {
+      const now = Math.floor(Date.now() / 1000)
+      const view =
+        state === 'none'
+          ? activity()
+          : activity({
+              configured_libraries: [
+                {
+                  connection: 'primary',
+                  library: 'fiction',
+                  prepared: { automatic: 0, human: 0, total: 0, stale_manifest: 0 },
+                },
+              ],
+              capabilities: [
+                {
+                  connection: 'primary',
+                  library: 'fiction',
+                  state: 'allowed',
+                  destinations: [
+                    { destination: 'title', state: 'allowed', consented: false, prepared: 0 },
+                  ],
+                },
+              ],
+            })
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivity: vi.fn(async () => view),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+          ...idlePreparation,
+          reviewer_limits: [
+            {
+              task: 'cover_observation',
+              limit: 5_000,
+              reached_at: now - 7_200,
+              resumes_at: now + resumes,
+            },
+          ],
+        })),
+      }
+      const { queryClient } = renderRoute('/activity', http)
+      await waitFor(() => expect(queryClient.getQueryData(['review-preparation'])).toBeDefined())
+      expect(await screen.findByRole('heading', { name: heading })).toBeVisible()
+      await waitFor(() =>
+        expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(pill),
+      )
+      if (name !== 'control') expect(screen.queryByText(/daily limit/iu)).toBeNull()
+    },
+  )
+
+  it('leaves writes being off to the permission card beside a daily limit', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const initial = activity({
+      configured_libraries: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          prepared: { automatic: 2, human: 0, total: 2, stale_manifest: 0 },
+        },
+      ],
+      capabilities: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          state: 'allowed',
+          destinations: [{ destination: 'title', state: 'allowed', consented: false, prepared: 2 }],
+        },
+      ],
+      waiting: {
+        applying: 0,
+        awaiting_permission: 2,
+        held_for_recovery: 0,
+        retrying: 0,
+        scheduled: 0,
+      },
+    })
+    const { queryClient } = renderRoute('/activity', {
+      ...createHttp(),
+      getActivity: vi.fn(async () => initial),
+      getActivityPermissionReadiness: vi.fn(async () => permissionReadiness(initial)),
+      getActivityConsent: vi.fn(async () => consentOf(initial)),
+      getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+        ...idlePreparation,
+        reviewer_limits: [
+          {
+            task: 'cover_observation',
+            limit: 5_000,
+            reached_at: now - 7_200,
+            resumes_at: now + 18_000,
+          },
+        ],
+      })),
+    })
+    await waitFor(() => expect(queryClient.getQueryData(['review-preparation'])).toBeDefined())
+    expect(await screen.findByRole('region', { name: 'Writes are off.' })).toBeVisible()
+    expect(document.querySelector('.cm-activity-status h2')).toBeNull()
+    expect(screen.queryByText(/daily limit/iu)).toBeNull()
   })
 
   it('gives every disclosure in a page a distinct accessible name', async () => {

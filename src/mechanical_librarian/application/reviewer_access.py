@@ -1617,8 +1617,10 @@ class ReviewerAccessOperations:
     def daily_limits(self) -> tuple[dict[str, object], ...]:
         """Each limited task at its daily limit today, and the UTC midnight
         its questions resume at. A limit the owner has raised since a request
-        was refused is not shown."""
+        was refused is not shown, and neither is that of a task with no
+        reviewer chosen: nothing it left out is asked for again."""
         now = int(self._clock())
+        document, _keys = self._keys()
         reached = cast(
             "tuple[ReviewerDailyLimit, ...]",
             self._serialized(lambda: self._repository.limits_reached(now)),
@@ -1632,6 +1634,7 @@ class ReviewerAccessOperations:
             }
             for value in reached
             if value.requests >= self._daily_requests[value.task]
+            and getattr(document, value.task) is not None
         )
 
     def resume_after_daily_limits(self) -> bool:

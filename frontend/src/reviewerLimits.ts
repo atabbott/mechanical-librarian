@@ -27,9 +27,15 @@ export const dailyLimitParagraph = (limit: ReviewerLimit, now: Date) => {
     : `Mechanical Librarian reached its daily limit of ${count(limit.limit)} description suggestions at ${reached}. Books are prepared without them until ${resume}. Each suggestion left out is then asked for again.`
 }
 
+// The limits that still hold. The view was read earlier, so one whose
+// questions have resumed since is over, whatever the view says.
+export const holdingLimits = (limits: readonly ReviewerLimit[], now: Date) =>
+  limits.filter((limit) => limit.resumes_at * 1000 > now.getTime())
+
 // Activity's status condition, after a reviewer out of credit. It sends the
 // owner nowhere: the limit lifts by itself.
-export const activityLimitCopy = (limits: readonly ReviewerLimit[], now: Date) => {
+export const activityLimitCopy = (read: readonly ReviewerLimit[], now: Date) => {
+  const limits = holdingLimits(read, now)
   const [only] = limits
   if (only === undefined) return null
   if (limits.length > 1)

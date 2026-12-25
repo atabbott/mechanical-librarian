@@ -222,8 +222,6 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const throttleRemedy = throttles.some((entry) => entry.remedy !== null)
   // A reviewer service out of credit is said after a limiting source (#2279).
   const reviewerPause = activityPauseCopy(preparation?.reviewer_pauses ?? [], new Date())
-  // A reviewer task at its daily limit is said after that (#2773).
-  const reviewerLimit = activityLimitCopy(preparation?.reviewer_limits ?? [], new Date())
   const connectionConditions = preparation?.connections ?? []
   const connection = connectionConditions.find((item) => item.state !== 'recovered')
   const ledger = data.ledger
@@ -750,6 +748,11 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   // Guarded work continues automatically only while some library holds write
   // permission; with none, the status says writes are off and why (#1370).
   const writesHeld = enabled.length > 0 || !needsConsent
+  // A reviewer task at its daily limit is said after a reviewer out of credit,
+  // and not while writes are off, which is the owner's to change (#2773).
+  const reviewerLimit = writesHeld
+    ? activityLimitCopy(preparation?.reviewer_limits ?? [], new Date())
+    : null
   // A lapse is stated once: by the write card while it is offering permission,
   // otherwise by the status paragraph, even beside a library that kept its
   // permission. The paragraph is not a live region, so until Settings settles

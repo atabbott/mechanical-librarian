@@ -286,11 +286,10 @@ an owner stop under
 
 ## Amendment: a daily limit on cover and description requests (#2773)
 
-Status: proposed (#2773)
+Status: accepted (accepted by the owner on 2026-12-25) (#2773)
 
-**Amendment: a daily limit on cover and description requests (#2773),
-proposed.** Cover comparisons and description rewrites each have a daily
-limit, `review.cover_observation_daily_requests` and
+Cover comparisons and description rewrites each have a daily limit,
+`review.cover_observation_daily_requests` and
 `review.description_rewrite_daily_requests`, from 1 to 50,000, 5,000 by
 default and in store mode. Reviewer access counts a request just before it is
 sent, in its own committed transaction, whatever the service: a first

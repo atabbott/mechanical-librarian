@@ -2168,6 +2168,35 @@ def test_a_raised_limit_lets_questions_through_the_same_day(tmp_path: Any) -> No
     assert [value["limit"] for value in lowered.daily_limits()] == [1]
 
 
+def test_a_task_with_no_reviewer_shows_no_daily_limit(tmp_path: Any) -> None:
+    """A task turned off asks nothing after midnight, so its limit is not
+    shown; the other task's still is, and a reviewer chosen again the same
+    day brings it back."""
+    operations, _calls, _now, _seen = _limited_operations(
+        tmp_path, cover=1, description=1
+    )
+    for task in ("cover", "description"):
+        _ask(operations, task)
+        with pytest.raises(ReviewerAccessApplicationError, match="^daily_limit$"):
+            _ask(operations, task)
+    revision = operations.read().revision
+    revision = operations.select_none(expected_revision=revision).revision
+    assert [value["task"] for value in operations.daily_limits()] == [
+        "description_rewrite"
+    ]
+    operations.configure_lab(
+        "anthropic",
+        revision,
+        "anthropic-key",
+        "claude_sonnet",
+        cast("Any", "cover_observation"),
+    )
+    assert [value["task"] for value in operations.daily_limits()] == [
+        "cover_observation",
+        "description_rewrite",
+    ]
+
+
 def test_a_count_the_store_cannot_keep_refuses_the_question_unsent(
     tmp_path: Any,
 ) -> None:
