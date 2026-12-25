@@ -1024,6 +1024,20 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- An EPUB that fails the same way on every scan no longer ends as "internal
+  failure", which tells the owner to scan again. One whose compressed
+  opening document is corrupt is read without evidence from that document
+  ("no applicable evidence"), and one whose archive has a file name holding
+  a control or text-direction character is refused as a malformed package
+  ("parser refused"). Folder entries are not affected (#2439).
+- Four kinds of book content are handled instead of ending the book as
+  "internal failure" or "unknown": a contributor keeps every role, up to
+  all ten, joined with "+" and shown on the report page; a series position
+  thousands of digits long is reported as oversized and withheld; text that
+  looks like the product's own withheld-text marker is withheld like other
+  unsafe text, in the opening and back pages; and a package identifier
+  in non-ASCII digits, such as fullwidth or superscript ones, is never read
+  as a valid ISBN, with a labelled one kept as an invalid ISBN (#2439).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).
