@@ -2254,6 +2254,9 @@ brackets are GitHub issues.
   open sooner right after a saved change: the count of prepared changes they
   wait for now sets aside the changes already written before it looks at the
   rest (#2699).
+- While no write permission is given, a library check that finds nothing new no
+  longer makes the server evaluate every waiting change again. On 10,000 books
+  that took over two minutes of CPU after each check (#2653).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

@@ -248,6 +248,7 @@ class ContinuousFieldEffectRepository(Protocol):
         self, review_case_id: str
     ) -> tuple[str, ...]: ...
     def field_effect_revision(self) -> tuple[int, int]: ...
+    def field_effect_waiting_stamp(self) -> str | None: ...
     def pending_field_effect_plan_entries(
         self, per_group: int | None, limit: int, library_order: tuple[str, ...]
     ) -> tuple[tuple[str, str, str, str, str, str], ...]: ...
@@ -534,6 +535,11 @@ class ContinuousGuardedApplication:
         self._walk_pages = 0
         self._walk_decisions = 0
         self._walk_revision: tuple[int, int] | None = None
+        # What the walk's evaluations read in the database, while no write
+        # permission is given, and the cases of those that also depend on
+        # something outside it, or failed, in the walk's order (#2653).
+        self._walk_stamp: str | None = None
+        self._recheck_cases: dict[str, None] = {}
         self._walk_ended_at: int | None = None
         self._resume_cursor: tuple[int, str] | None = None
         # When the refused fields were last asked about, and the stopped write
@@ -1321,6 +1327,21 @@ class ContinuousGuardedApplication:
             self._writes_failing = True
             self._announce("activity", None)
 
+    def _name_decision_failure(
+        self,
+        decision: AutomaticDecision
+        | CoverAutomaticDecision
+        | HumanDecision
+        | AuthoredDescriptionDecision,
+        code: str,
+    ) -> None:
+        self._failed_decision = (decision.decision_id, code)
+        self._set_last_failure(code)
+        # The last failure of a walk is the one named, so the cases checked
+        # again keep the order they failed in.
+        self._recheck_cases.pop(decision.review_case_id, None)
+        self._recheck_cases[decision.review_case_id] = None
+
     def _clear_decision_failure(self, decision_id: str) -> None:
         if (
             self._failed_decision is not None
@@ -1437,6 +1458,10 @@ class ContinuousGuardedApplication:
             # schedule moving and forms no plan the target could ever
             # receive (#968).
             return False
+        if type(decision) is HumanDecision and decision.destination == "cover":
+            # Its authority also stands on the picture's file, the provider's
+            # state and the cover rules in force, which no stamp sees (#2653).
+            self._recheck_cases.setdefault(decision.review_case_id)
         # This is intentionally before authority, consent and capability: an
         # equal automatic candidate is a terminal decision fact, not a write.
         no_change = getattr(
@@ -1482,11 +1507,7 @@ class ContinuousGuardedApplication:
             # storage fault still propagates, because it says nothing
             # about this decision and the next read would fault too.
             if decision.destination != "cover" and type(error) is FieldEffectError:
-                self._failed_decision = (
-                    decision.decision_id,
-                    code or "unavailable",
-                )
-                self._set_last_failure(code or "unavailable")
+                self._name_decision_failure(decision, code or "unavailable")
                 return False
             raise
         self._clear_decision_failure(decision.decision_id)
@@ -1600,8 +1621,7 @@ class ContinuousGuardedApplication:
             if error.code != "authority":
                 raise
             if not self._withdrawn(decision):
-                self._failed_decision = (decision.decision_id, "authority")
-                self._set_last_failure("authority")
+                self._name_decision_failure(decision, "authority")
             return False
         if operation is None:
             return False
@@ -1734,10 +1754,16 @@ class ContinuousGuardedApplication:
         A walk reads the pending decisions a page at a time and takes one per
         cycle. Once it has read them all the worker rests: only a restart, a
         changed case, or an unsolicited walk once the database has moved reads
-        them again (#2115). Whether anything was taken or read.
+        them again (#2115). While no write permission is given, a database that
+        moved without touching what they were evaluated from brings back only
+        the cases that depend on more than it (#2653). Whether anything was
+        taken or read.
         """
+        order = {case: index for index, case in enumerate(self._recheck_cases)}
         with self._schedule_lock:
-            noticed = sorted(self._noticed_cases)
+            noticed = sorted(
+                self._noticed_cases, key=lambda case: (order.get(case, -1), case)
+            )
         for review_case_id in noticed:
             with self._schedule_lock:
                 generation = self._schedule_generation
@@ -1805,10 +1831,14 @@ class ContinuousGuardedApplication:
                 epoch = self._notice_epoch
                 cursor = self._schedule_cursor
             if self._walk_generation != generation:
-                self._walk_generation = generation
                 self._walk_pages = 0
                 self._walk_decisions = 0
+                # Both before the first page, the revision first: a change
+                # during any of the three reads as moved.
                 self._walk_revision = self._repository.field_effect_revision()
+                self._walk_stamp = self._repository.field_effect_waiting_stamp()
+                self._recheck_cases.clear()
+                self._walk_generation = generation
             documents = self._repository.pending_field_effect_decision_documents(
                 _PAGE, cursor
             )
@@ -1855,9 +1885,22 @@ class ContinuousGuardedApplication:
         ):
             # A change nothing announced is found within this long.
             self._walk_ended_at = now
-            if self._repository.field_effect_revision() != self._walk_revision:
-                self._restart_schedule("revision")
-                return True
+            revision = self._repository.field_effect_revision()
+            if revision != self._walk_revision:
+                stamp = self._repository.field_effect_waiting_stamp()
+                # Each case costs a read of its own, so past a page of them the
+                # walk is the cheaper way to check them.
+                if (
+                    stamp is None
+                    or stamp != self._walk_stamp
+                    or len(self._recheck_cases) > _PAGE
+                ):
+                    self._restart_schedule("revision")
+                    return True
+                self._walk_revision = revision
+                with self._schedule_lock:
+                    self._noticed_cases.update(self._recheck_cases)
+                return bool(self._recheck_cases)
         return False
 
     def _complete_walk(self, generation: int) -> None:

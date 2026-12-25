@@ -92,6 +92,7 @@ from mechanical_librarian.adapters.persistence.field_effects import (
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     stored_level_offer_documents,
 )
+from mechanical_librarian.adapters.persistence.level_sql import _LEVEL_OFFERS_TABLE
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     BUNDLE_ANSWERED_SQL,
     case_record_sql,
@@ -299,6 +300,64 @@ _RECORDED_ONLY_EXCLUDED_SQL = (
 _FIELD_EFFECT_HOLDS_DECISION_SQL = (
     "state NOT IN ('superseded','abandoned') AND NOT (state='stale' "
     "AND json_extract(document,'$.failure') IN ('connection','consent'))"
+)
+
+# What a waiting decision's evaluation reads while no write permission is given
+# (#2653): the pending query, the no-change record and the authority check, up
+# to the consent they end at. `assert_stamp_lists_what_evaluation_reads` keeps
+# both lists complete. An append-only table refuses update and delete, so its
+# highest rowid names everything in it.
+_WAITING_STAMP_APPENDED = (
+    "automatic_cover_selections",
+    "automatic_decisions",
+    "automatic_description_decisions",
+    "cover_consideration_events",
+    "cover_considerations",
+    "cover_taste_verdicts",
+    "description_advice_candidates",
+    "field_effect_events",
+    "human_decisions",
+    "metadata_reports",
+    "owner_authored_description_questions",
+    "owner_authored_descriptions",
+    "owner_cover_selections",
+    "owner_field_events",
+    "owner_links",
+    "proposal_sets",
+    _LEVEL_OFFERS_TABLE,
+    "review_case_transitions",
+    "review_cases",
+    "shadow_decision_outcomes",
+)
+# Each changeable table and what is hashed of its rows. An effect's document is
+# left out for its size: its plan never changes, and its failure, the one other
+# value read, moves with an appended event. So is an authority's, never read.
+_WAITING_STAMP_ROWS = {
+    "automatic_cover_pointers": "*",
+    "automatic_safety_state": "*",
+    "current_cover_considerations": "*",
+    "current_description_decisions": "*",
+    "current_metadata_report_lineages": "*",
+    "current_review_case_lineages": "*",
+    "current_review_packages": "*",
+    "field_effect_authorities": "decision_id,current,updated_at",
+    "field_effects": "plan_id,decision_id,connection_name,library_name,work_id,"
+    "destination,state,attempt,updated_at",
+    "ledger_meta": "*",
+    "metadata_policy_resolutions": "*",
+    "metadata_policy_state": "*",
+    "owner_cover_pointers": "*",
+    "owner_field_answers": "*",
+    "owner_settings": "*",
+    "review_case_episodes": "*",
+    "review_case_field_facts": "*",
+    "reviewer_access": "*",
+}
+_WAITING_STAMP_SQL = (
+    "SELECT "
+    + ",".join(f"(SELECT max(rowid) FROM {t})" for t in _WAITING_STAMP_APPENDED)
+    # Append-only too, but without a rowid.
+    + ",(SELECT count(*) FROM field_effect_no_changes)"
 )
 
 # A change stopped on one of these waits for the owner: it keeps its decision,
@@ -3767,6 +3826,46 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     def field_effect_revision(self) -> tuple[int, int]:
         """The database revision, which moves with any committed change."""
         return self._activity_projection_revision()
+
+    @local_operation
+    def field_effect_waiting_stamp(self) -> str | None:
+        """What evaluating the waiting decisions reads here, as one digest.
+
+        Two equal stamps say that no decision evaluated at the first would be
+        answered otherwise at the second, but for what evaluation reads outside
+        the database, which the caller checks itself (#2653). ``None`` claims
+        nothing: a write permission is current, past which evaluation asks the
+        library, or the store could not be read.
+        """
+        digest = hashlib.sha256()
+        transaction = self._transaction("field_effect_waiting_stamp", deferred=True)
+        try:
+            transaction.begin()
+            if self._connection.execute(
+                "SELECT EXISTS (SELECT 1 FROM field_effect_consents WHERE current=1)"
+            ).fetchone() != (0,):
+                return None
+            digest.update(
+                repr(self._connection.execute(_WAITING_STAMP_SQL).fetchone()).encode()
+            )
+            for table, columns in _WAITING_STAMP_ROWS.items():
+                digest.update(table.encode())
+                # The description's facts alone are read, of a table that holds
+                # a row for each field of each case.
+                for row in self._connection.execute(
+                    f"SELECT {columns} FROM {table}"
+                    + (
+                        " WHERE destination='description'"
+                        if table == "review_case_field_facts"
+                        else ""
+                    )
+                ):
+                    digest.update(repr(row).encode())
+            return digest.hexdigest()
+        except sqlite3.Error:
+            return None
+        finally:
+            transaction.rollback()
 
     def _pending_read(
         self, kind: str, read: Callable[[], _ActivityRead]
