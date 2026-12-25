@@ -1991,6 +1991,23 @@ brackets are GitHub issues.
 - A Settings save overtaken by one from another tab is now refused as out of
   date, as any other stale save is, and your edits stay on the page. In one
   order it was reported as a server fault and the edits were lost (#2628).
+- **Derived regeneration required.** Automatic no longer writes an audiobook's
+  title back and forth when two sources state it differently and one agrees
+  with the library. The title is your choice instead (#2634). A source that
+  states the current title in other letter case no longer suspends automatic
+  titles for every book: the title is kept, and an audiobook's is no longer
+  asked about when that is the only difference. A title that no automatic
+  rule covers is your choice, and no longer suspends them either (#2635).
+- **Derived regeneration required.** Automatic decides the same for a value
+  whether its accents are stored as separate characters or its spaces are
+  doubled or non-breaking, in the library, in the file or at a source. Before,
+  such a difference alone could offer a longer title, reorder an author's name,
+  miss a series, or write a title, author or genre that is otherwise left to
+  you. A source that repeats a name is counted the same in whatever order it
+  lists them (#2670).
+- One audiobook record no longer counts as two sources that agree on the
+  narrators when the same source is connected twice. The narrators stay your
+  choice, as with one connection (#2697).
 - Writes to Audiobookshelf no longer stop until a restart when one pass of the
   write worker meets an error it did not expect, such as another task holding
   the database. The next pass tries again; a change sent while its record could

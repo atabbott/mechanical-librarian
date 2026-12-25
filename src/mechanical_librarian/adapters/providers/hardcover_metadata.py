@@ -3248,18 +3248,19 @@ def _work_evidence(book: dict[str, Any]) -> tuple[ProviderEvidence, ...]:
 
 def _contributions_once(contributions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Contributions, with one that only blank space repeats counted once (#2637)."""
-    seen = StatedMembers[tuple[object, ...]]()
-    kept: list[dict[str, Any]] = []
-    for item in contributions:
+    members = StatedMembers[tuple[object, ...]]()
+    for index, item in enumerate(contributions):
         author = item["author"]
-        if type(author) is dict:
+        name = author.get("name") if type(author) is dict else None
+        stated = (item["contribution"], name)
+        if all(type(value) is str for value in stated):
             who = repr(author.get("id"))
-            stated = (item["contribution"], who, author.get("name"))
-            read = (trimmed_text(stated[0]), who, trimmed_text(stated[2]))
-            if all(type(value) is str for value in read) and not seen.add(stated, read):
-                continue
-        kept.append(item)
-    return kept
+            read = tuple(trimmed_text(value) for value in stated)
+            members.add((who, *stated), (who, *read))
+        else:
+            # Nothing readable repeats another, so it is a member of its own.
+            members.add((index,), (index,))
+    return [contributions[index] for index in members.positions]
 
 
 def _contributions(
@@ -3383,7 +3384,7 @@ def _contributions(
 def _author_name(value: object, local: tuple[LocalClaim, ...]) -> object:
     """Read one Hardcover author name in display order (#1497).
 
-    Whitespace runs collapse. A name equal to one of the book's own author
+    Whitespace runs collapse and accents compose. A name equal to one of the book's own author
     names is kept as it is. Otherwise it is reordered only when Hardcover marks
     it inverted, as one personal `Family, Given` comma. A name that is one of
     the book's own only with its words rotated keeps its order here: it stays
@@ -3392,9 +3393,9 @@ def _author_name(value: object, local: tuple[LocalClaim, ...]) -> object:
     """
     if type(value) is not str or len(value) > MAX_SCALAR_CHARACTERS:
         return value
-    name = " ".join(value.split())
+    name = " ".join(unicodedata.normalize("NFC", value).split())
     local_names = {
-        " ".join(claim.canonical.split()).casefold()
+        " ".join(unicodedata.normalize("NFC", claim.canonical).split()).casefold()
         for claim in local
         if claim.kind is ClaimKind.CREATOR
         and claim.role == "author"
