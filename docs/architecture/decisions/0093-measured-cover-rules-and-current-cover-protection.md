@@ -401,7 +401,7 @@ report does not keep it.
 
 ## Amendment: any new comparison decides an unwritten cover again (#2329)
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-25)
 
 An automatic cover choice that was never written is decided again by any new
 comparison that chooses a cover, not only after the Current covers setting

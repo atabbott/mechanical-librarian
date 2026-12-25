@@ -3,7 +3,8 @@
 ## Status
 
 Accepted for F09p #477. Amendment 1 (a work written since its report is read
-again) was accepted by the owner on 2026-12-07.
+again) was accepted by the owner on 2026-12-07, and amendment 3 (turning a
+field back on prepares finished works again) on 2026-12-25.
 
 Amended by [ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26:
 the transition header, with its settled counts, is ledger state).
@@ -126,7 +127,7 @@ record before 2026-12-24.
 
 ## Amendment 3: turning a field back on prepares finished works again (#2735)
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-25)
 
 Activating a changed policy also restarts a finished work, one whose
 preparation ended without a case, when its proposals left a field alone because
