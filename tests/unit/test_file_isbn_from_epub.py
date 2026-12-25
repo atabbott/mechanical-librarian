@@ -293,6 +293,7 @@ def test_a_rights_notice_above_the_same_isbn_at_the_back_keeps_the_election(
         f"<p>No part may be reproduced by electronic means. Hardcover</p><p>ISBN {H_PAGE}</p>",
         f"<p>Electronic/digital edition ISBN {H_PAGE}</p>",
         f"<p>ISBN {H_PAGE} (electronic or digital)</p>",
+        f"<p>Authorized electronic edition ISBN {H_PAGE}</p>",
         "<p>Also available in print, electronic, and digital editions</p>"
         f"<p>ISBN {H_PAGE}</p>",
     ],
@@ -302,6 +303,7 @@ def test_a_rights_notice_above_the_same_isbn_at_the_back_keeps_the_election(
         "notice_then_form",
         "ebook_words_joined",
         "ebook_words_in_brackets",
+        "authorized_electronic_edition",
         "other_editions_line_before",
     ],
 )
