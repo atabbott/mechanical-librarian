@@ -5,6 +5,8 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: ADR-0032 for the polling deferral and complete-baseline catalogue publication boundary
+- Amended by: [ADR-0105](0105-going-back-after-a-write.md) (accepted
+  2026-12-07: the unchanged-work branch)
 
 ## Context
 
@@ -163,6 +165,8 @@ of the work once its 30 days have passed
 ([ADR-0105](0105-going-back-after-a-write.md)).
 
 ## Amendment: a re-preparation that identifies nothing retires the case (#1953)
+
+- Status: accepted (accepted by the owner on 2026-12-24) (built in #1965)
 
 When a requested refresh, a changed file or a recovery reset completes a work
 as evidence only, preparation retires the work's case in the same transaction,

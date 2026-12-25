@@ -14,7 +14,8 @@
   ADR-0057, ADR-0059, ADR-0071, ADR-0082, ADR-0084, ADR-0087, ADR-0095 and
   ADR-0105 as
   the table
-  in [Effect on other decisions](#effect-on-other-decisions) says
+  in [Effect on other decisions](#effect-on-other-decisions) says; ADR-0101,
+  ADR-0112 and ADR-0113 (a file of another schema is set aside on start, #2244)
 - Supersedes: none until the cutover
 - Superseded by: none
 - Amended by: [plain indexes updated in place](#amendment-plain-indexes-updated-in-place-2149)
@@ -33,7 +34,20 @@
   use](#amendment-the-reset-step-is-built-before-its-first-use-2156) (#2156, accepted);
   [a chosen cover on a case that takes no
   comparison](#amendment-a-chosen-cover-on-a-case-that-takes-no-comparison-2268)
-  (#2268, accepted 2026-12-24)
+  (#2268, accepted 2026-12-24); [a Resume follows its own book's
+  work](#amendment-a-resume-follows-its-own-books-work-2198) (#2198, accepted
+  2026-12-14); [the notice names its run and keeps every
+  list](#amendment-the-notice-names-its-run-and-keeps-every-list-2195-2232)
+  (#2195, #2232, accepted 2026-12-16); [the reviewer's answers are
+  kept](#amendment-the-reviewers-answers-are-kept-2150-adr-0112) (#2150, by
+  ADR-0112, accepted 2026-12-12); [an extra index or trigger on a ledger table
+  is dropped on
+  start](#amendment-an-extra-index-or-trigger-on-a-ledger-table-is-dropped-on-start-2026-12-24)
+  (accepted 2026-12-24); [a log beside the provider-recovery
+  database](#amendment-a-log-beside-the-provider-recovery-database-2026-12-24)
+  (accepted 2026-12-24); [comparisons a plain index may
+  use](#amendment-comparisons-a-plain-index-may-use-2026-12-24) (accepted
+  2026-12-24)
 
 ## Owner answers this record rests on
 
@@ -1901,3 +1915,74 @@ widths, light and dark, at 200% text, in keyboard order, with an empty
 field, the wrong password, a form from before a restart and the right
 password, each refusal returning focus to the field, the finishing page's
 link as a plain `GET`, and the two pages without a form.
+
+## Amendment: an extra index or trigger on a ledger table is dropped on start (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends the row "an extra or altered ledger object | refuses, as today" in
+the Startup table, for indexes and triggers. The two cases differ:
+
+- **Altered or missing.** A ledger index or trigger that is missing, or stored
+  differently from this build's, refuses. The server's own open,
+  `regenerate-derived` and a container start all refuse it and leave this
+  database unchanged.
+- **Extra.** An index or trigger that was added to a ledger table by hand
+  counts as derived. The server's own open refuses it. `regenerate-derived`
+  drops it and rebuilds the derived state, and a container start does the same
+  before the server opens the database, or shows the waiting page.
+
+The plain-index amendment (#2149) already says this for an index, and a
+trigger goes the same way. A start has done it since the upgrade-on-start
+change (#2185, 2026-12-14). The record changes because the difference reaches
+only a database edited by hand, and the regeneration takes its restore point
+first. No owner decision was found on record before 2026-12-24.
+
+## Amendment: a log beside the provider-recovery database (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "A recovery or session database with a `-wal` or `-shm` file
+beside it, and anything else, is left for the server's open, which refuses as
+today" in the amendment on three stores set aside on start (#2202). Neither
+database is moved, as written. What the server's open does next differs:
+
+- **Session database.** It refuses because of the `-wal` or `-shm` file
+  itself.
+- **Provider-recovery database.** Its open does not look for the file. It
+  refuses when SQLite cannot open or read the database, or for what the
+  database holds, such as another build's schema or a failed integrity check.
+  A leftover `-wal` or `-shm` file that SQLite can open or ignore does not
+  stop the start.
+
+The provider-recovery open has worked this way since #628 (2026-08-14), so the
+sentence was too wide when it was written. The record changes because adding
+the refusal would turn a start that works into one that stops. The owner
+accepted that amendment as drafted; no owner decision on this point was found
+on record before 2026-12-24.
+
+## Amendment: comparisons a plain index may use (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends the list "(`=`, `IS [NOT] NULL`, `[NOT] IN` a list of constants,
+joined by `AND`)" in the plain-index amendment (#2149). A plain index's
+`WHERE` clause may also compare a stored column with a constant by `<>`, `<`,
+`<=`, `>` or `>=`. `==` and `!=`, SQLite's other spellings of `=` and `<>`,
+count too. Everything else in that definition stands.
+
+The code has accepted these since that amendment was built (#2157,
+2026-12-10). The record changes because they fit its own words, a clause that
+"only compares stored columns with constants", and only the list was short. No
+owner decision was found on record before 2026-12-24.
+
+## Amendment note: the ADR-0095 row edited in place (2026-11-26)
+
+This note records history and changes nothing. After the owner accepted this
+record on 2026-11-26, #2054 edited the ADR-0095 row under "Effect on other
+decisions" the same day. The row said "an owner's earlier picks keep counting
+after a regeneration"; it now says a new profile "is built from choices made
+since". No owner decision for that row was found on record; #2054 says the
+owner agreed its new on-screen sentences, one of which is "N of 25 picks saved
+since the upgrade". This note covers that row only, not later edits to other
+parts of the text above.

@@ -9,7 +9,10 @@
 - Supersedes: none
 - Superseded by: none
 - Amended by: [a search reads the current book
-  link](#amendment-a-search-reads-the-current-book-link-2246) (#2246, accepted)
+  link](#amendment-a-search-reads-the-current-book-link-2246) (#2246,
+  accepted); [ADR-0111](0111-look-a-matched-record-up-before-letting-it-go.md)
+  (accepted 2026-12-08: decision 5 gains a record kept through a lookup, and
+  decision 6 no longer leaves #1353 out of scope)
 
 ## Context
 

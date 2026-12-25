@@ -221,3 +221,24 @@ document's whole price in its one wait.
 Hardcover covers keep their own one-second clock. Google Books and Open Library
 keep one request a second. The pacer stays in memory, so no store, report or
 derived version moves and no rebuild follows.
+
+## Amendment: Retry now reopens a source with nothing left to retry (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "A delivered job at the configured generation is the durable
+provenance that authorizes an authentication or authorization wake; without it
+the row remains dormant". When the operator generation is raised, by Retry now
+or in the configuration, a dormant scope with no outstanding job becomes
+`waiting`, due at once. If it still has no job when it is checked, it ends
+`exhausted`. In either state a lookup that joins later is claimed and retried.
+Until the generation is raised, a dormant scope with no outstanding job stays
+dormant.
+
+A scope with no outstanding job in another state is not parked as dormant
+either. A `waiting`, `exhausted` or `recovered` one keeps its state, and a
+`checking` or `fanout` one, whose lease is dropped, ends `exhausted`.
+
+This has been so since #1532 (2026-10-31). The record changes because the old
+rule left a later rate limit on such a source unretried, which was the defect
+in issue #1375. No owner decision was found on record before 2026-12-24.
