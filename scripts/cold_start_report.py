@@ -82,7 +82,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Final, TextIO, cast
+from typing import Final, NamedTuple, TextIO, cast
 from urllib.parse import quote
 
 from mechanical_librarian.adapters.operational_evidence import LocalTimingStore
@@ -163,6 +163,11 @@ from mechanical_librarian.infrastructure.settings_authority import (
 
 COLD_START_REPORT_SCHEMA = "cold-start-report-v10"
 
+# A current report's medium: an audiobook report carries audio facts.
+_MEDIUM_SQL = (
+    "CASE WHEN json_extract(mr.document,'$.audio') IS NULL "
+    "THEN 'ebook' ELSE 'audiobook' END "
+)
 _ATTENTION_FIELD_ROWS_SQL = (
     "SELECT c.connection_name,c.library_name,"
     "result.destination,"
@@ -176,8 +181,7 @@ _ATTENTION_FIELD_ROWS_SQL = (
     "result.destination "
     "AND json_extract(outcome.value,'$.disposition')='abstention' LIMIT 1),"
     "rc.review_case_id,"
-    "CASE WHEN json_extract(mr.document,'$.audio') IS NULL "
-    "THEN 'ebook' ELSE 'audiobook' END "
+    + _MEDIUM_SQL
     + _CURRENT_REVIEW_FROM_SQL
     + " JOIN review_case_field_facts result "
     "ON result.review_case_id=rc.review_case_id,"
@@ -2116,8 +2120,9 @@ def _store_configuration(
         raise SystemExit(_UNREADABLE_SETTINGS) from error
 
 
-def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+def build_parser(description: str | None = __doc__) -> argparse.ArgumentParser:
+    """The report's arguments; the settled-library report takes the same ones."""
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument(
         "--config",
         type=Path,
@@ -2154,9 +2159,22 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
         metavar="PATH",
         help="a provider recovery database whose jobs and events are summarized",
     )
-    arguments = parser.parse_args(argv)
-    output = sys.stdout if stdout is None else stdout
+    return parser
 
+
+class ColdStartInputs(NamedTuple):
+    """Everything the report reads, before it is assembled."""
+
+    configuration: ApplicationConfiguration
+    snapshot: dict[str, object]
+    catalogue_counts: tuple[int, tuple[tuple[str, str, str, str, int], ...]] | None
+    mount_files: dict[str, dict[str, int] | None]
+    stage_timings: tuple[StageTiming, ...] | None
+    recovery: dict[str, list[tuple[object, ...]]] | None
+
+
+def read_inputs(arguments: argparse.Namespace) -> ColdStartInputs:
+    """Read the copies the arguments name, refusing any it cannot use."""
     config: Path | None = arguments.config
     environment_path: Path | None = arguments.environment
     bootstrap_path: Path | None = arguments.bootstrap
@@ -2202,14 +2220,23 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
         )
         for mount in configuration.mounts
     }
+    return ColdStartInputs(
+        configuration, snapshot, counts, mount_files, timings, recovery
+    )
+
+
+def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
+    arguments = build_parser().parse_args(argv)
+    output = sys.stdout if stdout is None else stdout
+    inputs = read_inputs(arguments)
     report = assemble_cold_start_report(
-        configuration,
-        snapshot,
-        counts,
-        mount_files,
+        inputs.configuration,
+        inputs.snapshot,
+        inputs.catalogue_counts,
+        inputs.mount_files,
         int(time.time()),
-        timings,
-        recovery,
+        inputs.stage_timings,
+        inputs.recovery,
     )
     output.write(
         json.dumps(report, ensure_ascii=False, sort_keys=True, indent=1) + "\n"

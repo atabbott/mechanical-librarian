@@ -28,7 +28,8 @@ tested, generated artifacts reproduce, and the gate passes at the exact head.
 re-run files those three own, because what they add is an execution
 environment, not tests: the installed wheel, the shipped `ffprobe`, or the
 shipped SQLite, which plans some reads differently from a newer one. Wall-clock
-budgets measure the host, not the engine, so they stay out of `shipped-sqlite`.
+budgets measure the host, not the engine, so a file joins `shipped-sqlite` for
+its plans and VM steps, never for a time limit it also holds.
 
 `scripts/run_test_tier.py` is the only way to run or list a tier. A cohort
 admits exactly the paths its patterns match. `--list` with no tier prints a
@@ -97,10 +98,10 @@ tier uses recorded probe documents.
 
 ### Parallel and sharded runs
 
-`--workers N` (N at least 2) runs `fast` or `browser` in N fresh
-interpreters, largest work unit first: a file for `fast`, a group of functions
-from one file for `browser`. The result matches a serial run's. The tier is
-refused if any unit refuses or leaves no record, or a split loses a collected
+`--workers N` (N at least 2) runs `fast`, `browser` or `shipped-sqlite` in N
+fresh interpreters, largest work unit first: a group of functions from one file
+for `browser`, a file for the others. The result matches a serial run's. The
+tier is refused if any unit refuses or leaves no record, or a split loses a collected
 case. A test that passes only after another file has run is a defect.
 
 `--shard K/N` runs one share of the tier: `fast` with `--workers`, `browser`
@@ -172,6 +173,22 @@ seconds; setup, build, probes and `required-installed` have 825.
 commands. The first failure or timeout stops the sequence, and evidence is
 issued only when every command succeeds.
 
+`test_crash_consistency.py` kills the real service, or cuts its power, at
+moments a fixed seed chooses from four recorded runs: a first setup, later
+changes, a restart after a kill and an upgrade. It then starts the service
+again and lets the owner finish. It and `test_crash_recorder.py` in the fast
+tier need Linux and a C compiler, and fail without the compiler. To look at
+other moments for longer, run it by hand:
+
+```bash
+uv run python -m tests.support.crash_consistency \
+  --run first_run --seconds 1800 --seed 7 --results /tmp/crashes
+```
+
+The results directory holds the recording, a line for each case, and the data
+directory of each failing one. `--replay` with the recording and `--case` with
+a line's moment, kind and seed runs that case again.
+
 The largest slow fixtures are synthetic, run through the installed wheel, and
 need Chromium installed and verified first. Their receipts hold timings (every
 sample and p50/p95/max), counts, budgets and RSS, never routes, identifiers,
@@ -206,8 +223,8 @@ pull-request runs.
   payload within one Playwright version.
 - **Container image.** `container-image` builds the shipped image at the same
   revision, so a Dockerfile regression fails the gate. It extracts the pinned
-  `ffprobe` and SQLite for the `probe` and `shipped-sqlite` tiers and never
-  starts or pushes the image.
+  `ffprobe` and SQLite for the `probe` and `shipped-sqlite` tiers, runs the
+  second with `--workers 2`, and never starts or pushes the image.
 - **Container lifecycle.** `container-lifecycle` builds its own image, with no
   layer cache, from an archive of the same revision, then starts it on an
   existing configuration, restarts it, runs the recovery fixtures inside it and
@@ -295,6 +312,21 @@ the console script or a container shows as "reached by no test". Survivors in
 `help=`, `metavar=` or `description=` strings, and in error messages no seam
 exposes, need no test.
 
+## Overlapping requests
+
+`tests/integration/test_request_races.py` runs the real service in the test
+process and switches between owner requests and the background lanes at chosen
+points: before a product lock, a database turn or a call to Audiobookshelf. On
+one prepared library the same order always gives the same run. A change to a runtime handover, a claim or
+a write runs it wider than the gate does:
+
+```bash
+export ML_RACE_ORDERS=all ML_RACE_SEEDS=50      # every single overlap, 50 seeds
+uv run python -m pytest tests/integration/test_request_races.py
+```
+
+A failure names the order or seed. A new overlap is one scenario there. `tests/support/interleaving.py` explains the scheduler.
+
 ## Test economy
 
 These rules apply to every new test, beside the code economy rules in
@@ -306,8 +338,9 @@ These rules apply to every new test, beside the code economy rules in
   when it needs its own name, and say why.
 - **Build fixtures through shared builders**: `tests/support/` for the
   backend, `frontend/tests/fixtures.tsx` for the frontend. A test module never
-  imports another test module's fixtures. Inline a payload only where its
-  exact shape is under test.
+  imports another test module's fixtures: `test_shared_test_builders.py` pins
+  the exact number left from before this rule, which only falls. Inline a
+  payload only where its exact shape is under test.
 - **Force failures through a seam that survives refactoring.** Do not replace a
   method on the object under test and call a sibling that uses it: if the
   callee moves, the test stays green while testing nothing. Use a fake
@@ -446,3 +479,12 @@ back an upgrade as the operations pages say. It compares ledger censuses
 (counts and digests, never values) and prints one `backup-restore-drill-v1`
 verdict. `tests/unit/test_backup_restore_drill.py` covers its census,
 comparison and backup check in the fast tier.
+
+The upgrade rehearsal (`scripts/upgrade_rehearsal.py`) is maintainer-manual
+too and uses the drill's library, containers and census. It starts the
+candidate on an earlier build's volume twice over: once stopped with writes and
+preparation paused, and once killed while Audiobookshelf had applied a write
+but not answered it. A recorder between the two notes every change sent to
+Audiobookshelf, so the `upgrade-rehearsal-v1` verdict covers what an upgrade
+writes as well as what it keeps. `tests/unit/test_upgrade_rehearsal.py` covers
+its checks and the recorder's reading of a write in the fast tier.

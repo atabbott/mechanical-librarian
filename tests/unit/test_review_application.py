@@ -18,6 +18,7 @@ from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
 )
 from mechanical_librarian.application.cover_consideration import (
+    CoverConsiderationError,
     CoverConsiderationService,
 )
 from mechanical_librarian.application.cover_policy import CoverPolicy
@@ -342,8 +343,130 @@ def test_a_save_of_only_switching_binds_the_same_cover_policy(
     assert bound[0].reference == bound[1].reference
 
 
-def test_live_cover_binding_fault_is_a_fixed_settings_failure(
+def _settings_with(endpoint: str, revision: int = 2) -> OwnerSettingsDocument:
+    return OwnerSettingsDocument.model_validate(
+        {
+            "schema_version": OWNER_SETTINGS_SCHEMA,
+            "revision": revision,
+            "connections": [{"name": "primary", "endpoint": endpoint}],
+            "libraries": [
+                {
+                    "name": "books",
+                    "connection": "primary",
+                    "library_id": "library",
+                    "media_kind": "ebook",
+                }
+            ],
+        }
+    )
+
+
+def _saved_settings(
+    repository: FakeReviewRepository, saved: OwnerSettingsDocument, endpoint: str
+) -> list[object]:
+    """Save `endpoint` over `saved` and return what reached the store."""
+    written: list[object] = []
+
+    class Settings:
+        def read_document(self):
+            return saved
+
+        def write(
+            self, document, _revision, _secrets, live_update=None, *, accepted_at=0
+        ):
+            written.append(document)
+            return SimpleNamespace(document=document)
+
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda _: True,
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        settings=OwnerSettingsOperations(cast("OwnerSettingsRepository", Settings())),
+    )
+    application.write_owner_settings(_settings_with(endpoint), 1, ())
+    return written
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    (
+        "192.168.1.10:13378",
+        "library.local",
+        "ftp://127.0.0.1",
+        "http://",
+        "http://:13378",
+        "http://127.0.0.1:port",
+        "http://127.0.0.1:99999",
+        "http://library example",
+        "\u202e",
+    ),
+    ids=(
+        "no scheme",
+        "bare name",
+        "another scheme",
+        "no host",
+        "port alone",
+        "port not a number",
+        "port out of range",
+        "space",
+        "format character",
+    ),
+)
+def test_an_address_with_no_scheme_or_host_is_refused_and_not_saved(
+    repository: FakeReviewRepository, endpoint: str
+) -> None:
+    """The address is what is wrong, so the refusal is not `unavailable`
+    (#2576)."""
+    with pytest.raises(ReviewApplicationError) as error:
+        _saved_settings(repository, _settings_with("http://127.0.0.1", 1), endpoint)
+    assert error.value.code == "settings_invalid"
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    (
+        "http://192.168.1.10:13378/",
+        "https://library.example.invalid/audiobookshelf",
+        "http://abs_server:13378",
+        "http://[::1]:13378",
+    ),
+    ids=("trailing slash", "path behind a proxy", "service name", "ipv6"),
+)
+def test_an_address_that_names_a_host_is_saved(
+    repository: FakeReviewRepository, endpoint: str
+) -> None:
+    saved = _saved_settings(repository, _settings_with("http://127.0.0.1", 1), endpoint)
+    assert saved == [_settings_with(endpoint)]
+
+
+def test_an_address_saved_before_this_check_does_not_block_other_settings(
     repository: FakeReviewRepository,
+) -> None:
+    saved = _saved_settings(repository, _settings_with("http://", 1), "http://")
+    assert saved == [_settings_with("http://")]
+
+
+@pytest.mark.parametrize(
+    ("fault", "code"),
+    [
+        (RuntimeError("synthetic binding fault"), "settings_unavailable"),
+        (CoverConsiderationError("policy"), "settings_unavailable"),
+        # Another save published its cover rules first (#2628).
+        (CoverConsiderationError("stale"), "settings_stale"),
+    ],
+    ids=["unexpected", "refused", "overtaken"],
+)
+def test_live_cover_binding_fault_is_a_fixed_settings_failure(
+    repository: FakeReviewRepository, fault: RuntimeError, code: str
 ) -> None:
     document = OwnerSettingsDocument.model_validate(
         {
@@ -384,7 +507,7 @@ def test_live_cover_binding_fault_is_a_fixed_settings_failure(
     class Covers:
         @contextmanager
         def policy_update(self, _policy: CoverPolicy, _level: object):
-            raise RuntimeError("synthetic binding fault")
+            raise fault
             yield
 
     application = compose_review_application(
@@ -407,8 +530,8 @@ def test_live_cover_binding_fault_is_a_fixed_settings_failure(
     with pytest.raises(ReviewApplicationError) as raised:
         application.write_owner_settings(document, 1, ())
 
-    assert raised.value.code == "settings_unavailable"
-    assert isinstance(raised.value.__cause__, RuntimeError)
+    assert raised.value.code == code
+    assert raised.value.__cause__ is fault
 
 
 def test_session_operations_are_composed_before_transport(
@@ -1918,12 +2041,16 @@ def test_real_activity_lifetime_retains_active_and_queued_reads(tmp_path, transi
                 with root_admission.enter():
                     assert root._connection.execute("SELECT 1").fetchone() == (1,)
                 app.begin_drain()
+                # A read accepted before the drain is still answered (#2627);
+                # one that comes after the stop is refused.
+                with app._accepted_read():
+                    pass
+                with pytest.raises(ReviewApplicationError, match="unavailable"):
+                    app.stop()
                 with pytest.raises(ReviewApplicationError, match="unavailable"):
                     app.activity()
                 with pytest.raises(ReviewApplicationError, match="unavailable"):
                     app.activity_transitions("event-1")
-                with pytest.raises(ReviewApplicationError, match="unavailable"):
-                    app.stop()
                 assert not projection._operation_admission._closed
                 assert app._state_owner._connection.execute("SELECT 1").fetchone() == (
                     1,

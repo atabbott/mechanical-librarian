@@ -381,6 +381,16 @@ def test_level_admission_folds_unless_asked_not_to(level: WorkIdentityLevel) -> 
     target = ref("Lantern Harbour", "R. F. Example")
     record = ref("Lantern Harbour", "R.F. Example")
 
+    assert title_and_creator_exact(target, record)
+    assert level_admission(
+        level,
+        target.title,
+        target.creators,
+        record.title,
+        record.creators,
+        omnibus_against_volume=False,
+        contradicted=False,
+    ) == LevelAdmission(EXACT, "work_identity:title_and_creator_exact")
     assert admitting_level(level, target, record) is EXACT
     assert admitting_level(level, target, record, fold_initials=False) is None
     for fold, expected in (
@@ -565,6 +575,16 @@ def test_entry_points_reject_a_level_or_flag_outside_the_closed_set() -> None:
             "Lantern Harbour",
             (ALDER,),
             omnibus_against_volume=False,
+            contradicted=0,  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="input is invalid"):
+        level_admission(
+            WIDE,
+            "Lantern Harbour",
+            (ALDER,),
+            "Lantern Harbour",
+            (ALDER,),
+            omnibus_against_volume=False,
             contradicted=False,
             fold_initials=1,  # type: ignore[arg-type]
         )
@@ -584,6 +604,34 @@ def test_entry_points_reject_a_level_or_flag_outside_the_closed_set() -> None:
         ("The Synthetic Saga", "The Synthetic Saga", False),
         ("The Synthetic Saga: Books 1-3", "The Synthetic Saga: Books 4-6", False),
         ("The Synthetic Saga, Book 1", "The Synthetic Saga", False),
+        # #2545: a volume that states its one position in a series named with a
+        # collection word is still that volume.
+        ("The First Voyage (Synthetic Trilogy, #1)", "The First Voyage", False),
+        ("The First Voyage (The Books of Synth, #1)", "The First Voyage", False),
+        ("The First Voyage (Synthetic Trilogy, Book 2)", "The First Voyage", False),
+        ("The First Voyage (Synthetic Trilogy Vol. 2)", "The First Voyage", False),
+        (
+            "The First Voyage (Synthetic Trilogy, #1)",
+            "The First Voyage (Synthetic Trilogy, #1) (Unabridged)",
+            False,
+        ),
+        ("Voyage Omnibus (Synthetic Trilogy, #1) (Unabridged)", "Voyage", True),
+        ("The First Voyage (Synthetic Trilogy)", "The First Voyage", True),
+        ("The Voyages (Synthetic Trilogy, #1-3)", "The Voyages", True),
+        ("The Voyages (Synthetic Trilogy, Books 1 - 3)", "The Voyages", True),
+        ("The Voyages (Synthetic Trilogy, Books 1 & 2)", "The Voyages", True),
+        ("The Voyages (Synthetic Trilogy, 1979)", "The Voyages", True),
+        ("The Voyages (Synthetic Trilogy 3)", "The Voyages", True),
+        ("The Voyages (Books One to 3)", "The Voyages", True),
+        ("The Voyages (Books One, Two & Book 3)", "The Voyages", True),
+        ("The Voyages (Books One thru Book 3)", "The Voyages", True),
+        ("The Voyages (Three Books in One, Volume 1)", "The Voyages", True),
+        ("The Voyages (Synthetic Trilogy Boxset, #1)", "The Voyages", True),
+        ("The Voyages (Synthetic Trilogy Books I-III, #1)", "The Voyages", True),
+        ("The Voyages (The Books of Synth Boxset, #1)", "The Voyages", True),
+        ("The Voyages (The Books of Synth I to III, #1)", "The Voyages", True),
+        ("The Voyages (Synthetic Omnibus, #1)", "The Voyages", True),
+        ("The Voyages Omnibus (Synthetic Trilogy, #1)", "The Voyages", True),
     ),
     ids=(
         "books_range",
@@ -595,6 +643,28 @@ def test_entry_points_reject_a_level_or_flag_outside_the_closed_set() -> None:
         "neither",
         "both",
         "one_book",
+        "series_named_trilogy_position",
+        "series_named_books_position",
+        "series_named_trilogy_book",
+        "series_named_trilogy_vol",
+        "series_position_before_a_suffix",
+        "omnibus_before_a_suffix",
+        "series_named_trilogy_no_position",
+        "position_range",
+        "books_spaced_range",
+        "two_books",
+        "trilogy_year",
+        "trilogy_bare_number",
+        "spelled_range",
+        "spelled_range_marked",
+        "spelled_range_thru",
+        "books_in_one",
+        "trilogy_boxset",
+        "trilogy_books_range",
+        "books_of_boxset",
+        "books_of_range",
+        "omnibus_position",
+        "omnibus_title_in_series",
     ),
 )
 def test_omnibus_against_volume_is_closed_and_directional(

@@ -113,7 +113,6 @@ def test_store_runtime_wires_one_owner_reviewer_authority_to_http_and_cover(
         patch.object(
             composition, "store_runtime_configuration", return_value=configuration
         ),
-        patch.object(composition, "_store_first_preparation", return_value=False),
         patch.object(
             composition, "create_review_pipeline", return_value=preparation
         ) as create_pipeline,
@@ -266,7 +265,12 @@ def test_store_runtime_wires_one_owner_reviewer_authority_to_http_and_cover(
     repository.align_book_matching.assert_not_called()
     compose_application.call_args.kwargs["align_book_matching"](1_700_000_000)
     repository.align_book_matching.assert_called_once_with(
-        review.work_identity.value, 1_700_000_000
+        review.work_identity.value,
+        1_700_000_000,
+        # Only the configured libraries' cases (#2657).
+        libraries=tuple(
+            (library.connection, library.name) for library in configuration.libraries
+        ),
     )
     preparation.request_library_addition.assert_not_called()
     preparation.request.assert_not_called()
@@ -1035,13 +1039,6 @@ def test_exact_schema_only_kill_boundary_restarts_setup_without_generic_recovery
     )
 
 
-def test_first_preparation_presentation_survives_restart_debt_acknowledgement() -> None:
-    assert composition._store_first_preparation("store", ("setup_complete",), False)
-    assert composition._store_first_preparation("store", (), True)
-    assert not composition._store_first_preparation("store", (), False)
-    assert not composition._store_first_preparation("file", ("setup_complete",), True)
-
-
 def test_setup_mount_reachability_is_exact_bounded_and_directory_only(
     tmp_path: Path,
 ) -> None:
@@ -1089,7 +1086,6 @@ def test_first_preparation_marker_survives_settings_edit_and_repository_reopen(
 ) -> None:
     database = tmp_path / "application.sqlite3"
     repository = composition.open_repository(database)
-    assert not repository.has_first_boot_preparation()
     settings = OwnerSettingsDocument.model_validate(
         {
             "schema_version": OWNER_SETTINGS_SCHEMA,
@@ -1166,6 +1162,28 @@ def test_first_preparation_marker_survives_settings_edit_and_repository_reopen(
         assert not acknowledged.has_first_boot_preparation()
     finally:
         acknowledged.close()
+
+
+def test_a_store_with_no_scan_yet_still_has_its_first_preparation_to_show(
+    tmp_path: Path,
+) -> None:
+    """A stop between saving setup and recording its first scan leaves it so."""
+    repository = composition.open_repository(tmp_path / "application.sqlite3")
+    try:
+        assert repository.has_first_boot_preparation()
+        repository._connection.execute(  # noqa: SLF001 - a store regenerated since
+            "INSERT INTO derived_regenerations(derived_epoch_before,"
+            "derived_epoch_after,derived_version_before,derived_version_after,"
+            "derived_schema_digest_before,derived_schema_digest_after,"
+            "ledger_format_version_before,ledger_format_version_after,build_version,"
+            "started_at,finished_at,backup_sha256,decision_ordinal_hwm,"
+            "retire_pending,counts_document) "
+            "VALUES(0,1,1,1,?,?,1,1,'test',1,1,?,0,0,'{}')",
+            ("a" * 64, "b" * 64, "c" * 64),
+        )
+        assert not repository.has_first_boot_preparation()
+    finally:
+        repository.close()
 
 
 def test_normal_store_scan_history_never_becomes_first_preparation(

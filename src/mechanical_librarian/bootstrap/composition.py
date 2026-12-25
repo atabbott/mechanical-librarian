@@ -2381,11 +2381,7 @@ def compose_store_runtime_generation(
         review = configuration.review
         if review is None:
             raise ConfigurationError("review configuration is unavailable")
-        first_boot = first_boot or _store_first_preparation(
-            "store",
-            tuple(settings_view.document.pending_restart),
-            repository.has_first_boot_preparation(),
-        )
+        first_boot = first_boot or repository.has_first_boot_preparation()
         owner_password = (
             StoreOwnerPassword(settings_store)
             if activation is None
@@ -2610,7 +2606,12 @@ def _compose_review_generation(
                 reviewer_access,
             ),
             align_book_matching=partial(
-                repository.align_book_matching, review.work_identity.value
+                repository.align_book_matching,
+                review.work_identity.value,
+                libraries=tuple(
+                    (library.connection, library.name)
+                    for library in configuration.libraries
+                ),
             ),
             settings_activation=None if activation is None else activation.activate,
             first_boot=first_boot,
@@ -3076,9 +3077,7 @@ def run_review_server(
                 ),
                 password_change=None,
                 retry="managed_by_file",
-                first_boot=_store_first_preparation(
-                    "file", (), repository.has_first_boot_preparation()
-                ),
+                first_boot=False,
                 acknowledge_first_boot=None,
                 activation=None,
                 activity_documents=documents,
@@ -3129,17 +3128,6 @@ def run_review_server(
             except Exception as shutdown_error:
                 error.add_note(f"further shutdown failure: {shutdown_error!r}")
             raise
-
-
-def _store_first_preparation(
-    authority: str,
-    pending_restart: tuple[str, ...],
-    marked_preparation: bool,
-) -> bool:
-    """Keep the setup-started presentation across normal-process restarts."""
-    return authority == "store" and (
-        "setup_complete" in pending_restart or marked_preparation
-    )
 
 
 def _bind_description_authority(

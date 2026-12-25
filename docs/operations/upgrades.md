@@ -118,6 +118,21 @@ once it is saved. If it goes on as a regeneration, that run's copy replaces
 the earlier one once it is saved. A plain index on a derived table added or
 removed by hand is put right the same way.
 
+### Working data the server refuses
+
+If the server refuses a database that is current for this build, because its
+working data no longer fits together, the container checks the database and
+rebuilds the working data before the server starts. It keeps a
+[restore point](#the-restore-point) and your choices. Preparation starts
+again from the beginning. If the check refuses the database, nothing changes
+and the start stops as before.
+
+This happens once per build. If the server still refuses the database, that
+start stops, and later starts show the [waiting page](#the-waiting-page) and
+change nothing. Restore your own backup of `/data` from before the upgrade.
+Do not put back the restore point from the rebuild. It holds the database as
+the server refused it, so the same stop comes back.
+
 ### Writes still under way
 
 A write the previous build sent but had not confirmed does not stop an
@@ -514,7 +529,7 @@ one device, and 100 in all, in any five minutes.
 | "/data/regeneration-backup is not a private folder Mechanical Librarian made. Move it out of /data, then restart the container." | Move the folder out of the volume, then restart. |
 | "Another container is using /data. When it stops, restart this one." | Let the other container or `regenerate-derived` run finish, or stop it, then restart. |
 | "This database was upgraded by a newer build. Start that build again, or put back the restore point. Upgrades has the steps." | As in [What is refused](#what-is-refused). |
-| "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your backup. |
+| "Mechanical Librarian could not check or upgrade the database, so nothing was changed. Restart the container to try again. If this page comes back, restore your backup of /data." | Restart once; if the page returns, restore your own backup of `/data`. After a rebuild at start, do not use the rebuild's restore point: see [Working data the server refuses](#working-data-the-server-refuses). |
 | "A database was partly moved to /data/set-aside/. Do not restore a backup. Free space on /data or fix its ownership, then restart the container to finish the move." | Free space, or give the runtime user ownership of `/data`, then restart. |
 | "Nothing has been changed yet. This upgrade resets what it cannot keep:" and a list | Read the list, enter the owner password and choose Finish upgrade. Mechanical Librarian starts a few minutes later, and the link on the next page opens it then. To keep everything as it is, start the previous build again. |
 | "This database has no owner password yet, so the upgrade cannot finish. Start the previous build, finish setup, then start this build again." | Start the previous build, finish setup there so the database has an owner password, then start this build again. |

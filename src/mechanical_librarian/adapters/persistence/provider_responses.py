@@ -230,14 +230,21 @@ class SQLiteProviderResponseStore:
                 self._rollback()
                 raise
 
-    def discard(self, adapter: str, digest: str) -> None:
-        """Remove one held answer its adapter no longer reads."""
+    def discard(
+        self, adapter: str, digest: str, *, fetched_by_us: int | None = None
+    ) -> None:
+        """Remove one held answer that no longer stands for its request.
+
+        With `fetched_by_us`, an answer fetched later is left, so an
+        observation that finishes late cannot undo a newer one.
+        """
         with self._lock:
             try:
                 self._connection.execute("BEGIN IMMEDIATE")
                 self._connection.execute(
-                    "DELETE FROM provider_responses WHERE adapter=? AND digest=?",
-                    (adapter, digest),
+                    "DELETE FROM provider_responses WHERE adapter=? AND digest=? "
+                    "AND (? IS NULL OR fetched_at_us<=?)",
+                    (adapter, digest, fetched_by_us, fetched_by_us),
                 )
                 self._connection.execute("COMMIT")
             except sqlite3.Error:

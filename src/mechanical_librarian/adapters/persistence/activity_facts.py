@@ -22,6 +22,7 @@ import sqlite3
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import Lock
@@ -69,7 +70,7 @@ Version = tuple[object, int]
 # A changed revision re-verifies this many previously admitted append-only rows
 # (ADR-0082, #1200); a new generation's start-up check reads every row.
 _REVERIFY_ROWS = 256
-# Each sweep advance also renders this many stored facts again (ADR-0117).
+# Each sweep advance also renders this many candidates again (ADR-0117).
 _RERENDER_FACTS = 16
 # The start-up check reads at most this many source rows in one read
 # transaction, and regroups as many pending candidates in one step.
@@ -472,7 +473,10 @@ def _bindings(
     elif table in {"owner_cover_selections", "automatic_cover_selections"}:
         dependency("cover_considerations", row["consideration_id"])
         aliases.add(_key("cover_identity", row["decision_id"]))
-        if table == "automatic_cover_selections":
+        if table == "owner_cover_selections":
+            dependency("human_identity", row["decision_id"])
+            candidate("cover_safeguard", row["selection_id"])
+        else:
             document = json.loads(json.loads(row["document"])["decision_document"])
             for name, field in (
                 ("review_cases", "review_case_id"),
@@ -955,6 +959,22 @@ class _Check:
 
 Project = Callable[[set[Candidate]], dict[Candidate, ActivityFact]]
 
+# How the borrower ends its application read before this store writes its own
+# file, set for one refresh. The file's commit makes its own fsyncs, and under
+# a rollback journal an open read holds off every writer of the application
+# database until it ends (#2518).
+_RELEASE: ContextVar[Callable[[], None] | None] = ContextVar(
+    "activity_fact_release", default=None
+)
+
+
+def _release_read() -> None:
+    """End the borrower's read, once: nothing reads its snapshot after this."""
+    release = _RELEASE.get()
+    if release is not None:
+        _RELEASE.set(None)
+        release()
+
 
 class ActivityFactStore:
     """One root-lifetime store over the private file at ``path``.
@@ -1068,8 +1088,10 @@ class ActivityFactStore:
         """Run ``write`` in one file transaction published by compare-and-swap.
 
         Raises ``_Lost`` when another borrower published since ``version``;
-        a counter that moved outside this store is a foreign write.
+        a counter that moved outside this store is a foreign write. The
+        borrower's read, if it gave a way to end it, ends first.
         """
+        _release_read()
         with self._held(writing=True) as db:
             if self._version != version:
                 raise _Lost
@@ -1172,6 +1194,7 @@ class ActivityFactStore:
         *,
         unchanged: Version | None = None,
         step: bool = False,
+        release: Callable[[], None] | None = None,
     ) -> ActivityFactStatus | None:
         """Admit this borrower's open read snapshot; None once disabled.
 
@@ -1184,7 +1207,25 @@ class ActivityFactStore:
         ``_PROJECT_CANDIDATES`` affected candidates are projected; the rest
         are published pending, with their facts removed, and a state with any
         pending serves nothing (#1225).
+
+        ``release``, when given, ends the borrower's read; it is called at
+        most once, just before this refresh first writes the file, and the
+        snapshot is not read after it (#2518).
         """
+        token = _RELEASE.set(release)
+        try:
+            return self._refresh_with(connection, project, borrower, unchanged, step)
+        finally:
+            _RELEASE.reset(token)
+
+    def _refresh_with(
+        self,
+        connection: sqlite3.Connection,
+        project: Project,
+        borrower: int,
+        unchanged: Version | None,
+        step: bool,
+    ) -> ActivityFactStatus | None:
         try:
             if not self._opened(connection):
                 return self._gone()
@@ -1549,6 +1590,7 @@ class ActivityFactStore:
     def _store_marks(self, version: int, marks: dict[str, tuple[int, int]]) -> None:
         """Record marks that moved while no fact changed, keeping the version,
         so what every borrower stamped at it stays current."""
+        _release_read()
         with self._held(writing=True) as db:
             if self._version != version:
                 raise _Lost
@@ -1656,30 +1698,44 @@ class ActivityFactStore:
         swept: Cursor,
         cursor: Cursor,
     ) -> ActivityFactStatus:
-        """Move the clean sweep on, and render its next stored facts again.
+        """Move the clean sweep on, and render its next candidates again.
 
         A stored fact whose document, search text or order key differs from
         what this snapshot renders is replaced, so a fact changed in the file
         outside the product is found within one lap (ADR-0117, decision 3).
+        The lap walks every candidate a witness names as well as every order
+        row, so a fact whose order row is gone is stored again too: the pages
+        and counts read from the order rows alone cannot show it missing.
         """
         with self._held() as db:
             if self._version != version:
                 raise _Lost
             after = self._facts_after
-            select = (
-                "SELECT o.kind,o.identity,"
-                + _FACT_COLUMNS
-                + _FACT_JOIN
-                + ("" if after is None else " WHERE (o.kind,o.identity)>(?,?)")
-                + " ORDER BY o.kind,o.identity LIMIT ?"
-            )
-            rows = db.execute(
-                select,
-                (_RERENDER_FACTS,) if after is None else (*after, _RERENDER_FACTS),
-            ).fetchall()
-            stored = {
-                (_text(row[0]), _text(row[1])): _stored_fact(row[2:]) for row in rows
-            }
+            where = "" if after is None else " WHERE (kind,identity)>(?,?)"
+            rows: set[tuple[object, object]] = set()
+            for table in ("facts_order", "witness_candidates"):
+                rows.update(
+                    db.execute(
+                        f"SELECT DISTINCT kind,identity FROM {table}{where} "
+                        "ORDER BY kind,identity LIMIT ?",
+                        (*(after or ()), _RERENDER_FACTS),
+                    )
+                )
+            keys = sorted(
+                (_blob(_text(kind)), _blob(_text(identity))) for kind, identity in rows
+            )[:_RERENDER_FACTS]
+            stored: dict[Candidate, ActivityFact | None] = {}
+            for key in keys:
+                row = db.execute(
+                    "SELECT "
+                    + _FACT_COLUMNS
+                    + _FACT_JOIN
+                    + " WHERE o.kind=? AND o.identity=?",
+                    key,
+                ).fetchone()
+                stored[_text(key[0]), _text(key[1])] = (
+                    None if row is None else _stored_fact(row)
+                )
         rendered = project(set(stored)) if stored else {}
         differing = {
             candidate
@@ -1701,9 +1757,7 @@ class ActivityFactStore:
                 if self._cursor == swept:
                     self._cursor = cursor
                 self._facts_after = (
-                    (rows[-1][0], rows[-1][1])
-                    if rows and len(rows) == _RERENDER_FACTS
-                    else None
+                    keys[-1] if keys and len(keys) == _RERENDER_FACTS else None
                 )
         return self._status(borrower, True, version)
 

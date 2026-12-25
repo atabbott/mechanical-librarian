@@ -44,7 +44,9 @@ a copy that holds no finished setup, a library whose media mount the file
 does not list, or a variable the install would refuse stops the report.
 
 [Rebuild checks](rebuild-checks.md) runs this report and the other read-only
-checks over one folder of copies.
+checks over one folder of copies. The
+[settled-library report](settled-library-report.md) embeds this report and
+says whether the install has finished its work.
 
 - `--mount-root NAME=PATH` (optional, repeatable) maps a configured mount to a
   host path, because the install's settings record container paths;

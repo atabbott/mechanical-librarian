@@ -367,7 +367,7 @@ def test_the_shipped_sqlite_cohort_is_every_plan_asserting_file() -> None:
 
     root = Path(__file__).resolve().parents[2]
     asserting = _plan_or_budget_files(root)
-    assert len(asserting) == 16
+    assert len(asserting) == 18
     targets = cohort_targets(root, "shipped-sqlite")
     assert sorted(Path(target) for target in targets) == asserting
     members = set(collect_cohort(root, "shipped-sqlite"))
@@ -1826,9 +1826,9 @@ def test_slow_partition_covers_the_actual_full_inventory() -> None:
     full = set(inventories["slow"])
     owner = set(inventories["slow-owner-browser"])
     remaining = set(inventories["slow-remaining"])
-    assert len(full) == 53
+    assert len(full) == 82
     assert len(owner) == 2
-    assert len(remaining) == 51
+    assert len(remaining) == 80
     assert owner.isdisjoint(remaining)
     assert owner | remaining == full
     assert all("test_owner_browser_responsiveness" in name for name in owner)
@@ -1942,13 +1942,13 @@ def _tier_streams(run: Any) -> tuple[bool, dict[str, Any], str]:
     return passed, decoded, tracebacks
 
 
-@pytest.mark.parametrize("tier", ("fast", "browser"))
+@pytest.mark.parametrize("tier", ("fast", "browser", "shipped-sqlite"))
 def test_parallel_workers_report_exactly_what_a_serial_run_reports(
     tmp_path: Path, tier: str
 ) -> None:
     """Dividing a cohort between workers changes its wall time and nothing else.
 
-    `fast` divides by file and `browser` by test functions, so both unit kinds
+    `browser` divides by test functions and the others by file, so both unit kinds
     are proved against the serial verdict, counts, failed identities, skips
     and traceback stream of the same real cohort.
     """
@@ -1986,6 +1986,30 @@ def test_parallel_workers_pass_a_passing_cohort_with_its_skips(
         "tests_run": 2,
         "tier": "fast",
     }
+
+
+def test_parallel_workers_load_the_library_path_the_tier_was_given(
+    tmp_path: Path,
+) -> None:
+    # The gate points `shipped-sqlite` at the image's library this way: ahead
+    # of the path the runner's interpreter needs to find its own library.
+    given = os.pathsep.join(
+        filter(None, (str(tmp_path), os.environ.get("LD_LIBRARY_PATH")))
+    )
+    targets = _module(
+        tmp_path,
+        "import os\n"
+        "def test_path() -> None:\n"
+        f"    assert os.environ['LD_LIBRARY_PATH'] == {given!r}\n",
+    )
+    with (
+        patch("scripts.run_test_tier.cohort_targets", return_value=targets),
+        patch.dict(os.environ, {"LD_LIBRARY_PATH": given}),
+    ):
+        passed, _, _ = _tier_streams(
+            lambda: run_cohort_in_parallel(Path.cwd(), "shipped-sqlite", 2)
+        )
+    assert passed is True
 
 
 def test_a_unit_that_cannot_import_refuses_the_parallel_tier(tmp_path: Path) -> None:
@@ -2083,6 +2107,9 @@ def test_merged_units_refuse_duplicates_omissions_and_emptiness() -> None:
         ["browser", "--workers", "2", "--record-timings"],
         ["browser", "--shard", "1/3", "--record-timings"],
         ["slow", "--record-timings"],
+        ["shipped-sqlite", "--workers", "2", "--shard", "1/2"],
+        ["shipped-sqlite", "--workers", "2", "--record-timings"],
+        ["shipped-sqlite", "--workers", "2", "--test-timeout-seconds", "9"],
         ["fast", "--workers", "2", "--shard", "1/4", "--record-timings"],
     ),
 )
@@ -2101,6 +2128,15 @@ def test_shards_together_run_every_fast_file_exactly_once(count: int) -> None:
     shards = [_shard_units(root, units, index, count) for index in range(1, count + 1)]
     assert all(shards)
     assert sorted(unit for shard in shards for unit in shard) == sorted(units)
+
+
+def test_the_shipped_sqlite_tier_starts_its_slow_file_first() -> None:
+    # It takes nearly half the tier, so started last it would run alone.
+    root = Path(__file__).parents[2]
+    units, _ = _parallel_units(root, "shipped-sqlite")
+    ordered = _shard_units(root, units, 1, 1)
+    assert sorted(ordered) == sorted(units)
+    assert ordered[0] == (str(root / "tests/slow/test_review_read_indexes.py"),)
 
 
 def test_shards_balance_on_recorded_time_and_estimate_unrecorded_files(

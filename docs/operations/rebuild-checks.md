@@ -3,6 +3,7 @@
 `scripts/rebuild_checks.py` runs the read-only workbench checks over one
 folder of copies and saves each result in a new owner-only folder: the
 [cold-start report](cold-start-report.md), the
+[settled-library report](settled-library-report.md), the
 [work-route measurement](work-route-measurement.md), the
 [match-dropout measurement](match-dropout-measurement.md), the
 [Hardcover series sample](hardcover-series-sample.md) and, when the checkout
@@ -21,7 +22,7 @@ Put the copies in one folder you own, named as they are in the install:
 | `config.json` | `/data/config.json` | When the install has one. It then decides the settings. |
 | `environment.txt` | The container's variables, saved with the command below | When settings are saved in the app. |
 | `review-bootstrap.json` | `review-bootstrap.json` beside `compose.yaml` | In place of `environment.txt`, when the install mounts that file. |
-| `provider-recovery.sqlite` | `/data/private/provider-recovery.sqlite` | For the cold-start report's recovery figures. Without it they are `null`. |
+| `provider-recovery.sqlite` | `/data/private/provider-recovery.sqlite` | For the cold-start report's recovery figures and the settled-library report's quiet and settled flags. Without it they are `null`. |
 
 The files in `/data` belong to the container's user (UID 65532) with mode
 0600, and so does a `review-bootstrap.json`. With Docker Desktop the volume is
@@ -88,6 +89,7 @@ uv run python scripts/rebuild_checks.py --copies ~/ml-copies --output ~/ml-resul
 | File | Check |
 | --- | --- |
 | `cold-start-report.json` | The cold-start report, read with `config.json` when the copies hold it, otherwise with `environment.txt` or `review-bootstrap.json`. |
+| `settled-library-report.json` | The settled-library report, read with the same copies. |
 | `work-route-measurement.json` | The work-route measurement. |
 | `work-route-provenance.json` | The work-route measurement's provenance fragment (`--provenance`). |
 | `match-dropout-measurement.json` | The match-dropout measurement. |

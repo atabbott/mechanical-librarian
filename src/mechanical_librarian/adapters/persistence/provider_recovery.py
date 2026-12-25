@@ -1764,7 +1764,12 @@ class SQLiteProviderRecoveryStore:
         job is scheduled while it waits, or runs, under a current-generation
         scope that is waiting, checking or fanning out; a dormant scope waits
         for the owner and an exhausted one for nothing, so neither is a promise
-        that the work will be checked again (#1407).
+        that the work will be checked again (#1407). A claim counts its attempt
+        and takes only a job below the fifth, so a job waiting at five is given
+        up by the next claim, while one running at five is being looked up
+        (#2343). A source that has failed its last checks gives its spent jobs
+        back once it has no other left (#2206), so there one waiting at five
+        counts.
 
         Enrollment keys a job's member by its package report, so the read seeks
         each live scope's primary key by report id rather than scanning every
@@ -1794,7 +1799,8 @@ class SQLiteProviderRecoveryStore:
                     "AND j.scope=h.scope AND j.generation=h.generation "
                     "AND j.member_id=json_extract(wanted.value,'$[3]') "
                     "WHERE h.state IN ('waiting','checking','fanout') "
-                    "AND j.state IN ('queued','running') "
+                    "AND (j.state='running' OR (j.state='queued' AND (j.attempt<5 "
+                    "OR (h.state='waiting' AND h.attempt=5)))) "
                     "AND j.target_connection=json_extract(wanted.value,'$[0]') "
                     "AND j.library=json_extract(wanted.value,'$[1]') "
                     "AND j.item=json_extract(wanted.value,'$[2]') "

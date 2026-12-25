@@ -309,8 +309,10 @@ Ebook automatic title replacement has three qualified operations:
 A supported title that stays the same records one Automatic no-change decision
 with no write or plan, so the checks before a write do not apply
 ([ADR-0079](../architecture/decisions/0079-supported-title-preservation-and-recovery.md)).
-When the only eligible title equals the current one, it is kept this way only
-if both cite the same evidence and neither is part of a combination.
+When the only eligible title equals the current one, in any letter case, it is
+kept this way only if both cite the same evidence and neither is part of a
+combination. Otherwise it stays your choice. When the current title and a
+different one each have enough support to be chosen, the title is your choice.
 
 When the ISBN and title explicitly conflict on something material, the title
 stays your choice even if a proposed value equals the current title. Automatic
@@ -640,6 +642,8 @@ automatic subtitle split keeps the removed text. The removed text is read in
 parts split at the same separators, including an underscore and a space
 ("Title_ A Saga Novel"). A series named only by a subtitle label such as
 "Saga, Book 4" counts as one this book states.
+A label in a language other than English counts, whether a volume word with a
+number ("Band 3", "Книга 3", "3. kötet") or a counted volume ("第3巻").
 
 When the recording stays unresolved but each source fully identifies the work,
 some work fields are still yours to choose. They are description, genres,

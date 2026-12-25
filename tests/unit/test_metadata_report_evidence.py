@@ -3511,3 +3511,35 @@ def test_the_report_reader_refuses_an_open_final_host(change: str) -> None:
         }[change]
     with pytest.raises(ReportValueError):
         MetadataReport.from_json(json.dumps(document))
+
+
+@pytest.mark.parametrize(
+    ("second", "agrees"),
+    ((("B000000001",), False), (("B000000001", "B000000002"), True)),
+    ids=("same_record", "another_product"),
+)
+def test_one_record_behind_two_connections_is_no_narrator_agreement(
+    second: tuple[str, ...], agrees: bool
+) -> None:
+    """Connecting a source twice adds no second product (#2697)."""
+    from mechanical_librarian.domain.proposal_set import narrator_candidate_set_agrees
+
+    first = recording_lookup_report(asins=("B000000001",))
+    again = recording_lookup_report(provider="catalogue_again", asins=second)
+    report = MetadataReport.create(
+        target=first.target,
+        file=first.file,
+        local_claims=first.local_claims,
+        local_reasons=first.local_reasons,
+        providers=(first.providers[0], again.providers[0]),
+        audio=first.audio,
+    )
+    references = tuple(
+        claim.reference
+        for provider in report.providers
+        for candidate in provider.recording_lookup_candidates
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.CONTRIBUTOR
+    )
+
+    assert narrator_candidate_set_agrees(report, references) is agrees

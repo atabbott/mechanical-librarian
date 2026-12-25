@@ -20,9 +20,14 @@ from mechanical_librarian.application.configuration import (
     ReviewBootstrapUnavailable,
     StartupVariablesRefused,
 )
-from mechanical_librarian.application.metadata_report import PersistedStateRefusal
+from mechanical_librarian.application.metadata_report import (
+    MetadataReportError,
+    PersistedStateRefusal,
+)
 from mechanical_librarian.application.regenerate_derived import (
+    rebuild_refused_on_start,
     regenerate_derived,
+    start_rebuilding_refused,
     upgrade_on_start,
     wait_for_upgrade,
 )
@@ -32,6 +37,7 @@ from mechanical_librarian.bootstrap.composition import (
 )
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
 from mechanical_librarian.infrastructure.first_boot import (
+    FirstBootError,
     VolumeUnrecognised,
     select_first_boot_mode,
 )
@@ -126,7 +132,20 @@ def _serve() -> None:
         lambda waiting: serve_upgrade_waiting(CONFIG, HOST, PORT, waiting),
     ):
         return
+    start_rebuilding_refused(
+        _start_server,
+        lambda: rebuild_refused_on_start(
+            store, configuration=lambda: load_configuration_file(CONFIG)
+        ),
+        refused=store.open_refuses,
+        refusals=(MetadataReportError, FirstBootError),
+        serve_waiting=lambda waiting: serve_upgrade_waiting(
+            CONFIG, HOST, PORT, waiting
+        ),
+    )
 
+
+def _start_server() -> None:
     def complete_store() -> bool:
         repository = open_repository(
             DATABASE, create=False, recover_stale_bindings=True

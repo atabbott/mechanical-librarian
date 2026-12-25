@@ -338,7 +338,7 @@ class FakeAudiobookshelf:
     finds the book changed. `writes` records every PATCH and POST it accepts.
     """
 
-    def __init__(self, media_root: Path) -> None:
+    def __init__(self, media_root: Path, port: int = 0) -> None:
         self.items: dict[str, dict[str, object]] = {}
         self.covers: dict[str, bytes] = {}
         self.writes: list[str] = []
@@ -347,7 +347,7 @@ class FakeAudiobookshelf:
         for index, book in enumerate(BOOKS):
             self.items[book.item_id] = _library_item(index, book, media_root)
             self.covers[book.item_id] = cover_image(book, book.current_cover_size)
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self))
+        self._server = ThreadingHTTPServer(("127.0.0.1", port), _handler(self))
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
 
     @property
@@ -365,6 +365,10 @@ class FakeAudiobookshelf:
     def edit_on_next_read(self, item_id: str, title: str) -> None:
         with self._lock:
             self._edits[item_id] = title
+
+    def forget_edits(self) -> None:
+        with self._lock:
+            self._edits.clear()
 
     def read_item(self, item_id: str) -> bytes | None:
         with self._lock:
@@ -800,7 +804,7 @@ def demo_remote_cover(
 
 # ---------------------------------------------------------------- the service
 
-_PROVIDER_CLIENTS = (
+PROVIDER_CLIENTS = (
     "audible_catalog_client",
     "audiosilo_client",
     "audnexus_client",
@@ -813,10 +817,10 @@ _PROVIDER_CLIENTS = (
 )
 
 
-def serve(root: Path, port: int, assets: Path | None) -> None:
-    """Run the real service over the demo until it is stopped (the child)."""
+@contextmanager
+def demo_service(root: Path, port: int, assets: Path | None) -> Iterator[None]:
+    """Point the real service in this process at the demo library."""
 
-    data = root / "data"
     bootstrap = ReviewBootstrap(
         schema_version=REVIEW_BOOTSTRAP_SCHEMA,
         canonical_origin=f"http://127.0.0.1:{port}",
@@ -831,7 +835,7 @@ def serve(root: Path, port: int, assets: Path | None) -> None:
     )
     transport = httpx.MockTransport(provider_answer)
     with ExitStack() as stack:
-        for name in _PROVIDER_CLIENTS:
+        for name in PROVIDER_CLIENTS:
             client = functools.partial(getattr(composition, name), transport=transport)
             stack.enter_context(patch.object(composition, name, client))
         for module in (cover_evidence_observer, owner_previews):
@@ -850,6 +854,14 @@ def serve(root: Path, port: int, assets: Path | None) -> None:
                 functools.partial(_fixed_bootstrap, bootstrap),
             )
         )
+        yield
+
+
+def serve(root: Path, port: int, assets: Path | None) -> None:
+    """Run the real service over the demo until it is stopped (the child)."""
+
+    data = root / "data"
+    with demo_service(root, port, assets):
         composition.run_review_server(
             data / "config.json",
             data / "application.sqlite3",
@@ -957,6 +969,77 @@ def _stop(child: subprocess.Popen[bytes]) -> None:
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait()
+
+
+def _step(client: httpx.Client, path: str, body: Mapping[str, object]) -> None:
+    """Send one setup step at the current revision."""
+
+    state = client.get("/api/setup/state")
+    assert state.status_code == 200, state.text
+    client.headers["x-csrf-token"] = state.json()["csrf_token"]
+    response = client.post(
+        path, json={"expected_revision": state.json()["revision"], **body}
+    )
+    assert response.status_code in (200, 202), (path, response.text)
+
+
+def set_up_demo(client: httpx.Client, demo: RunningDemo) -> None:
+    """Take the running demo through first setup and start its preparation."""
+
+    claim = client.get("/api/setup/claim").json()
+    login = client.post(
+        "/api/setup/session",
+        headers={"x-setup-nonce": claim["nonce"]},
+        json={
+            "password": OWNER_PASSWORD,
+            "confirmation": OWNER_PASSWORD,
+            "expected_revision": claim["revision"],
+            "claim_token": demo.claim_token,
+        },
+    )
+    assert login.status_code == 200, login.text
+    connection = {
+        "name": "primary",
+        "endpoint": demo.audiobookshelf.endpoint,
+        "key": AUDIOBOOKSHELF_KEY,
+    }
+    _step(client, "/api/setup/connect", connection)
+    library = {"name": "books", "library_id": LIBRARY_ID, "media_kind": "book"}
+    _step(client, "/api/setup/libraries", {"libraries": [library]})
+    open_library = {
+        "name": "open",
+        "adapter": "open_library",
+        "enabled": True,
+        "cover_enabled": True,
+        "contact_email": CONTACT_EMAIL,
+        "key": None,
+    }
+    google_books = {
+        "name": "google",
+        "adapter": "google_books",
+        "enabled": True,
+        "cover_enabled": False,
+        "contact_email": None,
+        "key": GOOGLE_BOOKS_KEY,
+    }
+    _step(client, "/api/setup/providers", {"providers": [open_library, google_books]})
+    _step(client, "/api/setup/reviewer", {"outcome": "skipped"})
+    _step(client, "/api/setup/kick-off", {})
+
+
+def prepared_state(client: httpx.Client) -> str:
+    """How the first preparation ended, once it has."""
+
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        response = client.get("/api/v1/review-preparation")
+        if response.status_code == 200:
+            presentation = response.json()["presentation"] or {}
+            state = presentation.get("state", "")
+            if state.startswith("completed"):
+                return str(state)
+        time.sleep(1)
+    raise AssertionError("preparation did not finish in 180 seconds")
 
 
 def main(arguments: list[str] | None = None) -> None:

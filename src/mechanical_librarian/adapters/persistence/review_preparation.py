@@ -55,7 +55,7 @@ import hashlib
 import re
 import sqlite3
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from typing import cast
 
@@ -90,7 +90,10 @@ from mechanical_librarian.adapters.persistence.transactions import (
     local_operation,
 )
 from mechanical_librarian.application.catalogue import CatalogueEntry
-from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.metadata_report import (
+    CurrentnessError,
+    MetadataReportError,
+)
 from mechanical_librarian.application.review_pipeline import (
     DISCOVERY_FAILURE_CODES,
     PipelineAction,
@@ -358,6 +361,7 @@ def request_matching_check(
     *,
     updated_at: int,
     review_case_id: str | None = None,
+    libraries: Collection[tuple[str, str]] | None = None,
 ) -> None:
     """Check current cover comparisons against Book matching (#1355).
 
@@ -379,7 +383,13 @@ def request_matching_check(
     fields were reconciled at another level waits for this check, which
     reconciles it (#1355, amendment 5). ``review_case_id`` checks only that
     case: a refused decision asks for its own case's check again, ahead of
-    nothing (amendment 4).
+    nothing (amendment 4). ``libraries``, the (connection, library) pairs
+    Settings lists, leaves the works of any other library alone: checking a
+    removed library's works reopens its closed scan, which stays open until
+    preparation recovers in the generation that save starts, and the
+    library's addition, if it is added back before then, conflicts with it
+    (#2657). A library added back is checked when it is enrolled: when the
+    save that adds it takes effect, or at Resume while preparation is paused.
     """
     connection.execute(
         "UPDATE review_preparation_owner_control SET work_identity_level=? WHERE singleton=1",
@@ -388,9 +398,17 @@ def request_matching_check(
     rows = connection.execute(
         "SELECT DISTINCT w.work_id,w.scan_id,w.stage,w.state,"
         "w.review_case_id=c.review_case_id AND w.proposal_set_id=c.proposal_set_id "
-        "AND w.report_id=c.report_id,c.review_case_id,c.proposal_set_id,c.report_id "
+        "AND w.report_id=c.report_id,c.review_case_id,c.proposal_set_id,c.report_id,"
+        "w.connection_name,w.library_name "
         + _MATCHING_UNCHECKED_SQL
         + "AND w.state IN ('complete','failed','stale') "
+        # A library added back while preparation is paused is enrolled at
+        # Resume, which checks its works then: checking them now would reopen
+        # its old scan before it is enrolled (#2569).
+        + "AND NOT EXISTS(SELECT 1 FROM review_preparation_presentation AS deferred "
+        "WHERE deferred.row_kind='deferred_enrollment' "
+        "AND deferred.connection_name=w.connection_name "
+        "AND deferred.library_name=w.library_name) "
         + ("" if review_case_id is None else "AND c.review_case_id=? ")
         + "ORDER BY w.work_id",
         (work_identity_level, work_identity_level)
@@ -398,7 +416,20 @@ def request_matching_check(
     ).fetchall()
     projections: list[tuple[str, str]] = []
     retried_scans: set[str] = set()
-    for work_id, scan_id, stage, state, same_case, case_id, proposal, report in rows:
+    if libraries is not None:
+        listed = frozenset(libraries)
+        rows = [row for row in rows if (row[8], row[9]) in listed]
+    for (
+        work_id,
+        scan_id,
+        stage,
+        state,
+        same_case,
+        case_id,
+        proposal,
+        report,
+        *_,
+    ) in rows:
         if same_case and (
             (stage, state) == ("complete", "complete")
             or (stage == "projection" and state in {"failed", "stale"})
@@ -1031,6 +1062,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         self._current_resolved_metadata_policy = current_resolved_metadata_policy
         self._check_published_cover = check_published_cover
         self._review_pipeline_claim: PipelineAction | None = None
+        # Set with the claim an extraction prepares, and known only once that
+        # publication has committed (#2349).
+        self._extraction_ending = False
         self._extraction_ended = False
         self._claim_owner: Callable[[PipelineAction | None], None] | None = None
         self._pending_claim: tuple[PipelineAction | None] | None = None
@@ -1063,11 +1097,14 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         finally:
             self._publication_admitted = False
             self._pending_claim = None
+            self._extraction_ending = False
 
     def commit_review_pipeline_claim(self) -> None:
         """Transfer the prepared receipt before post-commit reads or releases."""
         pending = self._pending_claim
         self._pending_claim = None
+        self._extraction_ended = self._extraction_ending
+        self._extraction_ending = False
         if pending is not None and self._claim_owner is not None:
             self._claim_owner(pending[0])
 
@@ -1484,7 +1521,10 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ),
         ).fetchone()
         if row is None:
-            raise MetadataReportError("provider retry staging is stale")
+            # Another lane took the work back to prepare, so this answer no
+            # longer has settled work to attach to, even while the current
+            # report has not changed yet (#2316).
+            raise CurrentnessError("provider retry staging is stale")
         if (
             self._connection.execute(
                 "UPDATE review_preparation_work SET stage='provider',state='queued',attempt=0,"
@@ -1504,7 +1544,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ).rowcount
             != 1
         ):
-            raise MetadataReportError("provider retry staging changed")
+            raise CurrentnessError("provider retry staging changed")
         _join_latest_scan(self._connection, (row[0],))
         _reopen_latest_scan(self._connection, row[0], staged_at)
         follow_requeued_works(self._connection, (row[0],), staged_at)
@@ -1545,12 +1585,28 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
     @local_operation
     def provider_retry_awaits_discovery(self, work_id: str) -> bool:
         """Whether queued work waits on its scan's discovery to be claimable."""
+        return self._queued_retry_waits(
+            work_id,
+            "JOIN review_preparation_scans s ON s.scan_id=w.scan_id "
+            "AND s.state IN ('queued','discovering')",
+        )
+
+    @local_operation
+    def provider_retry_awaits_target(self, work_id: str) -> bool:
+        """Whether queued work waits on its paused target connection (#2336)."""
+        return self._queued_retry_waits(
+            work_id,
+            "JOIN review_preparation_connection_conditions c "
+            "ON c.connection_name=w.connection_name "
+            "AND c.state IN ('paused','checking')",
+        )
+
+    def _queued_retry_waits(self, work_id: str, waits_on: str) -> bool:
+        """Whether `waits_on`, one of the joins above, finds the queued work."""
         try:
             row = self._connection.execute(
-                "SELECT 1 FROM review_preparation_work w "
-                "JOIN review_preparation_scans s ON s.scan_id=w.scan_id "
-                "WHERE w.work_id=? AND w.state='queued' "
-                "AND s.state IN ('queued','discovering')",
+                f"SELECT 1 FROM review_preparation_work w {waits_on} "
+                "WHERE w.work_id=? AND w.state='queued'",
                 (work_id,),
             ).fetchone()
         except sqlite3.Error as error:
@@ -2730,7 +2786,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             )
         self._settle_extracted_transition_item(action, report_id, completed_at)
         refresh_preparation_work(self._connection, action.action_id, completed_at)
-        self._extraction_ended = kept or provider_failure_code in {
+        self._extraction_ending = kept or provider_failure_code in {
             "evidence_only",
             "authentication",
             "configuration",

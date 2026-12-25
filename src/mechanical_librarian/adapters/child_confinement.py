@@ -111,10 +111,10 @@ _MACHINES = {
         refused=(41, 53, 425, 426, 427, 101, 310, 311, 434, 438, 272, 308, 57, 58)
         + (321, 298, 323, 250, 248, 249)
         # Changes Landlock never covers (or covers only from ABI 3): truncate,
-        # chmod, fchmod, fchmodat, fchmodat2, chown, fchown, lchown, fchownat,
+        # ftruncate, chmod, fchmod, fchmodat, fchmodat2, chown, fchown, lchown, fchownat,
         # utime, utimes, futimesat, utimensat, setxattr, lsetxattr, fsetxattr,
         # setxattrat, removexattr, lremovexattr, fremovexattr, removexattrat.
-        + (76, 90, 91, 268, 452, 92, 93, 94, 260, 132, 235, 261, 280)
+        + (76, 77, 90, 91, 268, 452, 92, 93, 94, 260, 132, 235, 261, 280)
         + (188, 189, 190, 463, 197, 198, 199, 466)
         # Signals to another process: kill, tkill, rt_sigqueueinfo,
         # rt_tgsigqueueinfo, pidfd_send_signal. `tgkill` is allowed only to
@@ -137,7 +137,7 @@ _MACHINES = {
         # (fork, vfork, chmod, chown, lchown, utime, utimes, futimesat).
         refused=(198, 199, 425, 426, 427, 117, 270, 271, 434, 438, 97, 268)
         + (280, 241, 282, 219, 217, 218)
-        + (45, 52, 53, 452, 55, 54, 88)
+        + (45, 46, 52, 53, 452, 55, 54, 88)
         + (5, 6, 7, 463, 14, 15, 16, 466)
         + (129, 130, 138, 240, 424),
     ),

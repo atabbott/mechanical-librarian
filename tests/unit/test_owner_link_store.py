@@ -41,6 +41,10 @@ from mechanical_librarian.domain.owner_link import (
 )
 from mechanical_librarian.domain.proposal_set import POLICY_VERSION
 from mechanical_librarian.domain.reviewer_access import REVIEWER_ACCESS_SCHEMA
+from mechanical_librarian.domain.shadow_decision import (
+    DECISION_POLICY_SHA256,
+    DECISION_POLICY_VERSION,
+)
 from tests.support.metadata_report_schemas import (
     PRE_2038_COVER_SELECTION_AUTHORITIES_SQL,
     PRIOR_FOLLOWS_HUMAN_DECISIONS_SQL,
@@ -786,6 +790,22 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             name,
             getattr(schema, name).replace(
                 f"'{POLICY_VERSION}'", "'fixed-conservative-v48'"
+            ),
+        )
+    # Its decision CHECKs named decision policy v29, before titles that could
+    # replace each other were left to the owner (#2634).
+    for name in ("_SHADOW_DECISION_OUTCOMES_SQL", "_LEVEL_DECISION_NOTES_SQL"):
+        monkeypatch.setattr(
+            schema,
+            name,
+            getattr(schema, name)
+            .replace(
+                f"'{DECISION_POLICY_VERSION}'",
+                "'deterministic-shadow-decision-policy-v29'",
+            )
+            .replace(
+                f"'{DECISION_POLICY_SHA256}'",
+                "'28a3b5cb36f06d96bdbc3bb21066dd5ed4dbd7e600423429eac3e6e2d96c8a04'",
             ),
         )
     open_repository(path).close()

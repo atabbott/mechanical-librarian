@@ -23,6 +23,20 @@ from mechanical_librarian.domain.metadata_report import (
 )
 
 
+def one_text_form(value: object) -> object:
+    """A value with its text in one Unicode form and spacing (#2670).
+
+    The library keeps text as it was typed or tagged, so a decision that reads
+    a current value literally reads it through this form. Letter case and
+    every other spelling stay, and anything but text is returned as it is.
+    """
+    if type(value) is dict:
+        return {key: one_text_form(member) for key, member in value.items()}
+    if type(value) is str:
+        return " ".join(unicodedata.normalize("NFC", value).split())
+    return value
+
+
 def canonical_text(destination: TargetDestination, value: str) -> str:
     """Return the proposal evaluator's comparison form for one text field.
 
@@ -55,12 +69,17 @@ def _comparison_title(value: str) -> str:
     not checked again; a value of nothing else compares as empty. Text without
     them reads exactly as before.
     """
-    folded = "".join(
-        character for character in value if unicodedata.category(character) != "Cf"
-    )
+    folded = without_format_characters(value)
     if folded == value:
         return normalize_title(value).casefold()
     return " ".join(unicodedata.normalize("NFC", folded).split()).casefold()
+
+
+def without_format_characters(value: str) -> str:
+    """Drop the characters that show nothing on their own (#2359)."""
+    return "".join(
+        character for character in value if unicodedata.category(character) != "Cf"
+    )
 
 
 # A closed boilerplate heading a synopsis may open with, alone on its first
@@ -731,6 +750,7 @@ __all__ = [
     "genre_alternative_immaterial",
     "marketing_copy",
     "mostly_quoted_praise",
+    "one_text_form",
     "plain_audiobook_synopsis",
     "promotional_announcement",
     "recognized_synopsis_placeholder",

@@ -2011,7 +2011,6 @@ def test_a_file_root_holds_one_store_for_the_process(tmp_path: Path) -> None:
             "load_owner_password_binding",
             "SQLiteProviderRecoveryStore",
             "_compose_reviewer_access",
-            "_store_first_preparation",
             "_provider_pacers",
             "create_review_pipeline",
             "compose_continuous_guarded_application",
@@ -2128,12 +2127,14 @@ def test_the_projector_steps_only_after_its_generation_is_admitted(
     align = SQLiteMetadataReportRepository.align_book_matching
     waited: list[bool] = []
 
-    def aligning(repository: SQLiteMetadataReportRepository, *args: object) -> None:
+    def aligning(
+        repository: SQLiteMetadataReportRepository, *args: object, **kwargs: object
+    ) -> None:
         order.append("align")
         # Long enough for an ungated projector to enter its first read.
         waited.append(entered.wait(1))
         try:
-            align(repository, *args)  # type: ignore[arg-type]
+            align(repository, *args, **kwargs)  # type: ignore[arg-type]
         finally:
             release.set()
 
@@ -2201,7 +2202,7 @@ def test_a_generation_never_admitted_stops_its_projector_without_a_step(
     _held_first_read(monkeypatch, order)
     failure = MetadataReportError("book matching alignment failed")
 
-    def failing(*_args: object) -> None:
+    def failing(*_args: object, **_kwargs: object) -> None:
         # Long enough for an ungated projector to step.
         time.sleep(0.2)
         raise failure

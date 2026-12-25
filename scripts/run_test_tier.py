@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -112,7 +113,7 @@ _PYTEST_ARGUMENTS = (
 )
 # The tiers `--workers` may divide. The others either already run as bounded
 # partitions of their own or execute through the installed distribution.
-_PARALLEL_TIERS = ("fast", "browser")
+_PARALLEL_TIERS = ("fast", "browser", "shipped-sqlite")
 # The tiers `--test-timeout-seconds` may bound with a per-test deadline.
 _DEADLINE_TIERS = ("fast", "browser")
 # Each fast-tier file's recorded wall time, which `--shard` balances on.
@@ -188,7 +189,9 @@ COHORTS = {
             ("tests/unit", "test_preparation_scan_takeover.py"),
             ("tests/unit", "test_provider_recovery.py"),
             ("tests/unit", "test_provider_response_store.py"),
+            ("tests/unit", "test_question_check_chain.py"),
             ("tests/unit", "test_review_attention_facts.py"),
+            ("tests/unit", "test_review_covers.py"),
             ("tests/unit", "test_review_pipeline.py"),
             ("tests/unit", "test_review_read_indexes.py"),
             ("tests/unit", "test_reviewer_answer_store.py"),
@@ -1162,16 +1165,23 @@ def _shard_units(
     is estimated from its size at the recorded files' rate. The record only
     balances the shards: a stale one makes them uneven, never incomplete.
     Shard 1 starts `_FAST_SHARD_ONE_HEAD_START` ahead, so it is dealt less,
-    unless that would leave it no file.
+    unless that would leave it no file. A file `slow` owns comes first: the
+    table never holds one, and its size says nothing about its cost.
     """
 
     recorded = _recorded_seconds(root)
+    slow = root / "tests" / "slow"
     sizes = {target: Path(target).stat().st_size for unit in units for target in unit}
     known = [target for target in sizes if target in recorded]
     known_bytes = sum(sizes[target] for target in known)
     rate = sum(recorded[target] for target in known) / known_bytes if known_bytes else 1
     expected = {
-        unit: sum(recorded.get(target, sizes[target] * rate) for target in unit)
+        unit: sum(
+            math.inf
+            if Path(target).parent == slow
+            else recorded.get(target, sizes[target] * rate)
+            for target in unit
+        )
         for unit in units
     }
     # The allowance is sized for the gate's four shards. Where it would leave
@@ -1778,7 +1788,8 @@ def main(argv: list[str] | None = None) -> int:
         arguments.workers < 2 or arguments.tier not in _PARALLEL_TIERS or arguments.list
     ):
         parser.error(
-            "--workers requires fast or browser execution and at least two workers"
+            "--workers requires fast, browser or shipped-sqlite execution and at "
+            "least two workers"
         )
     # `fast` divides between worker processes before it shards; `browser`
     # shards and records serially, one Chromium at a time.

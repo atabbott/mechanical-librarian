@@ -29,13 +29,13 @@ from mechanical_librarian.adapters.persistence.provider_recovery import (
     SQLiteProviderRecoveryStore,
 )
 from mechanical_librarian.domain.proposal_set import evaluate_report
-from tests.support.review_cases import _report as _plain_report
-from tests.unit.test_cold_start_report import (
-    _STORE_SECRETS,
-    _write_bootstrap,
-    _write_environment,
+from tests.support.cold_start_stores import STORE_SECRETS as _STORE_SECRETS
+from tests.support.cold_start_stores import write_bootstrap as _write_bootstrap
+from tests.support.cold_start_stores import (
+    write_environment as _write_environment,
 )
-from tests.unit.test_owner_settings_store import _seed_full_store
+from tests.support.owner_settings_stores import seed_full_store as _seed_full_store
+from tests.support.review_cases import _report as _plain_report
 
 _SYNTHETIC_CONFIG = (
     Path(__file__).resolve().parents[2] / "docs" / "examples" / "synthetic-config.json"
@@ -107,6 +107,7 @@ def test_rebuild_checks_writes_every_result_for_saved_settings(
 
     summary = (
         "Wrote cold-start-report.json.\n"
+        "Wrote settled-library-report.json.\n"
         "Wrote work-route-measurement.json.\n"
         "Wrote work-route-provenance.json.\n"
         "Wrote match-dropout-measurement.json.\n"
@@ -127,6 +128,7 @@ def test_rebuild_checks_writes_every_result_for_saved_settings(
         "cold-start-report.json",
         "hardcover-series-sample.txt",
         "match-dropout-measurement.json",
+        "settled-library-report.json",
         "summary.txt",
         "work-route-measurement.json",
         "work-route-provenance.json",
@@ -143,6 +145,10 @@ def test_rebuild_checks_writes_every_result_for_saved_settings(
     (library,) = report["libraries"]
     assert library["scan_fidelity"]["mount_files_by_extension"] == {"epub": 1}
     assert report["recovery_jobs"] == {"jobs": 0, "groups": []}
+    settled = json.loads((results / "settled-library-report.json").read_text())
+    assert settled["cold_start"]["libraries"] == report["libraries"]
+    assert settled["settlement"]["jobs"]["total"] == 0
+    assert settled["quiescence"]["unavailable_reason"] is None
     measurement = json.loads((results / "work-route-measurement.json").read_text())
     assert measurement["schema"] == "work-route-measurement-v1"
     provenance = json.loads((results / "work-route-provenance.json").read_text())
@@ -155,6 +161,26 @@ def test_rebuild_checks_writes_every_result_for_saved_settings(
     assert (results / "hardcover-series-sample.txt").read_text() == (
         "No ebook has a series that only Hardcover disputes.\n"
     )
+
+
+def test_without_a_recovery_copy_the_settled_report_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copies = tmp_path / "copies"
+    _store_copies(copies)
+    (copies / "provider-recovery.sqlite").unlink()
+    results = tmp_path / "results"
+    _no_replay(monkeypatch)
+
+    code, printed = _run(["--copies", str(copies), "--output", str(results)])
+
+    assert code == 0
+    assert "Wrote settled-library-report.json.\n" in printed
+    settled = json.loads((results / "settled-library-report.json").read_text())
+    assert settled["settlement"] is None
+    assert settled["settlement_unavailable_reason"] == "no_recovery_database"
+    assert settled["quiescence"]["quiescent"] is None
+    assert settled["cold_start"]["recovery_jobs"] is None
 
 
 def _recording(
@@ -173,6 +199,7 @@ def _record_checks(
 ) -> None:
     for module, name in (
         (rebuild_checks.cold_start_report, "cold_start"),
+        (rebuild_checks.settled_library_report, "settled"),
         (rebuild_checks.work_route_measurement, "work_route"),
         (rebuild_checks.match_dropout_measurement, "match_dropout"),
         (rebuild_checks.hardcover_series_sample, "hardcover"),
@@ -234,21 +261,21 @@ def test_checks_receive_the_install_settings(
         if mode == "bootstrap"
         else []
     )
+    cold_start = [
+        "--database",
+        str(application),
+        "--catalogue",
+        str(copies / "catalogue.sqlite3"),
+        *settings,
+        *recovery,
+        "--mount-root",
+        "books=/host/books",
+        "--mount-root",
+        "audio=/host/audio",
+    ]
     assert calls == {
-        "cold_start": [
-            [
-                "--database",
-                str(application),
-                "--catalogue",
-                str(copies / "catalogue.sqlite3"),
-                *settings,
-                *recovery,
-                "--mount-root",
-                "books=/host/books",
-                "--mount-root",
-                "audio=/host/audio",
-            ]
-        ],
+        "cold_start": [cold_start],
+        "settled": [cold_start],
         "work_route": [
             ["--database", str(application)],
             ["--database", str(application), "--provenance"],
@@ -278,6 +305,7 @@ def test_a_failing_check_does_not_stop_the_others(
     assert code == 1
     assert printed == (
         "Wrote cold-start-report.json.\n"
+        "Wrote settled-library-report.json.\n"
         "Did not write work-route-measurement.json: it stopped with "
         "RuntimeError. Run scripts/work_route_measurement.py on its own to see "
         "why.\n"
@@ -287,13 +315,14 @@ def test_a_failing_check_does_not_stop_the_others(
         "Wrote match-dropout-measurement.json.\n"
         "Wrote hardcover-series-sample.txt.\n"
         f"{_SKIPPED}\n"
-        f"2 of 5 checks did not finish. The results that were written are in "
+        f"2 of 6 checks did not finish. The results that were written are in "
         f"{results}.\n"
     )
     assert sorted(path.name for path in results.iterdir()) == [
         "cold-start-report.json",
         "hardcover-series-sample.txt",
         "match-dropout-measurement.json",
+        "settled-library-report.json",
         "summary.txt",
     ]
     assert (results / "summary.txt").read_text(encoding="utf-8") == printed
@@ -319,7 +348,7 @@ def test_an_argument_error_is_reported_as_its_message(
         "whole number from 1 to 500\n"
     ) in printed
     assert printed.endswith(
-        f"1 of 5 checks did not finish. The results that were written are in "
+        f"1 of 6 checks did not finish. The results that were written are in "
         f"{results}.\n"
     )
     assert not (results / "hardcover-series-sample.txt").exists()
@@ -374,12 +403,13 @@ def test_a_copies_folder_without_settings_still_runs_the_measurements(
     assert code == 1
     assert printed == (
         f"Did not write cold-start-report.json: {_NO_SETTINGS}\n"
+        f"Did not write settled-library-report.json: {_NO_SETTINGS}\n"
         "Wrote work-route-measurement.json.\n"
         "Wrote work-route-provenance.json.\n"
         "Wrote match-dropout-measurement.json.\n"
         f"Did not write hardcover-series-sample.txt: {_NO_SETTINGS}\n"
         f"{_SKIPPED}\n"
-        f"2 of 5 checks did not finish. The results that were written are in "
+        f"3 of 6 checks did not finish. The results that were written are in "
         f"{results}.\n"
     )
 
@@ -400,10 +430,10 @@ def test_both_bootstrap_sources_stop_only_the_checks_that_need_them(
         "Keep only the one this install starts with."
     )
     assert code == 1
-    assert printed.splitlines()[0] == f"Did not write cold-start-report.json: {both}"
-    assert printed.splitlines()[4] == (
-        f"Did not write hardcover-series-sample.txt: {both}"
-    )
+    lines = printed.splitlines()
+    assert lines[0] == f"Did not write cold-start-report.json: {both}"
+    assert lines[1] == f"Did not write settled-library-report.json: {both}"
+    assert lines[5] == f"Did not write hardcover-series-sample.txt: {both}"
 
 
 def test_a_dangling_environment_link_is_named_like_a_dangling_config(
@@ -423,7 +453,10 @@ def test_a_dangling_environment_link_is_named_like_a_dangling_config(
         "path. Save the container's variables there with the docker inspect "
         "command in docs/operations/cold-start-report.md."
     )
-    assert printed.splitlines()[4] == (
+    assert printed.splitlines()[1] == printed.splitlines()[0].replace(
+        "cold-start-report.json", "settled-library-report.json"
+    )
+    assert printed.splitlines()[5] == (
         "Did not write hardcover-series-sample.txt: this checkout cannot read "
         "the address in environment.txt."
     )
@@ -446,7 +479,10 @@ def test_an_unreadable_environment_file_names_the_variable(
         "setting this checkout refuses. ML_X is not a setting "
         "Mechanical Librarian reads, so correct its name or remove it."
     )
-    assert printed.splitlines()[4] == (
+    assert printed.splitlines()[1] == printed.splitlines()[0].replace(
+        "cold-start-report.json", "settled-library-report.json"
+    )
+    assert printed.splitlines()[5] == (
         "Did not write hardcover-series-sample.txt: this checkout cannot read "
         "the address in environment.txt."
     )
@@ -469,13 +505,16 @@ def test_an_unreadable_bootstrap_stops_only_the_checks_that_need_it(
         "Did not write cold-start-report.json: This checkout cannot read the "
         "--bootstrap file. Give it a copy of the review-bootstrap.json this "
         "install starts with.\n"
+        "Did not write settled-library-report.json: This checkout cannot read "
+        "the --bootstrap file. Give it a copy of the review-bootstrap.json this "
+        "install starts with.\n"
         "Wrote work-route-measurement.json.\n"
         "Wrote work-route-provenance.json.\n"
         "Wrote match-dropout-measurement.json.\n"
         "Did not write hardcover-series-sample.txt: this checkout cannot read "
         "the address in review-bootstrap.json.\n"
         f"{_SKIPPED}\n"
-        f"2 of 5 checks did not finish. The results that were written are in "
+        f"3 of 6 checks did not finish. The results that were written are in "
         f"{results}.\n"
     )
 
@@ -520,7 +559,7 @@ def test_partial_author_replay_runs_when_present_and_is_skipped_otherwise(
     assert printed.splitlines()[-2:] == [
         "Did not write partial-author-replay.json: it stopped with ImportError. "
         "Run scripts/partial_author_replay.py on its own to see why.",
-        "1 of 6 checks did not finish. The results that were written are in "
+        "1 of 7 checks did not finish. The results that were written are in "
         f"{tmp_path / 'again'}.",
     ]
 

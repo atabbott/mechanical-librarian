@@ -489,8 +489,7 @@ before it sends a request
 An answer held for the same request counts against the same ceilings and passes
 the same decoder and parser as a live one. Only the pacing wait and the request
 are skipped. The provider's `accessed_at` is set by its first request: the
-fetch time of the held answer that served it, or now when that request goes
-live.
+fetch time of the held answer that served it, or now when it goes live.
 
 - An answer is kept only when the provider's observation and every lane of it
   ended `candidates`, `no_match` or `insufficient_input`, and only a 200 body
@@ -498,8 +497,8 @@ live.
   only on a retry is not kept.
 - A held answer is reused until its book is
   [searched again](#after-the-report); that search and every
-  [provider recovery](provider-recovery.md) retry ask live and replace what
-  is held.
+  [provider recovery](provider-recovery.md) retry ask live and replace or
+  remove what is held.
 - A held answer the decoder or the adapter refuses when it is reused is
   removed, and that request next goes live.
 - With the store lost or refused, every request goes live.
@@ -524,7 +523,8 @@ live.
   never strip diacritics.
 - A provider title or subtitle with a control or format character (such as
   U+200B) is a value-free `malformed` claim; over-long text is `oversized`.
-  Safe Unicode is kept exactly.
+  Blank space around a value is dropped, any inside a line reads as one space,
+  and accents join their letters (NFC). Other safe Unicode is kept exactly.
 - Creator agreement needs the complete ordered same-role set; a producer
   suffix is ignored. Fuzzy matching, token subsets, rank and repeated queries
   never create agreement.
