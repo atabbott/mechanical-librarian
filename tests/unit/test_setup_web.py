@@ -1603,7 +1603,7 @@ def test_library_discovery_failure_returns_its_closed_code() -> None:
     response = client.get(
         "/api/setup/libraries",
         params={"expected_revision": connect.json()["revision"]},
-        headers={"cookie": cookie},
+        headers={"cookie": cookie, "content-type": "application/json"},
     )
 
     assert response.status_code == 502

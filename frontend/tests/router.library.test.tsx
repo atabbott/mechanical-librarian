@@ -16582,7 +16582,7 @@ describe('an empty Attention queue', () => {
     const box = screen.getByLabelText('Search title, author, identifier, library, or format')
     act(() => box.focus())
     fireEvent.change(box, { target: { value: 'clock' } })
-    const lens = screen.getByRole('link', { name: 'Needs attention' })
+    const lens = screen.getByRole('link', { name: 'Needs you' })
     act(() => lens.focus())
     fireEvent.click(lens)
     await waitFor(() =>
