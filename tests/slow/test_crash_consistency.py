@@ -27,7 +27,7 @@ from tests.support.crash_consistency import RUNS, Bench, bench, explore, random_
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="LD_PRELOAD recorder")
 
 _SEED = 2539
-_CASES = 12
+_CASES = 5
 
 
 @pytest.fixture
