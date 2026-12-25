@@ -825,6 +825,24 @@ def _degraded_candidate_reason(
 _TITLE_RIVAL_REASONS = frozenset({"candidate_strips_marks", "candidate_changes_script"})
 
 
+def _changes_title(
+    proposal: dict[str, object], eligible: tuple[PolicyAction, ...]
+) -> bool:
+    """Whether an eligible action would write a title other than the current
+    one; keeping the current title already keeps its marks and script."""
+    current = _current_value(proposal)
+    changing = {
+        candidate["candidate_id"]
+        for candidate in cast("list[dict[str, object]]", proposal["candidates"])
+        if _packet_value(candidate["value"]) != current
+    }
+    return any(
+        action.recommendation == "recommend_candidate"
+        and action.candidate_id in changing
+        for action in eligible
+    )
+
+
 def _title_rival_withheld(proposal: dict[str, object]) -> str | None:
     """Name why a changing title candidate was withheld for its marks or
     script, if one was: it abstains for the whole field rather than leave
@@ -1381,11 +1399,12 @@ def decide_shadow_packet(packet: ShadowReviewPacket) -> ShadowDecisionSet:
             reason = "isbn_title_material_conflict"
         elif (
             destination == "title"
-            and eligible
+            and _changes_title(proposal, eligible)
             and (rival := _title_rival_withheld(proposal)) is not None
         ):
             # A title withheld for its marks or script still counts against
-            # the others: refusing it never elects the one left (#2555).
+            # the others: refusing it never elects another changed title in
+            # its place, while keeping the current title stays open (#2555).
             action = _manual_action(catalogue, proposal_id)
             reason = rival
         elif (

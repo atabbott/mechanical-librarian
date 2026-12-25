@@ -1658,7 +1658,11 @@ brackets are GitHub issues.
   The letters ł, ø, đ, ı, ħ, ŧ and ß now count as carrying marks, in names as
   well as titles, so "Peter Weiss" no longer replaces "Peter Weiß"
   automatically. A title with no letters, such as "1984", is unaffected, and
-  a title that only adds accents is still treated as a replacement (#2555).
+  a title that only adds accents is still treated as a replacement. A withheld
+  title still counts as a proposal, so a different replacement title proposed
+  beside it is not chosen for you either and you are asked to decide. When your
+  sources support the current title, it is still kept automatically, even if
+  one source drops its accents (#2555).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

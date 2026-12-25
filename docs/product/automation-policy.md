@@ -291,7 +291,11 @@ authors or title go to you. A proposed title that drops accents or other marks
 from the current title is never automatic. Neither is one that uses none of the
 current title's writing systems, such as "Chaika" or "The Seagull" for
 "Чайка". A title with no letters, such as "1984", is unaffected, and a title
-that only adds accents is a replacement.
+that only adds accents is a replacement. A title withheld for either reason
+still counts as a proposal, so if sources also propose a different replacement
+title, that one is not chosen for you either and you are asked to decide.
+Keeping the current title is unaffected: when sources support it, it is still
+kept automatically, even if one source drops its accents.
 
 Ebook automatic title replacement has three qualified operations:
 

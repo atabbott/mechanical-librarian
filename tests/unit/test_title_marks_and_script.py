@@ -18,6 +18,12 @@ from mechanical_librarian.domain.proposal_set import (
 )
 from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from tests.support.evidence_led_titles import isbn_title_report, publish_title_case
+from tests.support.proposal_evidence import (
+    _fields,
+    _report,
+    consensus_local_title,
+    consensus_provider_title,
+)
 from tests.unit.test_shadow_decision import _packet, _rebuild
 
 
@@ -185,3 +191,39 @@ def test_a_withheld_title_never_leaves_another_unopposed(
         "candidate_strips_marks",
         "candidate_changes_script",
     }
+
+
+@pytest.mark.parametrize(
+    "current,sources",
+    (
+        ("Die Räuber", ("Die Räuber", "Die Räuber", "Die Rauber")),
+        ("Die Räuber", ("Die Räuber", "Die Rauber", "The Robbers")),
+        ("Чайка", ("Чайка", "Chaika", "Чайка")),
+    ),
+)
+def test_a_supported_current_title_is_still_kept_beside_a_withheld_one(
+    tmp_path: Path, current: str, sources: tuple[str, ...]
+) -> None:
+    report = _report(
+        title=current,
+        fields=_fields(current),
+        local_claims=(consensus_local_title(current),),
+        providers=tuple(
+            consensus_provider_title(name, value)
+            for name, value in zip(
+                ("open_library", "hardcover", "google_books"), sources, strict=True
+            )
+        ),
+    )
+    repository = open_repository(tmp_path / "state.sqlite3")
+    try:
+        publish_title_case(repository, report)
+        written = [
+            json.loads(row[0]).get("outcome")
+            for row in repository._connection.execute(
+                "SELECT document FROM automatic_decisions WHERE destination='title'"
+            )
+        ]
+    finally:
+        repository.close()
+    assert written == ["keep_current"]
