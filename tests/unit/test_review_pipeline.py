@@ -14725,8 +14725,9 @@ def test_lane_one_announces_a_library_notice_each_time_the_work_says_it_changed(
 
 
 def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None:
-    """#1372 PR 4 (J6): each lane 1 wake runs the taste build's wake, then at
-    most one judgement when no build ran, and preparation still advances."""
+    """#1372 PR 4 (J6): each lane 1 wake withdraws stale switches, runs the
+    taste build's wake, admits switches, then at most one judgement when no
+    earlier step ran, and preparation still advances (#2382)."""
     from mechanical_librarian.application.cover_taste_judge import (
         CoverTasteBackground,
     )
@@ -14741,6 +14742,14 @@ def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None
             calls.append(f"{self.name}@{now}")
             return self.ran
 
+        def retire(self, now: int) -> bool:
+            calls.append(f"{self.name}.retire@{now}")
+            return self.ran
+
+        def admit(self, now: int) -> bool:
+            calls.append(f"{self.name}.admit@{now}")
+            return self.ran
+
     background = CoverTasteBackground(
         _Lane("build", False),
         _Lane("judge", True),
@@ -14750,7 +14759,16 @@ def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None
         _ScheduledPipeline(), clock=lambda: 41, background_wake=background.wake
     )
     assert _lane_run(supervisor, 1, 3) == 3
-    assert calls == ["build@41", "switch@41", "judge@41"] * 3
+    assert (
+        calls
+        == [
+            "switch.retire@41",
+            "build@41",
+            "switch.admit@41",
+            "judge@41",
+        ]
+        * 3
+    )
 
 
 def test_lane_one_contains_a_background_failure_and_continues() -> None:

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, Mapping
+from typing import Final, Literal, Mapping
+
+from mechanical_librarian.domain.offer_without_asking import OfferRule
 
 ReviewFieldState = Literal[
     "needs_attention",
@@ -59,6 +61,42 @@ _CAUSE_GUIDANCE: dict[ReviewFieldCause, str] = {
     ),
 }
 
+# #1310's sentence for a value only one uncorroborated source proposes.
+_SINGLE_SOURCE_REASON = (
+    "Only one source suggests this, and nothing else confirms it, so it is not "
+    "used and there is nothing to decide. You can still choose it."
+)
+# Why a field an offer rule names does not ask (#2252), one sentence each. A
+# one-source subtitle that only restates the series is stored as
+# `subtitle_single_source`; the work's page, which holds the case's report,
+# says which.
+OfferReason = OfferRule | Literal["subtitle_restates_series"]
+OFFER_RULE_REASONS: Final[dict[OfferReason, str]] = {
+    "isbn_editions": (
+        "More than one edition's ISBN fits this book and the file does not "
+        "pick one, so there is nothing to decide. You can still choose one."
+    ),
+    "asin_confirmed": (
+        "A source confirms the current ASIN for this recording, so it is kept "
+        "and there is nothing to decide. You can still choose another proposed "
+        "ASIN."
+    ),
+    "date_year_kept": (
+        "This work already has a publication date, so it is kept and there is "
+        "nothing to decide. You can still choose a proposed date."
+    ),
+    "subtitle_repeats_title": (
+        "This subtitle only repeats words already in the title, so it is not "
+        "used and there is nothing to decide. You can still choose it."
+    ),
+    "subtitle_restates_series": (
+        "This subtitle only repeats the series, so it is not used and there is "
+        "nothing to decide. You can still choose it."
+    ),
+    "subtitle_single_source": _SINGLE_SOURCE_REASON,
+    "single_source": _SINGLE_SOURCE_REASON,
+}
+
 
 @dataclass(frozen=True, slots=True)
 class ReviewFieldClassification:
@@ -97,6 +135,7 @@ def classify_review_field(
     kept_by_fill_policy: bool = False,
     kept_by_tags_off: bool = False,
     single_source: bool = False,
+    offer_rule: OfferReason | None = None,
     pin: Literal["in_force", "changed"] | None = None,
     repeated_description: bool = False,
     held_in_preview: bool = False,
@@ -119,7 +158,9 @@ def classify_review_field(
     optional because the owner's setting only fills empty fields and the
     current value passes the floor, `kept_by_tags_off` because the owner's
     tags setting is off, and `single_source` because only one uncorroborated
-    source proposes a value (#1310). `pin` says the owner pinned the field:
+    source proposes a value (#1310). `offer_rule` names the rule that offers
+    the choice without asking, and says why in its own sentence (#2252).
+    `pin` says the owner pinned the field:
     in force it is recorded and never attention, and changed it asks again
     unless the field is suspended (ADR-0085, Amendment 2).
     `repeated_description` says it is a description every source repeats,
@@ -244,10 +285,10 @@ def classify_review_field(
                 else "Tags are off in your settings, so your tags are left as they are "
                 "and there is nothing to decide. You can still choose proposed tags."
                 if kept_by_tags_off
-                else "Only one source suggests this, and nothing else confirms it, "
-                "so it is not used and there is nothing to decide. You can still "
-                "choose it."
+                else _SINGLE_SOURCE_REASON
                 if single_source
+                else OFFER_RULE_REASONS[offer_rule]
+                if offer_rule is not None
                 else "Nothing to decide. You can still keep the current value or "
                 "choose a proposed one."
             ),
@@ -400,6 +441,8 @@ def _canonical_value(value: object) -> object:
 
 
 __all__ = [
+    "OFFER_RULE_REASONS",
+    "OfferReason",
     "ReviewFieldClassification",
     "ReviewFieldClassificationCause",
     "ReviewFieldState",

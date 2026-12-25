@@ -18,7 +18,7 @@ from unittest.mock import Mock, patch
 import anyio
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from mechanical_librarian.adapters.evidence_extractors.audio_local import (
     AudioPathContext,
@@ -83,9 +83,12 @@ from mechanical_librarian.domain.audio_health import (
     AudioHealthKind,
 )
 from mechanical_librarian.domain.audio_inspection import (
+    SIDECAR_FIELDS,
     AudioChapter,
     AudioEvidenceSurface,
+    AudioInspectionField,
     AudioInspectionLimits,
+    AudioSidecarRefusal,
     AudioTrackDigest,
 )
 from mechanical_librarian.domain.audiobook_decision_qualification import (
@@ -143,11 +146,13 @@ from mechanical_librarian.interfaces.web.app import (
     _MediaHealthObservation,
     _ReportDetailResponse,
     _ReviewField,
+    _SidecarsSetAside,
     _unless_aborted,
 )
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     asserted_asin_report,
+    set_aside_sidecars,
 )
 from tests.support.proposal_evidence import (
     _claim as _proposal_claim,
@@ -3597,6 +3602,119 @@ def test_the_media_health_transport_cap_is_the_domain_ceiling() -> None:
         assert constraint.max_length == MAX_HEALTH_OBSERVATIONS
 
 
+# What `set_aside_sidecars` projects to: every code in declaration order, its
+# files in manifest order, one entry per disputed field in field order, and
+# nothing for the file that only repeated the target or hid behind a mark.
+_SET_ASIDE = [
+    {
+        "code": "target_record",
+        "field": None,
+        "files": ["metadata.abs", "metadata.json"],
+    },
+    {"code": "shared_folder", "field": None, "files": ["Folder notes.nfo"]},
+    {"code": "other_file", "field": None, "files": ["Recorded audiobook.cue"]},
+    {"code": "other_book", "field": None, "files": ["Author interview.nfo"]},
+    {"code": "initials_spelling", "field": None, "files": ["R. F. Author.opf"]},
+    {
+        "code": "collection",
+        "field": None,
+        "files": ["RecordedAudiobookCompleteBoxSetBooksOneThroughNineUnabridged.opf"],
+    },
+    {
+        "code": "other_edition",
+        "field": None,
+        "files": ["Recorded audiobook.metadata.json"],
+    },
+    {
+        "code": "sidecars_disagree",
+        "field": "series_sequence",
+        "files": ["Recorded audiobook.nfo", "Recorded audiobook.opf"],
+    },
+    {
+        "code": "sidecars_disagree",
+        "field": "description",
+        "files": [
+            "Recorded audiobook.metadata.json",
+            "Recorded audiobook.nfo",
+            "Recorded audiobook.opf",
+        ],
+    },
+]
+
+
+def test_recorded_evidence_names_each_file_set_aside_and_why(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """Media health on the report detail lists the set-aside files by code (#1795)."""
+    web.repository.browse_without_cases.append(
+        admitted_audiobook_report(
+            library="ebooks", item="item-12", sidecars=set_aside_sidecars()
+        )
+    )
+    web.login()
+
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-12"
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["sidecars_set_aside"] == _SET_ASIDE
+
+
+def test_an_audiobook_case_names_each_file_set_aside_and_why() -> None:
+    """The case detail carries the same list, from the same retained report."""
+    report = admitted_audiobook_report(sidecars=set_aside_sidecars())
+    case = ReviewCase.create(evaluate_report(report), report)
+
+    detail = InspectCurrentReviewCase(FakeReviewRepository(case, report)).run(
+        case.review_case_id
+    )
+
+    assert detail["sidecars_set_aside"] == _SET_ASIDE
+    # No manifest, or no audio at all, states a present and empty list.
+    for silent in (admitted_audiobook_report(), _report()):
+        silent_case = ReviewCase.create(evaluate_report(silent), silent)
+        assert (
+            InspectCurrentReviewCase(FakeReviewRepository(silent_case, silent)).run(
+                silent_case.review_case_id
+            )["sidecars_set_aside"]
+            == []
+        )
+
+
+def test_the_set_aside_wire_vocabulary_is_the_manifest_vocabulary() -> None:
+    """The two variants admit exactly the manifest's codes and fields.
+
+    The literals are transcribed for strict mode, so this pins them to
+    `AudioSidecarRefusal` and to `SIDECAR_FIELDS` in `AudioInspectionField`
+    order, and the discriminator refuses a field on the wrong variant.
+    """
+    adapter: TypeAdapter[list[object]] = TypeAdapter(_SidecarsSetAside)
+    schemas = adapter.json_schema()["$defs"]
+    codes = schemas["_SidecarSetAside"]["properties"]["code"]["enum"]
+    fields = schemas["_SidecarsDisagree"]["properties"]["field"]["enum"]
+
+    assert codes == [
+        code.value
+        for code in AudioSidecarRefusal
+        if code is not AudioSidecarRefusal.SIDECARS_DISAGREE
+    ]
+    assert fields == [
+        field.value for field in AudioInspectionField if field in SIDECAR_FIELDS
+    ]
+    assert adapter.validate_python(_SET_ASIDE) is not None
+    refusals: tuple[dict[str, object], ...] = (
+        {"code": "sidecars_disagree", "field": None, "files": ["a.opf", "b.nfo"]},
+        {"code": "other_book", "field": "series", "files": ["a.opf"]},
+        {"code": "other_book", "field": None, "files": []},
+        {"code": "other_book", "field": None, "files": [""]},
+        {"code": "echoed", "field": None, "files": ["a.opf"]},
+    )
+    for refused in refusals:
+        with pytest.raises(ValidationError):
+            adapter.validate_python([refused])
+
+
 def _claim_rich_report(count: int) -> MetadataReport:
     return MetadataReport.create(
         target=TargetFacts(
@@ -4950,6 +5068,60 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
             {"current": {"state": "value", "value": []}, "proposed_values": []},
             True,
             ("Changes made for you are paused for this field.", None),
+        ),
+        # Where the sources disagree the field's note says so, so the header
+        # is left out and the note is kept (#2321).
+        (
+            "title",
+            "evidence_sufficiency_manual",
+            None,
+            {
+                "current": {"state": "value", "value": "Alice in Wonderland"},
+                "proposed_values": _TWO,
+                "notices": ["competing_evidence"],
+            },
+            False,
+            (None, None),
+        ),
+        (
+            "title",
+            "evidence_sufficiency_manual",
+            None,
+            {
+                "current": {"state": "value", "value": "Alice in Wonderland"},
+                "proposed_values": _TWO,
+                "notices": ["competing_evidence"],
+            },
+            True,
+            ("Changes made for you are paused for this field.", None),
+        ),
+        # Without that note no other words state the reason, so the fallback
+        # stays rather than leave the field without one.
+        (
+            "title",
+            "evidence_sufficiency_manual",
+            None,
+            {"current": _EMPTY, "proposed_values": _TWO},
+            False,
+            (
+                "No value was chosen for you, and no more specific reason is known.",
+                None,
+            ),
+        ),
+        # A current value no source confirms is named (#2321).
+        (
+            "title",
+            "target_only_preservation",
+            None,
+            {
+                "current": {"state": "value", "value": "Alice in Wonderland"},
+                "proposed_values": _TWO,
+            },
+            False,
+            (
+                "No source confirms the current value, so changing it is left to you.",
+                None,
+            ),
         ),
         # A paused field still states the condition after its prefix (#1802).
         (

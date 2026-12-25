@@ -234,7 +234,7 @@ describe('first review guide', () => {
     // The example is on the real cards: evidence, its control and the radios.
     expect(within(dialog).getByText('2 sources confirm this choice.')).toBeVisible()
     await user.click(
-      button(dialog, 'Evidence for proposed value: Example Story'), // closes it
+      button(dialog, 'Hide evidence for proposed value: Example Story'), // closes it
     )
     expect(within(dialog).queryByText('2 sources confirm this choice.')).toBeNull()
     await user.click(button(dialog, 'Next'))

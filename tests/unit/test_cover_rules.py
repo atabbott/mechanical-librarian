@@ -532,6 +532,35 @@ def test_an_undersized_cover_is_cured_by_a_copy_that_clears_the_floor() -> None:
     assert foreign.choice == "other"
 
 
+def test_an_undersized_cover_takes_its_own_art_before_higher_ranked_other_art() -> None:
+    """ADR-0093: a cover below the floor is cured by a copy of the same art at
+    or above it, even when other art ranks first and the copy is under the
+    sharper-copy margin (#2381)."""
+    edge = COVER_FLOOR_SHORT_EDGE
+    small = (edge - 1, round((edge - 1) * 1.5))
+    copy = _candidate("copy", (edge + 20, (edge + 20) * 3 // 2), measures=_measures())
+    other = _candidate("other", PORTRAIT, measures=_measures(art=1))
+    edition = _candidate(
+        "edition", PORTRAIT, identity=EDITION, measures=_measures(art=2)
+    )
+    current = _current(small, measures=_measures())
+    assert copy.width * copy.height < (
+        SHARPER_COPY_MIN_AREA_RATIO * small[0] * small[1]
+    )
+
+    for offered in ((copy, other), (other, copy), (copy, other, edition)):
+        election = _elect(offered, current=current)
+        # Other art ranks first, so the old rule took it.
+        assert election.ranked[0] != "copy"
+        assert election.issues == (CoverIssue.BELOW_FLOOR,)
+        assert (election.outcome, election.choice) == (CoverOutcome.REPLACE, "copy")
+        assert election.reason is CoverIssue.BELOW_FLOOR
+
+    # With no copy of its art over the floor, the first other art cures it.
+    alone = _elect((other, edition), current=current)
+    assert (alone.outcome, alone.choice) == (CoverOutcome.REPLACE, "edition")
+
+
 def test_square_art_under_the_floor_never_keeps_portrait_art_out() -> None:
     small = COVER_FLOOR_SHORT_EDGE - 1
     election = _elect(

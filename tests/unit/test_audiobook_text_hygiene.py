@@ -271,6 +271,21 @@ def test_the_default_option_fills_over_a_placeholder_and_never_elects_one(curren
     }
 
 
+@pytest.mark.parametrize(
+    ("current", "missing"),
+    [
+        ("Read by Example Narrator", True),
+        ("<p></p>", True),
+        ("Narrated by Example Narrator...", False),
+        ("<p>Chapter 1</p>", False),
+    ],
+    ids=("credit", "empty-markup", "cut-off-credit", "marked-up-placeholder"),
+)
+def test_only_a_whole_placeholder_is_a_missing_synopsis(current, missing):
+    """A cut-off credit line or a marked-up placeholder is the owner's text."""
+    assert synopsis_missing(current, _SYNOPSIS) is missing
+
+
 def test_the_default_option_keeps_a_useful_synopsis():
     field, _ = _preview(
         recording_synopsis_report(

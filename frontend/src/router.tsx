@@ -46,6 +46,7 @@ import type {
   PreviewPostureView,
 } from './api/http'
 import { recoverableLazy } from './chunkRecovery'
+import { coverFaultCodes } from './labels'
 import { BackgroundActivity } from './components/BackgroundActivity'
 import { DoorIcon, IconButton } from './components/MastheadIcons'
 import { ThemeControl } from './components/ThemeControl'
@@ -144,13 +145,26 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
       typeof search.cursor === 'string' && search.cursor.length > 0 && search.cursor.length <= 6144
         ? search.cursor
         : undefined
+    const tab = coverTab(search.tab)
+    // Switched's Show, as the server reads it: a taste profile version or a
+    // measured rule's reason (#2383). Anything else is All.
+    const show =
+      tab === 'switched' &&
+      typeof search.show === 'string' &&
+      (/^taste-[1-9][0-9]{0,8}$/u.test(search.show) ||
+        (coverFaultCodes as readonly string[]).includes(search.show))
+        ? search.show
+        : undefined
     return {
       lens,
       view: 'covers',
-      tab: coverTab(search.tab),
+      tab,
       ...(cover ? { cover } : {}),
       ...(q ? { q } : {}),
       ...(cursor ? { cursor } : {}),
+      // Always named, so a raw `show` the route drops cannot survive the
+      // router's merge of the raw search under this one.
+      show,
     }
   }
   const q = bounded(search.q)

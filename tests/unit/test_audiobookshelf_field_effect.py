@@ -399,6 +399,49 @@ def test_a_plan_admits_an_empty_desired_value_only_for_an_owner_clear() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "rebound",
+    (
+        {"target_fingerprint": "f" * 64},
+        {
+            "consent": EffectConsent.create(
+                connection="primary",
+                library="books",
+                destination="subtitle",
+                envelope_identity="a" * 64,
+                granted_at=1,
+            )
+        },
+    ),
+    ids=("another_item", "consent_for_another_field"),
+)
+def test_a_plan_is_bound_to_its_decision_s_item_and_its_consent_s_field(
+    rebound: dict[str, object],
+) -> None:
+    plan = _plan("title", "Before", "After")
+    members: dict[str, Any] = {
+        key: getattr(plan, key)
+        for key in (
+            "connection",
+            "library",
+            "work_id",
+            "destination",
+            "pre_value",
+            "desired_value",
+            "target_fingerprint",
+            "target_version",
+            "dependency_digests",
+            "authority",
+            "consent",
+            "capability_digest",
+            "created_at",
+        )
+    }
+    assert FieldEffectPlan.create(**members) == plan
+    with pytest.raises(FieldEffectError, match="^invalid_binding$"):
+        FieldEffectPlan.create(**{**members, **rebound})
+
+
 # Probe D2 (#1523): the payload that empties each clearable field on every
 # pinned Audiobookshelf, and the form the service reads it back in.
 _CLEARS: tuple[tuple[str, object, object, object], ...] = (
@@ -698,6 +741,12 @@ def test_capability_is_field_local_and_malformed_or_unavailable_state_fails_clos
     assert title_after == title_before
     assert cover_after.category == "allowed"
     assert cover_after.digest != cover_before.digest
+    user["permissions"]["update"] = False
+    assert (
+        capabilities.result(_plan("title", "Before", "After")).category
+        == "insufficient_permission"
+    )
+    user["permissions"]["update"] = True
     user["librariesAccessible"] = "library-1"
     assert (
         capabilities.result(_plan("title", "Before", "After")).category
@@ -833,6 +882,29 @@ def test_target_read_failures_preserve_connection_permission_and_unexpected_scop
         "connection",
         "connection_unavailable",
     )
+
+
+@pytest.mark.parametrize(
+    ("member", "answer"),
+    (
+        ("id", "item-2"),
+        ("libraryId", "library-2"),
+        ("mediaType", "podcast"),
+        ("media", None),
+    ),
+    ids=("another_item", "another_library", "not_a_book", "no_media"),
+)
+def test_a_read_answered_with_another_item_waits_for_the_connection(
+    case: _Case, member: str, answer: object
+) -> None:
+    case.detail[member] = answer
+    with pytest.raises(TargetServiceUnavailable) as raised:
+        case.target.read(_plan("title", "Before", "After"))
+    assert (raised.value.scope, raised.value.reason) == (
+        "connection",
+        "connection_unavailable",
+    )
+    assert [request.method for request in case.requests] == ["GET"]
 
 
 @pytest.mark.parametrize(

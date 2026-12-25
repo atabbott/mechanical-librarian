@@ -2598,6 +2598,29 @@ describe('Library route', () => {
     })
   })
 
+  it("keeps Switched's Show only under Switched and only as the server reads it (#2383)", () => {
+    const covers = (search: Record<string, unknown>) =>
+      normalizeLibrarySearch({ lens: 'all', view: 'covers', ...search })
+    for (const show of ['taste-1', 'taste-999999999', 'below_floor', 'edition_preference'])
+      expect(covers({ tab: 'switched', show })).toEqual({
+        lens: 'all',
+        view: 'covers',
+        tab: 'switched',
+        show,
+      })
+    expect(covers({ tab: 'all', show: 'below_floor' })).toEqual({
+      lens: 'all',
+      view: 'covers',
+      tab: 'all',
+    })
+    for (const show of ['taste-0', 'taste-01', 'taste-1234567890', 'bogus', '', 7])
+      expect(covers({ tab: 'switched', show })).toEqual({
+        lens: 'all',
+        view: 'covers',
+        tab: 'switched',
+      })
+  })
+
   it.each(['needs_attention', 'no_attention_needed'] as const)(
     'keeps primary Library navigation active for the %s lens',
     async (lens) => {
@@ -2904,6 +2927,7 @@ describe('Library route', () => {
             tracks: [],
           },
         ],
+        sidecarsSetAside: [],
         mediaKind: 'm4b' as const,
         providerSources: [
           {
@@ -3082,6 +3106,7 @@ describe('Library route', () => {
         item: 'item-5',
         library: 'ebooks',
         mediaHealth: [],
+        sidecarsSetAside: [],
         mediaKind: 'epub' as const,
         providerSources: [],
         providerEvidence: [],
@@ -3149,6 +3174,7 @@ describe('Library route', () => {
             item: 'item-6',
             library: 'ebooks',
             mediaHealth: [],
+            sidecarsSetAside: [],
             mediaKind: 'epub' as const,
             providerSources: [],
             providerEvidence: [],
@@ -4329,7 +4355,11 @@ describe('Library route', () => {
     const row = await screen.findByRole('button', { name: /^A Book\./u })
     const status = row.querySelector('.library-work-status')
     if (copy === null) {
-      expect(row).toHaveAccessibleName('A Book. Author details unavailable. 1 field needs you')
+      // The library and format line is in the name, where the row shows it.
+      expect(row).toHaveAccessibleName(
+        'A Book. Author details unavailable. Books · Ebook (EPUB). 1 field needs you',
+      )
+      expect(row.querySelector('.library-work-origin')).toHaveTextContent('Books · Ebook (EPUB)')
       expect(row).not.toHaveTextContent('pinned')
       expect(status?.querySelectorAll('.status-pill')).toHaveLength(1)
       return
@@ -4339,7 +4369,7 @@ describe('Library route', () => {
     expect(pills.map((pill) => pill.textContent)).toEqual(['1 field needs you', copy])
     expect(pills[1]).toHaveClass('is-neutral')
     expect(row).toHaveAccessibleName(
-      `A Book. Author details unavailable. 1 field needs you. ${copy}`,
+      `A Book. Author details unavailable. Books · Ebook (EPUB). 1 field needs you. ${copy}`,
     )
   })
 
@@ -4540,11 +4570,12 @@ describe('Library route', () => {
     expect(currentEvidence).toHaveAccessibleName('Evidence for Current value: Old title')
     expect(proposedEvidence).toHaveAccessibleName('Evidence for proposed value: New title')
     await user.click(currentEvidence)
+    // The open control reads "Hide evidence" and is named for it (WCAG 2.5.3).
     expect(
-      screen.getByRole('button', { name: 'Evidence for Current value: Old title' }),
+      screen.getByRole('button', { name: 'Hide evidence for Current value: Old title' }),
     ).toHaveAttribute('aria-expanded', 'true')
     expect(
-      screen.getByRole('button', { name: 'Evidence for Current value: Old title' }),
+      screen.getByRole('button', { name: 'Hide evidence for Current value: Old title' }),
     ).toHaveTextContent('Hide evidence')
     expect(await screen.findByText('Local library record')).toBeVisible()
     // The panel carries the name of the control that opened it (#1894).
@@ -5844,6 +5875,117 @@ describe('Library route', () => {
     }
     return { consideration, coverField }
   }
+  // With no reviewer asked (no AI model, or an audiobook) the comparison is a
+  // manual one, in plain words; a reviewer that was asked and could not
+  // answer still says so (#2320).
+  it.each([
+    ['no reviewer was asked', 'unavailable', null, null, 'Manual cover comparison'],
+    [
+      'a connected reviewer could not answer',
+      'unavailable',
+      'openrouter',
+      null,
+      'Visual review is unavailable.',
+    ],
+    ['a reviewer failed', 'failed', null, null, 'Visual review is unavailable.'],
+    [
+      'a refused reviewer profile',
+      'unavailable',
+      null,
+      'profile contract requires process_limit=32',
+      'Visual review is unavailable.',
+    ],
+    ['a completed review', 'completed', 'anthropic', null, 'Visual review complete'],
+  ] as const)(
+    'labels the cover comparison when %s',
+    async (_case, reviewerStatus, reviewerEngine, reviewerUnavailableReason, label) => {
+      const { consideration, coverField } = coverChecks()
+      renderRoute('/library?lens=all&preview=case-1&field=cover', {
+        ...createHttp(),
+        getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+          ...detail,
+          fields: [
+            {
+              ...coverField,
+              coverConsideration: {
+                ...consideration,
+                providerFetching: false,
+                ready: true,
+                reviewerStatus,
+                reviewerEngine,
+                reviewerUnavailableReason,
+              },
+            },
+          ],
+        })),
+      })
+      const comparison = await screen.findByLabelText('Choose a cover')
+      expect(within(comparison).getByText(label, { exact: true })).toBeVisible()
+      // A manual comparison is plain text, not the notice box (#2320).
+      if (label === 'Manual cover comparison')
+        expect(within(comparison).getByText(label, { exact: true })).not.toHaveClass(
+          'reviewer-unavailable-detail',
+        )
+      else
+        expect(within(comparison).getByText(label, { exact: true })).toHaveClass(
+          'reviewer-unavailable-detail',
+        )
+      for (const other of [
+        'Manual cover comparison',
+        'Visual review is unavailable.',
+        'Visual review complete',
+      ].filter((text) => text !== label))
+        expect(within(comparison).queryByText(other, { exact: true })).toBeNull()
+    },
+  )
+
+  // An audiobook's covers are never reviewed visually, so no retry is offered
+  // even with a cover reviewer connected; an ebook's is (#2320).
+  it.each([
+    ['epub', true],
+    ['m4b', false],
+  ] as const)('offers Retry visual review on a %s cover: %s', async (mediaKind, offered) => {
+    const { consideration, coverField } = coverChecks()
+    const http = {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        target: { ...detail.target, mediaKind },
+        fields: [
+          {
+            ...coverField,
+            coverConsideration: {
+              ...consideration,
+              providerFetching: false,
+              ready: true,
+              reviewerStatus: 'unavailable',
+              reviewerEngine: null,
+              reviewerUnavailableReason: null,
+            },
+          },
+        ],
+      })),
+      getReviewerLabAccess: vi.fn<ReviewHttp['getReviewerLabAccess']>(async () => ({
+        ...(labsWire.body as ReviewerLabAccessView),
+        revision: 9,
+        keys_configured: { anthropic: true, openai: false, openrouter: false },
+        mappings: {
+          cover_observation: { engine: 'anthropic', family: 'claude_sonnet' },
+          description_rewrite: null,
+          cover_taste_build: null,
+          cover_taste_judge: null,
+        },
+      })),
+    }
+    renderRoute('/library?lens=all&preview=case-1&field=cover', http)
+    const comparison = await screen.findByLabelText('Choose a cover')
+    expect(within(comparison).getByText('Manual cover comparison', { exact: true })).toBeVisible()
+    await waitFor(() => expect(http.getReviewerLabAccess).toHaveBeenCalled())
+    if (offered)
+      expect(await screen.findByRole('button', { name: 'Retry visual review' })).toBeVisible()
+    else expect(screen.queryByRole('button', { name: 'Retry visual review' })).toBeNull()
+  })
+
   // A cover the owner took over from Automatic shows the existing Resume
   // panel once Automatic would switch it again, after the covers, so the
   // cards do not move (#1372 PR 5, K9).
@@ -6135,6 +6277,12 @@ describe('Library route', () => {
         name: 'Evidence for Open Library cover, 800 × 1200 px (4)',
       }),
     )
+    // Open, a cover card's control is named for what it now reads (WCAG 2.5.3).
+    expect(
+      within(mixedComparison).getByRole('button', {
+        name: 'Hide evidence for Open Library cover, 800 × 1200 px (4)',
+      }),
+    ).toHaveAttribute('aria-expanded', 'true')
     const ineligibleEvidence = within(mixedComparison).getByLabelText(
       'Open Library cover, 800 × 1200 px (4) evidence',
     )
@@ -7232,13 +7380,12 @@ describe('Library route', () => {
       }
       const evidence = screen.getByRole('button', { name: 'Evidence for Current cover' })
       await user.click(evidence)
-      expect(screen.getByRole('button', { name: 'Evidence for Current cover' })).toHaveAttribute(
-        'aria-expanded',
-        'true',
-      )
-      expect(screen.getByRole('button', { name: 'Evidence for Current cover' })).toHaveTextContent(
-        'Hide evidence',
-      )
+      expect(
+        screen.getByRole('button', { name: 'Hide evidence for Current cover' }),
+      ).toHaveAttribute('aria-expanded', 'true')
+      expect(
+        screen.getByRole('button', { name: 'Hide evidence for Current cover' }),
+      ).toHaveTextContent('Hide evidence')
       expect(screen.getByText('Already in the library')).toBeVisible()
       expect(screen.getByText('Its image could not be previewed.')).toBeVisible()
       expect(screen.getByRole('radio', { name: 'Keep current cover' })).toHaveAttribute(
@@ -8098,7 +8245,15 @@ describe('Library route', () => {
         expect(within(comparison).getByText('Cover review complete')).toBeVisible()
         expect(within(comparison).getByText('No result for this cover')).toBeVisible()
       } else {
-        expect(within(comparison).getByText('Cover review is unavailable.')).toBeVisible()
+        // This fixture names no reviewer, so an unavailable review was never
+        // asked for and reads as a manual comparison (#2320).
+        expect(
+          within(comparison).getByText(
+            reviewerStatus === 'failed'
+              ? 'Cover review is unavailable.'
+              : 'Manual cover comparison',
+          ),
+        ).toBeVisible()
         expect(within(comparison).queryByText('No result for this cover')).toBeNull()
       }
     },
@@ -9804,7 +9959,7 @@ describe('Library route', () => {
     )
     await user.click(
       screen.getByRole('button', {
-        name: 'A Book. Author details unavailable. 1 field needs you',
+        name: 'A Book. Author details unavailable. Books · Ebook (EPUB). 1 field needs you',
       }),
     )
 

@@ -480,7 +480,10 @@ export function MetadataChoice({
               className="choice-evidence-toggle"
               aria-controls={evidenceId}
               aria-expanded={expanded}
-              aria-label={evidenceLabel}
+              // The open control reads "Hide evidence", so its name says so too.
+              aria-label={
+                expanded ? evidenceLabel.replace(/^Evidence/u, 'Hide evidence') : evidenceLabel
+              }
               onClick={toggle}
             >
               {expanded ? 'Hide evidence' : 'Evidence'}

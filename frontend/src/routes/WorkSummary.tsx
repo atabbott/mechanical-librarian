@@ -190,7 +190,9 @@ function WorkEvidence({ detailUrl }: { detailUrl: string }) {
       {data.evidenceTruncated ? (
         <p role="status">Only the first {String(data.evidence.length)} values are shown.</p>
       ) : null}
-      {data.mediaHealth.length ? <MediaHealth observations={data.mediaHealth} /> : null}
+      {data.mediaHealth.length || data.sidecarsSetAside.length ? (
+        <MediaHealth observations={data.mediaHealth} setAside={data.sidecarsSetAside} />
+      ) : null}
       <p className="library-work-cover-presence">
         {data.coverPresent
           ? `Embedded cover art is present${

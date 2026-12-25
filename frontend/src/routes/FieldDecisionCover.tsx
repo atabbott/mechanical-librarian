@@ -724,7 +724,7 @@ function CoverCard({
           className="choice-evidence-toggle"
           aria-controls={evidenceId}
           aria-expanded={open}
-          aria-label={`Evidence for ${label}`}
+          aria-label={`${open ? 'Hide evidence' : 'Evidence'} for ${label}`}
           onClick={() => revealEvidence(evidenceKey)}
         >
           {open ? 'Hide evidence' : 'Evidence'}
@@ -804,7 +804,9 @@ function UnavailableCurrentCard({
           className="choice-evidence-toggle"
           aria-controls="cover-evidence-current-unavailable"
           aria-expanded={expandedEvidence.has('cover:current-unavailable')}
-          aria-label="Evidence for Current cover"
+          aria-label={`${
+            expandedEvidence.has('cover:current-unavailable') ? 'Hide evidence' : 'Evidence'
+          } for Current cover`}
           onClick={() => revealEvidence('cover:current-unavailable')}
         >
           {expandedEvidence.has('cover:current-unavailable') ? 'Hide evidence' : 'Evidence'}
@@ -888,10 +890,20 @@ function CoverReviewStatus({
   consideration: CoverConsideration
   field: ReviewField
 }) {
+  // With no reviewer asked (no AI model connected, or an audiobook's covers,
+  // which are never reviewed visually) nothing is wrong, so the comparison is
+  // a manual one. A reviewer that was asked and could not answer, or whose
+  // profile is refused, still says so (#2320).
+  const noReviewerAsked =
+    consideration.reviewerStatus === 'unavailable' &&
+    consideration.reviewerEngine === null &&
+    consideration.reviewerUnavailableReason === null
   const reviewerLabel =
     consideration.reviewerStatus === 'completed'
       ? 'Cover review complete'
-      : consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable'
+      : (consideration.reviewerStatus === 'failed' ||
+            consideration.reviewerStatus === 'unavailable') &&
+          !noReviewerAsked
         ? 'Cover review is unavailable.'
         : 'Manual cover comparison'
   // A review that failed at chat time says what to change (#1330-#1332).
@@ -900,7 +912,14 @@ function CoverReviewStatus({
     : reviewerUnavailableDetail(consideration.reviewerUnavailableReason)
   return (
     <>
-      <p className="reviewer-unavailable-detail">{reviewerLabel}</p>
+      {/* A manual comparison is the plain state, not a notice (#2320). */}
+      <p
+        className={
+          reviewerLabel === 'Manual cover comparison' ? undefined : 'reviewer-unavailable-detail'
+        }
+      >
+        {reviewerLabel}
+      </p>
       {reviewerDetail ? (
         <p className="reviewer-unavailable-detail">
           <SettingsPathText text={reviewerDetail} />
@@ -1057,8 +1076,11 @@ function LibraryCoverChoicesContent({
       choose={choose}
     />
   )
+  // An audiobook's covers are never reviewed visually, so a retry could
+  // never run a review (#2320).
   const reviewerUnavailable =
-    consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable'
+    (consideration.reviewerStatus === 'failed' || consideration.reviewerStatus === 'unavailable') &&
+    !(audioFileFormat(mediaKind) || mediaKind === 'audio')
   return (
     <section
       ref={trackSection}

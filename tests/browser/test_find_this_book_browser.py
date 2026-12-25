@@ -240,6 +240,7 @@ def _report(query: dict[str, list[str]], title: str) -> dict[str, Any]:
         "library": query["library"][0],
         "library_display_name": None,
         "media_health": [],
+        "sidecars_set_aside": [],
         "media_kind": "epub",
         "provider_evidence": [],
         "provider_evidence_truncated": False,
