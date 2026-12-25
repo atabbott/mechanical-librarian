@@ -401,8 +401,8 @@ def test_a_new_command_never_names_a_root() -> None:
 def test_existing_decision_ids_do_not_move() -> None:
     """carried_from enters the request digest only when not null (contract
     T7): an owner request's decision keeps the id it had at human-decision-v8
-    (values measured at 881a92c, restated under fixed-conservative-v59 and
-    metadata-report-v91, #2790)."""
+    (values measured at 881a92c, restated under fixed-conservative-v60 and
+    metadata-report-v92, #2797)."""
     report = _plain_report()
     case = ReviewCase.create(evaluate_report(report), report)
     proposal = next(
@@ -433,12 +433,12 @@ def test_existing_decision_ids_do_not_move() -> None:
 
     assert ids == {
         "accept": (
-            "human_decision_b6c480cf510dc9beaf186b2cd32e266546dc9314415adb7a222c990a6430cb05",
-            "2b73f1c1e52492ffcc11796af75990e421423de487e58ccf8a71827c2d86117c",
+            "human_decision_626aa70eaa0fc09ebcac9d8f0c8f76627e459cc84e7c3d6ed47aa61e4df4af34",
+            "d029403191c0a00484623185825227da831ee06c8a9d507f0b5ae767c6e00105",
         ),
         "keep_current": (
-            "human_decision_f78743c22245ee39a84cf67e7f0208123646590ca4034bfba16b371add26454d",
-            "b73ff295ab18b08cea1dc977c7bf0a3054d0d5cf9f766c2a5bc90f497c3227bf",
+            "human_decision_f0fce68d9751b3835c0ee917c0daab38ddbb5c8e3bdf4eb9551ae38ac030311f",
+            "d579334c7e62f94ac955dda8da2ab220047348e162440385cabb08f0ad8279ef",
         ),
     }
 

@@ -2275,6 +2275,12 @@ brackets are GitHub issues.
   text with vowel marks is found without them. Titles sort with their base
   letter, so Ä is listed with A, not after Z. This holds in Library, Covers,
   Attention, Activity and Duplicates. Titles still show as written (#2794).
+- **Derived regeneration required.** An audiobook whose title is labelled
+  abridged, such as "(Abridged)" or "(Gekürzte Lesung)", no longer matches a
+  recording Audible lists as unabridged, and the reverse, so it no longer takes
+  that recording's title and details. A book labelled wrongly loses its Audible
+  match. Radio plays, dramatised books and books without a label match as before
+  (#2797).
 - **Derived regeneration required.** Automatic no longer moves an article behind
   a title, as in "Tower, The", because a source lists it that way (#2796).
 - Saving Settings while books are being prepared no longer uses up the attempts
