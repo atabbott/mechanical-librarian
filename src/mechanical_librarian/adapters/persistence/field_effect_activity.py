@@ -128,6 +128,7 @@ from mechanical_librarian.adapters.persistence.schema import (
 )
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
+    TransactionScope,
     local_operation,
 )
 from mechanical_librarian.application.cover_packets import cover_source_reference
@@ -6189,21 +6190,28 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         transaction = self._transaction("activity_fact_step", deferred=True)
         try:
             transaction.begin()
-            self._admit_activity_facts(store, step=True)
+            self._admit_activity_facts(store, step=True, scope=transaction)
         except sqlite3.Error as error:
             raise FieldEffectError("persistence") from error
         finally:
             transaction.rollback()
 
     def _admit_activity_facts(
-        self, store: ActivityFactStore, *, step: bool = False
+        self,
+        store: ActivityFactStore,
+        *,
+        step: bool = False,
+        scope: TransactionScope | None = None,
     ) -> tuple[ActivityFactStatus, _ActivityDatabaseIdentity] | None:
         """Refresh ``store`` from this reader's open read snapshot.
 
         Returns the admitted status, which may still have candidates pending
         or not be this snapshot's to serve, or None when this reader must
         serve the canonical projection from now on. ``step`` lets an unchecked
-        generation take the next step of its start-up check.
+        generation take the next step of its start-up check. Given the
+        outermost ``scope`` of that read, which nothing reads after this, the
+        store ends the read before it writes its file, so the file's commit
+        holds off no writer of this database (#2518).
         """
         self._connection.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
         revision = self._activity_projection_revision()
@@ -6220,6 +6228,20 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         prior = self._activity_fact_stamp
         if prior is not None and prior[0] == revision and prior[1] != identity:
             raise FieldEffectError("persistence")
+        released: list[FieldEffectError | None] = []
+
+        def release() -> None:
+            # The bytes are compared while the read still holds writers off,
+            # as they are below when the read stays open.
+            failure: FieldEffectError | None = None
+            try:
+                if identity != self._activity_database_identity():
+                    failure = FieldEffectError("persistence")
+            except FieldEffectError as error:
+                failure = error
+            self._connection.rollback()
+            released.append(failure)
+
         head = store.status(self._activity_fact_borrower)
         current = (
             head is not None
@@ -6235,6 +6257,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 self._activity_fact_borrower,
                 unchanged=head.version if current and head is not None else None,
                 step=step,
+                release=None if scope is None or scope.nested else release,
             )
         except (
             FieldEffectError,
@@ -6260,7 +6283,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         if status is None:
             self._activity_facts = None
             return None
-        if identity != self._activity_database_identity():
+        if released:
+            if released[0] is not None:
+                raise released[0]
+        elif identity != self._activity_database_identity():
             raise FieldEffectError("persistence")
         if status.checked and status.current:
             assert status.version is not None
