@@ -1312,7 +1312,9 @@ class CoverConsiderationService:
             None if self._reviewer_identity is None else self._reviewer_identity()
         )
         result = policy.reference, self._replay_reference(identity, policy, level)
-        if self._policy is not policy or self._level is not level:
+        # By value: a Settings save that leaves the policy alone still publishes
+        # a new, equal one, and nothing captured here has moved (#2627).
+        if self._policy != policy or self._level is not level:
             raise CoverConsiderationError("stale")
         return result
 

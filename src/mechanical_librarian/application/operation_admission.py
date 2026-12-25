@@ -42,6 +42,36 @@ class OperationAdmission:
         self._selected: _Ticket | None = None
         self._active: _Ticket | None = None
         self._closed = False
+        self._workers = threading.Condition()
+        self._working: list[tuple[str, object]] = []
+
+    @contextmanager
+    def workers(
+        self, lane: str, runtime: object, stopped: Callable[[], bool]
+    ) -> Iterator[bool]:
+        """Let one runtime's workers of ``lane`` work at a time (#2626).
+
+        A Settings save admits the next runtime while the previous one's
+        workers finish what they hold, and start-up recovery takes held work
+        for abandoned. The next workers therefore wait here, holding nothing,
+        until the previous ones have ended. Yields whether the turn was taken:
+        a worker stopped while it waits never takes it.
+        """
+        entry = (lane, runtime)
+        with self._workers:
+            while not (ended := stopped()) and any(
+                held == lane and holder is not runtime for held, holder in self._working
+            ):
+                self._workers.wait(0.05)
+            if not ended:
+                self._working.append(entry)
+        try:
+            yield not ended
+        finally:
+            if not ended:
+                with self._workers:
+                    self._working.remove(entry)
+                    self._workers.notify_all()
 
     @contextmanager
     def classify(self, work_class: WorkClass) -> Iterator[None]:
