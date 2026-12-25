@@ -4197,3 +4197,67 @@ def test_each_pass_revives_due_stopped_writes_and_announces_activity() -> None:
     service._run_until_idle()
     assert service._schedule_generation == generation + 1
     assert announced == []
+
+
+def test_a_removed_librarys_prepared_work_is_not_awaiting_permission() -> None:
+    """`alpha` is the one configured library and its title holds permission.
+    A removed library `gone` still has prepared decisions in the store (the
+    store keeps a removed library's rows, #2208). No grant can be offered for
+    `gone`, so its work is not "Awaiting permission", and it must not turn the
+    write card to off ("Nothing else is written until you give permission")."""
+    from typing import cast
+
+    from mechanical_librarian.application.continuous_field_effects import (
+        ContinuousFieldEffectRepository,
+        ContinuousGuardedApplication,
+    )
+    from mechanical_librarian.application.field_effects import (
+        AuthorityCurrentness,
+    )
+
+    class Repository(_PagedRepository):
+        def pending_field_effect_decision_counts(self):
+            return (
+                {
+                    "connection": "primary",
+                    "library": "gone",
+                    "origin": "automatic",
+                    "destination": "title",
+                    "count": 2,
+                },
+            )
+
+        def field_effect_activity_data(self, _limit):
+            return {
+                "lapsed_consents": [],
+                "consented_destinations": [
+                    {
+                        "connection": "primary",
+                        "library": "alpha",
+                        "destination": "title",
+                    }
+                ],
+                "counts": {},
+                "events": [],
+                "paused": False,
+                "suspensions": [],
+            }
+
+    repository = Repository([])
+    service = ContinuousGuardedApplication(
+        cast("ContinuousFieldEffectRepository", repository),
+        cast(
+            "dict[tuple[str, str], GuardedFieldApplication]",
+            {("primary", "alpha"): _Planner()},
+        ),
+        {("primary", "alpha"): _MixedCapability()},
+        cast("AuthorityCurrentness", _Authority()),
+        (("primary", "alpha"),),
+        lambda: 1,
+        lambda *_: None,
+    )
+    activity = service.activity()
+    assert [item["library"] for item in activity["configured_libraries"]] == ["alpha"]
+    assert activity["waiting"]["awaiting_permission"] == 0
+    # Activity's stopped-change count is read for the same libraries (#2604).
+    assert repository.summary_configured == (("primary", "alpha"),)
