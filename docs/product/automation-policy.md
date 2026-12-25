@@ -305,7 +305,7 @@ uses none of the current title's writing systems, such as "Chaika" or "The
 Seagull" for "Чайка". A title with no letters, such as "1984", is unaffected,
 and a title that only adds accents is a replacement. A title withheld for
 either reason still counts as a proposal, so a different replacement title
-beside it is not chosen for you either and you are asked to decide. Keeping the
+beside it is not chosen either and you are asked to decide. Keeping the
 current title is unaffected: when sources support it, it is kept automatically,
 even if one source drops its accents.
 
