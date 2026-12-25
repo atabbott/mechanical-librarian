@@ -3788,12 +3788,16 @@ def test_a_commit_that_fails_after_its_change_is_saved_says_it_was_saved(
     printed = capsys.readouterr()
     assert printed.out == line + "\n" + cli.NOT_CLOSED + "\n"
     assert "Traceback" not in printed.err
-    # The events are the run's own too, with the tables it updated.
-    assert [json.loads(event) for event in printed.err.splitlines()] == (
-        _REGENERATION_EVENTS
-        if change is None
-        else [{"event": "derived_index_update", "outcome": "updated", "tables": 1}]
-    )
+    # The events are the run's own too, after the check's line (#2574), with
+    # the tables it updated.
+    assert [json.loads(event) for event in printed.err.splitlines()] == [
+        _CHECKING,
+        *(
+            _REGENERATION_EVENTS
+            if change is None
+            else [{"event": "derived_index_update", "outcome": "updated", "tables": 1}]
+        ),
+    ]
     assert _sha(path) != before
     assert opens(path)
     assert _command() == 0
