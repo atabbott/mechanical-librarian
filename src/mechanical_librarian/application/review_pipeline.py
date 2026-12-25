@@ -2038,7 +2038,6 @@ class ReviewPreparationSupervisor:
         # Set from a dormant start, or a start whose step met contention,
         # until a lane has finished the start (#2466).
         self._dormant_start = False
-        self._resume_on_start = False
         self._recover_pending = False
         self._drain_pending = False
         self._wake = threading.Event()
@@ -2091,7 +2090,6 @@ class ReviewPreparationSupervisor:
                 # the start stays pending and a lane tries it again before any
                 # claim (#2466).
                 _log_start_contention()
-                self._resume_on_start = False
                 self._startup_ready.clear()
                 self._dormant_start = True
             else:
@@ -2144,7 +2142,6 @@ class ReviewPreparationSupervisor:
         self._admission.clear()
         self._startup_ready.clear()
         self._dormant_start = True
-        self._resume_on_start = True
         self._begin_start()
         self._recover_pending = True
         self._drain_pending = False
@@ -2188,8 +2185,10 @@ class ReviewPreparationSupervisor:
                 # in before any claim (#2466).
                 _log_start_contention()
                 self._drain_pending = True
+            # Here and not when the lanes start, which can be a long step later:
+            # a Settings save may have paused claims again by then (#2626).
+            self.resume_admission()
             self._admission.set()
-            self._wake.set()
 
     def _begin_start(self) -> None:
         """Begin a new start, whose recovery resets afresh (#2466)."""
@@ -2587,20 +2586,26 @@ class ReviewPreparationSupervisor:
             self._next_schedule_at = next_schedule_at
 
     def _run(self, lane: int) -> None:
+        self._admission.wait()
+        admission = self._pipeline._operation_admission
+        with (
+            nullcontext(not self._stop.is_set())
+            if admission is None
+            else admission.workers("preparation", self, self._stop.is_set)
+        ) as admitted:
+            if admitted:
+                self._work(lane)
+
+    def _work(self, lane: int) -> None:
         with (
             nullcontext()
             if self._pipeline._operation_admission is None
             else self._pipeline._operation_admission.classify("background")
         ):
-            self._admission.wait()
-            if self._stop.is_set():
-                return
             if self._dormant_start:
                 with self._startup_lock:
                     if self._dormant_start:
                         try:
-                            if self._resume_on_start:
-                                self.resume_admission()
                             while True:
                                 try:
                                     self._finish_start_steps()

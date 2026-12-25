@@ -300,10 +300,10 @@ class _WorkspaceProbe:
                 ),
                 timeout=2_000,
             ) as observed:
-                page.get_by_role("link", name="Needs attention", exact=True).click()
+                page.get_by_role("link", name="Needs you", exact=True).click()
             assert observed.value.status < 500
         else:
-            page.get_by_role("link", name="Needs attention", exact=True).click()
+            page.get_by_role("link", name="Needs you", exact=True).click()
         self._assert_library_query(
             page,
             lens="needs_attention",

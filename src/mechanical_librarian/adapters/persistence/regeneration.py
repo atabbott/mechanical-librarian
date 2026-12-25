@@ -104,6 +104,7 @@ from mechanical_librarian.adapters.persistence.schema import (
 )
 from mechanical_librarian.application.metadata_report import (
     DerivedRegenerationRequired,
+    LedgerAltered,
     LedgerMigrationRequired,
     MetadataReportError,
     PersistedStateRefusal,
@@ -282,6 +283,8 @@ def _validate_ledger_structure(connection: sqlite3.Connection) -> None:
             raise RegenerationRefusal(Refusal.LEDGER_ALTERED) from None
     except DerivedRegenerationRequired:
         pass
+    except LedgerAltered:
+        raise RegenerationRefusal(Refusal.LEDGER_ALTERED) from None
     except PersistedStateRefusal:
         raise
     except MetadataReportError as error:

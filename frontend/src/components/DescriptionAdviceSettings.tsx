@@ -163,7 +163,7 @@ const Editor = ({ http, view }: { http: ReviewHttp; view: SettingsView }) => {
           replace a description you have. If its descriptions are wrong or poor, turn it off before
           you choose another adviser.
         </p>
-        {locked ? <p>These preferences are set in the deployment configuration.</p> : null}
+        {locked ? <p>These preferences are set in /data/config.json.</p> : null}
       </div>
       {(Object.keys(labels) as (keyof Preferences)[]).map((name) => (
         <FieldRow
@@ -200,7 +200,7 @@ const Editor = ({ http, view }: { http: ReviewHttp; view: SettingsView }) => {
           {mutation.isSuccess
             ? 'Description preferences saved.'
             : changed
-              ? 'Unsaved. Activating the policy does not save them.'
+              ? 'Unsaved. Activating the policy does not save these.'
               : ''}
         </p>
       </div>
