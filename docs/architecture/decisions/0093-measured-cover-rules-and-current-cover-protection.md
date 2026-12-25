@@ -346,7 +346,7 @@ budget.
 
 ## Amendment: what counts as an omnibus and as one volume's cover (2026-12-24, #2385)
 
-- Status: proposed (2026-12-24); the owner's acceptance is recorded here.
+- Status: accepted (2026-12-25, the owner's own answer), as drafted.
 
 This amends rule 5 under "One deterministic stage".
 
