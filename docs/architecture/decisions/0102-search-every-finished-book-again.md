@@ -15,7 +15,7 @@
   accepted by the owner on 2026-12-25); [any reading in which a source cannot
   answer keeps
   everything](#amendment-any-reading-in-which-a-source-cannot-answer-keeps-everything-2713)
-  (#2713, proposed)
+  (#2713, accepted by the owner on 2026-12-25)
 
 ## Context
 
