@@ -162,6 +162,10 @@ brackets are GitHub issues.
 - A connection to a source that is reset, refused or unreachable is now tried
   again within the request, as a timeout already was. It ended the lookup at
   once, and recovery tried the source again only two hours later (#2726).
+- Activity now says "Waiting for preparation" on a change Automatic chose
+  while its work, read again since, is not prepared yet. The change read
+  "Planned" with no reason, or "Waiting to retry" although it was not tried
+  again, for days where preparation failed (#2346).
 
 ## 0.39.0 — Owner trust (in progress)
 
