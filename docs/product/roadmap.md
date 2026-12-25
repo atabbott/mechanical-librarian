@@ -85,8 +85,7 @@ The [changelog](../../CHANGELOG.md) lists each change you can see.
 finished. The measurement comes from a report-only deployment that runs
 continuously. Before the release candidate, the loosened admission rules and
 owner-directed matching are also qualified on a real library. A measurement
-shows how often a scheduled search drops a book it had matched. An upgrade that
-has to ask your answers again keeps your settings, keys and password.
+shows how often a scheduled search drops a book it had matched.
 
 1.0.0 also needs the work in the Release readiness milestone: the release
 model, signed release artifacts, a release bundle with a fresh-install check,
