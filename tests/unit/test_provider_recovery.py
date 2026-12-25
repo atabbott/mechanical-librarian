@@ -193,6 +193,23 @@ def test_job_rejects_noncanonical_dispatch_types_with_domain_error(
         replace(_job("member"), **{field: value})
 
 
+def test_a_writable_open_refuses_a_recovery_database_another_user_owns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "recovery.sqlite"
+        SQLiteProviderRecoveryStore.open(path).close()
+        path.chmod(0o666)
+        owner = os.geteuid()
+        monkeypatch.setattr(
+            "mechanical_librarian.adapters.persistence.provider_recovery.os.geteuid",
+            lambda: owner + 1,
+        )
+        with pytest.raises(ProviderRecoveryStoreError):
+            SQLiteProviderRecoveryStore.open(path)
+        assert 0o666 == stat.S_IMODE(path.stat().st_mode)
+
+
 def test_the_recovery_database_is_owner_only_whatever_the_umask() -> None:
     previous = os.umask(0o022)
     try:

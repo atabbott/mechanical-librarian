@@ -369,3 +369,21 @@ def test_the_synthetic_epub_carries_its_cover(tmp_path: Path) -> None:
         assert archive.read("OEBPS/cover.png") == cover
         assert b"properties='cover-image'" in archive.read("OEBPS/content.opf")
     assert cover.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_a_scan_that_completes_with_blocked_work_does_not_count_as_prepared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    library = {
+        "scan_id": "scan-1",
+        "state": "completed",
+        "total": len(drill.BOOKS),
+        "checked": len(drill.BOOKS),
+        "blocked": len(drill.BOOKS),
+    }
+    monkeypatch.setattr(drill, "_preparation", lambda owner: {"libraries": [library]})
+    with pytest.raises(drill.DrillError) as error:
+        drill._prepared(None, "scan-1")  # type: ignore[arg-type]
+    assert error.value.code == "preparation_blocked"
+    library["blocked"] = 0
+    drill._prepared(None, "scan-1")  # type: ignore[arg-type]

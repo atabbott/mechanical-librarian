@@ -133,9 +133,9 @@ brackets are GitHub issues.
   after the upgrade (#2206).
 - Earlier builds created `/data/private/provider-recovery.sqlite` readable by
   other users (`0644`). It is now created `0600`, and a start takes group and
-  other access off an existing one owned by the container user (a file owned
-  by another user is left as it is). A symbolic link in its place is now
-  refused instead of followed. See
+  other access off an existing one the container user owns. As with the other
+  private databases, a start now refuses one that is not a regular file owned
+  by the container user, such as a symbolic link, instead of following it. See
   [backups](docs/operations/backups-and-recovery.md) (#2302).
 
 ## 0.39.0 — Owner trust (in progress)

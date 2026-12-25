@@ -165,22 +165,25 @@ uv run python scripts/backup_restore_drill.py --source-sha "$(git rev-parse HEAD
   Before taking the backup, it checks that every file the build left in
   `/data` is owner-only, because startup refuses files with the wrong owner
   or mode.
-  It follows [Taking a backup](#taking-a-backup) for the `/data` volume. The
-  deploy-side files stay in their own Docker volume and are neither copied
-  nor restored. It verifies the copy with that section's checks (integrity,
-  foreign keys and the cover query) and checks that each kept cover original
-  in `private/retained-covers/` is named by the SHA-256 of its content, then
-  `.retained`. It deletes the volume, restores the copy as
-  [Restoring](#restoring) says. Then it checks two things, both in
-  Mechanical Librarian itself, not Audiobookshelf, which a restore never
-  changes. First, with the container stopped, before its first start and
+  It follows [Taking a backup](#taking-a-backup) for both the `/data` volume
+  and the deploy-side files: with the `/data` volume it copies the volume
+  that holds the deploy-side files (its `review-bootstrap.json`). It verifies
+  the `/data` copy with that section's checks (integrity, foreign keys and
+  the cover query) and checks that each kept cover original in
+  `private/retained-covers/` is named by the SHA-256 of its content, then
+  `.retained`. It deletes both original volumes and, before the start,
+  restores both copies into fresh volumes as [Restoring](#restoring) says, so
+  the restored container can use neither original. Then it checks two things,
+  both in Mechanical Librarian itself, not Audiobookshelf, which a restore
+  never changes. First, with the container stopped, before its first start and
   again after it, the drill compares the database's ledger (every answer,
   setting, permission and write history entry, by row digests) with the
   census it took before the backup. Second, with the container running, it
   checks through Mechanical Librarian's API that the owner password still
   signs in, that writes and preparation are still paused, that write
   permission and the pin are still in force, and that a new scan, once
-  preparation is resumed, loses no report.
+  preparation is resumed, completes with every book checked and none that
+  could not finish, and loses no report.
 - **Upgrade rollback.** Only with `--previous-source-sha`. The drill uses the
   previous build the same way, starts the build under test on its volume,
   which regenerates and keeps the restore point, and answers one more

@@ -156,8 +156,7 @@ def _append_attempt(
 
 def _make_owner_only(path: Path) -> None:
     """Create the database 0600, or take group and other access off an
-    existing regular file the runtime user owns; another user's file is left
-    as it is.
+    existing regular file the runtime user owns; refuse any other file.
 
     Like every other private store, so neither the database nor the journal
     SQLite gives its mode is readable by anyone else, whatever the process
@@ -183,10 +182,15 @@ def _make_owner_only(path: Path) -> None:
         try:
             information = os.fstat(descriptor)
             if (
-                stat.S_ISREG(information.st_mode)
-                and information.st_uid == os.geteuid()
-                and information.st_mode & 0o077
+                not stat.S_ISREG(information.st_mode)
+                or information.st_uid != os.geteuid()
             ):
+                # As the other private stores do: the runtime user's own
+                # regular file, or no store.
+                raise ProviderRecoveryStoreError(
+                    "provider recovery database is unavailable or incompatible"
+                )
+            if information.st_mode & 0o077:
                 os.fchmod(descriptor, stat.S_IMODE(information.st_mode) & 0o700)
         finally:
             os.close(descriptor)

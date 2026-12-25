@@ -20,10 +20,10 @@ a graceful stop, a copy of the complete volume preserving ownership and modes,
 and the copy verified as the page says (integrity and foreign-key checks, every
 cover digest the page's query names present as a regular file whose SHA-256 is
 its name, and each kept original in ``private/retained-covers`` named by its
-own). The deploy-side files stay in their own volume, untouched. It records a
+own), and the volume of deploy-side files copied with it. It records a
 census of the ledger (ADR-0108: every ledger table's row count and a digest of
-its rows, never a value), destroys the volume, restores the copy into a new
-one, starts the candidate and checks, through the API, that every ledger row
+its rows, never a value), destroys both volumes, restores both copies into
+new ones, starts the candidate and checks, through the API, that every ledger row
 came back, that the owner's password, both pauses, write permission and pin
 hold, and that preparation, once resumed, scans the library again without
 losing a report.
@@ -1485,18 +1485,25 @@ def _preparation(owner: _Owner) -> dict[str, object]:
 
 
 def _prepared(owner: _Owner, scan_id: str | None = None) -> None:
-    """Wait until the library's every item is checked, by ``scan_id`` if given."""
+    """Wait until a scan (``scan_id`` if given) completes with every item checked.
+
+    ``checked`` counts a work that could not finish too (``blocked``), so a
+    completed scan with any blocked work fails rather than passing.
+    """
     deadline = time.monotonic() + PREPARATION_SECONDS
     while time.monotonic() < deadline:
         libraries = _preparation(owner).get("libraries")
-        if type(libraries) is list and any(
-            type(value) is dict
-            and value.get("total") == len(BOOKS)
-            and value.get("checked") == len(BOOKS)
-            and (scan_id is None or value.get("scan_id") == scan_id)
-            for value in libraries
-        ):
-            return
+        for value in libraries if type(libraries) is list else []:
+            if (
+                type(value) is dict
+                and value.get("state") == "completed"
+                and value.get("total") == len(BOOKS)
+                and value.get("checked") == len(BOOKS)
+                and (scan_id is None or value.get("scan_id") == scan_id)
+            ):
+                if value.get("blocked") != 0:
+                    raise DrillError("preparation_blocked")
+                return
         time.sleep(1)
     raise DrillError("preparation_did_not_finish")
 
@@ -1817,30 +1824,31 @@ def _set_up_and_use(
     return service, use
 
 
-def _backup(image: str, data: str, backup: str) -> None:
-    """Step 2 of "Taking a backup": copy the stopped volume, keeping owners and modes."""
+def _copy_volume(image: str, source: str, target: str, code: str) -> None:
+    """Copy one stopped volume whole into another, keeping owners and modes."""
     _as_root(
         image,
         [
-            f"type=volume,src={data},dst=/data,readonly",
-            f"type=volume,src={backup},dst=/backup",
+            f"type=volume,src={source},dst=/source,readonly",
+            f"type=volume,src={target},dst=/target",
         ],
-        "cp -a /data/. /backup/",
-        "backup_copy_failed",
+        "cp -a /source/. /target/",
+        code,
     )
 
 
-def _restore(image: str, backup: str, data: str) -> None:
-    """ "Restoring", step 2: the whole volume from the same backup."""
-    _as_root(
-        image,
-        [
-            f"type=volume,src={backup},dst=/backup,readonly",
-            f"type=volume,src={data},dst=/data",
-        ],
-        "cp -a /backup/. /data/",
-        "restore_copy_failed",
-    )
+def _backup(image: str, deployment: _Deployment, data: str, files: str) -> None:
+    """Step 2 of "Taking a backup": the ``/data`` volume and, with it, the
+    deploy-side files (here the volume that holds ``review-bootstrap.json``)."""
+    _copy_volume(image, deployment.data, data, "backup_copy_failed")
+    _copy_volume(image, deployment.secrets, files, "backup_copy_failed")
+
+
+def _restore(image: str, data: str, files: str, deployment: _Deployment) -> None:
+    """ "Restoring", steps 2 and 3: the whole volume and the matching
+    deploy-side files, each from the same backup, into fresh volumes."""
+    _copy_volume(image, data, deployment.data, "restore_copy_failed")
+    _copy_volume(image, files, deployment.secrets, "restore_copy_failed")
 
 
 def _backup_restore(resources: _Resources, image: str) -> dict[str, object]:
@@ -1862,7 +1870,8 @@ def _backup_restore(resources: _Resources, image: str) -> dict[str, object]:
             raise DrillError("data_not_owner_only")
         case.passed("ledger_recorded")
         backup = resources.volume(f"ml-drill-backup-{deployment.suffix}")
-        _backup(image, deployment.data, backup)
+        files_backup = resources.volume(f"ml-drill-files-backup-{deployment.suffix}")
+        _backup(image, deployment, backup, files_backup)
         verified = _inside_volume(image, backup, "verify")
         case.facts["backup_verification"] = verified
         if not (
@@ -1881,10 +1890,13 @@ def _backup_restore(resources: _Resources, image: str) -> dict[str, object]:
         ):
             raise DrillError("backup_differs_from_volume")
         case.passed("backup_taken_and_verified")
+        # Both originals go, so the restored start can use neither.
         resources.remove_volume(deployment.data)
+        resources.remove_volume(deployment.secrets)
         case.passed("data_volume_destroyed")
         restored_volume = resources.volume(deployment.data)
-        _restore(image, backup, restored_volume)
+        resources.volume(deployment.secrets)
+        _restore(image, backup, files_backup, deployment)
         restored = _inside_volume(image, restored_volume, "census")
         if (
             ledger_equal(before, restored)
