@@ -119,6 +119,7 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     database_parent,
     delete_restore_point,
     lapse_restore_point,
+    restamp_restore_point,
     restore_point_deletes_at,
     restore_point_holds,
     restore_point_revision,
@@ -164,6 +165,9 @@ from mechanical_librarian.adapters.persistence.schema import (
     _validate_schema,
 )
 from mechanical_librarian.adapters.persistence.setup_state import SetupStateStore
+from mechanical_librarian.adapters.persistence.store_set_aside import (
+    restamp_set_aside,
+)
 from mechanical_librarian.adapters.persistence.transactions import (
     ConnectionScoped,
     TransactionScope,
@@ -3618,8 +3622,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._regeneration_notice
 
     # The restore point `regenerate-derived` keeps beside the database, its
-    # day, its delete from Settings (#2164) and the server's own delete on
-    # that day (#2187). None touches the database.
+    # day, its delete from Settings (#2164), the server's own delete on that
+    # day (#2187) and its restamp after a clock step (#2769). None touches
+    # the database.
     def restore_point_revision(self) -> str | None:
         with database_parent(self._connection, self._binding) as parent:
             return None if parent is None else restore_point_revision(parent)
@@ -3649,6 +3654,14 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 now,
                 (lambda: None) if binding is None else binding.require_current,
             )
+
+    def restamp_kept_copies(self) -> None:
+        """After a clock step forward, start the restore point's copies and
+        the set-aside copies beside the database counting from now (#2769)."""
+        with database_parent(self._connection, self._binding) as parent:
+            if parent is not None:
+                restamp_restore_point(parent)
+                restamp_set_aside(parent)
 
     def setup_state_store(self) -> SetupStateStore:
         """The setup-only composition is the sole caller of this incomplete-state port."""

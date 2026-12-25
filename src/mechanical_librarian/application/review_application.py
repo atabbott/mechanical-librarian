@@ -241,6 +241,10 @@ class BrowserStateOwner(IdentifierImportStore, Protocol):
 
     def lapse_restore_point(self, now: int) -> bool: ...
 
+    # After the clock stepped forward, the restore point's copies and the
+    # set-aside copies count their 30 days from now (#2769).
+    def restamp_kept_copies(self) -> None: ...
+
     def record_library_visit(
         self, listing: ListingPositions | None, now: int
     ) -> bool: ...
@@ -3118,6 +3122,7 @@ def compose_review_application(
         restore_point_lapse=RestorePointLapse(
             lapse=lambda: serialized(lambda: state_owner.lapse_restore_point(clock())),
             deletes_at=lambda: serialized(state_owner.restore_point_deletes_at),
+            restamp=lambda: serialized(state_owner.restamp_kept_copies),
             clock=clock,
         )
         if restore_point_lapse

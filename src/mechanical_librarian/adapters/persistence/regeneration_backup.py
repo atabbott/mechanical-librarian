@@ -15,7 +15,8 @@ The delete removes each list before its copy and the copies in place, the
 newest last, so that `backup_held` stays True until the last copy is gone and
 an interrupted delete leaves the newest copy whole, or nothing. The server
 deletes the restore point the same way 30 days after its newest copy was
-taken.
+taken, or arrived on this volume if later; after a clock step forward the
+server renews each copy's arrival so it counts from the step.
 """
 
 from __future__ import annotations
@@ -356,23 +357,25 @@ def kept_files(parent_descriptor: int, cached: KeptFiles | None) -> KeptFiles | 
 
 def restore_point_deletes_at(parent_descriptor: int) -> int | None:
     """The second the server deletes the restore point: `RESTORE_POINT_DAYS`
-    after its newest copy was taken. A copy was taken at the later of the
-    time its list records and its file's modification time, rounded up, so
-    resetting file times never moves the day earlier than the list's. None
-    when no copy is held, or the folder is unsafe or unreadable."""
+    after its newest copy was taken. A copy was taken at the latest of the
+    time its list records, its file's modification time and its file's
+    status-change time, each rounded up. The status-change time is when the
+    copy arrived on this volume, which no program can set back, so a clock
+    that was behind at the take, or file times reset, never moves the day
+    earlier than 30 days after the copy arrived. None when no copy is held,
+    or the folder is unsafe or unreadable."""
     if not backup_held(parent_descriptor):
         return None
     taken: list[int] = []
     try:
         with _opened_folder(parent_descriptor) as directory:
             for copy in held_copies(directory):
-                modified = os.stat(
-                    copy, dir_fd=directory, follow_symlinks=False
-                ).st_mtime_ns
+                entry = os.stat(copy, dir_fd=directory, follow_symlinks=False)
                 listed = _read_list(directory, list_name(copy))
                 taken.append(
                     max(
-                        -(-modified // 1_000_000_000),
+                        -(-entry.st_mtime_ns // 1_000_000_000),
+                        -(-entry.st_ctime_ns // 1_000_000_000),
                         0 if listed is None else listed.taken_at,
                     )
                 )
@@ -381,6 +384,40 @@ def restore_point_deletes_at(parent_descriptor: int) -> int | None:
     if not taken:
         return None
     return max(taken) + RESTORE_POINT_DAYS * 86_400
+
+
+def restamp_restore_point(parent_descriptor: int) -> None:
+    """Renew the status-change time of each held copy and its list, so the
+    day counts from now: after the clock stepped forward while serving, a
+    copy taken under the clock that was behind keeps its 30 days. Each file
+    is set to the mode it has, so its contents, mode and modification time,
+    and so the restore point's revision, are unchanged. An unsafe or
+    unreadable folder, or a file that is not a regular file of ours, is left
+    as it is."""
+    try:
+        with _opened_folder(parent_descriptor) as directory:
+            copies, lists = _held(directory)
+            for name in (*copies, *sorted(lists)):
+                _restamp(directory, name)
+    except (OSError, RegenerationRefusal):
+        return
+
+
+def _restamp(directory: int, name: str) -> None:
+    try:
+        descriptor = os.open(
+            name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
+        )
+    except OSError:
+        return
+    try:
+        information = os.fstat(descriptor)
+        if stat.S_ISREG(information.st_mode) and information.st_uid == os.geteuid():
+            os.fchmod(descriptor, stat.S_IMODE(information.st_mode))
+    except OSError:
+        return
+    finally:
+        os.close(descriptor)
 
 
 def lapse_restore_point(
@@ -540,6 +577,7 @@ __all__ = [
     "kept_files",
     "lapse_restore_point",
     "list_name",
+    "restamp_restore_point",
     "restore_point_deletes_at",
     "restore_point_holds",
     "restore_point_list",

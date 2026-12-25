@@ -1,7 +1,8 @@
 """The server's own delete of the restore point on its day (#2187).
 
 `RestorePointLapse` over fakes: when it checks, how long it waits, when it
-stops, and the one event each attempted delete writes. The delete itself is
+stops, the one event each attempted delete writes, and the renewal of the
+kept copies after a clock step forward (#2769). The delete itself is
 `lapse_restore_point`, proved in `test_restore_point.py`, and the served
 generation's check over real folders in `test_restore_point_web.py`.
 """
@@ -10,10 +11,12 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections.abc import Callable
 
 import pytest
 
+from mechanical_librarian.application import restore_point_lapse
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operation_admission import AdmissionClosedError
 from mechanical_librarian.application.regenerate_derived import (
@@ -21,9 +24,21 @@ from mechanical_librarian.application.regenerate_derived import (
     RegenerationRefusal,
     RestorePointChanged,
 )
-from mechanical_librarian.application.restore_point_lapse import RestorePointLapse
+from mechanical_librarian.application.restore_point_lapse import (
+    ClockSteps,
+    RestorePointLapse,
+)
 
 _NOW = 1_800_000_000
+
+
+def _steady() -> ClockSteps:
+    """A watcher whose clock never steps."""
+    return ClockSteps(wall=lambda: _NOW, elapsed=lambda: 0.0)
+
+
+def _unused() -> None:
+    raise AssertionError("no clock step, so nothing is renewed")
 
 
 def _events(capsys: pytest.CaptureFixture[str]) -> list[dict[str, object]]:
@@ -38,7 +53,11 @@ def _lapse(
     lapse: Callable[[], bool], deletes_at: int | None = None
 ) -> RestorePointLapse:
     return RestorePointLapse(
-        lapse=lapse, deletes_at=lambda: deletes_at, clock=lambda: _NOW
+        lapse=lapse,
+        deletes_at=lambda: deletes_at,
+        restamp=_unused,
+        clock=lambda: _NOW,
+        steps=_steady(),
     )
 
 
@@ -97,7 +116,11 @@ def test_a_delete_that_did_not_happen_is_logged_and_tried_again_in_an_hour(
         return _NOW + 10
 
     lapse = RestorePointLapse(
-        lapse=_raises(error), deletes_at=deletes_at, clock=lambda: _NOW
+        lapse=_raises(error),
+        deletes_at=deletes_at,
+        restamp=_unused,
+        clock=lambda: _NOW,
+        steps=_steady(),
     )
     assert lapse.check() == 3600
     assert read == []
@@ -114,13 +137,21 @@ def test_an_unreadable_day_or_clock_is_read_again_in_an_hour(
         raise OSError("lost")
 
     lapse = RestorePointLapse(
-        lapse=lambda: False, deletes_at=deletes_at, clock=lambda: _NOW
+        lapse=lambda: False,
+        deletes_at=deletes_at,
+        restamp=_unused,
+        clock=lambda: _NOW,
+        steps=_steady(),
     )
     assert lapse.check() == 3600
     # A clock that fails after the read waits the hour too, so the thread
     # never ends on it.
     lapse = RestorePointLapse(
-        lapse=lambda: False, deletes_at=lambda: _NOW + 60, clock=clock
+        lapse=lambda: False,
+        deletes_at=lambda: _NOW + 60,
+        restamp=_unused,
+        clock=clock,
+        steps=_steady(),
     )
     assert lapse.check() == 3600
     assert _events(capsys) == []
@@ -208,3 +239,147 @@ def test_a_delete_that_fails_as_it_stops_is_logged(
     holder.append(_lapse(lapse))
     assert holder[0].check() == 3600
     assert _events(capsys) == [{"event": "restore_point_lapse", "outcome": "failed"}]
+
+
+class _Clocks:
+    """A wall clock and an elapsed clock the test moves."""
+
+    def __init__(self) -> None:
+        self.wall = float(_NOW)
+        self.elapsed = 1000.0
+
+    def steps(self) -> ClockSteps:
+        return ClockSteps(wall=lambda: self.wall, elapsed=lambda: self.elapsed)
+
+    def move(self, wall: float, elapsed: float) -> None:
+        self.wall += wall
+        self.elapsed += elapsed
+
+
+def _recorded(
+    calls: list[str], steps: ClockSteps, restamp: Callable[[], None] | None = None
+) -> RestorePointLapse:
+    def lapse() -> bool:
+        calls.append("lapse")
+        return False
+
+    def renew() -> None:
+        calls.append("restamp")
+        if restamp is not None:
+            restamp()
+
+    return RestorePointLapse(
+        lapse=lapse,
+        deletes_at=lambda: _NOW + 60,
+        restamp=renew,
+        clock=lambda: _NOW,
+        steps=steps,
+    )
+
+
+@pytest.mark.parametrize(
+    ("wall", "elapsed", "renewed"),
+    [
+        (3600 + 61, 3600, True),
+        (40 * 86_400, 3600, True),
+        (3600 + 60, 3600, False),
+        (3600, 3600, False),
+        (-86_400, 3600, False),
+        # A machine that slept for a day: the elapsed clock counted it.
+        (86_400, 86_400, False),
+    ],
+    ids=["step_61s", "step_40d", "drift_60s", "steady", "back", "slept"],
+)
+def test_only_a_step_forward_of_over_a_minute_renews_the_copies_first(
+    wall: float, elapsed: float, renewed: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clocks = _Clocks()
+    calls: list[str] = []
+    lapse = _recorded(calls, clocks.steps())
+    # The first check has nothing to compare with.
+    assert lapse.check() == 60
+    assert calls == ["lapse"]
+    clocks.move(wall, elapsed)
+    assert lapse.check() == 60
+    assert calls == ["lapse", *(["restamp"] if renewed else []), "lapse"]
+    # A step is seen once: the next check compares with this one.
+    calls.clear()
+    clocks.move(3600, 3600)
+    lapse.check()
+    assert calls == ["lapse"]
+    assert _events(capsys) == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError("lost"),
+        RegenerationRefusal(Refusal.BACKUP_UNSAFE),
+        AdmissionClosedError(),
+        MetadataReportError("stopped"),
+    ],
+    ids=["os_error", "unsafe", "admission_closed", "report_error"],
+)
+def test_a_failed_renewal_neither_stops_the_check_nor_is_logged(
+    error: Exception, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fail() -> None:
+        raise error
+
+    clocks = _Clocks()
+    calls: list[str] = []
+    lapse = _recorded(calls, clocks.steps(), fail)
+    lapse.check()
+    clocks.move(86_400, 0)
+    assert lapse.check() == 60
+    assert calls == ["lapse", "restamp", "lapse"]
+    assert _events(capsys) == []
+
+
+def test_a_watcher_that_fails_does_not_stop_the_check() -> None:
+    def wall() -> float:
+        raise OSError("lost")
+
+    calls: list[str] = []
+    lapse = _recorded(calls, ClockSteps(wall=wall, elapsed=lambda: 0.0))
+    assert lapse.check() == 60
+    assert calls == ["lapse"]
+
+
+def test_every_generation_shares_the_process_watcher(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A generation served after a settings save compares its first check
+    with the last check of the generation before it."""
+    clocks = _Clocks()
+    monkeypatch.setattr(restore_point_lapse, "_PROCESS_STEPS", clocks.steps())
+
+    def generation(calls: list[str]) -> RestorePointLapse:
+        def lapse() -> bool:
+            calls.append("lapse")
+            return False
+
+        return RestorePointLapse(
+            lapse=lapse,
+            deletes_at=lambda: None,
+            restamp=lambda: calls.append("restamp"),
+            clock=lambda: _NOW,
+        )
+
+    first: list[str] = []
+    second: list[str] = []
+    generation(first).check()
+    clocks.move(86_400, 60)
+    generation(second).check()
+    assert first == ["lapse"]
+    assert second == ["restamp", "lapse"]
+
+
+def test_the_elapsed_clock_counts_suspend_where_the_system_has_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        assert restore_point_lapse._BOOTTIME == time.CLOCK_BOOTTIME
+    monkeypatch.setattr(restore_point_lapse, "_BOOTTIME", None)
+    monkeypatch.setattr(restore_point_lapse.time, "monotonic", lambda: 5.0)
+    assert restore_point_lapse._elapsed() == 5.0

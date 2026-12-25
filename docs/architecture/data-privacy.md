@@ -21,9 +21,9 @@ These are removed by age, count or size:
   past the most recent 1,000 or past 1.5 GiB ([prior cover
   bytes](#prior-cover-bytes));
 - the [restore point](../operations/upgrades.md#the-restore-point), 30 days
-  after its newest copy;
+  after its newest copy was taken or reached the volume;
 - a store moved to `/data/set-aside/`, at a start 30 days or more after the
-  move;
+  move or after it reached the volume;
 - expired sign-in sessions, and failed sign-in attempts older than five
   minutes.
 

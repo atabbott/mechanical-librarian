@@ -1085,21 +1085,29 @@ def test_upgrade_notice_after_a_start_that_reset(
 
 def test_restore_point(tmp_path: Path) -> None:
     """#2164: the read while `regenerate-derived` keeps a restore point, and
-    the day the server deletes it (#2187), from a fixed file time."""
+    the day the server deletes it (#2187). The copy's file time is long past,
+    so the day counts from when it arrived (#2769); the fixture's day stands
+    for that one."""
     path = tmp_path / "reports.sqlite"
     repository = open_repository(path, cross_thread=True)
     try:
         folder = tmp_path / "regeneration-backup"
         folder.mkdir(mode=0o700)
-        (folder / "epoch-0.sqlite3").write_bytes(b"a verified copy")
-        os.utime(folder / "epoch-0.sqlite3", (1_700_000_000, 1_700_000_000))
+        copy = folder / "epoch-0.sqlite3"
+        copy.write_bytes(b"a verified copy")
+        os.utime(copy, (1_700_000_000, 1_700_000_000))
+        arrived = -(-copy.lstat().st_ctime_ns // 1_000_000_000)
         revision = repository.restore_point_revision()
         assert revision is not None
         with _signed_in(tmp_path, repository) as live:
             capture = live.call("GET", "/api/v1/restore-point")
     finally:
         repository.close()
-    _expect_wire("get-restore-point", capture, {"f" * 64: revision})
+    _expect_wire(
+        "get-restore-point",
+        capture,
+        {"f" * 64: revision, "1702592000": str(arrived + 30 * 86_400)},
+    )
 
 
 @pytest.mark.parametrize(

@@ -28,6 +28,7 @@ from mechanical_librarian.adapters.field_effect_authority import (
 from mechanical_librarian.adapters.persistence.regeneration_backup import (
     delete_restore_point,
     lapse_restore_point,
+    restamp_restore_point,
     restore_point_deletes_at,
     restore_point_holds,
     restore_point_revision,
@@ -382,6 +383,9 @@ class FakeReviewRepository:
         return self._restore_point(
             lambda parent: lapse_restore_point(parent, now, lambda: None), False
         )
+
+    def restamp_kept_copies(self) -> None:
+        self._restore_point(restamp_restore_point, None)
 
     def regeneration_notice_store(self) -> RegenerationNoticeStore:
         return self

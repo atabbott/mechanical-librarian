@@ -1757,35 +1757,35 @@ def test_copies_set_aside_30_days_ago_are_deleted_and_others_kept(
     data = _volume(tmp_path)
     folder = data / "set-aside"
     folder.mkdir(mode=0o700)
-
-    def stamp(seconds: float) -> str:
-        return time.strftime("%Y-%m-%dT%H%M%SZ", time.gmtime(seconds))
+    # Each folder arrives now and a folder counts from the later of its name
+    # and its arrival, so the check runs 31 days ahead for the name to decide.
+    now = time.time() + 31 * DAY
 
     due = [
-        folder / f"{store}-{stamp(NOW - 30 * DAY)}"
+        folder / f"{store}-{_stamp(now - 30 * DAY)}"
         for store in ("review_sessions", *CACHES)
     ]
-    kept = folder / f"catalogue-{stamp(NOW - 30 * DAY + 1)}"
-    kept_cover = folder / f"cover_downloads-{stamp(NOW - 30 * DAY + 1)}"
+    kept = folder / f"catalogue-{_stamp(now - 30 * DAY + 1)}"
+    kept_cover = folder / f"cover_downloads-{_stamp(now - 30 * DAY + 1)}"
     for copy in (*due, kept, kept_cover):
         copy.mkdir(mode=0o700)
         (copy / "file").write_bytes(b"x")
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir(mode=0o700)
     (elsewhere / "file").write_bytes(b"x")
-    (folder / f"provider_recovery-{stamp(NOW - 90 * DAY)}").symlink_to(elsewhere)
+    (folder / f"provider_recovery-{_stamp(now - 90 * DAY)}").symlink_to(elsewhere)
     for name in ("catalogue-2026-13-01T000000Z", "notes", "catalogue-old"):
         (folder / name).mkdir(mode=0o700)
     (folder / ".probe").mkdir(mode=0o700)
     (folder / ".probe" / "catalogue.sqlite3").write_bytes(b"x")
 
-    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert set_aside_stores(data, clock=lambda: now) is None
 
     assert sorted(os.listdir(folder)) == sorted(
         [
             kept.name,
             kept_cover.name,
-            f"provider_recovery-{stamp(NOW - 90 * DAY)}",
+            f"provider_recovery-{_stamp(now - 90 * DAY)}",
             "catalogue-2026-13-01T000000Z",
             "notes",
             "catalogue-old",
@@ -1797,3 +1797,110 @@ def test_copies_set_aside_30_days_ago_are_deleted_and_others_kept(
         {"event": "set_aside_deleted", "store": store}
         for store in sorted(("review_sessions", *CACHES))
     ]
+
+
+def test_a_copy_set_aside_under_a_clock_behind_keeps_30_days_from_its_arrival(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A folder whose name is 40 days old but which arrived on this volume
+    now, as one moved while the clock was behind, waits 30 days from its
+    arrival (#2769)."""
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    folder.mkdir(mode=0o700)
+    copy = folder / f"catalogue-{_stamp(time.time() - 40 * DAY)}"
+    copy.mkdir(mode=0o700)
+    (copy / "file").write_bytes(b"x")
+    arrived = copy.lstat().st_ctime
+
+    assert set_aside_stores(data, clock=lambda: arrived + 30 * DAY - 1) is None
+    assert os.listdir(folder) == [copy.name]
+    assert _events(capsys) == []
+
+    assert set_aside_stores(data, clock=lambda: arrived + 30 * DAY) is None
+    assert os.listdir(folder) == []
+    assert _events(capsys) == [{"event": "set_aside_deleted", "store": "catalogue"}]
+
+
+def _tick(tmp_path: Path) -> int:
+    """A status-change time on the kernel's own clock, later than every one
+    made before the call."""
+    time.sleep(0.05)
+    marker = tmp_path / "marker"
+    marker.write_bytes(b"")
+    try:
+        return marker.lstat().st_ctime_ns
+    finally:
+        marker.unlink()
+
+
+def _restamp(data: Path) -> None:
+    volume = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        store_set_aside.restamp_set_aside(volume)
+    finally:
+        os.close(volume)
+
+
+def test_a_restamp_renews_only_the_private_copies_set_aside(tmp_path: Path) -> None:
+    """After a clock step the server renews each copy's arrival, leaving its
+    mode, and every entry this module does not make, as it is (#2769)."""
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    folder.mkdir(mode=0o700)
+    private = [folder / f"{store}-{STAMP}" for store in ("catalogue", *CACHES)]
+    for copy in private:
+        copy.mkdir(mode=0o700)
+        (copy / "file").write_bytes(b"x")
+    wide = folder / f"review_sessions-{STAMP}"
+    wide.mkdir(mode=0o700)
+    wide.chmod(0o755)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    linked = folder / f"provider_recovery-{STAMP}"
+    linked.symlink_to(elsewhere)
+    other = [folder / "notes", folder / "catalogue-old"]
+    for entry in other:
+        entry.mkdir(mode=0o700)
+    partial = folder / f".catalogue-{STAMP}.partial"
+    partial.mkdir(mode=0o700)
+    untouched = [wide, linked, elsewhere, partial, folder, *other]
+    before = {entry: entry.lstat() for entry in (*private, *untouched)}
+    since = _tick(tmp_path)
+
+    _restamp(data)
+
+    for copy in private:
+        after = copy.lstat()
+        assert after.st_ctime_ns >= since, copy.name
+        assert (after.st_mode, after.st_mtime_ns) == (
+            before[copy].st_mode,
+            before[copy].st_mtime_ns,
+        )
+        assert (copy / "file").read_bytes() == b"x"
+    for entry in untouched:
+        assert entry.lstat().st_ctime_ns == before[entry].st_ctime_ns, entry.name
+
+
+@pytest.mark.parametrize(
+    "case", ["absent", "wide", "file"], ids=["absent", "wide", "file"]
+)
+def test_a_restamp_leaves_a_set_aside_folder_it_does_not_make(
+    tmp_path: Path, case: str
+) -> None:
+    data = _volume(tmp_path)
+    folder = data / "set-aside"
+    if case == "file":
+        folder.write_bytes(b"")
+    elif case == "wide":
+        folder.mkdir(mode=0o700)
+        (folder / f"catalogue-{STAMP}").mkdir(mode=0o700)
+        folder.chmod(0o755)
+    before = {str(path): path.lstat().st_ctime_ns for path in (data, *data.rglob("*"))}
+    time.sleep(0.05)
+
+    _restamp(data)
+
+    assert {
+        str(path): path.lstat().st_ctime_ns for path in (data, *data.rglob("*"))
+    } == before

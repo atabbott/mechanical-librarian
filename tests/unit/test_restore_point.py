@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -43,6 +44,7 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     held_copies,
     kept_files,
     lapse_restore_point,
+    restamp_restore_point,
     restore_point_deletes_at,
     restore_point_holds,
     restore_point_revision,
@@ -68,9 +70,10 @@ _CASES = [
     "copy_with_list",
     "orphan_list",
 ]
-# Two digests a list can name, and the time a seeded copy was taken.
+# Two digests a list can name, and the time a seeded copy was taken: far
+# ahead of any real status-change time, so the recorded times decide the day.
 _A, _B = "a" * 64, "b" * 64
-_TAKEN = 1_700_000_000
+_TAKEN = 4_000_000_000
 _DAYS = RESTORE_POINT_DAYS * 86_400
 
 
@@ -955,3 +958,131 @@ def test_a_sweep_of_another_artifact_store_keeps_every_file_while_held(
     assert other.exists()
     sweep(path.parent / "artifacts")
     assert not beside.exists()
+
+
+# A list and file time from long before the copy arrived on this volume, as a
+# restored or copied folder, or a take under a clock that was behind, has.
+_LONG_AGO = 1_700_000_000
+
+
+def _seconds(nanoseconds: int) -> int:
+    return -(-nanoseconds // 1_000_000_000)
+
+
+def _ctimes(top: Path) -> dict[str, int]:
+    """The status-change time of everything under `top`, links unfollowed."""
+    found = {".": top.lstat().st_ctime_ns}
+    for directory, names, files in os.walk(top, followlinks=False):
+        for name in names + files:
+            path = Path(directory) / name
+            found[str(path.relative_to(top))] = path.lstat().st_ctime_ns
+    return found
+
+
+def _tick(tmp_path: Path) -> int:
+    """A status-change time on the kernel's own clock, later than every one
+    made before the call."""
+    time.sleep(0.05)
+    marker = tmp_path / "marker"
+    marker.write_bytes(b"")
+    try:
+        return marker.lstat().st_ctime_ns
+    finally:
+        marker.unlink()
+
+
+def test_a_copy_with_old_times_keeps_30_days_from_its_arrival(root: Path) -> None:
+    """A copy whose list and file time are long past counts its day from
+    when it arrived on this volume, so the lapse deletes nothing on the day
+    the recorded times give (#2769)."""
+    folder = _seed(root, "empty_folder")
+    copy = _copy(folder, 0, _LONG_AGO)
+    _list(folder, 0, taken_at=_LONG_AGO)
+    arrived = _seconds(copy.lstat().st_ctime_ns)
+    assert arrived > _LONG_AGO + _DAYS
+    assert _deletes_at(root) == arrived + _DAYS
+    before = _state(root)
+    with _parent(root) as parent:
+        assert lapse_restore_point(parent, _LONG_AGO + _DAYS + 1, _nothing) is False
+        assert lapse_restore_point(parent, arrived + _DAYS - 1, _nothing) is False
+    assert _state(root) == before
+
+
+def test_a_restamp_counts_the_day_from_now_and_keeps_the_revision(
+    root: Path, tmp_path: Path
+) -> None:
+    folder = _seed(root, "empty_folder")
+    copy = _copy(folder, 0, _LONG_AGO)
+    listed = _list(folder, 0, taken_at=_LONG_AGO)
+    with _parent(root) as parent:
+        revision = restore_point_revision(parent)
+    assert revision is not None
+    before, first = _state(root), copy.lstat()
+    since = _tick(tmp_path)
+    with _parent(root) as parent:
+        restamp_restore_point(parent)
+        # The Settings delete still finds the restore point it read.
+        assert restore_point_revision(parent) == revision
+    after = copy.lstat()
+    assert after.st_ctime_ns >= since > first.st_ctime_ns
+    assert listed.lstat().st_ctime_ns >= since
+    assert (after.st_mode, after.st_mtime_ns) == (first.st_mode, first.st_mtime_ns)
+    assert _state(root) == before
+    assert _deletes_at(root) == _seconds(after.st_ctime_ns) + _DAYS
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "absent",
+        "empty_folder",
+        "regular_file",
+        "symlink",
+        "wide_folder",
+        "foreign_entry",
+    ],
+    ids=[
+        "absent",
+        "empty_folder",
+        "regular_file",
+        "symlink",
+        "wide_folder",
+        "foreign_entry",
+    ],
+)
+def test_a_restamp_leaves_no_copy_or_an_unsafe_folder_as_it_is(
+    root: Path, tmp_path: Path, case: str
+) -> None:
+    folder = _seed(root, case)
+    if case in {"wide_folder", "foreign_entry"}:
+        _copy(folder, 1)
+    before = _ctimes(tmp_path)
+    # Past the kernel's clock tick, so a renewal would show.
+    time.sleep(0.05)
+    with _parent(root) as parent:
+        restamp_restore_point(parent)
+    assert _ctimes(tmp_path) == before
+
+
+@pytest.mark.parametrize("shape", ["root", "dependent"], ids=["root", "dependent"])
+def test_the_repository_restamps_the_restore_point_and_the_set_aside_copies(
+    tmp_path: Path, shape: str
+) -> None:
+    """The served lapse's restamp, through the state owner over a real store
+    whose restore point the real command made (#2769)."""
+    path = _regenerated(tmp_path)
+    backup = path.parent / "regeneration-backup"
+    set_aside = path.parent / "set-aside"
+    set_aside.mkdir(mode=0o700)
+    moved = set_aside / "catalogue-2020-01-01T000000Z"
+    moved.mkdir(mode=0o700)
+    database = _sha(path)
+    with _repository(path, shape) as repository:
+        revision = repository.restore_point_revision()
+        assert revision is not None
+        since = _tick(tmp_path)
+        repository.restamp_kept_copies()
+        assert repository.restore_point_revision() == revision
+    for renewed in (backup / "epoch-0.sqlite3", backup / "epoch-0.files", moved):
+        assert renewed.lstat().st_ctime_ns >= since, renewed.name
+    assert _sha(path) == database

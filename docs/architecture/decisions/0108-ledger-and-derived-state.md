@@ -54,7 +54,10 @@
   line](#amendment-a-start-on-an-altered-ledger-exits-with-one-line-2379)
   (#2379, accepted 2026-12-25); [a value changed in Audiobookshelf holds its
   field](#amendment-a-value-changed-in-audiobookshelf-holds-its-field-2367-adr-0085-amendment-7)
-  (#2367, accepted 2026-12-24)
+  (#2367, accepted 2026-12-24); [restore points and set-aside folders count
+  from when they reached the
+  volume](#amendment-restore-points-and-set-aside-folders-count-from-when-they-reached-the-volume-2769)
+  (#2769, proposed)
 
 ## Owner answers this record rests on
 
@@ -2098,6 +2101,45 @@ The code has accepted these since that amendment was built (#2157,
 2026-12-10). The record changes because they fit its own words, a clause that
 "only compares stored columns with constants", and only the list was short. No
 owner decision was found on record before 2026-12-24.
+
+## Amendment: restore points and set-aside folders count from when they reached the volume (#2769)
+
+- Status: proposed (2026-12-25)
+
+This amends decision 1 of the amendment on deleting the restore point after
+30 days (#2187), "A copy's time is the later of the time its list records and
+its file's modification time, on the container's clock", and the sentence "A
+set-aside folder is deleted at the first start 30 days after it was made" in
+the amendment on three stores set aside on start (#2202).
+
+Both times came from the container's clock when the copy was made. When that
+clock was behind, the 30 days had already passed once it was right again, and
+the copy was deleted at once.
+
+1. **Restore point.** A copy's time is the latest of the time its list
+   records, its file's modification time and its file's status-change time.
+   The file system sets the status-change time when the file reaches the
+   volume, by a copy, a move or a restore, and no program can set it back.
+2. **Set-aside folder.** A folder is deleted at the first start 30 days after
+   the later of the time in its name and the folder's status-change time.
+3. **Clock steps.** While a server generation serves, each check of the
+   restore point compares how far the container's clock moved since the
+   previous check, in this generation or an earlier one of the same process,
+   with the time that passed. When the clock moved more than a minute further,
+   the check first sets each copy, each list and each set-aside folder to the
+   permissions it already has. That renews the status-change time and nothing
+   else, so each counts 30 days from then. A step before the first check of a
+   process is not seen. A renewal that fails leaves the times as they were.
+4. A clock that ran ahead, or steps back, only moves the day later.
+
+**Effect on the product boundary.** Copies are kept longer, never shorter.
+Settings shows the later day. Nothing in the library or the ledger changes.
+
+**Validation.** A copy whose list and file times are 30 days old but which
+reached the volume today is kept; a step forward of more than a minute renews
+each copy's time and leaves the restore point's revision as it was, and one of
+a minute or less, a step back or a sleep does not; a set-aside folder named 40
+days ago but made today is kept until 30 days from today.
 
 ## Amendment note: the ADR-0095 row edited in place (2026-11-26)
 
