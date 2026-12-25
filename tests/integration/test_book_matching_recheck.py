@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
+import sys
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -20,11 +22,15 @@ import pytest
 from mechanical_librarian.adapters.field_effect_runtime import (
     PersistedEffectDependencies,
 )
+from mechanical_librarian.adapters.persistence import binding, owner_settings
+from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     case_level_unreconciled,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
+    open_repository,
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
     matching_check_counts,
@@ -33,6 +39,7 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
 from mechanical_librarian.adapters.persistence.schema import (
     _validate_cover_selection_authorities,
 )
+from mechanical_librarian.adapters.persistence.transactions import TransactionScope
 from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
 )
@@ -43,9 +50,15 @@ from mechanical_librarian.application.review_application import (
 )
 from mechanical_librarian.domain.cover_evidence import CoverArtifact
 from mechanical_librarian.domain.human_decision import decision_actions
+from mechanical_librarian.domain.owner_settings import (
+    MatchingCheck,
+    OwnerSettingsDocument,
+    OwnerSettingsError,
+)
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from tests.support.cover_selections import ALL_COVER_SELECTIONS
+from tests.support.owner_settings import owner_settings_document as _document
 from tests.support.prepared_library import Library as _Library
 from tests.support.prepared_library import accept as _accept
 from tests.support.prepared_library import prepared as _prepared
@@ -420,6 +433,288 @@ def test_a_case_whose_report_is_no_longer_current_waits_for_the_next_scan(
     _save(library, "title_and_creator", at=40)
     assert matching_check_counts(connection, "title_and_creator") == (1, 0, 0)
     assert _work(library) == ("extraction", "failed")
+
+
+# --- The counts kept across Library visits (#2517) ---------------------------
+
+
+_linux = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="only Linux binds the database file"
+)
+_COUNTED = "SELECT count(*) FROM current_review_case_lineages WHERE "
+
+
+class _Kept:
+    """A runtime generation's repository, over the store's root as composed.
+
+    It reads the settings and records the visits on one connection, as in
+    production; `library.root` makes the other commits.
+    """
+
+    def __init__(self, library: _Library, *, store: bool, bound: bool = True) -> None:
+        assert library.database is not None
+        self.library = library
+        self.level = "title_and_creator"
+        self.at = 40
+        self.store = store
+        connection = library.root._connection
+        connection.execute("INSERT INTO library_visit VALUES(1,0,0,0,0,0,0,0)")
+        connection.execute(
+            "INSERT INTO owner_settings VALUES(1,1,?)",
+            (_canonical_json(self.document(1).model_dump()),),
+        )
+        connection.executemany(
+            "INSERT INTO owner_setting_secrets VALUES(?,'synthetic-key-1234')",
+            (("connection.primary.key",), ("provider.books.key",)),
+        )
+        _save(library, self.level, at=self.at)
+        self.generation = (
+            open_repository(
+                library.database,
+                create=True,
+                cross_thread=True,
+                authority=library.root.authority,
+            )
+            if bound
+            else SQLiteMetadataReportRepository(sqlite3.connect(library.database))
+        )
+        self.connection = self.generation._connection
+        self.statements: list[str] = []
+        self.connection.set_trace_callback(self.statements.append)
+
+    def document(self, revision: int) -> OwnerSettingsDocument:
+        value = _document(revision).model_dump()
+        value["matching"] = {"work_identity": self.level}
+        return OwnerSettingsDocument.model_validate(value)
+
+    def visit(self) -> None:
+        self.at += 1
+        assert self.generation.record_library_visit(None, self.at) is False
+
+    def fail(self) -> None:
+        """Another connection's commit, which changes the counts."""
+        self.library.root._connection.execute(
+            "UPDATE review_preparation_work SET state='failed',"
+            "failure_code='failed' WHERE item_id='item-1'"
+        )
+
+    def requeue(self) -> None:
+        _save(self.library, self.level, at=self.at)
+
+    def check(self) -> tuple[int, int, int]:
+        if self.store:
+            value = self.generation.owner_settings_store().read().matching_check
+        else:
+            value = self.generation.matching_check(self.level)
+        assert value is not None
+        assert not self.connection.in_transaction
+        return value.current_works, value.checking, value.failed
+
+    def read(self) -> tuple[bool, tuple[int, int, int]]:
+        """Whether the works were counted again, and the answer."""
+        self.statements.clear()
+        answer = self.check()
+        return any(sql.startswith(_COUNTED) for sql in self.statements), answer
+
+
+@pytest.fixture
+def kept(library: _Library, request: pytest.FixtureRequest) -> Iterator[_Kept]:
+    value = _Kept(library, store=getattr(request, "param", True))
+    try:
+        yield value
+    finally:
+        value.generation.close()
+
+
+_QUEUED, _FAILED = (1, 1, 0), (1, 0, 1)
+
+
+@_linux
+@pytest.mark.parametrize("kept", (True, False), ids=("store", "file"), indirect=True)
+def test_settings_keep_the_counts_across_library_visits_alone(
+    kept: _Kept, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert kept.read() == (True, _QUEUED)
+    assert kept.read() == (False, _QUEUED)
+    for visits in (1, 3):
+        for _ in range(visits):
+            kept.visit()
+        assert kept.read() == (False, _QUEUED)
+    # Any other commit, alone or on either side of a visit, is counted.
+    kept.fail()
+    assert kept.read() == (True, _FAILED)
+    kept.visit()
+    kept.requeue()
+    assert kept.read() == (True, _QUEUED)
+    kept.fail()
+    kept.visit()
+    assert kept.read() == (True, _FAILED)
+    kept.visit()
+    kept.requeue()
+    kept.visit()
+    assert kept.read() == (True, _QUEUED)
+    # So is another commit of the connection that records the visits.
+    kept.connection.execute("UPDATE field_effect_control SET updated_at=updated_at+1")
+    kept.connection.commit()
+    kept.visit()
+    assert kept.read() == (True, _QUEUED)
+    # Were another commit taken for a visit, the answer would be the old one.
+    monkeypatch.setattr(
+        _LinuxDatabaseBinding, "only_library_visits_between", lambda *_: True
+    )
+    kept.fail()
+    assert kept.read() == (False, _QUEUED)
+
+
+@_linux
+def test_counts_read_between_visits_outlast_the_run_of_visits_noted(
+    kept: _Kept, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each read keeps the newest state, so forgotten ones cost no recount."""
+    monkeypatch.setattr(binding, "_VISIT_RUN_LIMIT", 3)
+    assert kept.read() == (True, _QUEUED)
+    for _ in range(6):
+        kept.visit()
+        assert kept.read() == (False, _QUEUED)
+
+
+@_linux
+def test_counts_of_a_state_that_cannot_be_named_are_never_kept(kept: _Kept) -> None:
+    """Two unknown states are not the same state."""
+    bound = kept.generation._binding
+    assert bound is not None
+    named = bound.committed_state
+    bound.committed_state = lambda: None  # type: ignore[method-assign]
+    assert kept.read() == (True, _QUEUED)
+    assert kept.read() == (True, _QUEUED)
+    kept.fail()
+    assert kept.read() == (True, _FAILED)
+    bound.committed_state = named  # type: ignore[method-assign]
+    assert kept.read() == (True, _FAILED)
+    assert kept.read() == (False, _FAILED)
+
+
+@_linux
+@pytest.mark.parametrize("kept", (False,), indirect=True)
+def test_each_level_is_counted_for_itself(kept: _Kept) -> None:
+    assert kept.read() == (True, _QUEUED)
+    # The case was compared at `identifier`, so nothing is unchecked there.
+    kept.level = "identifier"
+    assert kept.read() == (True, (1, 0, 0))
+    assert kept.read() == (False, (1, 0, 0))
+    kept.level = "title_and_creator"
+    assert kept.read() == (True, _QUEUED)
+
+
+def test_a_reader_with_no_binding_always_counts(library: _Library) -> None:
+    value = _Kept(library, store=True, bound=False)
+    try:
+        assert value.read() == value.read() == (True, _QUEUED)
+    finally:
+        value.connection.close()
+
+
+@_linux
+def test_a_save_counts_its_own_rows_and_keeps_nothing(
+    kept: _Kept, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept.fail()
+    assert kept.read() == (True, _FAILED)
+    store = kept.generation.owner_settings_store()
+
+    def save(revision: int) -> MatchingCheck | None:
+        return store.write(
+            kept.document(revision + 1), revision, (), accepted_at=kept.at
+        ).matching_check
+
+    # A save that is refused at its commit had counted the work it requeued.
+    counted: list[tuple[int, int, int]] = []
+    original = owner_settings.matching_check_counts
+
+    def counting(connection: sqlite3.Connection, level: str) -> tuple[int, int, int]:
+        counted.append(original(connection, level))
+        return counted[-1]
+
+    def refused(_scope: TransactionScope, **_: object) -> None:
+        raise sqlite3.OperationalError("synthetic commit failure")
+
+    monkeypatch.setattr(owner_settings, "matching_check_counts", counting)
+    with monkeypatch.context() as patched:
+        patched.setattr(TransactionScope, "commit", refused)
+        with pytest.raises(OwnerSettingsError, match="unavailable"):
+            save(1)
+    assert counted == [_QUEUED]
+    # The refused rows are gone, and what was counted before them still holds.
+    assert kept.read() == (False, _FAILED)
+    committed = save(1)
+    assert committed == MatchingCheck(current_works=1, checking=1, failed=0)
+    assert kept.read() == (True, _QUEUED)
+
+
+@_linux
+def test_no_commit_reaches_the_file_while_the_counts_are_read(kept: _Kept) -> None:
+    binding = kept.generation._binding
+    assert binding is not None
+    kept.library.root._connection.execute("PRAGMA busy_timeout=0")
+    refused: list[int] = []
+    sample = binding.committed_state
+
+    def sampled() -> object:
+        state = sample()
+        with pytest.raises(sqlite3.OperationalError) as error:
+            kept.fail()
+        refused.append(error.value.sqlite_errorcode)
+        assert sample() == state
+        return state
+
+    binding.committed_state = sampled  # type: ignore[method-assign,assignment]
+    assert kept.read() == (True, _QUEUED)
+    assert refused == [sqlite3.SQLITE_BUSY] * 2
+    kept.library.root._connection.execute("PRAGMA busy_timeout=5000")
+
+
+@_linux
+@pytest.mark.parametrize("kept", (False,), indirect=True)
+def test_a_store_that_cannot_be_read_refuses_the_counts_as_before(kept: _Kept) -> None:
+    assert kept.read() == (True, _QUEUED)
+    kept.connection.execute("PRAGMA busy_timeout=0")
+    other = kept.library.root._connection
+    # A writer that has not reached its commit holds back no read.
+    other.execute("BEGIN IMMEDIATE")
+    assert kept.read() == (False, _QUEUED)
+    other.execute("ROLLBACK")
+    other.execute("BEGIN EXCLUSIVE")
+    with pytest.raises(MetadataReportError, match="matching check is unavailable"):
+        kept.check()
+    assert not kept.connection.in_transaction
+    other.execute("ROLLBACK")
+    assert kept.read() == (False, _QUEUED)
+
+
+def test_the_counts_read_no_visit_and_no_clock(library: _Library) -> None:
+    """The ground on which they are kept across a visit, asked of SQLite."""
+    connection = library.root._connection
+    tables: set[str | None] = set()
+    functions: set[str | None] = set()
+
+    def authorize(action: int, one: str | None, two: str | None, *_: object) -> int:
+        if action == sqlite3.SQLITE_READ:
+            tables.add(one)
+        elif action == sqlite3.SQLITE_FUNCTION:
+            functions.add(two)
+        return sqlite3.SQLITE_OK
+
+    connection.set_authorizer(authorize)
+    try:
+        matching_check_counts(connection, "title_and_creator")
+        assert {"current_review_case_lineages", "review_preparation_work"} <= tables
+        assert "library_visit" not in tables
+        assert functions <= {"coalesce", "count", "json_extract", "max", "sum"}
+        # The authorizer sees the table wherever a statement does read it.
+        connection.execute("SELECT count(*) FROM library_visit").fetchone()
+        assert "library_visit" in tables
+    finally:
+        connection.set_authorizer(None)
 
 
 # --- 9. The unverified-match gates -------------------------------------------

@@ -1905,6 +1905,10 @@ brackets are GitHub issues.
   only the counts it states, and opening Library no longer discards the count
   kept from the last time. After any other saved change it still counts again
   (#2517).
+- On a large library, Library and Settings no longer count again how far Book
+  matching has come each time they are opened. The count is kept until another
+  change is saved; recording that Library was opened does not discard it
+  (#2517).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
