@@ -1156,6 +1156,12 @@ brackets are GitHub issues.
   directory record that its end record does not ask for, and a member listed
   under two different names. Ordinary and ZIP64 archives read as before
   (#2403).
+- The stylesheet follows the design page again in four places. The text boxes
+  for your own value, Find this book, Settings and the Activity page number
+  stand on the same bright ground as the search boxes. An open dropdown list
+  and the Attention drawer cast the standard soft shadow, which in the dark
+  theme replaces a pale glow. A cover's key number and the dot beside the
+  preparation summary no longer cast a shadow of their own (#2431).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,

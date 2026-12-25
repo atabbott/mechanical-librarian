@@ -318,6 +318,56 @@ describe('Design tokens', () => {
     expect(rows(styles.replace(wide, ''))).toEqual([])
   })
 
+  it('casts only the shadows DESIGN.md names', () => {
+    // A lift is one of the two --shadow values. Any other box-shadow is an
+    // inset edge or a ring with no blur, which mark a surface without lifting it.
+    const lifts = ['0 16px 46px rgb(30 40 37 / .08)', '0 18px 52px rgb(0 0 0 / .28)']
+    const compactIndexLift = '0 8px 18px rgb(0 0 0 / .08)'
+    const tokens = declarations(sheets).filter(([token]) => token === '--shadow')
+    expect(tokens.length).toBeGreaterThan(0)
+    expect(tokens.filter(([, value]) => !lifts.includes(value.trim()))).toEqual([])
+    const layers = (value: string) => {
+      const found: string[] = []
+      let depth = 0
+      let start = 0
+      for (let index = 0; index < value.length; index += 1) {
+        if (value[index] === '(') depth += 1
+        if (value[index] === ')') depth -= 1
+        if (value[index] === ',' && depth === 0) {
+          found.push(value.slice(start, index))
+          start = index + 1
+        }
+      }
+      return [...found, value.slice(start)].map((layer) => layer.trim())
+    }
+    const drawn = (value: string) =>
+      value === 'none' ||
+      value === 'var(--shadow)' ||
+      lifts.includes(value) ||
+      value === compactIndexLift ||
+      layers(value).every((layer) => /^(inset\s|0 0 0\s)/.test(layer))
+    const cast = rules(sheets)
+      .map(({ selector, body }) => ({ selector, shadow: property(body, 'box-shadow') }))
+      .filter(({ shadow }) => shadow !== undefined && !drawn(shadow))
+    expect(cast).toEqual([])
+  })
+
+  it('stands every text field on Bright Sheet', () => {
+    // DESIGN.md, Inputs: a field is Bright Sheet with the Field Line.
+    // A rule for an input, select or textarea element that draws the Field Line.
+    const fields = rules(styles).filter(
+      ({ selector, body }) =>
+        /(^|[\s,>])(input|select|textarea)(?![\w-])/.test(selector) &&
+        property(body, 'border')?.includes('var(--field-line)'),
+    )
+    expect(fields.length).toBeGreaterThanOrEqual(8)
+    expect(
+      fields
+        .filter(({ body }) => property(body, 'background') !== 'var(--surface-strong)')
+        .map(({ selector }) => selector),
+    ).toEqual([])
+  })
+
   it('sets no type below the .75rem floor', () => {
     expect(belowFloor(sheets)).toEqual([])
     expect(
