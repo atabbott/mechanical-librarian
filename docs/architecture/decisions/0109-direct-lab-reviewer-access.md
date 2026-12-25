@@ -226,7 +226,7 @@ not scale.
 
 ## Amendment: a service out of credit (#2279)
 
-Status: proposed (#2279)
+Status: accepted (accepted by the owner on 2026-12-25) (#2279)
 
 When a service refuses a request because the account has no credit
 (`quota_exhausted`) or has reached a spending limit set on it
