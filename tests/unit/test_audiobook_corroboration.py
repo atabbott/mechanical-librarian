@@ -5,6 +5,7 @@ distance at work scope, and the closed reason vocabulary each rule states.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -13,6 +14,8 @@ from mechanical_librarian.domain import audiobook_corroboration, metadata_report
 from mechanical_librarian.domain.audio_inspection import (
     MAX_DURATION_MILLISECONDS,
     AudioChapter,
+    AudioObservation,
+    AudioObservationKind,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
     CHAPTER_DURATION_TOLERANCE_SECONDS,
@@ -26,6 +29,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
     CorroborationValueError,
     chapter_vector_agreement,
     cover_hash_agreement,
+    first_divergent_chapter,
     lane_band,
     local_chapter_durations_seconds,
     local_runtime_seconds,
@@ -379,13 +383,23 @@ def _banded(local: int | None, *runtimes: int, status: str = "candidates") -> st
     ("local", "runtimes", "status", "band"),
     (
         (36_000, (36_000 + RUNTIME_BAND_TIGHT_SECONDS, 40_000), "candidates", "tight"),
+        # A stated minute runs up to 59 seconds past itself (#1307).
+        (36_059 + RUNTIME_BAND_TIGHT_SECONDS, (36_000,), "candidates", "tight"),
         (36_000, (36_000 + RUNTIME_BAND_LOOSE_SECONDS, 40_000), "candidates", "loose"),
         (36_000, (40_000,), "candidates", "outside"),
         (None, (36_000,), "candidates", "unstated"),
         (36_000, (), "no_match", "none"),
         (36_000, (), "candidate_limit_exceeded", "none"),
     ),
-    ids=("tight", "loose", "outside", "unstated", "no_match", "overflow"),
+    ids=(
+        "tight",
+        "tight_past_the_stated_minute",
+        "loose",
+        "outside",
+        "unstated",
+        "no_match",
+        "overflow",
+    ),
 )
 def test_a_lane_band_is_the_best_band_its_retained_candidates_reach(
     local: int | None, runtimes: tuple[int, ...], status: str, band: str
@@ -555,6 +569,39 @@ def test_a_branded_intro_and_outro_align_as_an_offset() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("local_ends", "provider_ends"),
+    ((((7,), ()), ()), (((), (11,)), ()), ((), ((7,), ())), ((), ((), (11,)))),
+    ids=("local_intro", "local_outro", "provider_intro", "provider_outro"),
+)
+def test_one_chapter_only_one_side_has_is_an_offset(
+    local_ends: tuple[tuple[int, ...], ...], provider_ends: tuple[tuple[int, ...], ...]
+) -> None:
+    body = (600, 601, 599, 602, 600, 598)
+
+    def table(ends: tuple[tuple[int, ...], ...]) -> tuple[int, ...]:
+        head, tail = ends or ((), ())
+        return (*head, *body, *tail)
+
+    signal = chapter_vector_agreement(
+        table(local_ends), _structure(table(provider_ends))
+    )
+    assert CorroborationOutcome.CORROBORATED == signal.outcome
+    assert (
+        CorroborationReason.CHAPTER_VECTOR_ALIGNED_WITH_OFFSET.value,
+    ) == signal.reasons
+    assert len(body) == signal.compared
+
+
+def test_the_first_divergent_chapter_is_read_past_the_tolerated_ones() -> None:
+    """A cut the agreement rule tolerates is never the one named to the owner."""
+    tolerated = 200 + CHAPTER_DURATION_TOLERANCE_SECONDS
+
+    assert (4, 450, 4, 400) == first_divergent_chapter(
+        (100, tolerated, 300, 450, 500), (100, 200, 300, 400, 500)
+    )
+
+
 def test_a_short_alignment_is_weak_rather_than_strong() -> None:
     """Below five compared chapters the measured collision rate is 2.59%.
 
@@ -676,6 +723,8 @@ def test_one_agreed_local_duration_is_a_runtime_and_two_are_not() -> None:
     """Two surfaces disagreeing leave no local runtime, rather than a guess."""
     assert 3_600 == local_runtime_seconds(_audio_report(("3600.000",)))
     assert 3_600 == local_runtime_seconds(_audio_report(("3600", "3600.000")))
+    # A surface is rounded to the nearest second before the two are compared.
+    assert 3_600 == local_runtime_seconds(_audio_report(("3600.499", "3599.500")))
     assert local_runtime_seconds(_audio_report(("3600.000", "3599.000"))) is None
     assert local_runtime_seconds(_audio_report(())) is None
 
@@ -984,6 +1033,33 @@ def test_missing_runtime_requires_actual_single_track_absence(variant: str) -> N
     ) is (variant == "complete")
 
 
+def test_an_unstated_runtime_is_read_off_the_chapters_to_the_second() -> None:
+    """A thirty-hour recording's own chapters give the runtime they add up to."""
+    durations = (18_000, 18_100, 18_200, 18_300, 18_400, 18_500)
+    chapters = []
+    start = 0
+    for ordinal, duration in enumerate(durations, 1):
+        chapters.append(AudioChapter(ordinal, start, start + duration * 1000, None))
+        start += duration * 1000
+    structure = _structure(durations)
+    report = chapter_runtime_report(
+        local_duration=None, chapters=tuple(chapters), structure=structure
+    )
+    assert report.audio is not None
+    audio = replace(
+        report.audio,
+        observations=(AudioObservation(AudioObservationKind.DURATION_UNSTATED, (1,)),),
+    )
+
+    assert audiobook_corroboration.complete_chapter_runtime_agreement(
+        audio, report.local_claims, structure
+    )
+    # A product with no chapter table agrees with nothing.
+    assert not audiobook_corroboration.complete_chapter_runtime_agreement(
+        audio, report.local_claims, None
+    )
+
+
 @pytest.mark.parametrize(
     "difference, admitted",
     (
@@ -1134,6 +1210,46 @@ def test_subsecond_variation_does_not_make_uniform_chapters_discriminating() -> 
         (
             (30, 100, 100, 100, 100, 100, 40),
             (12, 18, 100, 100, 100, 100, 100, 40),
+            False,
+        ),
+        # Uniform on one side alone discriminates no better than on both.
+        (
+            (30, 100, 100, 100, 100, 100, 40),
+            (12, 18, 100, 101, 100, 102, 100, 40),
+            False,
+        ),
+        (
+            (30, 100, 101, 100, 102, 100, 40),
+            (12, 18, 100, 100, 100, 100, 100, 40),
+            False,
+        ),
+        # The two closing chapters may be merged as the opening two may.
+        (
+            (30, 201, 203, 307, 409, 503, 607, 40),
+            (30, 201, 203, 307, 409, 503, 607, 35, 5),
+            True,
+        ),
+        # An end where one side left a chapter out merges nothing.
+        (
+            (30, 101, 203, 307, 409, 503, 607, 40),
+            (175, 12, 18, 101, 203, 307, 409, 503, 607, 40),
+            False,
+        ),
+        (
+            (30, 101, 203, 307, 409, 503, 607, 40),
+            (30, 101, 203, 307, 409, 503, 607, 20, 20, 185),
+            False,
+        ),
+        # A short extra closing chapter was left out or merged: neither reading
+        # is preferred, whichever side has it.
+        (
+            (30, 101, 203, 307, 409, 503, 607, 40),
+            (30, 101, 203, 307, 409, 503, 607, 40, 75),
+            False,
+        ),
+        (
+            (30, 101, 203, 307, 409, 503, 607, 40, 75),
+            (30, 101, 203, 307, 409, 503, 607, 40),
             False,
         ),
     ],

@@ -148,6 +148,10 @@ def test_hardcover_payload_author_names_arrive_in_display_order(names, local, ex
         ("Penguin Books, Ltd", (), "Penguin Books, Ltd"),
         ("Example Press, LLC", (), "Example Press, LLC"),
         ("Doe, John & Jane", (), "Doe, John & Jane"),
+        ("Doe, John and Jane", (), "Doe, John and Jane"),
+        ("Example-Smith, Ada", (), "Ada Example-Smith"),
+        ("Sector 7, Ada", (), "Sector 7, Ada"),
+        ("Dogs’, Ada", (), "Dogs’, Ada"),
         ("Smith, John", ("Smith, John",), "Smith, John"),
     ),
     ids=(
@@ -165,6 +169,10 @@ def test_hardcover_payload_author_names_arrive_in_display_order(names, local, ex
         "organisation_ltd",
         "organisation_llc",
         "joined_names",
+        "joined_names_by_word",
+        "hyphenated_family",
+        "number_beside_a_name",
+        "unpaired_quote",
         "exact_package_match",
     ),
 )
