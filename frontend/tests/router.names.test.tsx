@@ -11,6 +11,7 @@ import type {
   ReviewHttp,
 } from '../src/api/http'
 import { invalidationKeys } from '../src/liveInvalidation'
+import { boundedSearchName } from '../src/libraryWork'
 import { normalizeLibrarySearch } from '../src/router'
 import { createHttp, idlePreparation, loadRouteModules, renderRoute } from './fixtures'
 import groupsCapture from './wire/get-library-names-groups.200.json'
@@ -350,6 +351,45 @@ describe('Library → Names route (#1522)', () => {
       'aria-current',
       'true',
     )
+  })
+
+  it('keeps a right-to-left name and title in place', async () => {
+    const user = userEvent.setup()
+    const hebrew: NameGroup = {
+      token: token(60),
+      works: 2,
+      folds: ['spacing'],
+      forms: [form(60, 'עדה כהן'), form(61, 'עדה  כהן')],
+      more_forms: 0,
+    }
+    const http = connected(namesHttp(summary(), () => [hebrew]))
+    http.getNameWorks.mockImplementation(async (at) => works(at, 'עדה כהן'))
+    renderRoute(entry, http)
+    await user.click(within(await groupsList()).getByRole('button'))
+    const detail = await screen.findByRole('region', { name: 'Forms in this group' })
+    await user.click(firstOf(within(detail).getAllByRole('button', { name: /^עדה/u })))
+    const heading = await within(detail).findByRole('heading', { name: 'Works under עדה כהן' })
+    expect(heading.textContent).toBe('Works under עדה כהן')
+    expect(heading.querySelector('bdi')?.textContent).toBe('עדה כהן')
+    // Each form, work title and other author stands in its own direction, so a
+    // question mark or bracket stays at the end of the words it belongs to.
+    for (const place of [
+      '.names-row-form',
+      '.names-form-text',
+      '.names-work-list a',
+      '.names-work-authors li',
+    ]) {
+      const shown = Array.from(document.querySelectorAll(place))
+      expect(shown.length, place).toBeGreaterThan(0)
+      for (const node of shown)
+        expect(node.querySelector(':scope > bdi')?.textContent, place).toBe(node.textContent)
+    }
+  })
+
+  it('links to a long title without cutting a mark from its letter', () => {
+    // The slice falls inside "e" and its mark in the decomposed form (#2556).
+    const title = `${'a'.repeat(127)}e\u0301 tail`
+    expect(boundedSearchName(title)).toBe(`${'a'.repeat(127)}\u00e9`)
   })
 
   it('marks composition-only forms among narrators and says when a form is no longer held', async () => {

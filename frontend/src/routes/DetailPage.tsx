@@ -1,3 +1,4 @@
+import { Isolates } from '../components/Isolates'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { FormattedDescription } from '../descriptionFormatting'
 import { RecordingIdentityBasis } from '../components/RecordingIdentityBasis'
@@ -133,12 +134,12 @@ function HistoryValue({
     <div className="diagnostic-value">
       <span>{label}</span>{' '}
       <FormattedDescription value={formatted}>
-        <p>{text}</p>
+        <p dir="auto">{text}</p>
       </FormattedDescription>
     </div>
   ) : (
     <p className="diagnostic-value">
-      <span>{label}</span> {text}
+      <span>{label}</span> <bdi>{text}</bdi>
     </p>
   )
 }
@@ -165,12 +166,12 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
           // copy, else its visible text, else, unreadable, its text as written.
           item.formatted ? (
             <FormattedDescription value={item.formatted} className="description-advice-text">
-              <p className="description-advice-text">
+              <p className="description-advice-text" dir="auto">
                 {item.visibleText ?? item.candidate.output.description}
               </p>
             </FormattedDescription>
           ) : (
-            <p className="description-advice-text">
+            <p className="description-advice-text" dir="auto">
               {item.visibleText ?? item.candidate.output.description}
             </p>
           )
@@ -293,7 +294,9 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
     return (
       <article className="diagnostic-entry">
         <h3>Book link</h3>
-        <p>{ownerLinkSentence(item)}</p>
+        <p>
+          <Isolates text={ownerLinkSentence(item)} />
+        </p>
       </article>
     )
   // The heading says what happened; a sentence under it would only repeat it
@@ -490,9 +493,15 @@ export default function DetailPage({ data }: { data: CaseDetailView }) {
   return (
     <>
       <header className="diagnostic-heading" data-route-focus tabIndex={-1}>
-        <h1>{data.title}</h1>
+        <h1>
+          <bdi>{data.title}</bdi>
+        </h1>
         <p className="diagnostic-authors">
-          {data.authors.length ? data.authors.join(', ') : 'Author details unavailable'}
+          {data.authors.length ? (
+            <bdi>{data.authors.join(', ')}</bdi>
+          ) : (
+            'Author details unavailable'
+          )}
         </p>
         <p className="diagnostic-origin">
           {data.target.libraryDisplayName ?? data.target.library} ·{' '}

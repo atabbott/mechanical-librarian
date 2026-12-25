@@ -33,8 +33,11 @@ from tests.browser.test_react_platform_artifact import _serve_cohort
 from tests.browser.text_size import set_root_text
 
 _ORIGIN = "https://react-platform.invalid"
-_SETTINGS = f"{_ORIGIN}/settings?group=libraries"
-_ACTIVITY = f"{_ORIGIN}/activity?eventType=all&rangeDays=30&page=1&pageSize=25"
+# Plain HTTP at a network address, a supported way to run the workspace
+# (deployment.md), where the browser defines no crypto.randomUUID (#2589).
+_PLAIN_HTTP_ORIGIN = "http://react-platform.invalid"
+_SETTINGS_PATH = "/settings?group=libraries"
+_ACTIVITY_PATH = "/activity?eventType=all&rangeDays=30&page=1&pageSize=25"
 # One library holding both ebooks and audiobooks, so ISBN and ASIN rows sit
 # side by side.
 _LIBRARY, _LIBRARY_LABEL = "household-books", "Household books"
@@ -285,8 +288,8 @@ def _sheet(page: Page) -> Locator:
     return page.locator("section.identifier-import-sheet")
 
 
-def _open_import(page: Page) -> Locator:
-    page.goto(_SETTINGS)
+def _open_import(page: Page, origin: str = _ORIGIN) -> Locator:
+    page.goto(origin + _SETTINGS_PATH)
     page.get_by_role("button", name="Import identifiers").click()
     sheet = _sheet(page)
     expect(
@@ -308,8 +311,8 @@ def _previewed(sheet: Locator) -> None:
     expect(sheet.get_by_text("20 rows in the file.")).to_be_focused()
 
 
-def _import_details(page: Page) -> Locator:
-    page.goto(_ACTIVITY)
+def _import_details(page: Page, origin: str = _ORIGIN) -> Locator:
+    page.goto(origin + _ACTIVITY_PATH)
     page.get_by_role(
         "button", name=re.compile(r"^Details for Links, Identifiers file")
     ).click()
@@ -326,7 +329,7 @@ def test_each_saved_library_ends_with_import_identifiers_and_back_returns_focus(
 ) -> None:
     page = _page(browser, _Served())
     try:
-        page.goto(_SETTINGS)
+        page.goto(_ORIGIN + _SETTINGS_PATH)
         entry = page.get_by_role("button", name="Import identifiers")
         expect(entry).to_have_count(1)
         # The entry is the last thing in the library's record.
@@ -436,6 +439,37 @@ def test_withdraw_this_import_reads_what_remains_and_asks_first(
         expect(done).to_be_focused()
         (sent,) = [r for r in served.requests if r[0].endswith("/withdraw")]
         assert _KEY.match(sent[1]["idempotency-key"])
+    finally:
+        page.close()
+
+
+def test_plain_http_at_a_network_address_previews_links_and_withdraws(
+    browser: Browser,
+) -> None:
+    """#2589: where the page is not a secure context the import's keys are still made."""
+    served = _Served()
+    page = _page(browser, served)
+    try:
+        sheet = _open_import(page, _PLAIN_HTTP_ORIGIN)
+        assert page.evaluate("() => [isSecureContext, typeof crypto.randomUUID]") == [
+            False,
+            "undefined",
+        ]
+        _previewed(sheet)
+        sheet.get_by_role("button", name="Link 15 works").click()
+        expect(sheet.locator(".identifier-import-success")).to_contain_text(
+            "Linked 15 works."
+        )
+        (imported,) = [r for r in served.requests if r[0].endswith("/import")]
+        assert _KEY.match(imported[1]["idempotency-key"])
+        withdraw = _import_details(page, _PLAIN_HTTP_ORIGIN)
+        withdraw.click()
+        page.get_by_role("button", name="Withdraw links").click()
+        done = page.get_by_role("status").filter(has_text="Withdrew 13 links.")
+        expect(done).to_be_focused()
+        (withdrawn,) = [r for r in served.requests if r[0].endswith("/withdraw")]
+        assert _KEY.match(withdrawn[1]["idempotency-key"])
+        assert withdrawn[1]["idempotency-key"] != imported[1]["idempotency-key"]
     finally:
         page.close()
 

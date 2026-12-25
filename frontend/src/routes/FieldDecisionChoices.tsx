@@ -52,10 +52,12 @@ const sourceBasis = (
 export const ObservationValue = ({ text, description }: { text: string; description: boolean }) =>
   description ? (
     <FormattedDescription value={text} cut={wasCut(text, 161, 161)}>
-      <p>{text}</p>
+      <p dir="auto">{text}</p>
     </FormattedDescription>
   ) : (
-    <p>{text}</p>
+    <p>
+      <bdi>{text}</bdi>
+    </p>
   )
 // A description observation, which the server writes as `Description: ` and
 // the value, shows its formatting under that name; any other is a line of text.
@@ -66,7 +68,17 @@ function EvidenceObservation({ text }: { text: string }) {
     () => (value === null ? null : readFormatting(value, wasCut(value, 161, 161))),
     [value],
   )
-  if (!nodes) return <p>{text}</p>
+  if (!nodes) {
+    // The server writes `Title: ` and the value, so only the value takes its
+    // own direction.
+    const start = text.indexOf(': ') + 2
+    return (
+      <p>
+        {start > 1 ? text.slice(0, start) : null}
+        <bdi>{start > 1 ? text.slice(start) : text}</bdi>
+      </p>
+    )
+  }
   return (
     <>
       <p>{prefix.trimEnd()}</p>
@@ -147,7 +159,7 @@ export function DescriptionText({ value, plain = false }: { value: string; plain
       {nodes ? (
         <FormattedDescription nodes={nodes} limit={limit} />
       ) : (
-        <p>{limit === undefined ? value : `${value.slice(0, limit)}…`}</p>
+        <p dir="auto">{limit === undefined ? value : `${value.slice(0, limit)}…`}</p>
       )}
       {long ? (
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
@@ -465,11 +477,15 @@ export function MetadataChoice({
           {/* Keeps the first line clear of the key badge (styles.css). */}
           <i className="review-key-space" />
           <wbr className="review-key-break" />
-          {longDescription
-            ? beforeChange
-              ? 'Choose the description before your change'
-              : `Choose ${kind} description`
-            : value}
+          {longDescription ? (
+            beforeChange ? (
+              'Choose the description before your change'
+            ) : (
+              `Choose ${kind} description`
+            )
+          ) : (
+            <bdi>{value}</bdi>
+          )}
         </strong>
         {rationale ? <span id={describedIds.rationale}>{rationale}</span> : null}
         {note ? <span id={describedIds.note}>{note}</span> : null}

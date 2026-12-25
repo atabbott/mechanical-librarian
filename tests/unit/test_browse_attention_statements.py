@@ -56,6 +56,7 @@ from mechanical_librarian.domain.cover_automatic_decision import (
     SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
 )
 from mechanical_librarian.domain.human_decision import COVER_SELECTION_AUTHORITY_SCHEMA
+from mechanical_librarian.domain.search_fold import search_fold
 from mechanical_librarian.domain.shadow_decision import (
     DECISION_POLICY_SHA256,
     DECISION_POLICY_VERSION,
@@ -154,7 +155,7 @@ def _search_parameters(search: str | None) -> tuple[object, ...]:
         query, pattern = None, "%"
     else:
         escaped = (
-            search.casefold()
+            search_fold(search)
             .replace("\\", "\\\\")
             .replace("%", "\\%")
             .replace("_", "\\_")
