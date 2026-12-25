@@ -142,6 +142,8 @@ def test_a_tag_is_read_before_a_name() -> None:
         ("Русский", "Russian"),
         ("עברית", "Hebrew"),
         ("Türkçe", "Turkish"),
+        ("ΕΛΛΗΝΙΚΑ", "Greek"),
+        ("فارسي", "Persian"),
         ("简体中文", "Chinese (Simplified)"),
         ("繁體中文", "Chinese (Traditional)"),
         ("Klingonisch", None),

@@ -86,7 +86,8 @@ _CLOSING_BRACKET: Final = re.compile(r"[(\[【〔]([^()\[\]【】〔〕]*)[)\]�
 _CLOSING_PHRASE: Final = re.compile(r"(?:\s[-–—]\s|[:,])\s*([^-–—:,]+)\Z")
 
 
-def _kind(text: str) -> str | None:
+def edition_kind(text: str) -> str | None:
+    """What a phrase says of a recording or edition, or None."""
     folded = unicodedata.normalize("NFKC", text).casefold()
     return _KINDS.get(" ".join(folded.split()))
 
@@ -95,7 +96,7 @@ def _closing_kind(title: str) -> str | None:
     folded = unicodedata.normalize("NFKC", title)
     for label in (_CLOSING_BRACKET, _CLOSING_PHRASE):
         found = label.search(folded)
-        if found is not None and (kind := _kind(found.group(1))) is not None:
+        if found is not None and (kind := edition_kind(found.group(1))) is not None:
             return kind
     return None
 
@@ -104,9 +105,9 @@ def edition_cut(text: str) -> str | None:
     """Whether a phrase in another language says abridged or unabridged.
 
     A radio play is neither: Audible's German catalogue lists a "Hörspiel" as
-    unabridged, so the word is no evidence against a recording.
+    unabridged, so a file or title that says so contradicts no such product.
     """
-    kind = _kind(text)
+    kind = edition_kind(text)
     return None if kind == DRAMATIZED else kind
 
 
@@ -123,8 +124,10 @@ def has_closing_edition_label(title: str) -> bool:
 
 __all__ = [
     "ABRIDGED",
+    "DRAMATIZED",
     "UNABRIDGED",
     "closing_edition_cut",
     "edition_cut",
+    "edition_kind",
     "has_closing_edition_label",
 ]

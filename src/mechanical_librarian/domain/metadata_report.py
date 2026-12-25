@@ -62,7 +62,7 @@ from mechanical_librarian.domain.cover_evidence import (
 from mechanical_librarian.domain.cover_rules import CoverMeasures
 from mechanical_librarian.domain.edition_words import (
     closing_edition_cut,
-    edition_cut,
+    edition_kind,
 )
 from mechanical_librarian.domain.epub_inspection import (
     DateEvent,
@@ -4048,7 +4048,7 @@ def recording_variant_conflict(
         if e.kind is ProviderEvidenceKind.EDITION_STATEMENT
     ]
     # A statement in another language counts as the English one (#2784).
-    formats = [edition_cut(value) or value for value in formats]
+    formats = [edition_kind(value) or value for value in formats]
     known_formats = {
         value for value in formats if value in {"abridged", "unabridged", "full cast"}
     }
