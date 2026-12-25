@@ -1245,6 +1245,37 @@ brackets are GitHub issues.
   library's books failed and a later scan in the same run no longer found
   that book because it had been removed from the library. The save was lost
   before and is now kept. The app still started normally afterwards (#2505).
+- The app no longer reports its database as unavailable or incompatible at
+  its next start after Audiobookshelf could not be reached while preparation
+  was listing a library or reading a book, including a book in a library the
+  visible run did not show, or after a later connection check found it
+  reachable again. It now starts normally. A database the next start already
+  refuses is not repaired by this build (#2568).
+- Removing a library in Settings while it was being prepared, pausing
+  preparation, then adding it back, with or without a Book matching change
+  saved in between, no longer leaves a database the next start reports as
+  unavailable or incompatible. The app now starts normally, and Book
+  matching's check of that library's books runs at Resume. A database
+  already refused is not repaired by this build (#2569).
+- Preparation no longer stops until the app is restarted, with the error
+  "review preparation persistence failed", when Audiobookshelf cannot list
+  a library after the sources were changed during preparation. The scan now
+  ends with those books not read again and preparation carries on. The app
+  still started normally afterwards (#2508).
+- Changing the sources in the same second as pressing Scan now while a
+  library is being prepared no longer leaves a database the next start
+  reports as unavailable or incompatible. The app now starts normally. A
+  database already refused is not repaired by this build (#2570).
+- Saving description advice twice in the same second, or pressing Resume
+  after saving it, can no longer be refused with the error "review
+  preparation persistence failed". The save was lost before and is now
+  kept. The app still started normally afterwards (#2509).
+- The app no longer reports its database as unavailable or incompatible at
+  a later start after a Book matching change and then a new listing of a
+  library sent an already prepared book back to be read again. This could
+  happen straight away or once that book was read again later. The app now
+  starts normally. A database already refused is not repaired by this build
+  (#2599).
 - Scan now pressed while some of a library's books are being prepared again,
   for example after Resume, is no longer silently dropped when that library
   was scanned three times in an earlier run. The app also no longer reports

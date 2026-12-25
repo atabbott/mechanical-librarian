@@ -817,19 +817,7 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             ):
                 self._connection.execute("DELETE FROM review_preparation_presentation")
         else:
-            for ordinal, (row_id, row_kind, scan_id, cycle_id) in enumerate(
-                authorities
-            ):
-                self._connection.execute(
-                    "UPDATE review_preparation_presentation SET ordinal=? WHERE row_id=? AND ordinal<>?",
-                    (ordinal, row_id, ordinal),
-                )
-                if row_kind == "enrollment" and cycle_id is not None:
-                    self._connection.execute(
-                        "UPDATE review_preparation_presentation SET enrollment_ordinal=? "
-                        "WHERE row_kind='work' AND scan_id=? AND cycle_id=? AND enrollment_ordinal<>?",
-                        (ordinal, scan_id, cycle_id, ordinal),
-                    )
+            self._renumber_enrollments()
         if clear_pause:
             self._connection.execute(
                 "UPDATE review_preparation_owner_control SET paused=0 WHERE singleton=1"
@@ -855,6 +843,10 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 promoting_deferred=True,
                 presentation_accepted_at=accepted_at,
             )
+        if surviving:
+            # A library added back joins its earlier enrollment, which leaves
+            # a gap where its waiting addition stood (#2569).
+            self._renumber_enrollments()
         level = self._connection.execute(
             "SELECT work_identity_level FROM review_preparation_owner_control "
             "WHERE singleton=1"
@@ -867,6 +859,25 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             self._request_pending_description_scans(configured, updated_at)
             self._request_scans_waiting_for_resume(configured, updated_at)
         refresh_preparation_run_state(self._connection, updated_at)
+
+    def _renumber_enrollments(self) -> None:
+        """Number the enrollments and waiting additions from zero, in order."""
+        authorities = self._connection.execute(
+            "SELECT row_id,row_kind,scan_id,cycle_id FROM review_preparation_presentation "
+            "WHERE row_kind IN ('enrollment','deferred_enrollment') "
+            "ORDER BY ordinal,row_id"
+        ).fetchall()
+        for ordinal, (row_id, row_kind, scan_id, cycle_id) in enumerate(authorities):
+            self._connection.execute(
+                "UPDATE review_preparation_presentation SET ordinal=? WHERE row_id=? AND ordinal<>?",
+                (ordinal, row_id, ordinal),
+            )
+            if row_kind == "enrollment" and cycle_id is not None:
+                self._connection.execute(
+                    "UPDATE review_preparation_presentation SET enrollment_ordinal=? "
+                    "WHERE row_kind='work' AND scan_id=? AND cycle_id=? AND enrollment_ordinal<>?",
+                    (ordinal, scan_id, cycle_id, ordinal),
+                )
 
     def _request_pending_description_scans(
         self,

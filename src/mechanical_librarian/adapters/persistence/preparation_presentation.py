@@ -1134,7 +1134,8 @@ def refresh_preparation_work(
     updated_at = _presentation_time(connection, updated_at)
     presentation = connection.execute(
         "SELECT work.run_id,work.work_stage,work.work_outcome,work.updated_at,work.current_work_state,work.completion_sequence,"
-        "work.recovery_high_water_stage,work.recovery_high_water_outcome,work.cycle_id,run.started_at "
+        "work.recovery_high_water_stage,work.recovery_high_water_outcome,work.cycle_id,run.started_at,"
+        "work.scan_id "
         "FROM review_preparation_presentation AS work JOIN review_preparation_presentation AS run "
         "ON run.row_id='run' JOIN review_preparation_presentation AS enrollment "
         "ON enrollment.row_kind='enrollment' AND enrollment.scan_id=work.scan_id "
@@ -1175,6 +1176,24 @@ def refresh_preparation_work(
         )
     ):
         raise MetadataReportError("review preparation persistence failed") from None
+    if (
+        not witnessed
+        and old_outcome is None
+        and _STAGE_ORDER[high_stage] > _STAGE_ORDER[new_stage]
+        and authoritative[3] == presentation[10]
+    ):
+        # An unfinished row stays above a book sent back below it, as a
+        # rediscovery after a requeued projection sends it, only while it is
+        # older than its enrollment's move. Its book's progress gives it a
+        # later time, so the row is witnessed from then on (#2599).
+        witnessed = True
+        marker_stage, marker_outcome = high_stage, outcome
+        connection.execute(
+            "UPDATE review_preparation_work SET presentation_recovery_cycle_id=?,"
+            "presentation_recovery_stage=?,presentation_recovery_outcome=? "
+            "WHERE work_id=?",
+            (presentation[8], marker_stage, marker_outcome, work_id),
+        )
     recovered = witnessed and not (
         _STAGE_ORDER[new_stage] < _STAGE_ORDER[marker_stage]
         or (marker_outcome is not None and observed_outcome != marker_outcome)
@@ -1284,7 +1303,8 @@ def _refresh_preparation_presentation(
         "SELECT presentation.row_id,presentation.work_stage,presentation.work_outcome,presentation.updated_at,presentation.completion_sequence,"
         "presentation.recovery_high_water_stage,presentation.recovery_high_water_outcome,presentation.cycle_id,"
         "work.work_id,work.stage,work.state,work.updated_at,"
-        "work.presentation_recovery_cycle_id,work.presentation_recovery_stage,work.presentation_recovery_outcome "
+        "work.presentation_recovery_cycle_id,work.presentation_recovery_stage,work.presentation_recovery_outcome,"
+        "work.scan_id=presentation.scan_id "
         "FROM review_preparation_presentation AS presentation "
         "JOIN review_preparation_work AS work ON work.work_id=presentation.work_id "
         "WHERE presentation.row_kind='work' AND presentation.run_id=? "
@@ -1314,6 +1334,7 @@ def _refresh_preparation_presentation(
             _witness_cycle,
             _witness_stage,
             _witness_outcome,
+            _same_scan,
         ) in work_rows
     )
     if new_completion_count > _SQLITE_INTEGER_MAXIMUM - 1 - completion_count:
@@ -1335,6 +1356,7 @@ def _refresh_preparation_presentation(
         witness_cycle,
         witness_stage,
         witness_outcome,
+        same_scan,
     ) in work_rows:
         current_stage, observed_outcome = _presentation_observation(
             current_stage, current_state
@@ -1351,6 +1373,21 @@ def _refresh_preparation_presentation(
             )
         ):
             raise MetadataReportError("review preparation persistence failed") from None
+        if (
+            not witnessed
+            and old_outcome is None
+            and _STAGE_ORDER[stage] > _STAGE_ORDER[current_stage]
+            and same_scan
+        ):
+            # As in `refresh_preparation_work` (#2599).
+            witnessed = True
+            marker_stage, marker_outcome = stage, outcome
+            connection.execute(
+                "UPDATE review_preparation_work SET presentation_recovery_cycle_id=?,"
+                "presentation_recovery_stage=?,presentation_recovery_outcome=? "
+                "WHERE work_id=?",
+                (cycle_id, marker_stage, marker_outcome, work_id),
+            )
         recovered = witnessed and not (
             _STAGE_ORDER[current_stage] < _STAGE_ORDER[marker_stage]
             or (marker_outcome is not None and observed_outcome != marker_outcome)
@@ -1409,7 +1446,7 @@ def _refresh_preparation_presentation(
     )
     active_count = sum(
         current_state == "running"
-        for _row_id, _old_stage, outcome, _old_updated_at, _completion_sequence, _marker_stage, _marker_outcome, _cycle_id, _work_id, _current_stage, current_state, _work_updated_at, _witness_cycle, _witness_stage, _witness_outcome in work_rows
+        for _row_id, _old_stage, outcome, _old_updated_at, _completion_sequence, _marker_stage, _marker_outcome, _cycle_id, _work_id, _current_stage, current_state, _work_updated_at, _witness_cycle, _witness_stage, _witness_outcome, _same_scan in work_rows
     )
     connection.execute(
         "UPDATE review_preparation_presentation SET total=?,read=?,searches_finished=?,"

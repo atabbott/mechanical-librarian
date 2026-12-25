@@ -5,6 +5,7 @@ waiting for a scan (#2509). Each test reopens the store as a start does."""
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,7 +24,11 @@ from tests.unit.test_owner_settings_store import (
     _settings_with_libraries,
 )
 from tests.unit.test_preparation_presentation import _discovered_run
-from tests.unit.test_preparation_scan_takeover import _entries
+from tests.unit.test_preparation_scan_takeover import (
+    _change_matching,
+    _closed_first_boot_library,
+    _entries,
+)
 
 
 def _scan_now(repository, library: str, library_id: str, at: int) -> None:
@@ -202,11 +207,13 @@ def test_listing_fails_after_a_source_change_requeued_a_read_book(
     open_repository(path, create=False).close()
 
 
-def test_library_removed_and_added_back_while_paused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("then", ("nothing", "another_library_and_resume"))
+def test_library_removed_and_added_back_while_paused(tmp_path: Path, then: str) -> None:
     """A library removed in Settings mid-run and added back while preparation
     is paused keeps its run's rows beside the addition waiting for Resume;
-    those rows once lost their books' state, which the next start refused
-    (#2569)."""
+    those rows once lost their books' state, which the next start refused.
+    At Resume the addition joins the library's earlier enrollment, which
+    once left a gap in the order of a library added after it (#2569)."""
 
     path = tmp_path / "application.sqlite3"
     repository, store = _seed_full_store(path, ("ebooks", "history"))
@@ -241,5 +248,67 @@ def test_library_removed_and_added_back_while_paused(tmp_path: Path) -> None:
     store.write(
         _settings_with_libraries(3, ("ebooks", "history")), 2, (), accepted_at=100
     )
+    if then == "another_library_and_resume":
+        names = ("ebooks", "history", "poetry")
+        store.write(_settings_with_libraries(4, names), 3, (), accepted_at=101)
+        repository.resume_review_pipeline(
+            tuple(
+                ("primary", name, f"library-{index}", "f" * 64)
+                for index, name in enumerate(names, 1)
+            ),
+            102,
+        )
     repository.close()
     open_repository(path, create=False).close()
+
+
+@pytest.mark.parametrize("read_at", (50, 3700))
+def test_rediscovery_sends_a_requeued_projection_back_to_be_read(
+    tmp_path: Path, read_at: int
+) -> None:
+    """A Book matching change requeues a prepared book's projection, and the
+    rediscovery after a change of producer sends that book back to be read.
+    The run's row stays above its book, which the store once refused in the
+    second of the rediscovery and, an hour later, once the book was read
+    again (#2599)."""
+
+    path = tmp_path / "state.sqlite3"
+    library = _closed_first_boot_library(path)
+    repository = library.repository
+    repository.request_review_scan(
+        "primary",
+        "ebooks",
+        "lib-1",
+        "e" * 64,
+        50,
+        trigger=PreparationTrigger.MANUAL_SCAN,
+    )
+    _change_matching(library, 50)
+    discovery = repository.claim_review_pipeline_action(50)
+    assert discovery is not None and discovery.stage == "discovery"
+    repository.complete_review_discovery(
+        discovery, 1, "b" * 64, _entries(library.report), 50
+    )
+    _reopened(path)
+    extraction = repository.claim_review_pipeline_action(read_at)
+    assert extraction is not None
+    assert (extraction.item_id, extraction.stage) == ("item-1", "extraction")
+    repository.advance_review_pipeline_action(
+        extraction, library.report.report_id, read_at + 1
+    )
+    repository.close()
+    open_repository(path, create=False).close()
+
+
+def _reopened(path: Path) -> None:
+    """Open a copy of the store as the next start would."""
+    # A folder of its own: an open store holds the folder it is in.
+    folder = path.parent / "next-start"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    copy = folder / path.name
+    source = sqlite3.connect(path)
+    target = sqlite3.connect(copy)
+    source.backup(target)
+    source.close()
+    target.close()
+    open_repository(copy, create=False).close()
