@@ -120,7 +120,7 @@ def lab() -> LabCase:
     return OPENAI
 
 
-def _error(code: str | None, kind: str = "invalid_request_error") -> dict[str, object]:
+def _error(code: object, kind: str = "invalid_request_error") -> dict[str, object]:
     """OpenAI's documented error body (developers.openai.com error codes)."""
     return {"error": {"message": CANARY, "type": kind, "param": None, "code": code}}
 
@@ -149,6 +149,9 @@ def _error(code: str | None, kind: str = "invalid_request_error") -> dict[str, o
         (429, _error("rate_limit_exceeded", "requests"), "rate_limited"),
         (429, _error(None, "rate_limit_error"), "rate_limited"),
         (429, {"error": "insufficient_quota"}, "rate_limited"),
+        # A code that is no string names nothing.
+        (429, _error(["credit_balance_exhausted"]), "rate_limited"),
+        (429, _error({}, "insufficient_quota"), "quota_exhausted"),
         (
             400,
             _error("credit_balance_exhausted", "insufficient_quota"),
@@ -168,6 +171,8 @@ def _error(code: str | None, kind: str = "invalid_request_error") -> dict[str, o
         "rate-limit",
         "slow-down",
         "misshapen-error",
+        "listed-code",
+        "object-code",
         "credit-code-on-400",
         "unknown-400",
         "server-error",

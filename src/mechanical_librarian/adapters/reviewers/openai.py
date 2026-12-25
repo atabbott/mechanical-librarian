@@ -42,6 +42,8 @@ class OpenAIReviewer(LabReviewer):
             return None
         error = error_object(body) or {}
         code = error.get("code")
+        if type(code) is not str:
+            code = None
         if code in _SPEND_LIMITS:
             return "spend_limit_reached"
         if code in _CREDIT or error.get("type") == "insufficient_quota":

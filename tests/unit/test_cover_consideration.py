@@ -3326,7 +3326,8 @@ def test_a_cover_refused_unsent_while_its_service_is_paused_says_why(
     case: _Case, code: str, exposed: str | None
 ) -> None:
     """A question the paused service was never sent is unavailable, and only
-    a credit refusal names its code (#2279)."""
+    a credit refusal names its code; a stored code that is no string reads
+    as none (#2279)."""
     from mechanical_librarian.application.reviewer_access import (
         ReviewerAccessApplicationError,
     )
@@ -3354,6 +3355,19 @@ def test_a_cover_refused_unsent_while_its_service_is_paused_says_why(
     assert projected["reviewer_failure_code"] == exposed
     response = _CoverConsiderationResponse.model_validate(projected)
     assert response.reviewer_failure_code == exposed
+    misshapen = json.loads(case.store.current[case_id])
+    misshapen["reviewer_failure"]["code"] = [code]
+    identity_document = {
+        key: value
+        for key, value in misshapen.items()
+        if key not in {"consideration_id", "created_at"}
+    }
+    misshapen["consideration_id"] = (
+        "cover_consideration_"
+        + hashlib.sha256(canonical_packet_json(identity_document).encode()).hexdigest()
+    )
+    historical = service.project_historical(canonical_packet_json(misshapen))
+    assert historical["reviewer_failure_code"] is None
 
 
 @pytest.mark.parametrize(

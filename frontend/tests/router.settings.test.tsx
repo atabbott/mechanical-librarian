@@ -1523,12 +1523,17 @@ describe('owner settings route', () => {
     ).toBeNull()
   })
 
-  // A check refused for the reason the row's pause line gives adds no second
-  // sentence: the line already says it. Any other refusal, a spending limit
-  // included, is said with its own remedy (#2279).
+  // A saved key's check refused for the reason the row's pause line gives adds
+  // no second sentence: the line already says it. Any other refusal, a spending
+  // limit included, is said with its own remedy, and so is every refusal of a
+  // replacement key, which the line is not about (#2279).
   it.each([
     ['quota_exhausted', 'Check again', null],
-    ['quota_exhausted', 'Check and save', null],
+    [
+      'quota_exhausted',
+      'Check and save',
+      'Anthropic is out of credit. Add credit, then check the key again.',
+    ],
     [
       'spend_limit_reached',
       'Check again',
@@ -1578,6 +1583,37 @@ describe('owner settings route', () => {
       expect(row.queryByRole('alert')).toBeNull()
       expect(row.queryByText(/out of credit|spending limit/u)).toBeNull()
     } else expect(row.getByRole('alert')).toHaveTextContent(alert)
+  })
+
+  // An answer elsewhere, such as a cover's, can end the pause while the owner
+  // is on Check again: focus goes to Replace key, never to the page. Focus the
+  // owner put elsewhere stays there (#2279).
+  it.each([
+    ['Check again', 'Replace key'],
+    ['Remove', 'Remove'],
+  ] as const)('keeps focus when the pause ends by itself on %s', async (held, next) => {
+    const http = createHttp()
+    let paused = true
+    http.getPreparation = vi.fn(async (): Promise<PreparationView> => ({
+      ...idlePreparation,
+      reviewer_pauses: paused
+        ? [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: null }]
+        : [],
+    }))
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    http.getReviewerLabAccess = vi.fn(async () =>
+      labsAt(3, { keys_configured: { anthropic: true, openai: false, openrouter: false } }),
+    )
+    const { queryClient } = renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('Anthropic'))
+    await row.findByRole('button', { name: 'Check again' })
+    act(() => row.getByRole('button', { name: held }).focus())
+    paused = false
+    await act(() => queryClient.invalidateQueries())
+    await waitFor(() => expect(row.queryByRole('button', { name: 'Check again' })).toBeNull())
+    expect(row.getByRole('button', { name: next })).toHaveFocus()
   })
 
   it('replaces a key behind Replace key and returns focus when kept', async () => {
