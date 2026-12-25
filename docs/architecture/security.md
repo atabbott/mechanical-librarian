@@ -708,12 +708,12 @@ In-memory caches ([sizes](data-privacy.md#what-surfaces-show)) hold only
 admitted documents, never credentials, and grant no authority. Browse, detail
 and worker documents are reused by exact text, row checks still run, and a
 refusal is never cached
-([ADR-0083](decisions/0083-validated-browse-document-reuse.md)). Activity
-facts are re-verified against source rows
+([ADR-0083](decisions/0083-validated-browse-document-reuse.md)). Activity's
+owner-only facts file is checked against digests and source rows
 ([activity reads](sqlite-topology.md#activity-reads)); an out-of-band edit
-may show briefly there, but Activity feeds no write. Library, Attention
-and Activity each read one snapshot and fail closed on a malformed row;
-consent grants and claims read the writable store afresh.
+may show briefly but feeds no write. Library, Attention and Activity each
+read one snapshot and fail closed on a malformed row; consent grants and
+claims reread the writable store.
 
 ### Diagnostics and support
 

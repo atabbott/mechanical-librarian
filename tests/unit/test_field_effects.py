@@ -5814,7 +5814,14 @@ def test_activity_projection_bounds_delete_journal_pending_writer_convoy(
         authority=effects.repository.authority,
         cross_thread=True,
     )
-    reader_c.configure_activity_page_reader()
+    from mechanical_librarian.adapters.persistence.activity_facts import (
+        ActivityFactStore,
+    )
+
+    reader_c.configure_activity_page_reader(
+        ActivityFactStore(effects.database_path.with_name("activity-facts.sqlite"))
+    )
+    reader_c.initialize_activity_facts()
     writer_ready = threading.Event()
     writer_committed = threading.Event()
     writer_errors: list[BaseException] = []
@@ -6073,8 +6080,14 @@ def test_activity_transitions_retry_a_short_delete_journal_convoy(
 def test_activity_projection_stamps_inside_snapshot_and_validates_a_cache_hit_once(
     effects: _EffectEnvironment,
     configured: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A miss stamps its snapshot; a hit performs only one current check."""
+    """A miss stamps its snapshot; a hit performs only one current check.
+
+    Configured, the start-up check builds the facts before the reads, and
+    the reads render nothing: the sweep's re-render, which renders stored
+    facts again by design (ADR-0117), is turned off to count that.
+    """
 
     _plan(effects, suffix="d")
     reader = open_repository(
@@ -6084,7 +6097,17 @@ def test_activity_projection_stamps_inside_snapshot_and_validates_a_cache_hit_on
         cross_thread=True,
     )
     if configured:
-        reader.configure_activity_page_reader()
+        from mechanical_librarian.adapters.persistence.activity_facts import (
+            ActivityFactStore,
+        )
+
+        reader.configure_activity_page_reader(
+            ActivityFactStore(effects.database_path.with_name("activity-facts.sqlite"))
+        )
+        reader.initialize_activity_facts()
+        from mechanical_librarian.adapters.persistence import activity_facts
+
+        monkeypatch.setattr(activity_facts, "_RERENDER_FACTS", 0)
     projection = reader._field_effect_activity
     original_revision = projection._activity_projection_revision
     original_page = projection._field_effect_activity_page_uncached
@@ -6142,10 +6165,9 @@ def test_activity_projection_stamps_inside_snapshot_and_validates_a_cache_hit_on
         finally:
             reader.close()
     assert result["events"]
-    assert page_calls == [1]
-    assert revision_transactions == (
-        [True, True, True] if configured else [True, False]
-    )
+    assert page_calls == [0 if configured else 1]
+    # Configured, each read samples the revision once, inside its snapshot.
+    assert revision_transactions == ([True, True] if configured else [True, False])
 
 
 def test_activity_projection_never_retries_a_nonbusy_error(
@@ -9477,7 +9499,7 @@ def test_activity_facts_refuse_commit_followed_by_raw_document_corruption(
     from tests.support.owner_responsiveness import OwnerResponsivenessFixture
 
     fixture = OwnerResponsivenessFixture(tmp_path, 10)
-    facts = ActivityFactStore()
+    facts = ActivityFactStore(tmp_path / "activity-facts.sqlite")
     reader = open_repository(
         fixture.database, create=False, authority=fixture.repository.authority
     )
@@ -9490,8 +9512,9 @@ def test_activity_facts_refuse_commit_followed_by_raw_document_corruption(
     )
     try:
         reader.configure_activity_page_reader(facts)
+        reader.initialize_activity_facts()
         reader.field_effect_activity_page(**query)
-        assert facts.snapshot() is not None
+        assert facts.contents() is not None
         if fresh_borrower:
             reader.close()
         fixture.repository._connection.execute(
@@ -9536,7 +9559,7 @@ def test_activity_facts_witness_document_sql_type_before_nonmatching_search(tmp_
     reader = open_repository(
         fixture.database, create=False, authority=fixture.repository.authority
     )
-    facts = ActivityFactStore()
+    facts = ActivityFactStore(tmp_path / "activity-facts.sqlite")
     query = dict(
         search="no readable match",
         event_type="all",
@@ -9546,8 +9569,9 @@ def test_activity_facts_witness_document_sql_type_before_nonmatching_search(tmp_
     )
     try:
         reader.configure_activity_page_reader(facts)
+        reader.initialize_activity_facts()
         reader.field_effect_activity_page(**query)
-        assert facts.snapshot() is not None
+        assert facts.contents() is not None
         connection = fixture.repository._connection
         columns = [
             row[1]

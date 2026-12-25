@@ -424,7 +424,10 @@ def test_selected_read_and_activity_refuse_corrupt_canonical_report(
                     )
                 )
             )
-            reader.configure_activity_page_reader(ActivityFactStore())
+            reader.configure_activity_page_reader(
+                ActivityFactStore(tmp_path / "activity-facts.sqlite")
+            )
+            reader.initialize_activity_facts()
         assert reader.field_effect_activity_page(
             search=None, event_type="all", occurred_after=0, page=1, page_size=25
         )["events"]

@@ -505,6 +505,11 @@ brackets are GitHub issues.
 - Activity now opens and searches on a library whose history has outgrown its
   in-memory copy. Before, the first such read filled the temporary space and every
   Activity page then failed until a restart (#2249).
+- Activity searches and pages no longer take over 30 seconds once the history
+  outgrows memory: its facts live in their own private file,
+  `/data/private/activity-facts.sqlite`, checked against the database at each
+  start. It needs no backup and no rebuild; a damaged or outdated file is
+  written again in the background while Activity answers as before (#2108).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
