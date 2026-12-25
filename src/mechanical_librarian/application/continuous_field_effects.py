@@ -490,6 +490,7 @@ class ContinuousGuardedApplication:
         self._monotonic = monotonic
         self._failing_since: float | None = None
         self._writes_failing = False
+        self._pass_progressed = False
         self._failed_decision: tuple[str, str] | None = None
         self._schedule_cursor: tuple[int, str] | None = None
         self._schedule_generation = 0
@@ -1279,7 +1280,15 @@ class ContinuousGuardedApplication:
 
     def _count_pass(self, unexpected: bool, *, completed: bool = False) -> None:
         """Time a run of passes that fail unexpectedly. An expected failure
-        ends a run not yet reported; only a completed pass clears a report."""
+        ends a run not yet reported. A completed pass clears a report, and so
+        does a failed pass that applied or settled a write first: the store
+        worked, so a failure after it starts a new run."""
+        if self._pass_progressed:
+            self._pass_progressed = False
+            self._failing_since = None
+            if self._writes_failing:
+                self._writes_failing = False
+                self._announce("activity", None)
         if completed:
             self._failing_since = None
             if self._writes_failing:
@@ -1869,6 +1878,7 @@ class ContinuousGuardedApplication:
                 raise
             return True
         self._last_library = library
+        self._pass_progressed = True
         return True
 
     def classify_request(self, work_class: WorkClass) -> AbstractContextManager[None]:
@@ -2802,6 +2812,7 @@ class ContinuousGuardedApplication:
             while not self._stop.is_set():
                 self._wake.wait(self._polling_seconds)
                 self._wake.clear()
+                self._pass_progressed = False
                 # A recovery that fails still lets the pass run: one write it
                 # cannot settle must not hold back every other (#2623).
                 recovery_failure: Exception | None = None
@@ -2907,6 +2918,8 @@ class ContinuousGuardedApplication:
                         self.reconcile(plan_id)
                     except Exception as error:
                         failures.append(error)
+                    else:
+                        self._pass_progressed = True
             if not self._stop.is_set():
                 self._lift_expired_holds()
             if not self._stop.is_set():

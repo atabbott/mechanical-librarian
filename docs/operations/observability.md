@@ -27,7 +27,7 @@ permission to write a field you allowed; Automatic was suspended because a
 decision could not be recorded; preparation stopped; or a field write stopped
 for good: tried 12 times without success or until its history had room for
 no more tries, a description whose formatting
-can't be written, or a cover whose write failed; or the write worker's passes have failed for 30 minutes, until the first pass that succeeds. A fault in Mechanical Librarian's own database or disk counts, such as a full or failing disk or a database another process keeps locked; an Audiobookshelf outage or a write being tried again never does. A book, connection, field or write that is tried
+can't be written, or a cover whose write failed; or the write worker's passes have failed for 30 minutes with nothing written, until a pass completes or a write lands. A restart clears this report, and the 30 minutes start again if the fault is still there. A fault in Mechanical Librarian's own database or disk counts, such as a full or failing disk or a database another process keeps locked; an Audiobookshelf outage or a write being tried again never does. A book, connection, field or write that is tried
 again by itself, a book or source in a library you
 removed, your own pause or suspension, and fields to review do not count. A
 server whose word could not be checked for five minutes answers
@@ -52,7 +52,7 @@ is `write_permission`; an unavailable field, a lost connection and a held
 field are `write_field_unavailable`, `write_connection` and `write_hold`, which
 clear by themselves. A write that stopped and is tried again on the hold's
 backoff is `write_retry`; once it has stopped trying, or when it can't be
-retried, it is `write_stopped`, which needs you (#2245). Writes that have failed for 30 minutes are `write_failing`, which needs you until a pass completes. A source waiting for Retry now is `provider_recovery`.
+retried, it is `write_stopped`, which needs you (#2245). Writes that have failed for 30 minutes with nothing written are `write_failing`, which needs you until a pass completes or a write lands. A source waiting for Retry now is `provider_recovery`.
 Your Writes pause is `owner_pause`, your Automatic pause `automatic_pause` and
 your suspension `owner_suspension`; a suspension set because an automatic decision
 could not be recorded is `automatic_suspension`.
@@ -65,7 +65,7 @@ only the inputs Library's write-ready notice needs. Neither exposes internal
 identifiers, credentials, cover bytes, evidence excerpts or paths.
 Reconciliation shows as indeterminate, never as a completion estimate. An
 automatic decision that matched the current value appears as **No change
-required** and is not pending work. Activity says when writes have failed for 30 minutes.
+required** and is not pending work. Activity says when writes have failed for 30 minutes with nothing written.
 
 A ledger row's result is history and never changes. A row can carry a note
 from current state under it, read for the returned page only and never
@@ -147,7 +147,7 @@ failed pass left half done by the rules a start uses: a change claimed but not
 sent goes back to wait its turn, and one sent whose outcome was not recorded is
 read back from Audiobookshelf rather than sent again. A failure the worker does
 not expect logs `field_application_pass_failed` once, and again only if the
-next failure is of another kind. `field_application_pass_failed` also names a storage failure that counts, with the first unexpected exception type under the store's own errors in `error`. After 30 minutes in which every pass failed this way and none completed, `/health/owner` answers `needs_owner` and Activity says writes are failing; the first pass that completes clears both. An Audiobookshelf outage does not count. Only a closing database ends the worker.
+next failure is of another kind. `field_application_pass_failed` also names a storage failure that counts, with the first unexpected exception type under the store's own errors in `error`. After 30 minutes in which every pass failed this way with nothing written, `/health/owner` answers `needs_owner` and Activity says writes are failing. A pass that applies or settles a write before it fails shows the store works, so the 30 minutes start over from that failure. The first pass that completes, or that applies or settles a write even if it then fails, clears both. The report is held in memory: a restart clears it, and the 30 minutes start again if the fault is still there. An Audiobookshelf outage does not count. Only a closing database ends the worker.
 
 ## Log lines
 

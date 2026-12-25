@@ -663,6 +663,96 @@ def test_a_report_stays_until_a_pass_completes(
             service.begin_drain()
 
 
+def test_a_failure_after_a_pass_that_wrote_starts_a_new_run(
+    effects: _EffectEnvironment,  # noqa: F811
+) -> None:
+    """A run counts passes that failed with nothing written between them.
+
+    One lock, then a pass that writes for 40 minutes and fails at its end on
+    another lock: the store worked in between, so no report (#2711 second
+    review).
+    """
+    operation = _plan(effects, suffix="1")
+    clock = _Clock()
+    locks: list[str] = []
+    service = _service(effects, clock)
+    lift = service._lift_expired_holds  # noqa: SLF001
+    selection = effects.repository.next_field_effect_plan_id
+    apply = effects.target.apply
+
+    def lift_locked_once() -> None:
+        if not locks:
+            locks.append("first")
+            raise sqlite3.OperationalError("database is locked")
+        lift()
+
+    def long_apply(plan: FieldEffectPlan) -> TargetEffectResult:
+        clock.now = 2400.0
+        locks.append("sent")
+        return apply(plan)
+
+    def selection_locked_after_the_write(library: str | None) -> tuple[str, str] | None:
+        if locks[-1:] == ["sent"]:
+            locks.append("second")
+            raise sqlite3.OperationalError("database is locked")
+        return selection(library)
+
+    reported: list[bool] = []
+    count = service._count_pass  # noqa: SLF001
+
+    def counted(unexpected: bool, *, completed: bool = False) -> None:
+        count(unexpected, completed=completed)
+        reported.append(service.writes_failing)
+
+    service._lift_expired_holds = lift_locked_once  # type: ignore[method-assign]  # noqa: SLF001  # reason: fails one pass on the instance under test.
+    service._count_pass = counted  # type: ignore[method-assign]  # noqa: SLF001  # reason: records each counted pass.
+    effects.target.apply = long_apply  # type: ignore[method-assign]  # reason: the write takes 40 minutes on the hand clock.
+    effects.repository.next_field_effect_plan_id = selection_locked_after_the_write  # type: ignore[method-assign,assignment]  # reason: fails the pass after the write.
+    try:
+        service.start()
+        _until(lambda: "second" in locks)
+        _until(lambda: len(reported) >= 3)
+    finally:
+        service.begin_drain()
+    assert effects.service.status(operation.plan.plan_id).state == "verified"
+    assert True not in reported
+    assert service._failing_since is None or service._failing_since == 2400.0  # noqa: SLF001
+
+
+def test_a_write_that_lands_clears_a_report(
+    effects: _EffectEnvironment,  # noqa: F811
+) -> None:
+    """A report says nothing is being written; once a write lands it ends,
+    even while one write that recovery cannot settle fails every pass."""
+    clock = _Clock()
+    service = _service(effects, clock)
+
+    def recovery_never_settles() -> None:
+        try:
+            raise OSError("restore point unreadable")
+        except OSError as error:
+            raise GuardedApplicationError("recovery") from error
+
+    service._recover_interrupted = recovery_never_settles  # type: ignore[method-assign]  # noqa: SLF001  # reason: one write recovery cannot settle.
+    service._dormant_start = False  # noqa: SLF001
+    try:
+        with patch.object(
+            service,
+            "_lift_expired_holds",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            service.start()
+            _until(lambda: service._failing_since == 0.0)  # noqa: SLF001
+            clock.now = 1900.0
+            _until(lambda: service.writes_failing)
+        later = _plan(effects, suffix="2")
+        service.wake()
+        _until(lambda: effects.service.status(later.plan.plan_id).state == "verified")
+        _until(lambda: not service.writes_failing)
+    finally:
+        service.begin_drain()
+
+
 def test_an_audiobookshelf_outage_never_counts(
     effects: _EffectEnvironment,  # noqa: F811
     capsys: pytest.CaptureFixture[str],
