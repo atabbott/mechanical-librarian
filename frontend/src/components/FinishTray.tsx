@@ -46,13 +46,27 @@ export const FinishTray = ({
         root.style.setProperty('--finish-tray-height', `${String(element.offsetHeight)}px`)
       else root.style.removeProperty('--finish-tray-height')
     }
+    // Firefox and Safari leave a focused control where it is when part of it
+    // shows above the floating tray, so it is brought clear here; Chromium
+    // has already scrolled it clear by then (#2672).
+    const reveal = (event: FocusEvent) => {
+      const focused = event.target
+      if (!element || !(focused instanceof Element) || element.contains(focused)) return
+      if (getComputedStyle(element).position !== 'sticky') return
+      const control = focused.getBoundingClientRect()
+      const bar = element.getBoundingClientRect()
+      if (control.bottom > bar.top && control.top < bar.bottom)
+        focused.scrollIntoView({ block: 'nearest' })
+    }
     measure()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
     if (element) observer?.observe(element)
     window.addEventListener('resize', measure)
+    document.addEventListener('focusin', reveal)
     return () => {
       observer?.disconnect()
       window.removeEventListener('resize', measure)
+      document.removeEventListener('focusin', reveal)
       root.style.removeProperty('--finish-tray-height')
     }
   }, [tray])
