@@ -798,7 +798,7 @@ function Profile({ view }: { view: TasteProfile }) {
           <dd>{formatDay(profile.built_at)}</dd>
         </div>
         <div>
-          <dt>Decisions</dt>
+          <dt>Choices</dt>
           <dd>{String(profile.decisions)}</dd>
         </div>
         <div>
@@ -840,7 +840,7 @@ function Versions({ view }: { view: TasteProfile }) {
             </strong>{' '}
             <span>
               {version.kind === 'built'
-                ? `Built ${formatDay(version.created_at)} from ${String(version.decisions)} decisions`
+                ? `Built ${formatDay(version.created_at)} from ${String(version.decisions)} choices`
                 : `Edited ${formatDay(version.created_at)}`}
             </span>
           </li>

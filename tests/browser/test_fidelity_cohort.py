@@ -27,6 +27,9 @@ from mechanical_librarian.interfaces.web.app import (
     _DuplicatesResponse,
     _LibraryProgressResponse,
     _LibraryResponse,
+    _NameGroupsResponse,
+    _NameVariantsResponse,
+    _NameWorksResponse,
     _PreparationResponse,
     _TasteProfileResponse,
     _UpgradeNoticeResponse,
@@ -534,3 +537,60 @@ def test_the_cohort_duplicates_are_ones_the_server_could_answer() -> None:
                 "audiobook" if member.running_seconds is not None else "ebook"
                 for member in group.members
             } == {group.kind}
+
+
+def test_the_cohort_names_are_ones_the_server_could_answer() -> None:
+    """The Names view's three reads pass their wire models (#1522): two
+    libraries, one with none; author groups over two pages, one over 16 forms;
+    narrator groups with a case difference and a composition-only pair; and a
+    form's works over two pages."""
+    summary = _NameVariantsResponse.model_validate(
+        rich_payload("/api/v1/library/names")
+    )
+    assert [library.library for library in summary.libraries] == [
+        "audiobooks",
+        "ebooks",
+    ]
+    empty = summary.libraries[1]
+    assert (empty.authors.groups, empty.narrators.groups) == (0, 0)
+    at = "connection=primary&library=audiobooks"
+    first = _NameGroupsResponse.model_validate(
+        rich_payload(f"/api/v1/library/names/groups?{at}&role=authors")
+    )
+    assert first.next_cursor is not None and first.previous_cursor is None
+    second = _NameGroupsResponse.model_validate(
+        rich_payload(
+            f"/api/v1/library/names/groups?{at}&role=authors&cursor={first.next_cursor}"
+        )
+    )
+    authors = summary.libraries[0].authors
+    assert (
+        first.total_groups == authors.groups == len(first.groups) + len(second.groups)
+    )
+    assert first.total_works == authors.works
+    assert any(group.more_forms for group in first.groups)
+    narrators = _NameGroupsResponse.model_validate(
+        rich_payload(f"/api/v1/library/names/groups?{at}&role=narrators")
+    )
+    assert {tuple(group.folds) for group in narrators.groups} == {
+        ("case", "name_order"),
+        ("composition",),
+    }
+    assert any(
+        form.composition_only for group in narrators.groups for form in group.forms
+    )
+    held = first.groups[0].forms[0]
+    works = _NameWorksResponse.model_validate(
+        rich_payload(f"/api/v1/library/names/works?{at}&role=authors&form={held.token}")
+    )
+    assert works.form is not None and works.form.form == held.form
+    assert works.total == held.works > len(works.works)
+    assert works.next_cursor is not None
+    assert {work.review_case_id is None for work in works.works} == {True, False}
+    # A token no work holds is an empty page; a parameter no route names is refused.
+    gone = _NameWorksResponse.model_validate(
+        rich_payload(f"/api/v1/library/names/works?{at}&role=authors&form={'0' * 64}")
+    )
+    assert gone.form is None and gone.works == []
+    with pytest.raises(AssertionError):
+        rich_payload("/api/v1/library/names?q=Ada")

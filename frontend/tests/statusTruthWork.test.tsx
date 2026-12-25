@@ -32,7 +32,7 @@ const decision = (
   selected_value: selected,
 })
 
-describe('Review complete: "Each started applying when you chose it."', () => {
+describe('Review complete: "Mechanical Librarian started writing each one when you chose it."', () => {
   // True when: every listed field has a write that started when the owner
   // chose it.
   const renderCompletion = (fields: readonly Field[]) =>
@@ -67,7 +67,9 @@ describe('Review complete: "Each started applying when you chose it."', () => {
       },
     ])
     expect(
-      screen.getByText(/1 field recorded\. Each started applying when you chose it\./u),
+      screen.getByText(
+        /1 field recorded\. Mechanical Librarian started writing each one when you chose it\./u,
+      ),
     ).toBeVisible()
   })
 
@@ -81,7 +83,9 @@ describe('Review complete: "Each started applying when you chose it."', () => {
       },
     ])
     expect(screen.getByText(/1 field recorded\./u)).toBeVisible()
-    expect(screen.queryByText(/Each started applying when you chose it\./u)).toBeNull()
+    expect(
+      screen.queryByText(/Mechanical Librarian started writing each one when you chose it\./u),
+    ).toBeNull()
   })
 
   it('is not said over a declined change, which writes nothing', () => {
@@ -93,14 +97,16 @@ describe('Review complete: "Each started applying when you chose it."', () => {
       },
     ])
     expect(screen.getByText(/1 field recorded\./u)).toBeVisible()
-    expect(screen.queryByText(/Each started applying when you chose it\./u)).toBeNull()
+    expect(
+      screen.queryByText(/Mechanical Librarian started writing each one when you chose it\./u),
+    ).toBeNull()
   })
 })
 
 describe('Automatic handling: "Automatic stays off for this field until you choose Resume automatic handling."', () => {
   // True when: the owner has not yet chosen Resume automatic handling for the
   // held field, so choosing it is the step still to take.
-  it('is not said once Resume was requested and the button reads Fresh checks requested', () => {
+  it('is not said once Resume was requested and the button reads New check requested', () => {
     const handling = {
       automaticCompletedForSelected: true,
       automaticPanelVisible: false,
@@ -125,7 +131,7 @@ describe('Automatic handling: "Automatic stays off for this field until you choo
         }}
       />,
     )
-    expect(screen.getByRole('button', { name: 'Fresh checks requested' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'New check requested' })).toBeVisible()
     expect(
       screen.queryByText(
         'Automatic stays off for this field until you choose Resume automatic handling.',

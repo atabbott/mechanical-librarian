@@ -3719,6 +3719,82 @@ def test_destination_consent_is_reported_without_granting_anything(
     assert repository.asked == []
 
 
+def test_the_next_runtime_recovers_writes_once_the_previous_worker_ends(
+    monkeypatch,
+) -> None:
+    """A change its worker is about to send is never recovered beside it (#2633)."""
+    from mechanical_librarian.application.operation_admission import OperationAdmission
+
+    admission = OperationAdmission()
+    sending, release, recovered = (threading.Event() for _ in range(3))
+
+    def send() -> None:
+        sending.set()
+        assert release.wait(5)
+
+    def service():
+        repository = _RecoveryRepository()
+        worker = _recovery_service(repository, _RecoveryApplication(repository))
+        worker._operation_admission = admission
+        return worker
+
+    previous, following = service(), service()
+    monkeypatch.setattr(previous, "_run_until_idle", send)
+    monkeypatch.setattr(following, "_run_until_idle", lambda: None)
+    monkeypatch.setattr(following, "_recover_startup", recovered.set)
+    try:
+        previous.start()
+        assert sending.wait(5)
+        following.start_dormant()
+        previous.suspend_admission()
+        following.admit()
+        previous.close_admission()
+        assert not recovered.wait(0.3)
+        release.set()
+        assert recovered.wait(5)
+    finally:
+        release.set()
+        previous.begin_drain()
+        following.begin_drain()
+
+
+def test_a_requested_write_and_the_next_runtime_take_turns(monkeypatch) -> None:
+    """Recovery waits for a request's write too, and a late one is refused (#2633)."""
+    from mechanical_librarian.application.operation_admission import OperationAdmission
+
+    admission = OperationAdmission()
+    recovered = threading.Event()
+
+    def service():
+        repository = _RecoveryRepository()
+        worker = _recovery_service(repository, _RecoveryApplication(repository))
+        worker._operation_admission = admission
+        monkeypatch.setattr(worker, "_run_until_idle", lambda: None)
+        return worker
+
+    previous, following = service(), service()
+    monkeypatch.setattr(following, "_recover_startup", recovered.set)
+    try:
+        previous.start_dormant()
+        following.start_dormant()
+        with previous.write_turn():
+            previous.suspend_admission()
+            following.admit()
+            previous.begin_drain()
+            assert not recovered.wait(0.3)
+        assert recovered.wait(5)
+        with (
+            pytest.raises(GuardedApplicationError, match="draining"),
+            previous.write_turn(),
+        ):
+            pytest.fail("a replaced runtime wrote")
+        with following.write_turn():
+            pass
+    finally:
+        previous.begin_drain()
+        following.begin_drain()
+
+
 def test_dormant_worker_recovery_uses_background_admission(monkeypatch) -> None:
     from mechanical_librarian.application.operation_admission import OperationAdmission
 

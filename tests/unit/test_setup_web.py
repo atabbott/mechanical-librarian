@@ -14,6 +14,9 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 import mechanical_librarian
+from mechanical_librarian.adapters.library_services.audiobookshelf_setup import (
+    AudiobookshelfSetupProbeError,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.reviewers.openrouter import OpenRouterAccountStatus
 from mechanical_librarian.application.configuration import (
@@ -28,7 +31,10 @@ from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessRepositoryError,
 )
 from mechanical_librarian.application.setup_connection import SetupConnectionError
-from mechanical_librarian.application.setup_journey import SetupJourneyOperation
+from mechanical_librarian.application.setup_journey import (
+    SetupJourneyOperation,
+    SetupLibraryDiscovery,
+)
 from mechanical_librarian.domain.owner_settings import PROVIDER_LABELS
 from mechanical_librarian.domain.setup_state import (
     SETUP_STATE_SCHEMA,
@@ -533,6 +539,7 @@ def _client(
     *,
     mode: str = "direct",
     retire_claim_token: Callable[[], None] = lambda: None,
+    discover: SetupLibraryDiscovery | None = None,
 ) -> tuple[TestClient, _State, _Connection]:
     origin = "http://setup.invalid" if mode == "http" else "https://setup.invalid"
     verifier = PasswordHasher().hash("correct horse battery staple")
@@ -559,11 +566,16 @@ def _client(
     journey = SetupJourneyOperation(
         state,
         verifier,
-        lambda _document: (
-            SetupLibraryCandidate(library_id="books", name="Books", media_kind="book"),
-            SetupLibraryCandidate(
-                library_id="podcasts", name="Podcasts", media_kind="unsupported"
-            ),
+        discover
+        or (
+            lambda _document: (
+                SetupLibraryCandidate(
+                    library_id="books", name="Books", media_kind="book"
+                ),
+                SetupLibraryCandidate(
+                    library_id="podcasts", name="Podcasts", media_kind="unsupported"
+                ),
+            )
         ),
         {"/library": ("books",)},
     )
@@ -629,6 +641,8 @@ def test_setup_surface_exposes_only_health_shell_session_and_redacted_state() ->
 
     assert client.get("/health/ready").text == "ready\n"
     assert client.get("/api/library").status_code == 404
+    assert client.get("/openapi.json").status_code == 404
+    assert client.get("/docs").status_code == 404
     shell = client.get("/")
     assert shell.status_code == 200
     assert 'id="setup-ledger"' in shell.text
@@ -1284,6 +1298,39 @@ def test_unexpected_setup_failure_returns_fixed_secure_response() -> None:
     assert response.headers["strict-transport-security"] == "max-age=31536000"
 
 
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    (
+        ("GET", "/api/setup/reviewer-access", None),
+        ("GET", "/api/setup/reviewer-access/labs", None),
+        ("POST", "/api/setup/reviewer/key", {"api_key": "sk-or-v1-" + "0" * 64}),
+        ("POST", "/api/setup/reviewer/selection", {"engine": None}),
+    ),
+    ids=("reviewer-access", "reviewer-labs", "reviewer-key", "reviewer-selection"),
+)
+def test_setup_reviewer_routes_answer_unavailable_without_reviewer_access(
+    method: str, path: str, body: dict[str, object] | None
+) -> None:
+    client, state, _connection = _client()
+    login = _claim(client)
+    before = state.document
+
+    response = client.request(
+        method,
+        path,
+        json=None if body is None else {"expected_revision": 2, **body},
+        headers={
+            "cookie": _session_cookie(login),
+            "origin": "https://setup.invalid",
+            "x-csrf-token": login.json()["csrf_token"],
+        },
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"error": "reviewer_access_unavailable"}}
+    assert state.document == before
+
+
 def test_connect_requires_session_csrf_and_origin_and_never_returns_key() -> None:
     client, _state, connection = _client()
     login = _claim(client)
@@ -1390,16 +1437,23 @@ def test_setup_change_without_the_csrf_header_is_refused_before_any_write(
     ),
     ids=("libraries", "reviewer-access", "reviewer-labs"),
 )
-def test_setup_reads_refuse_a_cookie_that_names_no_session(path: str) -> None:
+@pytest.mark.parametrize(
+    "cookie",
+    ({"cookie": "ml_session=" + "f" * 40}, {}),
+    ids=("unknown-session", "no-cookie"),
+)
+def test_setup_reads_refuse_a_request_without_a_live_session(
+    path: str, cookie: dict[str, str]
+) -> None:
     reviewer_access = Mock(spec=ReviewerAccessOperations)
     reviewer_access.read.return_value = {}
     reviewer_access.read_labs.return_value = {}
     client, _state, _connection = _client(reviewer_access)
     assert _claim(client).status_code == 200
     reviewer_access.reset_mock()
-    client.cookies.clear()  # Only the made-up session below is sent.
+    client.cookies.clear()  # Only the cookie below, if any, is sent.
 
-    response = client.get(path, headers={"cookie": "ml_session=" + "f" * 40})
+    response = client.get(path, headers=cookie)
 
     assert response.status_code == 401
     assert response.json() == {"detail": {"error": "unauthorized"}}
@@ -1522,6 +1576,38 @@ def test_connect_failure_returns_closed_code_and_does_not_advance_state() -> Non
     assert response.json() == {"detail": {"error": "timeout"}}
     assert state.document.next_step() == "connect"
     assert "secret-value" not in response.text
+
+
+def test_library_discovery_failure_returns_its_closed_code() -> None:
+    def discover(document: SetupStateDocument) -> tuple[SetupLibraryCandidate, ...]:
+        raise AudiobookshelfSetupProbeError("timeout")
+
+    client, _state, _connection = _client(discover=discover)
+    login = _claim(client)
+    cookie = _session_cookie(login)
+    connect = client.post(
+        "/api/setup/connect",
+        json={
+            "expected_revision": 2,
+            "name": "primary",
+            "endpoint": "https://abs.invalid",
+            "key": "secret-value",
+        },
+        headers={
+            "cookie": cookie,
+            "origin": "https://setup.invalid",
+            "x-csrf-token": login.json()["csrf_token"],
+        },
+    )
+
+    response = client.get(
+        "/api/setup/libraries",
+        params={"expected_revision": connect.json()["revision"]},
+        headers={"cookie": cookie, "content-type": "application/json"},
+    )
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": {"error": "timeout"}}
 
 
 def test_duplicate_local_library_names_return_closed_validation_without_mutation() -> (
@@ -1816,19 +1902,39 @@ def test_start_marks_the_first_review_as_owed_with_one_plain_cookie(mode: str) -
 
 
 @pytest.mark.parametrize(
-    ("fault", "status"),
-    [("signed_out", 401), ("csrf", 403), ("origin", 403), ("stale", 409)],
+    ("fault", "status", "code"),
+    [
+        ("signed_out", 401, "unauthorized"),
+        ("unknown_session", 401, "unauthorized"),
+        ("csrf", 403, "csrf"),
+        ("origin", 403, "csrf"),
+        ("stale", 409, "stale"),
+        ("folder_not_found", 422, "mounts_unready"),
+    ],
 )
-def test_a_refused_start_owes_no_first_review(fault: str, status: int) -> None:
+def test_a_refused_start_owes_no_first_review(
+    fault: str, status: int, code: str
+) -> None:
     client, state, headers, revision = _ready_to_start("direct")
     sent = dict(headers)
     if fault == "signed_out":
         del sent["cookie"]
         client.cookies.clear()
+    elif fault == "unknown_session":
+        sent["cookie"] = "ml_session=" + "f" * 40
+        client.cookies.clear()
     elif fault == "csrf":
         sent["x-csrf-token"] = "wrong"
     elif fault == "origin":
         sent["origin"] = "https://elsewhere.invalid"
+    elif fault == "folder_not_found":
+        # The books library's folder went missing after the mounts step.
+        state.document = SetupStateDocument.model_validate(
+            {
+                **state.document.model_dump(),
+                "mounts": [{"library": "books", "state": "missing"}],
+            }
+        )
 
     refused = client.post(
         "/api/setup/kick-off",
@@ -1837,6 +1943,7 @@ def test_a_refused_start_owes_no_first_review(fault: str, status: int) -> None:
     )
 
     assert refused.status_code == status
+    assert refused.json() == {"detail": {"error": code}}
     assert "set-cookie" not in refused.headers
     assert state.promoted is False
 
@@ -2269,7 +2376,11 @@ def _reach_sources(client: TestClient, headers: dict[str, str]) -> int:
         )
         assert response.status_code == 200, path
         revision = response.json()["revision"]
-    assert response.json()["next_step"] == "providers"
+    assert response.json() == {
+        "completed_steps": ["claim", "connect", "libraries", "mounts"],
+        "next_step": "providers",
+        "revision": revision,
+    }
     return revision
 
 

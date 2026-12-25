@@ -590,7 +590,7 @@ describe('owner settings route', () => {
     const http = createHttp()
     http.getSettings = vi.fn(async () => view('file'))
     renderRoute('/settings', http)
-    expect(await screen.findByText('Managed by /data/config.json')).toBeVisible()
+    expect(await screen.findByText('Set in /data/config.json')).toBeVisible()
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save settings' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Replace|Clear/ })).not.toBeInTheDocument()
@@ -1838,7 +1838,7 @@ describe('owner settings route', () => {
     ])
     expect(cover.getByText('openai/gpt-4o-mini', { selector: 'dd' })).toBeVisible()
     expect(cover.getByText(/Image input, text output and structured output/u)).toBeVisible()
-    expect(cover.getByText('Validate this model to see its prices.')).toBeVisible()
+    expect(cover.getByText('Test this model to see its prices.')).toBeVisible()
     expect(cover.getByText('Cover review: not measured for this model.')).toBeVisible()
     expect(cover.getByText('One request per work, with every cover it compares.')).toBeVisible()
     expect(cover.getByText('A new model or service compares your covers again.')).toBeVisible()
@@ -2831,7 +2831,7 @@ it('separates measured cover cost from observed rates and never lends prices to 
   const user = userEvent.setup()
   await pickModel(user, 'Cover model', 'Custom model ID')
   await user.type(cover.getByRole('textbox', { name: 'Cover model ID' }), 'example/unsaved')
-  expect(cover.getByText('Validate this model to see its prices.')).toBeVisible()
+  expect(cover.getByText('Test this model to see its prices.')).toBeVisible()
   expect(cover.getByText('Cover review: not measured for this model.')).toBeVisible()
   expect(cover.queryByText(/0.000001 per input token/u)).toBeNull()
 })
@@ -3327,7 +3327,7 @@ describe('settings provider throttling (#1282)', () => {
     renderRoute('/settings', http)
     expect(
       await screen.findByText(
-        'To retry, raise provider_recovery_generation by one in /data/config.json and restart the service.',
+        'To retry, raise provider_recovery_generation by one in /data/config.json and restart Mechanical Librarian.',
       ),
     ).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Retry now' })).toBeNull()
@@ -3379,7 +3379,7 @@ describe('taste profile model (#1372)', () => {
     expect(taste.getByText('Writes your taste profile from the covers you chose.')).toBeVisible()
     expect(
       taste.getByText(
-        'The model receives those covers with their sizes and the book’s format, never its title or files.',
+        'The model receives those covers with their sizes and the work’s format, never its title or files.',
       ),
     ).toBeVisible()
     expect(
@@ -3760,7 +3760,7 @@ describe('suggestion model (#1372 PR 4b)', () => {
     expect(suggestions.getByText('Compares covers with your taste profile.')).toBeVisible()
     expect(
       suggestions.getByText(
-        'The model receives those covers with their sizes, the book’s format and your taste profile’s rules. It never receives the book’s title or files.',
+        'The model receives those covers with their sizes, the work’s format and your taste profile’s rules. It never receives the work’s title or files.',
       ),
     ).toBeVisible()
     expect(

@@ -94,9 +94,9 @@ cached, searched or filtered (#1711):
 - **Stopped trying**: a write tried 12 times without success. Details offers
   Try again, which sends it once more; choosing the field again also plans it.
   Once its history has no room for another try, Details says to choose the
-  field again from the book's page instead.
+  field again from the work's page instead.
 - **Stopped**: a cover whose write failed. Choose the cover again from the
-  book's page.
+  work's page.
 
 The Activity ledger is read-only. Activity offers no queue administration,
 blind retry or export. Its only actions are the existing server-checked

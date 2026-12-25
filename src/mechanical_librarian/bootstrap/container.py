@@ -15,6 +15,10 @@ from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
 )
 from mechanical_librarian.adapters.persistence.store_set_aside import set_aside_stores
+from mechanical_librarian.application.configuration import (
+    ConfigurationFileInvalid,
+    ReviewBootstrapUnavailable,
+)
 from mechanical_librarian.application.metadata_report import PersistedStateRefusal
 from mechanical_librarian.application.regenerate_derived import (
     regenerate_derived,
@@ -26,8 +30,15 @@ from mechanical_librarian.bootstrap.composition import (
     serve_upgrade_waiting,
 )
 from mechanical_librarian.infrastructure.configuration import load_configuration_file
-from mechanical_librarian.infrastructure.first_boot import select_first_boot_mode
+from mechanical_librarian.infrastructure.first_boot import (
+    VolumeUnrecognised,
+    select_first_boot_mode,
+)
 from mechanical_librarian.interfaces.cli.regenerate import (
+    CONFIGURATION_UNREADABLE,
+    SETUP_SETTINGS_UNREADABLE,
+    VOLUME_UNRECOGNISED,
+    VOLUME_UNUSABLE,
     parse_container_arguments,
     render,
 )
@@ -45,6 +56,10 @@ PORT = 8443
 # Compose's `stop_grace_period`: how long a start waits for another holder of
 # /data to stop before it shows the waiting page.
 STOP_GRACE_SECONDS = 610
+
+
+class _VolumeUnusable(RuntimeError):
+    """/data is missing, not a folder, or owned by another user."""
 
 
 def _exit_on_container_stop(_signal_number: int, _frame: object) -> None:
@@ -69,12 +84,23 @@ def main(argv: Sequence[str] | None = None) -> None:
     except PersistedStateRefusal as refusal:
         # One line on stderr and exit status 1, the owner's guidance only.
         raise SystemExit(str(refusal)) from None
+    except ConfigurationFileInvalid:
+        raise SystemExit(CONFIGURATION_UNREADABLE) from None
+    except ReviewBootstrapUnavailable:
+        raise SystemExit(SETUP_SETTINGS_UNREADABLE) from None
+    except VolumeUnrecognised:
+        raise SystemExit(VOLUME_UNRECOGNISED) from None
+    except _VolumeUnusable:
+        raise SystemExit(VOLUME_UNUSABLE.format(uid=os.geteuid())) from None
 
 
 def _data_volume() -> None:
-    information = DATA.lstat()
+    try:
+        information = DATA.lstat()
+    except OSError:
+        raise _VolumeUnusable("container data volume is unavailable") from None
     if not stat.S_ISDIR(information.st_mode) or information.st_uid != os.geteuid():
-        raise RuntimeError("container data volume is unavailable")
+        raise _VolumeUnusable("container data volume is unavailable")
     os.chmod(DATA, 0o700)
 
 

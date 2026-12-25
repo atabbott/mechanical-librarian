@@ -42,6 +42,7 @@ from mechanical_librarian.application.metadata_policy import PolicyContentionErr
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
+    LedgerAltered,
     LedgerFromNewerBuild,
     LedgerRebuildRequired,
     MetadataReportError,
@@ -386,16 +387,16 @@ def test_an_earlier_ledger_the_chain_does_not_reach_needs_a_clean_rebuild(
 
 def test_an_altered_ledger_object_refuses_with_its_own_line(tmp_path: Path) -> None:
     """Refused before anything else, as startup refuses it (S1 precedence),
-    but in the command's own words (copy R10), never startup's internal
-    text."""
+    in the command's own words (copy R10), which a start prints too for the
+    same case (#2379)."""
     path = _fresh(tmp_path / "data")
     rewrite(path, "ALTER TABLE owner_links ADD COLUMN planted TEXT")
-    with pytest.raises(MetadataReportError) as startup:
+    with pytest.raises(LedgerAltered) as startup:
         open_repository(path, create=False)
     _, lines, outcome = _refuses_unchanged(path)
     assert outcome.refusal is regeneration.Refusal.LEDGER_ALTERED
     assert lines == [cli.REFUSALS[regeneration.Refusal.LEDGER_ALTERED]]
-    assert str(startup.value) not in lines[0]
+    assert lines == [str(startup.value)]
 
 
 def test_a_ledger_row_its_check_refuses_is_not_admitted(tmp_path: Path) -> None:
@@ -1943,7 +1944,8 @@ def test_the_waiting_items_render_grouped_with_their_action_last() -> None:
 class _Session:
     """A session that admits a database of another build and records what
     the run wrote. `plain_only` makes its only difference plain indexes,
-    whose update reports `updated` tables, or None for a full volume."""
+    whose update reports `updated` tables, or None for a full volume;
+    `space` is the bytes free and needed the run reads after admission."""
 
     def __init__(
         self,
@@ -1951,11 +1953,13 @@ class _Session:
         *,
         plain_only: bool = False,
         updated: int | None = 1,
+        space: tuple[int, int] = (1, 0),
     ) -> None:
         self.inspection = inspection
         self.written: list[str] = []
         self.plain_only = plain_only
         self.updated = updated
+        self.space = space
 
     def up_to_date(self) -> bool:
         return False
@@ -1968,7 +1972,7 @@ class _Session:
         return self.updated
 
     def free_space(self) -> tuple[int, int]:
-        return 1, 0
+        return self.space
 
     def store_libraries(self) -> None:
         return None
@@ -2063,6 +2067,55 @@ def test_the_decision_rule(
         assert session.written == []
     if kind == "report":
         assert outcome.reports == (report,)
+
+
+@pytest.mark.parametrize(
+    ("retirable", "space", "expected", "line"),
+    [
+        (
+            (),
+            (5_000_000, 9_000_000),
+            Outcome("no_space", free=5_000_000, needed=9_000_000, backup_held=True),
+            cli.NO_SPACE.format(free=cli._size(5_000_000), needed=cli._size(9_000_000))
+            + " "
+            + cli.NO_SPACE_HELD,
+        ),
+        (
+            (_RESUME,),
+            (1, 0),
+            Outcome(
+                "report", items=(_RESUME,), reports=(_ONLY_LIST_1,), backup_held=True
+            ),
+            cli.REPLACES,
+        ),
+        (
+            (),
+            (1, 0),
+            Outcome("regenerated", reports=(_ONLY_LIST_1,), backup_held=True),
+            cli.REPLACED,
+        ),
+    ],
+    ids=["short_after_admission", "report", "regenerated"],
+)
+def test_each_outcome_names_the_restore_point_the_run_replaces(
+    retirable: tuple[BlockingItem, ...],
+    space: tuple[int, int],
+    expected: Outcome,
+    line: str,
+) -> None:
+    """A volume short once admitted, the report and a run that went ahead
+    each carry what the run read, the restore point already held included,
+    and say it; a short volume writes nothing."""
+    session = _Session(Inspection(retirable, (_ONLY_LIST_1,), True), space=space)
+    outcome = regenerate_derived(
+        _Store(session), retire_pending=False, configuration=_store_mode
+    )
+    assert outcome == expected
+    lines: list[str] = []
+    cli.render(outcome, lines.append)
+    assert line + "\n" in lines
+    if expected.kind != "regenerated":
+        assert session.written == []
 
 
 @pytest.mark.parametrize(

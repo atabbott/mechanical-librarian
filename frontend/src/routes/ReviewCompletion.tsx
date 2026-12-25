@@ -76,7 +76,7 @@ export const ReviewCompletion = ({
       <div>
         <h3>Review complete</h3>
         <span>
-          {`${String(fields.length)} ${fields.length === 1 ? 'field' : 'fields'} recorded.${writesActive && fields.every(startsWriting) ? ' Each started applying when you chose it.' : ''}`}
+          {`${String(fields.length)} ${fields.length === 1 ? 'field' : 'fields'} recorded.${writesActive && fields.every(startsWriting) ? ' Mechanical Librarian started writing each one when you chose it.' : ''}`}
         </span>
       </div>
       <ol>
@@ -103,11 +103,11 @@ export const ReviewCompletion = ({
           </li>
         ))}
       </ol>
-      {writesActive ? <p>Every write is logged in Activity.</p> : null}
+      {writesActive ? <p>Activity lists every write.</p> : null}
       <footer>
         {hasNextWork ? (
           <Button variant="primary" type="button" data-next-work onClick={reviewNextWork}>
-            Review next work →
+            Review next work
           </Button>
         ) : attention.isPending || attention.isPlaceholderData || attention.isFetchingNextPage ? (
           <span>Finding the next work…</span>
@@ -126,15 +126,15 @@ export const ReviewCompletion = ({
             </button>
           </>
         ) : !searching ? (
-          <span>No other work needs a decision.</span>
+          <span>No other work needs you.</span>
         ) : (
           <span>
             {outsideSearch === 0
-              ? 'No other work needs a decision.'
-              : 'No other work matching this search needs a decision.'}
+              ? 'No other work needs you.'
+              : 'No other work matching this search needs you.'}
             {outsideSearch === undefined || outsideSearch === 0
               ? null
-              : ` ${String(outsideSearch)} more ${outsideSearch === 1 ? 'work needs' : 'works need'} one outside this search.`}
+              : ` ${String(outsideSearch)} more ${outsideSearch === 1 ? 'work needs' : 'works need'} you outside this search.`}
           </span>
         )}
       </footer>

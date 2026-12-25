@@ -39,8 +39,8 @@ from tests.support.hardcover_work_route import audio_edition, hardcover_work_rep
 from tests.support.review_cases import _report
 
 _SINGLE_SOURCE = (
-    "Only one source suggests this, and nothing else confirms it, so it isn't "
-    "used and no review is needed. You can still choose it."
+    "Only one source suggests this, and nothing else confirms it, so it is "
+    "not used and there is nothing to decide. You can still choose it."
 )
 
 
@@ -231,7 +231,10 @@ def test_an_ebooks_single_source_title_is_choosable_and_asks_only_under_ask(
             selected_destinations={"title_layout": title_layout},
         )
     read = _read_field(database, case_id, "title")
-    assert "nothing to decide" not in read["field"]["classification_reason"].casefold()
+    assert (
+        "nothing to decide for this field"
+        not in read["field"]["classification_reason"].casefold()
+    )
     assert read["queued"] is (title_layout == "ask")
     if title_layout == "automatic":
         assert read["field"]["classification"] == "owner_choosable"

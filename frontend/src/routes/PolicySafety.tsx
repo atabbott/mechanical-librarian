@@ -41,10 +41,10 @@ export const PolicySafety = ({
       <summary ref={summaryRef}>
         <strong>
           {posture.posture === 'preview'
-            ? 'Preview mode active'
+            ? 'Preview mode is on'
             : posture.posture === 'automatic'
-              ? 'Automatic active'
-              : 'Human review active'}
+              ? 'Automatic is on'
+              : 'Automatic is off'}
         </strong>
       </summary>
       <div>
@@ -72,22 +72,22 @@ export const PolicySafety = ({
             disabled={pending}
             onClick={() => void run('automatic-safety/pause', { paused: !safety.paused })}
           >
-            {safety.paused ? 'Resume automatic decisions' : 'Pause automatic decisions'}
+            {safety.paused ? 'Resume Automatic' : 'Pause Automatic'}
           </button>
           {safety.global_suspension ? (
             <button
               disabled={pending}
               onClick={() => void run('automatic-safety/recover', { category: null })}
             >
-              Recover global suspension
+              Release the hold on Automatic
             </button>
           ) : null}
         </div>
         {safety.category_suspensions.title_layout ? (
           <p>
-            Automatic decides Title and subtitle again once this suspension, the pause and any
-            global suspension are all cleared. It uses what the sources already said for prepared
-            works. Recovering writes nothing to your library. Other suspensions stay in place.
+            Automatic decides Title and subtitle again once this hold, the pause and any hold on all
+            of Automatic are released. It uses what the sources already said, and releasing a hold
+            writes nothing.
           </p>
         ) : null}
         {Object.keys(safety.category_suspensions).map((category) => (
@@ -96,7 +96,7 @@ export const PolicySafety = ({
             disabled={pending}
             onClick={() => void run('automatic-safety/recover', { category })}
           >
-            Recover {readableCategory(category)} suspension
+            Release the hold on {readableCategory(category)}
           </button>
         ))}
         <small>

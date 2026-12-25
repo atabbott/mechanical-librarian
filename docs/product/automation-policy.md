@@ -46,34 +46,35 @@ chosen, and one of these settings:
 
 An Automatic decision only records a choice
 ([ADR-0036](../architecture/decisions/0036-qualified-decision-only-automatic-policy.md)).
-Writing it to the library is a separate step. It needs write permission,
-unchanged evidence and library values, a backup and a read-back check
+Writing it to the library needs write permission, unchanged evidence and
+library values, a backup and a read-back check
 ([ADR-0037](../architecture/decisions/0037-origin-neutral-guarded-field-effects.md)).
-Your decision on a field always overrides Automatic for that field. It holds
-the field, whatever the mode or setting when you gave it: Automatic leaves the
-field alone on every later read of the work until you choose Resume automatic
-handling and its checks finish. The field offers Resume while Automatic is on
-and the field is set to Automatic; the description offers it while
+Your decision on a field always overrides Automatic and holds the field,
+whatever the mode or setting when you gave it, on every later read until you
+choose Resume automatic handling and its checks finish. Attention asks a field
+you have not answered when you or another tool changed the value Mechanical
+Librarian last wrote or kept in Audiobookshelf. Automatic decides nothing for
+it, and it offers Resume only after you answer. The field offers Resume while
+Automatic is on and it is set to Automatic; the description offers it while
 **Automatically apply ready description advice** is on
 ([ADR-0085](../architecture/decisions/0085-owner-entered-values-withdrawal-and-reselection.md),
-Amendment 1). A later read that gives the work a new case keeps your answer
-on a field when that case asks the same question, and writes a choice not yet
-written once. It asks you again when the choices or the value in
+Amendments 1 and 7). A later read that gives the work a new case keeps your
+answer on a field when that case asks the same question, and writes a choice
+not yet written once. It asks you again when the choices or the value in
 Audiobookshelf changed, even where Automatic decided the field there; with no
 choice to make, the field reads as decided. For a description you chose from
-the adviser, the choices are the descriptions its sources offer and your
-cleanup choices. A change of reviewer model alone does not ask it again.
-Withdrawing a decision gives the field back to your answer from an earlier
-read of the work, if there is one,
-and Automatic stays off it; otherwise Automatic decides the field from the
-work's next read. After you choose Resume automatic handling, Automatic's
-decision for the field, if it has one, takes the place of yours, which can
-then no longer be withdrawn unless the Resume fails. A decision Automatic made
-before you last left Automatic doesn't count, since it decides nothing now
-([ADR-0036](../architecture/decisions/0036-qualified-decision-only-automatic-policy.md)). Clearing a subtitle, publisher, genres or
-narrators is an answer like any other: it holds the field and ends a pin on
-it, and the cleared field can be pinned, so a source still offering a value
-does not ask again
+the adviser, the choices are its sources' descriptions and your cleanup
+choices. A change of reviewer model alone does not ask it again. Withdrawing a
+decision gives the field back to your answer from an earlier read, if there is
+one, and Automatic stays off it; otherwise Automatic decides it from the next
+read. After Resume automatic handling, Automatic's decision for the field, if
+it has one, replaces yours, which can no longer be withdrawn unless the Resume
+fails. A decision Automatic made before you last left Automatic doesn't count:
+it decides nothing now
+([ADR-0036](../architecture/decisions/0036-qualified-decision-only-automatic-policy.md)).
+Clearing a subtitle, publisher, genres or narrators is an answer like any
+other: it holds the field and ends a pin on it. The cleared field can be
+pinned, so a source still offering a value does not ask again
 ([ADR-0105](../architecture/decisions/0105-going-back-after-a-write.md)).
 
 ### Pinned fields
@@ -124,8 +125,8 @@ suspended, work that would be automatic waits in Attention. If recording
 automatic decisions fails for one category, only that category is suspended
 (`automatic_admission_failed`). Any other recording failure causes a global
 suspension (`automatic_authority_failed`), which stops Automatic for every
-field. You recover a suspension in Policy, and recovering applies nothing by
-itself ([review case operation](../operations/review-case.md)).
+field. In Policy, Release the hold on Automatic or on one category ends it,
+which writes nothing by itself ([review case operation](../operations/review-case.md)).
 
 ### Policy preview
 
@@ -493,6 +494,25 @@ omnibus or cross-media conflicts stay unresolved. A spoken ISBN is audio
 evidence, not a content ISBN. Choosing an ISBN does not depend on a cover image
 ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
 
+An empty ebook ISBN has a second rule. It takes the ISBN the file itself
+states when a source record for the same book states it too. The same holds
+when the file states it in both its package details and copyright page. The
+ISBN must be the only one on offer once ISBN-10 and ISBN-13 forms are joined.
+The file must never label it print, hardcover or paperback, or label it
+unclearly. Catalogue forms such as "pbk." or "cloth" count as print. The file
+must not state it for another format, such as an audiobook or Kindle. The rule
+takes no ISBN when the back of the book states a different ISBN, or names any
+format on an ISBN's line or the line before it. It never takes a placeholder: a repeated digit, 123456789X, or 13
+digits not starting 978 or 979. No source record carrying it may belong to another book, or go
+unchecked because this work lacks a title or a complete author list. The rule
+never replaces an ISBN and never covers an audiobook or an ASIN. Automatic
+does not write these
+fills until you have checked a
+[private random sample](../operations/owner-labels.md#file-stated-isbns) of
+about 40 of them and a
+[qualification record](rich-metadata-qualification.md#separate-records) is
+added. Until then the field needs you, and the page says why.
+
 Audiobook ASIN and ISBN operations need a confirmed link to the recording and
 valid canonical values. ASIN fills only under `preserve_exact`. An audiobook
 ISBN is not publisher-verified. Evidence also lists identifiers that do not
@@ -649,13 +669,13 @@ Attention holds only what you can improve:
 - a high-impact change that destroys nothing but is outside what Automatic may
   do
 - a destructive action that needs your permission
-- a pinned field whose value changed in Audiobookshelf
+- a field whose value changed in Audiobookshelf
 
 A value only one source proposes, with nothing to confirm it, does not ask.
 A choice that does not ask stays yours on the work's page.
 
 A work written in the last 30 days keeps its case when nothing is left to
-decide; it joins Attention only for a pinned field whose value changed.
+decide; it joins Attention only for a field whose value changed.
 
 Operational failures appear in health and job views, not Attention. Automatic
 rejections and title cleanup are closed but searchable. How fields are

@@ -87,9 +87,11 @@ def test_a_transition_earlier_than_the_plan_keeps_the_later_time(
     assert (claimed.state, claimed.attempt, claimed.updated_at) == ("claimed", 1, 100)
     assert (applying.state, applying.updated_at) == ("applying", 100)
     assert (verified.state, verified.updated_at) == ("verified", 101)
+    assert claimed.transition("applying", at=0).updated_at == 100
     for at in (-1, True, 99.0, "99", None):
-        with pytest.raises(FieldEffectError, match="invalid_transition"):
+        with pytest.raises(FieldEffectError) as refused:
             claimed.transition("applying", at=at)  # type: ignore[arg-type]
+        assert refused.value.code == "invalid_transition"
 
 
 def test_a_replayed_transition_is_refused_at_an_earlier_time(
