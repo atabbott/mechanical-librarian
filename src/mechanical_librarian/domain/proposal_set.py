@@ -1513,6 +1513,21 @@ _STRAIGHT_QUOTES = str.maketrans(
 )
 
 
+# Letters that carry a mark no decomposition separates: each reads as its
+# plain letter with itself as the mark, so "Chlopi" drops a mark "Chłopi"
+# carries, and "Weiss" one "Weiß" carries (#2555).
+_UNDECOMPOSED_MARKS: Final = {
+    "ł": "l",
+    "ø": "o",
+    "đ": "d",
+    "ı": "i",
+    "ħ": "h",
+    "ŧ": "t",
+    "ß": "ss",
+    "ẞ": "ss",
+}
+
+
 def _mark_clusters(text: str) -> list[tuple[str, list[str]]]:
     """Each NFD base character with the combining marks that follow it.
 
@@ -1522,6 +1537,11 @@ def _mark_clusters(text: str) -> list[tuple[str, list[str]]]:
     for character in unicodedata.normalize("NFD", " ".join(text.split())):
         if not unicodedata.category(character).startswith("M"):
             lower = character.lower()
+            plain = _UNDECOMPOSED_MARKS.get(lower)
+            if plain is not None:
+                clusters.append((plain[0], [lower]))
+                clusters.extend((letter, []) for letter in plain[1:])
+                continue
             clusters.append((lower if len(lower) == 1 else character, []))
         elif clusters:
             clusters[-1][1].append(character)
@@ -1548,7 +1568,12 @@ def _keeps_every_mark(current: str, candidate: str) -> bool:
     admission compares them; a letter the alignment drops, or pairs
     differently when read from either end, loses its marks.
     """
-    ours, theirs = _mark_clusters(current), _mark_clusters(candidate)
+    return _clusters_keep_marks(_mark_clusters(current), _mark_clusters(candidate))
+
+
+def _clusters_keep_marks(
+    ours: list[tuple[str, list[str]]], theirs: list[tuple[str, list[str]]]
+) -> bool:
     ours_bases = [base for base, _ in ours]
     theirs_bases = [base for base, _ in theirs]
     forward = _aligned_letters(ours_bases, theirs_bases)
@@ -1581,6 +1606,105 @@ def mark_stripped_member(current: str, candidate: str) -> bool:
     """
     return _folded_bases(current) == _folded_bases(candidate) and not (
         _keeps_every_mark(current, candidate)
+    )
+
+
+def _letter_clusters(text: str) -> list[tuple[str, list[str]]]:
+    return [cluster for cluster in _mark_clusters(text) if cluster[0].isalnum()]
+
+
+def mark_stripped_letters(current: str, candidate: str) -> bool:
+    """Whether a candidate drops a mark from the current value's letters, read
+    with punctuation and spacing set aside, so a changed apostrophe or dash
+    cannot hide it: "L’Etranger" for "L'Étranger" (#2555)."""
+    ours, theirs = _letter_clusters(current), _letter_clusters(candidate)
+    return [base for base, _ in ours] == [base for base, _ in theirs] and not (
+        _clusters_keep_marks(ours, theirs)
+    )
+
+
+def _word_letters(text: str) -> tuple[list[tuple[str, list[str]]], set[int], set[int]]:
+    """A text's letter and digit clusters, with the indexes that begin and
+    end a word."""
+    letters: list[tuple[str, list[str]]] = []
+    starts: set[int] = set()
+    ends: set[int] = set()
+    in_word = False
+    for cluster in _mark_clusters(text):
+        if cluster[0].isalnum():
+            if not in_word:
+                starts.add(len(letters))
+            letters.append(cluster)
+            in_word = True
+        else:
+            if in_word:
+                ends.add(len(letters) - 1)
+            in_word = False
+    if in_word:
+        ends.add(len(letters) - 1)
+    return letters, starts, ends
+
+
+def _title_runs(current: str, candidate: str) -> list[list[tuple[str, list[str]]]]:
+    """The whole words of the current title that read as the candidate's
+    letters, so a label, number or article beside them is set aside."""
+    ours, starts, ends = _word_letters(current)
+    bases = [base for base, _ in _letter_clusters(candidate)]
+    size = len(bases)
+    if not size:
+        return []
+    return [
+        ours[start : start + size]
+        for start in sorted(starts)
+        if start + size - 1 in ends
+        and [base for base, _ in ours[start : start + size]] == bases
+    ]
+
+
+def mark_stripped_title(current: str, candidate: str) -> bool:
+    """Whether a candidate title drops a mark from the current title's words,
+    also when the current title carries a label, number or article beside
+    them: "Die Rauber" for "Die Räuber (epub)" or "01 - Die Räuber" (#2555)."""
+    theirs = _letter_clusters(candidate)
+    runs = _title_runs(current, candidate)
+    return bool(runs) and not any(_clusters_keep_marks(run, theirs) for run in runs)
+
+
+_BRACKETED: Final = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+
+
+def _letter_scripts(text: str) -> frozenset[str]:
+    """The scripts a text's letters are written in, by their Unicode names;
+    Han, Hiragana and Katakana read as one, since Japanese mixes them."""
+    scripts: set[str] = set()
+    # NFKC first, so mathematical and other compatibility letters read as
+    # the letters they stand for.
+    for character in unicodedata.normalize("NFKC", text):
+        if not character.isalpha():
+            continue
+        words = unicodedata.name(character, "").split()
+        if words[:1] in (["FULLWIDTH"], ["HALFWIDTH"]):
+            words = words[1:]
+        if not words:
+            continue
+        script = words[0]
+        scripts.add("CJK" if script in {"HIRAGANA", "KATAKANA"} else script)
+    return frozenset(scripts)
+
+
+def script_changed_title(current: str, candidate: str) -> bool:
+    """Whether a candidate title is written in none of the current title's
+    scripts: "Chaika" for "Чайка" or "Чайка (epub)", "The Seagull" for "Чайка"
+    (#2555). A title with no letters, such as "1984", changes no script."""
+    theirs = _letter_scripts(candidate)
+    # A bracketed label such as "(epub)" does not lend the title its script,
+    # though a candidate that is the label's own words keeps the title's text.
+    ours = _letter_scripts(_BRACKETED.sub(" ", current)) or _letter_scripts(current)
+    return (
+        bool(ours)
+        and bool(theirs)
+        and ours.isdisjoint(theirs)
+        and not _title_runs(current, candidate)
     )
 
 
@@ -8536,7 +8660,10 @@ __all__ = [
     "case_series_names",
     "evaluate_report",
     "file_stated_isbn_witness",
+    "mark_stripped_letters",
     "mark_stripped_member",
+    "mark_stripped_title",
+    "script_changed_title",
     "provider_candidate_represents_target_work",
     "segment_corroboration",
     "strip_series_names",
