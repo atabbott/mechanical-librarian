@@ -124,6 +124,8 @@ def test_a_long_title_is_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_a_series_name_without_spaces_is_found_inside_a_longer_one() -> None:
     assert leaves_only_the_series("塔の物語2", "塔の物語", ("塔の物語シリーズ",))
+    assert leaves_only_the_series("塔の物語シリーズ2", "塔の物語", ())
+    assert not leaves_only_the_series("塔の物語嵐2", "塔の物語", ())
 
 
 @pytest.mark.parametrize(
@@ -139,6 +141,8 @@ def test_a_series_name_without_spaces_is_found_inside_a_longer_one() -> None:
         "Stone Saga Series, Book 2",
         "Stone Saga Trilogy 2",
         "Stone Saga-Reihe, Band 2",
+        "Stone Saga Trilogía, Libro 2",
+        "02 - Stone Saga Series",
         "Stone Saga 2: Stone Saga and the Tower",
     ),
 )

@@ -55,9 +55,10 @@ _VOLUME: Final = re.compile(
 )
 # Closing words that only say a name is a series, as `_loose` reads them.
 _SERIES_WORDS: Final = frozenset(
-    {"series", "trilogy", "serie", "reihe", "trilogie", "trilogia"}
+    "series serie serien seria serija reihe cycle ciclo cyklus zyklus cykl "
+    "trilogy trilogie trilogia trilogija".split()
 )
-_SERIES_WORD: Final = re.compile(rf"\W*(?:{_either(_SERIES_WORDS)}|série)(?!\w)")
+_SERIES_WORD: Final = re.compile(r"\W*(?:(シリーズ|系列|시리즈)|([^\W\d]+))")
 # The number inside one, and the forms of a first volume's.
 _NUMBER: Final = re.compile(
     rf"[0-9]+(?:[.,][0-9]+)?[a-z]?(?: ?[-–&] ?[0-9]+)?|\b(?:[ivxl]+|{_COUNT_WORD})\b"
@@ -168,8 +169,8 @@ def leaves_only_the_series(
     for after in _rests_after(title, candidate):
         found = _volume_first(after)
         # "Stone Saga Series, Book 2" says itself that "Stone Saga" is a series.
-        word = _SERIES_WORD.match(after)
-        if word is not None and _volume_first(after[word.end() :]) is not None:
+        numbered = _after_series_word(after)
+        if numbered is not None and _volume_first(numbered) is not None:
             return True
         if found is None:
             # "Stone Saga (Stone Saga, Book 2)"
@@ -186,13 +187,22 @@ def leaves_only_the_series(
     leading = _volume_first(title)
     if leading is None:
         return False
-    # "02 - Stone Saga" and "Book 2 of Stone Saga"
+    # "02 - Stone Saga", "Book 2 of Stone Saga" and "02 - Stone Saga Series"
     _, rest = leading
     belongs = _BELONGS_TO.match(rest)
     name = _LEADING_MARKS.sub("", rest if belongs is None else rest[belongs.end() :])
-    return (named or belongs is not None) and any(
-        True for _ in _rests_after(name, candidate)
+    return any(
+        named or belongs is not None or _after_series_word(after) is not None
+        for after in _rests_after(name, candidate)
     )
+
+
+def _after_series_word(text: str) -> str | None:
+    """What follows a word such as "Series" that a text starts with."""
+    word = _SERIES_WORD.match(text)
+    if word is None or not (word[1] or _loose(word[2]) in _SERIES_WORDS):
+        return None
+    return text[word.end() :]
 
 
 def _loose(name: str) -> str:
