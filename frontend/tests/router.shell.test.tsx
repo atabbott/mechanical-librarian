@@ -337,7 +337,7 @@ describe('Application shell', () => {
     expect(screen.getByText('Unfinished work')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Dismiss preparation' })).toBeVisible()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Preparation needs attention' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Preparation needs you' }))
     expect(await screen.findByText('Complete · some works could not finish')).toBeVisible()
     // The popover counts works; the stage buckets stay in the Library panel (#1494).
     expect(screen.getByText('7 of 7 works checked')).toBeVisible()
@@ -461,7 +461,7 @@ describe('Application shell', () => {
       screen.getByText('Prepared', { selector: '.preparation-completions small' }),
     ).toBeVisible()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Preparation needs attention' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Preparation needs you' }))
     const books = (await screen.findByText('Books', { selector: 'strong' })).closest('article')
     const audiobooks = screen.getByText('Audiobooks', { selector: 'strong' }).closest('article')
     const magazines = screen.getByText('Magazines', { selector: 'strong' }).closest('article')

@@ -198,7 +198,7 @@ PROVIDER_LABELS: Final[Mapping[str, str]] = MappingProxyType(
 def provider_label(authority: str | None) -> str:
     """Name one provider adapter, or say that its name is unavailable."""
     if authority is None or authority not in PROVIDER_LABELS:
-        return "Provider (name unavailable)"
+        return "Unnamed source"
     return PROVIDER_LABELS[authority]
 
 

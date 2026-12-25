@@ -1823,7 +1823,7 @@ describe('Activity route', () => {
                   field: 'Description fill',
                   setting: 'Option',
                   previous: 'Safe plain text',
-                  next: 'Visible Google text',
+                  next: 'Google Books text',
                 },
               ],
               evidence: [
@@ -1876,7 +1876,7 @@ describe('Activity route', () => {
     expect(table).toHaveTextContent('Setting')
     expect(table).toHaveTextContent('Ask me')
     expect(table).toHaveTextContent('Automatic')
-    expect(table).toHaveTextContent('Visible Google text')
+    expect(table).toHaveTextContent('Google Books text')
   })
 
   it('names a language row’s languages in its change and Details (#1490)', async () => {
@@ -5948,7 +5948,7 @@ describe('owner language in Activity (#1286)', () => {
   it.each([
     [1, '1 held'],
     [2, '2 held'],
-  ])('agrees the recovery verb with %i held item', async (count, summary) => {
+  ])('counts %i held in the write controls summary', async (count, summary) => {
     const http: ReviewHttp = {
       ...createHttp(),
       getActivity: vi.fn(async () =>

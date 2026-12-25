@@ -688,7 +688,7 @@ def test_complete_cover_rendered_owner_journey(tmp_path: Path) -> None:
                                 status_button = page.get_by_role(
                                     "button",
                                     name=re.compile(
-                                        r"^(Preparing libraries|Preparation needs attention)$"
+                                        r"^(Preparing libraries|Preparation needs you)$"
                                     ),
                                 )
                                 measured(

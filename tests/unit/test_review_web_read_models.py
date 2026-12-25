@@ -2693,7 +2693,7 @@ def test_provider_comparison_notices_never_create_a_permanent_case_banner(
     unaffected = InspectCurrentReviewCase(web.repository).run(web.case.review_case_id)
     assert [] == unaffected["comparison_notices"]
     assert "Google Books" == provider_label("google_books")
-    assert "Provider (name unavailable)" == provider_label(None)
+    assert "Unnamed source" == provider_label(None)
     for spoofed_name in (
         "google-books-private-instance",
         "open-library-owner-home",

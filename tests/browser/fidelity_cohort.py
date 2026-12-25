@@ -1708,8 +1708,8 @@ _COHORT_POLICY_CHANGES = [
     {
         "field": "Description",
         "setting": "Option",
-        "previous": "Fill empty with safe plain text",
-        "next": "Visible Google text",
+        "previous": "Fill empty with plain text",
+        "next": "Google Books text",
     },
     {
         "field": "Cover",
@@ -1824,7 +1824,7 @@ _COHORT_WRITE_PLAN_SMALL: dict[str, object] = {
                     "gone and a ledger of ships that never arrived. Over one "
                     "long winter she pieces together what happened, and why "
                     "the town would rather forget.",
-                    "Description: Fill empty with safe plain text",
+                    "Description: Fill empty with plain text",
                     ("Hardcover",),
                 ),
                 _plan_row(
@@ -1920,7 +1920,7 @@ def _large_write_plan(total: int) -> dict[str, object]:
                         "Sam Okafor",
                         "Not set",
                         "A short novel about a radio operator on a lonely station.",
-                        "Description: Fill empty with safe plain text",
+                        "Description: Fill empty with plain text",
                         ("Hardcover",),
                     ),
                     _plan_row(
@@ -1928,7 +1928,7 @@ def _large_write_plan(total: int) -> dict[str, object]:
                         "R. Almeida",
                         "Not set",
                         "A naturalist's year among the mosses of a northern valley.",
-                        "Description: Fill empty with safe plain text",
+                        "Description: Fill empty with plain text",
                         ("Open Library",),
                     ),
                 ],

@@ -230,7 +230,7 @@ describe('BackgroundActivity popover (#1494 acceptance 5)', () => {
     const section = within(await openPopover(user)).getByRole('region', { name: 'Source lookups' })
     expect(within(section).queryByRole('button', { name: 'Retry now' })).toBeNull()
     expect(section).toHaveTextContent(
-      'To retry, raise provider_recovery_generation by one in /data/config.json and restart the service.',
+      'To retry, raise provider_recovery_generation by one in /data/config.json and restart Mechanical Librarian.',
     )
   })
 

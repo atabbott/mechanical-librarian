@@ -63,7 +63,7 @@ const preparationTriggerCopy: Record<
   initial_setup: 'Started by setup',
   manual_scan: 'Started by Scan now',
   library_added: 'Started when a library was added',
-  title_recovery: 'Title recovery requested',
+  title_recovery: 'Started when the hold on Title and subtitle was released',
   automatic_confirmed: 'Started when Automatic was turned on',
   matching_changed: 'Started when Book matching was saved',
   book_linked: 'Started when a book link changed',
@@ -80,7 +80,7 @@ const preparationRepeatedTriggerCopy: Record<
 > = {
   manual_scan: 'Scan now used',
   library_added: 'Library addition requested',
-  title_recovery: 'Title recovery requested',
+  title_recovery: 'Title and subtitle hold released',
   automatic_confirmed: 'Automatic turned on',
   matching_changed: 'Book matching saved',
   book_linked: 'Book link changed',

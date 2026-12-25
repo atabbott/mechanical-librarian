@@ -15,8 +15,7 @@ export const reportEvidenceUrl = (work: LibraryWorkView) =>
 export const workCount = (count: number) =>
   `${count.toLocaleString('en-US')} ${count === 1 ? 'work' : 'works'}`
 /** What to do when a read keeps failing, said once on a screen (#1765). */
-export const RESTART_SENTENCE =
-  'If trying again does not help, restart the Mechanical Librarian service.'
+export const RESTART_SENTENCE = 'If trying again does not help, restart Mechanical Librarian.'
 /**
  * A name or title, bounded to what the search route and the backend accept,
  * for a Library search that opens one work.
