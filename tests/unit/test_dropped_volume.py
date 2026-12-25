@@ -1,0 +1,172 @@
+"""An ISBN-linked source never leaves a volume with only its series' name (#2768)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.domain.metadata_report import TargetSeries
+from mechanical_librarian.domain.proposal_set import leaves_only_the_series
+from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
+from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
+from tests.support.evidence_led_titles import isbn_title_report, publish_title_case
+
+
+@pytest.mark.parametrize(
+    "current",
+    (
+        "Stone Saga, Book 2",
+        "The Stone Saga 2",
+        "Stone Saga (2)",
+        "Stone Saga #2.5",
+        "Stone Saga: Part Two",
+        "Stone Saga II",
+        "Stone Saga, Band 2",
+        "Stone Saga, Tome II",
+        "Stone Saga, 2. kötet",
+        "Stone Saga. Том 2",
+    ),
+)
+def test_a_number_after_the_whole_candidate_is_a_dropped_volume(current: str) -> None:
+    assert leaves_only_the_series(current, "Stone Saga", ())
+    assert leaves_only_the_series(current, "Stone Saga", ("The Stone Saga",))
+    # A series of another name says the candidate is the book's own title.
+    assert not leaves_only_the_series(current, "Stone Saga", ("Example Cycle",))
+
+
+@pytest.mark.parametrize(
+    "current,candidate",
+    (
+        ("塔の物語 第2巻", "塔の物語"),
+        ("塔の物語2", "塔の物語"),
+        ("塔の物語（上）", "塔の物語"),
+        ("石塔 第二卷", "石塔"),
+        ("돌의 탑 제3권", "돌의 탑"),
+        ("البرج: الجزء 2", "البرج"),
+        ("המגדל: כרך 2", "המגדל"),
+    ),
+)
+def test_a_dropped_volume_is_read_in_other_scripts(
+    current: str, candidate: str
+) -> None:
+    assert leaves_only_the_series(current, candidate, ())
+
+
+@pytest.mark.parametrize(
+    "current,candidate,series",
+    (
+        pytest.param("Stormfall (Stone Saga, Book 2)", "Stormfall", (), id="label"),
+        pytest.param("Stone Saga 02 - Stormfall", "Stormfall", (), id="prefix"),
+        pytest.param("2. Stormfall", "Stormfall", (), id="leading_number"),
+        pytest.param(
+            "Stormfall: 2 (Stone Saga)", "Stormfall", ("Stone Saga",), id="number_first"
+        ),
+        pytest.param(
+            "Stormfall: Book 1 of the Stormfall Saga",
+            "Stormfall",
+            ("Stormfall",),
+            id="series_named_for_its_first_book",
+        ),
+        pytest.param("Stone Saga, Book 2", "Stone Saga, Book 2", (), id="same"),
+        pytest.param("Stone Saga, Book 2", "Stone Saga, Volume 2", (), id="kept"),
+        pytest.param("Stone Saga: A Novel", "Stone Saga", (), id="no_number"),
+        pytest.param("Stone Saga 2049", "Stone Saga", (), id="year"),
+        pytest.param("Stone X", "Stone", (), id="one_letter"),
+        pytest.param("Fallbuch 3", "Fall", (), id="inside_a_word"),
+        pytest.param("Area 51", "Area 5", (), id="inside_a_number"),
+    ),
+)
+def test_other_changes_drop_no_volume(
+    current: str, candidate: str, series: tuple[str, ...]
+) -> None:
+    assert not leaves_only_the_series(current, candidate, series)
+
+
+def test_a_volume_with_its_own_name_is_not_reduced_to_its_series() -> None:
+    current = "Stone Saga, Book 2: Stormfall"
+
+    assert leaves_only_the_series(current, "Stone Saga", ("Stone Saga",))
+    # Nothing says "Stone Saga" is a series, so the rest may be a subtitle.
+    assert not leaves_only_the_series(current, "Stone Saga", ())
+
+
+@pytest.mark.parametrize(
+    "current,titles,series,reason",
+    (
+        pytest.param(
+            "Stone Saga, Book 2",
+            ("Stone Saga",),
+            None,
+            "isbn_title_material_conflict",
+            id="one_source",
+        ),
+        pytest.param(
+            "Stone Saga, Book 2",
+            ("Stone Saga", "Stone Saga"),
+            None,
+            "isbn_title_material_conflict",
+            id="two_sources",
+        ),
+        pytest.param(
+            "Stone Saga, Book 2: Stormfall",
+            ("Stone Saga",),
+            "Stone Saga",
+            "isbn_title_material_conflict",
+            id="library_names_the_series",
+        ),
+        pytest.param(
+            "Stormfall (2)",
+            ("Stormfall",),
+            "Stone Saga",
+            "unique_supported_candidate",
+            id="own_title_in_a_named_series",
+        ),
+        pytest.param(
+            "Stone Saga 02 - Stormfall",
+            ("Stormfall",),
+            None,
+            "unique_supported_candidate",
+            id="own_title_after_a_label",
+        ),
+    ),
+)
+def test_a_dropped_volume_is_left_to_the_owner(
+    tmp_path: Path,
+    current: str,
+    titles: tuple[str, ...],
+    series: str | None,
+    reason: str,
+) -> None:
+    report = isbn_title_report(
+        current=current,
+        titles=titles,
+        target_series=() if series is None else (TargetSeries(series, "2"),),
+    )
+    repository = open_repository(tmp_path / "state.sqlite3")
+    try:
+        _, proposal = publish_title_case(repository, report)
+        packet = ShadowReviewPacket.create(
+            ReviewCase.create(proposal, report), proposal, report
+        )
+        decision = next(
+            value
+            for value in decide_shadow_packet(packet).decisions
+            if value.destination == "title"
+        )
+        written = [
+            json.loads(row[0])
+            for row in repository._connection.execute(
+                "SELECT document FROM automatic_decisions WHERE destination='title'"
+            )
+        ]
+    finally:
+        repository.close()
+
+    withheld = reason == "isbn_title_material_conflict"
+    assert decision.reason_code == reason
+    assert decision.recommendation == ("manual" if withheld else "recommend_candidate")
+    assert bool(written) is not withheld

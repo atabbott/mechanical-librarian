@@ -230,7 +230,8 @@ A title may be elected by any of these, each with its own reason:
 - **ISBN and creator** (`isbn_creator_supported_title`): a provider title from
   a successful ISBN lane plus positive creator identity. One provider is
   enough, and same-work print and ebook ISBNs may coexist. Competing work,
-  author, title or variant evidence withholds it
+  author, title or variant evidence withholds it. So does a title that takes the
+  volume number off the current one and leaves only the series' name
   ([ADR-0075](../architecture/decisions/0075-independent-evidence-led-titles.md)).
 - **Provider consensus**: every provider title claim states the same clean
   form. Its colon and series abstentions run after the agreement gate. A

@@ -309,7 +309,9 @@ it, it is still kept automatically, even if one source drops its accents.
 Ebook automatic title replacement has three qualified operations:
 
 - `isbn_creator_supported`: an ISBN linked to the work plus a complete ordered
-  creator match. Straight and curly apostrophes compare equal.
+  creator match. Straight and curly apostrophes compare equal. It never takes
+  the volume number off a title that would keep only its series' name, such as
+  "Stone Saga, Book 2".
 - `provider_consensus_noise`: exactly one local title with one reversible noise
   pattern, the identical clean title from at least two independent sources,
   and no dissent. A colon subtitle is chosen only when its suffix is kept as

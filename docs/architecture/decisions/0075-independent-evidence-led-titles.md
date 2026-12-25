@@ -64,3 +64,25 @@ finite synthetic matrix. Historical measurements remain historical. Current F20
 continuity is narrower: all thirteen options through synthetic persisted effects
 and two retained current reports across those options. No population accuracy or
 full-library attention-saving claim follows from these measurements.
+
+## Amendment: a volume keeps its number (2026-12-25)
+
+Issue: #2768. Accepted by the owner on 2026-12-25.
+
+A provider title that the current title continues with a volume number is a
+material title conflict, however many sources state it, when:
+
+- the library, the file or a source names a series of that name, and no text
+  after the number repeats it; or
+- nothing names a series, and nothing follows the number.
+
+"Stone Saga, Book 2" is then never reduced to "Stone Saga". The title goes to
+the owner with every alternative, as `isbn_title_material_conflict`. A title
+that keeps the book's own name is still elected: "Stormfall (Stone Saga, Book
+2)", "Stone Saga 02 - Stormfall" and "Stormfall: 2 (Stone Saga)" all become
+"Stormfall".
+
+Of about 2,000 works in one retained library, 222 had sources agreeing on one
+other title. About 70 of those titles lost a number, each kept the book's own
+name, and the amendment withholds none of them. The count applies the rule to
+the stored titles and series names; it does not replay the whole election.
