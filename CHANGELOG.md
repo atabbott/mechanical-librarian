@@ -1105,8 +1105,9 @@ brackets are GitHub issues.
   failure (#2316). A Not matched work no longer says it will be checked again
   once its retries are given up (#2343).
 - A write stopped because the Audiobookshelf account lacked permission for a
-  field goes ahead within about ten minutes of the permission being given, or
-  at once on Try again. Before, it waited for the field's next change (#2454).
+  field goes ahead within about ten minutes of the permission being given. One
+  that has stopped trying goes ahead at once on Try again. Before, either
+  waited for the field's next change (#2454).
 - The support bundle keeps its preparation failures however many other
   problems are listed. Before, a long list could leave them out (#2540).
 - When the database cannot be read, the support preview and export say the
