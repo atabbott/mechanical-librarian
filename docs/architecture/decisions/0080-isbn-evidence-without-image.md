@@ -68,3 +68,20 @@ ISBN does not by itself confirm which work a source record belongs to.
 Derived regeneration required; no provider call or write capability is added.
 Proposal policy `fixed-conservative-v54` and derived version 25 carry the
 change.
+
+## Amendment: invalid ISBN or ASIN (#2429, #2452)
+
+Status: accepted (accepted by the owner on 2026-12-25 (#2429))
+
+- Now: "The ISBN is not a placeholder: a repeated digit, the counting sequence,
+  or an ISBN-13 outside the 978 and 979 prefixes."
+- Becomes: "The ISBN is not a placeholder: a repeated digit or the counting
+  sequence. Thirteen digits outside the 978 and 979 prefixes are not an ISBN at
+  all (#2452)."
+- Now: "The rule fills an empty field only, never an audiobook or an ASIN, and
+  filling an ISBN does not by itself confirm which work a source record belongs
+  to."
+- Becomes: "The rule fills an empty field or replaces a current ISBN that is
+  not valid, never an audiobook or an ASIN, and neither by itself confirms
+  which work a source record belongs to. The replacement has its own
+  qualification identity and is held the same way (#2429)."
