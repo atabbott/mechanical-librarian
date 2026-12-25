@@ -2423,22 +2423,25 @@ def _owner_row(
     after: str,
     outcome: str,
     document: dict[str, object],
+    destination: str = "authors",
 ) -> str:
-    """A later owner row for the field of the owner decision `after`."""
-    decision_id = "human_decision_" + _digest(f"{outcome}-after-{after}")
+    """A later owner row on the case of the owner decision `after`, for its
+    field unless `destination` names another."""
+    decision_id = "human_decision_" + _digest(f"{outcome}-{destination}-{after}")
     ordinal = next_ordinal(connection)
     connection.execute(
         "INSERT INTO human_decisions(ordinal,decision_id,review_case_id,proposal_id,"
         "target_fingerprint,destination,actor,outcome,selected_value_document,"
         "idempotency_digest,request_digest,occurred_at,document,"
         "connection_name,library_name,item_id,target_field_document) "
-        "SELECT ?,?,review_case_id,proposal_id,target_fingerprint,destination,actor,"
+        "SELECT ?,?,review_case_id,proposal_id,target_fingerprint,?,actor,"
         "?,selected_value_document,?,?,occurred_at,?,"
         "connection_name,library_name,item_id,target_field_document "
         "FROM human_decisions WHERE decision_id=?",
         (
             ordinal,
             decision_id,
+            destination,
             outcome,
             _digest("idempotency-" + decision_id),
             _digest("request-" + decision_id),
@@ -2686,6 +2689,59 @@ def test_a_later_pin_leaves_the_answer_prepared_and_a_later_answer_does_not(
     _owner_row(connection, owner, "reject", {})
     assert not _assert_as_before_2699(connection, statements)
     assert _counted_total(connection) == before - 1
+
+
+def _assert_prepared(
+    connection: sqlite3.Connection, decision_id: str, total: int, prepared: bool
+) -> None:
+    """The counts add up to `total`, and the counts, the plan and a plan file's
+    check of its rows agree on whether `decision_id` is prepared."""
+    connection.commit()
+    repository = SQLiteMetadataReportRepository(connection)
+    assert _counted_total(connection) == total
+    listed = repository.pending_field_effect_plan_entries(None, 100, ("books",))
+    assert len(listed) == total
+    assert (decision_id in {entry[4] for entry in listed}) is prepared
+    assert repository.prepared_field_effect_decisions((decision_id,)) == (
+        {decision_id} if prepared else set()
+    )
+
+
+def test_a_later_answer_for_another_field_leaves_the_answer_prepared(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    connection, pending = store
+    statements = _prepared_statements(connection)
+    owner = next(value for value in pending if value.startswith("human_"))
+    before = _counted_total(connection)
+    _assert_prepared(connection, owner, before, True)
+    _owner_row(connection, owner, "reject", {}, destination="genres")
+    _assert_prepared(connection, owner, before, True)
+    assert not _assert_as_before_2699(connection, statements)
+
+
+def test_an_answer_from_before_the_case_returned_is_not_prepared(
+    store: tuple[sqlite3.Connection, list[str]],
+) -> None:
+    """A work that returns to earlier content opens its case again, and an
+    answer at or below the new episode's floor is history even while the record
+    still names it (#1358)."""
+    connection, pending = store
+    statements = _prepared_statements(connection)
+    owner = next(value for value in pending if value.startswith("human_"))
+    ((ordinal,),) = connection.execute(
+        "SELECT ordinal FROM human_decisions WHERE decision_id=?", (owner,)
+    ).fetchall()
+    before = _counted_total(connection)
+    connection.execute(
+        "INSERT INTO review_case_episodes(review_case_id,decision_floor,event_floor) "
+        "VALUES(?,?,0)",
+        (_case_of(connection, owner), ordinal - 1),
+    )
+    _assert_prepared(connection, owner, before, True)
+    connection.execute("UPDATE review_case_episodes SET decision_floor=?", (ordinal,))
+    _assert_prepared(connection, owner, before - 1, False)
+    assert not _assert_as_before_2699(connection, statements)
 
 
 def test_a_limited_plan_lists_the_first_work_of_a_case_current_for_two(
