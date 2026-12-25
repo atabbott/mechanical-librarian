@@ -575,8 +575,23 @@ brackets are GitHub issues.
   each metadata file beside the audio that was not fully used, and says why
   (#1795).
 
+## 0.34.0 — Living library (in progress)
+
+- An audiobook's case says on Evidence why its recording was accepted: the
+  source's running time, the file's, and that they are within 90 seconds of
+  each other. When the titles matched only once something was removed or
+  ignored, such as a series name in brackets, it says what. A Title choice
+  that removes that series name when the case offers no Series choice says so,
+  and says whether Series already has the name (#1300).
+
 ## 0.33.0 — First library (in progress)
 
+- Activity's Waiting for permission, and the prepared changes the permission
+  offer counts, no longer include an automatic field choice decided under
+  rules that a newer version has since changed. Permission never writes one.
+  Activity counts them per library beside it, as Not written because the
+  rules changed, and Events still shows each one after a restart. One no
+  longer stops the writes queued behind it or the permission check (#1261).
 - **Clean rebuild required** only for an install whose setup was interrupted.
   Setup now asks for libraries before sources, so its stored state is
   `setup-state-v5`, and startup refuses an unfinished `setup-state-v4` setup. A
@@ -656,6 +671,9 @@ brackets are GitHub issues.
 
 ## 0.31.0 — Coverage: admission rules and reviewer-informed covers (in progress)
 
+- A subtitle field that Automatic held back because the sources disagree with
+  the split, or do not support it, says so once under its question. The
+  Notice box no longer repeats it in other words (#1818).
 - **Derived regeneration required.** Audible and Audnexus list a translator
   among a book's authors, as "Name — Translator" or "Name - translator".
   Matching now reads that credit as a translator. A translated audiobook can
@@ -1107,6 +1125,12 @@ brackets are GitHub issues.
   decisions by what they did, the abstentions, the extraction failures and how
   each provider's lookups ended. Rebuild checks saves it as
   `settled-library-report.json` (#2340).
+- EPUB files up to the documented 256 MiB limit for one archive
+  (`source_archive_bytes`) are now read. Before, a file larger than about
+  100 MB was refused with "The file is too complex for Mechanical Librarian
+  to read.", and its embedded cover was reported as an invalid declaration.
+  Reading a very large EPUB now uses up to about 300 MB of memory while it
+  is read. No rebuild or setting change is needed (#2572).
 - Import identifiers in Settings, Libraries now works when the workspace is
   opened over plain HTTP at a network address. There, in every browser,
   Preview always ended with "This page couldn't be shown. Try again." The

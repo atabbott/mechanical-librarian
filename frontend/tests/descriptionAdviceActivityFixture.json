@@ -112,6 +112,7 @@
       "prepared": {
         "automatic": 0,
         "human": 0,
+        "stale_manifest": 0,
         "total": 0
       }
     }
@@ -394,6 +395,7 @@
   "prepared": {
     "automatic": 0,
     "human": 0,
+    "stale_manifest": 0,
     "total": 0
   },
   "provider_recovery": [],

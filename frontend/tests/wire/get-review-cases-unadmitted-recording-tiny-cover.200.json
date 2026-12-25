@@ -1376,8 +1376,9 @@
     "media_health": [],
     "recording_admission_basis": null,
     "recording_identity_basis": null,
+    "recording_match_basis": null,
     "review_case_id": "review_case_ce52600b393acca050c326ff5556ea95ca07a6803c9876ed23d355933493c417",
-    "schema_version": "review-case-detail-v20",
+    "schema_version": "review-case-detail-v21",
     "sidecars_set_aside": [],
     "target": {
       "authors": ["Corin Halloway"],
