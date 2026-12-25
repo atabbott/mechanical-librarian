@@ -44,10 +44,14 @@ the two parts and the command, and
 rule for everything else.
 
 - **Absent or exact.** Each store opens only when it is absent or at its exact
-  current schema. A kept-answer store also treats an empty `0600` file, which a
-  crash before its first commit leaves, as absent. An absent store is created
+  current schema. A kept-answer store and the session database also treat an
+  empty `0600` file, which a crash before the first commit leaves, as absent.
+  An absent store is created
   fresh; in store mode the application database is created only by first-run
-  setup, on an empty `/data` volume or one that holds only kept answers. An earlier
+  setup, on an empty `/data` volume or one that holds only kept answers. The
+  application database is made under a scratch name and moved into place once
+  complete, so a start stopped meanwhile leaves only a scratch file, which the
+  next start removes. An earlier
   or later schema, an extra object, altered SQL, an unknown vocabulary member
   or a failed integrity check is refused without touching the file;
   [Upgrades](../operations/upgrades.md#rebuilding-one-store) says which

@@ -464,6 +464,16 @@ Application, session and provider-response databases use a rollback journal
 The catalogue uses WAL. No other store uses WAL, and the application opener
 refuses `-wal` and `-shm` files.
 
+### Creation
+
+The application database is made as
+`.metadata-report-creation-<32 hex>.sqlite` beside its own name, under the
+exclusive parent lock, and renamed once its schema is committed and its
+connection closed. A stop before the rename leaves at most that file and its
+`-journal`. The next container start, or the next creation on Linux, removes
+each that is the runtime user's own regular `0600` file with one link.
+Anything else under such a name stays.
+
 ### Crash recovery
 
 A crash mid-write leaves a rollback journal beside the private alias. The

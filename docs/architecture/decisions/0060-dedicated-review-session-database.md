@@ -90,6 +90,9 @@ exact schema) or its exact current state, and rejects anything else clearly
 and without mutation. Its clean rebuild is deleting the file, at the cost of
 one owner re-login; it never needs adoption machinery of its own.
 
+Amendment (#2552), status: proposed. An empty `0600` session database, which
+a start stopped before the creation's commit leaves, counts as absent.
+
 This change originally shipped an exact-predecessor offline plan that dropped
 the two session tables and retargeted the two then-current older plans. ADR-0062
 retires all three plans and their command because F31 changes the current

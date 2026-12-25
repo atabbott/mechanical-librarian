@@ -174,6 +174,50 @@ def _only_kept_stores(private: Path, *, emptied: bool = False) -> bool:
     )
 
 
+# What Start preparation makes before it saves setup as complete, besides the
+# kept stores: the provider-recovery store and folders that stay empty until
+# preparation runs. A start stopped in between, or one that could not finish,
+# leaves them beside an unfinished setup (#2565).
+_RECOVERY = "provider-recovery.sqlite"
+_RECOVERY_NAMES = frozenset({_RECOVERY, _RECOVERY + "-journal"})
+_PREPARATION_FOLDERS = (
+    "artifacts",
+    "private/cover-recovery",
+    "private/retained-covers",
+)
+
+
+def _own_file(path: Path) -> bool:
+    try:
+        information = path.lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISREG(information.st_mode)
+        and not information.st_mode & 0o022
+        and information.st_uid == os.geteuid()
+    )
+
+
+def _unfinished_preparation_start(data_path: Path) -> set[str]:
+    """The names, relative to the volume, that such a start left as it makes
+    them: the owner's empty folders, and the store with any journal beside
+    it, each the owner's own file that no one else can write. The store's
+    opener finishes a half-made one."""
+    private = data_path / "private"
+    left = {
+        name
+        for name in _PREPARATION_FOLDERS
+        if _private_directory(data_path / name)
+        and not any((data_path / name).iterdir())
+    }
+    if _own_file(private / _RECOVERY):
+        left |= {
+            f"private/{name}" for name in _RECOVERY_NAMES if _own_file(private / name)
+        }
+    return left
+
+
 def select_first_boot_mode(
     data_path: Path,
     *,
@@ -242,13 +286,17 @@ def select_first_boot_mode(
     for kept in (_REGENERATION_BACKUP, _SET_ASIDE):
         if kept in entries and _private_directory(data_path / kept):
             setup_entries.discard(kept)
+    try:
+        started = _unfinished_preparation_start(data_path)
+        setup_entries -= started
+        private_entries = (
+            {entry.name for entry in (data_path / "private").iterdir()}
+            if "private" in entries
+            else set()
+        )
+    except OSError as error:
+        raise FirstBootError("first boot state is unavailable") from error
     if "private" in entries:
-        try:
-            private_entries = {
-                entry.name for entry in (data_path / "private").iterdir()
-            }
-        except OSError as error:
-            raise FirstBootError("first boot state is unavailable") from error
         # The rollback journal belongs to the session database, not to a
         # completed runtime: a sign-in interrupted mid-write leaves one behind,
         # and the next open rolls it back. Refusing it would turn a crash
@@ -259,6 +307,7 @@ def select_first_boot_mode(
         # clean rebuild (ADR-0101, ADR-0112, ADR-0113) are admitted only as
         # the owner's regular 0600 files; a link, directory or wider mode is
         # not one.
+        private_entries -= {name.removeprefix("private/") for name in started}
         if private_entries <= {
             "review-sessions.sqlite",
             "review-sessions.sqlite-journal",
@@ -276,6 +325,7 @@ def select_first_boot_mode(
     try:
         if (
             setup_entries == {database_name}
+            and not started
             and ("reviewer" not in entries or reviewer_empty)
             and uninitialized_setup()
         ):
