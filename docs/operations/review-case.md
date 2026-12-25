@@ -294,12 +294,15 @@ Policy drafts start from the active policy. Validate, create, read and preview
 are deterministic, versioned operations, and the owner may activate only the
 exact previewed draft ([automation policy](../product/automation-policy.md)).
 The preview compares active and draft projections for up to 20 sampled cases;
-its counts cover all current work. Preview grants no consent or effect
-authority.
+its counts cover all the work an activation would prepare again. Preview
+grants no consent or effect authority.
 
 Activation is one transaction: it stores the resolved per-library policy,
 retires every current unapplied old-policy case, fixes the transition total and
-switches the active generation. Successors return through ordinary preparation
+switches the active generation. A finished work, which has no case, joins the
+transition when the new policy stops ignoring a field its proposals left alone,
+since the change may give it something to decide; any other finished work is
+left as it is. Successors return through ordinary preparation
 from retained evidence, with no decision transfer or write. The exception is a
 work whose report predates a write the product verified: that report no longer
 says what Audiobookshelf holds, so the work is read again, after a discovery

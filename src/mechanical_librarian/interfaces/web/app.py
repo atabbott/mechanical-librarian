@@ -5413,7 +5413,7 @@ def _register_policy_routes(
         "/api/v1/metadata-policy/preview-mode/enter",
         response_model=_PreviewPostureResponse,
         responses={
-            status: {"model": _ErrorResponse} for status in (401, 403, 422, 503)
+            status: {"model": _ErrorResponse} for status in (401, 403, 409, 422, 503)
         },
     )
     def enter_preview_mode(
@@ -5425,7 +5425,9 @@ def _register_policy_routes(
             return _PreviewPostureResponse.model_validate(
                 notebook.enter_preview(application.now())
             )
-        except MetadataPolicyApplicationError:
+        except MetadataPolicyApplicationError as error:
+            if str(error) == "policy transition is processing":
+                raise _policy_application_http_error(error) from None
             raise HTTPException(503, detail={"code": "persistence"}) from None
 
     @app.post(
