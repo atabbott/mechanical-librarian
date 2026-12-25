@@ -1914,17 +1914,22 @@ class ContinuousGuardedApplication:
     def _inline_write_plan(self) -> dict[str, object]:
         """Group every prepared change and resolve a bounded set of examples.
 
-        Counts are the counts statement's, so the total is ``prepared.total``
-        of the same snapshot. Up to ``INLINE_ALL`` every change is listed;
-        past it each group shows its first few, within ``INLINE_ROWS``, and a
-        later group carries its count only.
+        Counts are the counts statement's, less the decisions an earlier
+        version qualified, which permission never writes (#1261): the total is
+        ``prepared.total - prepared.stale_manifest`` of the same snapshot, and a
+        group left with nothing to write is not listed. Up to ``INLINE_ALL``
+        every change is listed; past it each group shows its first few, within
+        ``INLINE_ROWS``, and a later group carries its count only.
         """
-        counts = {
-            (str(row["library"]), str(row["destination"]), str(row["origin"])): int(
-                cast(int, row["count"])
+        applicable: dict[tuple[str, str, str], int] = {}
+        for row in self._repository.pending_field_effect_decision_counts():
+            group = (str(row["library"]), str(row["destination"]), str(row["origin"]))
+            applicable[group] = (
+                applicable.get(group, 0)
+                + int(cast(int, row["count"]))
+                - int(cast(int, row["stale_manifest"]))
             )
-            for row in self._repository.pending_field_effect_decision_counts()
-        }
+        counts = {group: count for group, count in applicable.items() if count > 0}
         total = sum(counts.values())
         library_order = tuple(name for _, name in self._libraries)
         order = sorted(counts, key=group_order(library_order))
