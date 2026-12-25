@@ -346,8 +346,9 @@ admitted observation agrees, so a local year with two agreeing provider days
 supports only the year; conflicting years give no candidate. A timestamp with
 `Z` or an exact signed `HH:MM` offset supports its stated calendar day without
 conversion. Naive timestamps and offsets with seconds do not vote. No missing
-component is invented. Where the library's date agrees with the candidate and
-is more exact, the alternative states the library's date and preserves it.
+component is invented. Where the library's date agrees with every admitted
+observation and is more exact than the candidate, the alternative states the
+library's date, without any time of day, and preserves it.
 
 A candidate whose year differs from the target's current `publishedYear` is
 `unresolved_choice` (`date_year_conflict`). A candidate is not a

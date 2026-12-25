@@ -5710,7 +5710,7 @@ def _publication_results(
     date_result = _evaluate(
         TargetDestination.PUBLISHED_DATE,
         date_target,
-        _keeping_fuller_date(date_target, dates),
+        _keeping_fuller_date(date_target, dates, publication_values),
         report,
     )
     year_result = ProposalResult(
@@ -5739,13 +5739,14 @@ def _publication_results(
 
 
 def _keeping_fuller_date(
-    target: TargetField, dates: tuple[_Observed, ...]
+    target: TargetField, dates: tuple[_Observed, ...], stated: tuple[_Observed, ...]
 ) -> tuple[_Observed, ...]:
     """State the library's own date where it agrees and is more exact (#2674).
 
     A year or month the sources agree on says nothing against the fuller date
-    the library holds, so it preserves that date rather than replacing it. A
-    source that states another day still competes.
+    the library holds, so it preserves that date rather than replacing it. The
+    library's date agrees only when nothing `stated` names another month or
+    day, which the shared year in `dates` no longer shows.
     """
     held = (
         stated_calendar_date(target.value)
@@ -5755,6 +5756,10 @@ def _keeping_fuller_date(
     if held is None:
         return dates
     text, precision = held
+    if not all(
+        _date_compatible_with_projection(value, text, precision) for value in stated
+    ):
+        return dates
     return tuple(
         replace(
             value,

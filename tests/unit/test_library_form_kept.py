@@ -126,13 +126,16 @@ def test_an_author_keeps_its_apostrophe_when_another_is_added() -> None:
 
 def test_another_spelling_is_still_another_name() -> None:
     assert values_match(TargetDestination.TITLE, "Winter\u2019s End", "Winter's End")
+    assert values_match(TargetDestination.TITLE, "\u2018Tis Winter", "'Tis Winter")
     assert not values_match(TargetDestination.TITLE, "Winters End", "Winter's End")
     assert not values_match(TargetDestination.AUTHORS, ("ODell",), ("O'Dell",))
     # Only titles and author names were settled.
     assert not values_match(TargetDestination.NARRATORS, ("O\u2019Dell",), ("O'Dell",))
 
 
-def _dated(held: str | None, google: str, open_library: str) -> Book:
+def _dated(
+    held: str | None, google: str, open_library: str, file: str = "1997-10-11"
+) -> Book:
     current = (("title", "Salt Roads"), ("authors", ("Ada Marlowe",)))
     return _ebook(
         current if held is None else (*current, ("publishedDate", held)),
@@ -146,7 +149,7 @@ def _dated(held: str | None, google: str, open_library: str) -> Book:
                 date=open_library,
             ),
         ),
-        ("publication_date", "1997-10-11", None),
+        ("publication_date", file, None),
     )
 
 
@@ -173,6 +176,24 @@ def test_a_date_that_disagrees_or_says_less_is_still_replaced(held: str) -> None
     written = decide(_dated(held, "1997-10-11", "1997-10-11")).fields["publishedDate"]
 
     assert written.writes and written.value == "1997-10-11"
+
+
+@pytest.mark.parametrize(
+    ("google", "open_library", "file"),
+    [
+        ("1997-10-12", "1997-10-12", "1997"),
+        ("1997-10-12", "1997", "1997"),
+        ("1997", "1997", "1997-10-12"),
+        ("1997-11", "1997", "1997"),
+    ],
+)
+def test_a_date_is_not_kept_on_a_source_that_states_another(
+    google: str, open_library: str, file: str
+) -> None:
+    """They share the year alone, which is what they support."""
+    decided = decide(_dated("1997-10-11", google, open_library, file))
+
+    assert _alternatives(decided, "publishedDate") == [("1997", False)]
 
 
 FIRST = "Three sisters keep a ledger of every ship that never came home."
@@ -202,13 +223,15 @@ def _described(authority: str, text: str) -> Book:
     "authority",
     ["google_books", "hardcover", "open_library", "audible_catalog", "audnexus"],
 )
-@pytest.mark.parametrize("end", ["\n", "\n\n", "\r\n\r\n", " \n \u2028"], ids=repr)
+@pytest.mark.parametrize(
+    "end", ["\n", "\n\n", "\r\n\r\n", " \n \u2028", "\r", "\u2029"], ids=repr
+)
 def test_a_source_description_keeps_its_line_breaks(authority: str, end: str) -> None:
     written = decide(_described(authority, f"{FIRST}{end}{SECOND}\n")).fields[
         "description"
     ]
 
-    breaks = "\n" * (end.count("\n") + end.count("\u2028"))
+    breaks = "\n" * len(end.replace("\r\n", "\n").replace(" ", ""))
     assert written.writes
     assert written.value == f"{FIRST}{breaks}{SECOND}"
 
