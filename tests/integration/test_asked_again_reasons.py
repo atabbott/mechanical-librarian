@@ -122,7 +122,7 @@ def _agrees(
         field["classification_cause"],
         field["classification_reason"],
         field["needs_attention"],
-    ) == ("needs_attention", "asked_again", "This field needs your review.", True)
+    ) == ("needs_attention", "asked_again", "This field needs your choice.", True)
     # The case page's carries the earlier cover's picture, none for a field
     # that is not a cover (#2154, Q2 B).
     assert field["asked_again"] == {**expected, "picture_url": None}

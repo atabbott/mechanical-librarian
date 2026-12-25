@@ -307,17 +307,16 @@ def test_a_recordings_narrators_ask_only_under_authors_and_narrators_ask(
 
 
 _OWNER_CHOOSABLE = (
-    "No review is needed. You can still keep the current value or choose a "
-    "proposed one."
+    "Nothing to decide. You can still keep the current value or choose a proposed one."
 )
 _INCUMBENT = "A voyage reveals a hidden city. The crew must choose who returns home."
 _IMMATERIAL = (
-    "The proposed values only shorten or extend the current one, so no review is "
-    "needed. You can still keep the current value or choose a proposed one."
+    "The proposed values only shorten or extend the current one, so there is "
+    "nothing to decide. You can still keep the current value or choose a proposed one."
 )
 _KEPT_BY_FILL_POLICY = (
-    "Your setting only fills empty fields, so the current value is kept and no "
-    "review is needed. You can still choose a proposed one."
+    "Your setting only fills empty fields, so the current value is kept and "
+    "there is nothing to decide. You can still choose a proposed one."
 )
 
 

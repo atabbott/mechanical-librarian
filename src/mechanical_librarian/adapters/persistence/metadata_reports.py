@@ -76,6 +76,11 @@ from mechanical_librarian.adapters.persistence.library_visit import (
 from mechanical_librarian.adapters.persistence.metadata_policy import (
     SQLiteMetadataPolicyRepository,
 )
+from mechanical_librarian.adapters.persistence.name_variants import (
+    read_name_groups,
+    read_name_variant_counts,
+    read_name_works,
+)
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     fail_open_resumes_for_scan,
 )
@@ -186,6 +191,12 @@ from mechanical_librarian.application.metadata_policy import (
 from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
     ReportRepository,
+)
+from mechanical_librarian.application.name_variants import (
+    NameGroupsPage,
+    NameRole,
+    NameVariantCount,
+    NameWorksPage,
 )
 from mechanical_librarian.application.operation_admission import OperationAdmission
 from mechanical_librarian.application.owner_search import OwnerSearchRefused
@@ -1973,6 +1984,48 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     self._connection, self._library_catalogue.fingerprint
                 )
         except (CatalogueError, OSError, sqlite3.Error) as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]:
+        """Each library and role's name groups and the works they touch (#1522)."""
+        try:
+            with self.browse_observation():
+                return read_name_variant_counts(self._connection)
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_name_groups(
+        self, connection: str, library: str, role: NameRole, limit: int, offset: int
+    ) -> NameGroupsPage:
+        try:
+            with self.browse_observation():
+                return read_name_groups(
+                    self._connection, connection, library, role, limit, offset
+                )
+        except sqlite3.Error as error:
+            raise MetadataReportError("review library is unavailable") from error
+
+    def read_name_works(
+        self,
+        connection: str,
+        library: str,
+        role: NameRole,
+        form_digest: str,
+        limit: int,
+        offset: int,
+    ) -> NameWorksPage:
+        try:
+            with self.browse_observation():
+                return read_name_works(
+                    self._connection,
+                    connection,
+                    library,
+                    role,
+                    form_digest,
+                    limit,
+                    offset,
+                )
+        except sqlite3.Error as error:
             raise MetadataReportError("review library is unavailable") from error
 
     def bind_library_catalogue(self, path: Path, fingerprint: str) -> None:

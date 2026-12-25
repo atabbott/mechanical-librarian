@@ -11,7 +11,7 @@
       {
         "classification": "needs_attention",
         "classification_cause": "review_needed",
-        "classification_reason": "This field needs your review.",
+        "classification_reason": "This field needs your choice.",
         "current": {
           "destination": "narrators",
           "state": "missing",
@@ -150,7 +150,7 @@
       {
         "classification": "needs_attention",
         "classification_cause": "review_needed",
-        "classification_reason": "This field needs your review.",
+        "classification_reason": "This field needs your choice.",
         "current": {
           "destination": "asin",
           "state": "missing",
@@ -264,7 +264,7 @@
       {
         "classification": "needs_attention",
         "classification_cause": "review_needed",
-        "classification_reason": "This field needs your review.",
+        "classification_reason": "This field needs your choice.",
         "current": {
           "destination": "title",
           "state": "value",
@@ -375,7 +375,7 @@
       {
         "classification": "needs_attention",
         "classification_cause": "review_needed",
-        "classification_reason": "This field needs your review.",
+        "classification_reason": "This field needs your choice.",
         "current": {
           "destination": "subtitle",
           "state": "missing",
@@ -443,7 +443,7 @@
       {
         "classification": "needs_attention",
         "classification_cause": "review_needed",
-        "classification_reason": "This field needs your review.",
+        "classification_reason": "This field needs your choice.",
         "current": {
           "destination": "authors",
           "state": "value",
@@ -555,7 +555,7 @@
       {
         "classification": "needs_attention",
         "classification_cause": "review_needed",
-        "classification_reason": "This field needs your review.",
+        "classification_reason": "This field needs your choice.",
         "current": {
           "destination": "series",
           "state": "missing",

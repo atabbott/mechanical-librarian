@@ -41,8 +41,8 @@ export const tasteProfileKey = ['covers', 'taste'] as const
 export const failureCopy: Readonly<Record<string, string>> = {
   invalid_key: 'OpenRouter rejected this key. Paste another key, then check it again.',
   quota_exhausted: 'OpenRouter credits are used up. Add credits, then refresh the status.',
-  rate_limited: 'OpenRouter is rate limited. Wait, then refresh the status.',
-  model_unavailable: 'That model is unavailable. Choose another vision model and validate again.',
+  rate_limited: 'OpenRouter is limiting requests. Wait, then refresh the status.',
+  model_unavailable: 'That model is unavailable. Choose another vision model and test it.',
   model_text_only: 'That model cannot inspect covers. Choose a model with image input.',
   malformed_response:
     'OpenRouter’s answer could not be read. Retry later, or choose another model.',
@@ -64,7 +64,7 @@ const labFailureCopy = (code: string, service: string, family: string) =>
   ({
     invalid_key: `${service} rejected this key. Paste another key, then check it again.`,
     quota_exhausted: `${service} credits are used up. Add credits, then check the key again.`,
-    rate_limited: `${service} is rate limited. Wait, then try again.`,
+    rate_limited: `${service} is limiting requests. Wait, then try again.`,
     model_unavailable: `${service} does not offer ${family} to this key. Choose another model.`,
     unreachable: `${service} could not be reached. Check network access, then retry.`,
     timed_out: `${service} did not answer in time. Check network access, then retry.`,
