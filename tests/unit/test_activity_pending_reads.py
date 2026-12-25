@@ -408,11 +408,16 @@ class _Visited:
         self.root = _LinuxDatabaseBinding.create(
             self.path, os.open(self.path, os.O_RDWR)
         )
-        self.dependent = _LinuxDatabaseBinding.create(
-            self.path, os.open(self.path, os.O_RDWR), self.root
+        # The visitor and the reader each depend on the root, as the store's
+        # repository and Activity's readers do: they meet in the root alone.
+        self.dependent, self.visiting = (
+            _LinuxDatabaseBinding.create(
+                self.path, os.open(self.path, os.O_RDWR), self.root
+            )
+            for _ in range(2)
         )
         self.visitor = SQLiteMetadataReportRepository(
-            sqlite3.connect(self.path), self.root
+            sqlite3.connect(self.path), self.visiting
         )
         self.reader = _Traced(
             self.path, reader=True, binding=self.dependent if bound else None
@@ -431,6 +436,7 @@ class _Visited:
         ):
             connection.close()
         self.dependent.close()
+        self.visiting.close()
         self.root.close()
 
     def visit(self) -> None:

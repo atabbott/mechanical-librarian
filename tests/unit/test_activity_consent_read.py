@@ -38,6 +38,7 @@ from mechanical_librarian.application.continuous_field_effects import (
 from mechanical_librarian.bootstrap.composition import (
     compose_field_effect_activity_projection,
 )
+from mechanical_librarian.domain.field_effect import FieldEffectError
 from tests.unit.test_pending_field_effect_lookup import (  # noqa: F401
     _digest,
     _effect,
@@ -322,6 +323,66 @@ def test_the_consent_read_counts_every_waiting_state(
                 "(" + ",".join(other for other in names if other != name) + ")",
             )
             assert value.permissions.activity_consent() != consent, name
+
+
+def test_a_damaged_stopped_write_refuses_activity_but_not_the_consent_read(
+    readers: tuple[sqlite3.Connection, list[str], _Readers],
+) -> None:
+    """Only the owner-action count reads the event history of a stopped write
+    whose subtitle decision was replaced, and the consent read, which never
+    states that count, leaves it out (#2517)."""
+    writer, _, value = readers
+    connection, library, item, case = writer.execute(
+        "SELECT connection_name,library_name,item_id,review_case_id "
+        "FROM current_review_case_lineages WHERE review_case_id IS NOT NULL LIMIT 1"
+    ).fetchone()
+    title, subtitle = (
+        "human_decision_" + _digest(f"damaged-{field}") for field in ("title", "sub")
+    )
+    _effect(
+        writer,
+        "damaged",
+        title,
+        json.dumps(
+            {
+                "failure": "circuit_open",
+                "plan": {
+                    "authority": {"origin": "owner", "review_case_id": case},
+                    "subtitle_companion": {"authority": {"decision_id": subtitle}},
+                },
+            }
+        ),
+        "stale",
+        target=(connection, library, item, "title"),
+    )
+    writer.execute("INSERT INTO field_effect_authorities VALUES(?,1,1,'{}')", (title,))
+    writer.execute(
+        "INSERT INTO field_effect_authorities VALUES(?,0,1,'{}')", (subtitle,)
+    )
+    writer.commit()
+    expected = _assert_oracle(value.permissions, value.history)
+    # No constraint refuses this document: only damage to the file leaves it.
+    writer.execute(
+        "INSERT INTO field_effect_events(event_id,plan_id,sequence,kind,occurred_at,"
+        "document) VALUES(?,?,1,'stale',1,'{not json')",
+        ("effect_event_" + _digest("damaged"), "effect_plan_" + _digest("damaged")),
+    )
+    writer.commit()
+    with pytest.raises(FieldEffectError, match="persistence"):
+        value.history.activity()
+    repository = cast("SQLiteMetadataReportRepository", value.permissions._repository)
+    with pytest.raises(FieldEffectError, match="persistence"):
+        repository.field_effect_activity_summary()
+    assert value.permissions.activity_consent() == expected
+    # With the subtitle's decision current, the count of stopped writes to
+    # retry reads that history too, and the consent read refuses as before.
+    writer.execute(
+        "UPDATE field_effect_authorities SET current=1 WHERE decision_id=?", (subtitle,)
+    )
+    writer.commit()
+    for application in (value.permissions, value.history):
+        with pytest.raises(FieldEffectError, match="persistence"):
+            application.activity_consent()
 
 
 def test_the_consent_read_takes_no_activity_history_step(

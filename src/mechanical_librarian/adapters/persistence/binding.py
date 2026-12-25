@@ -361,7 +361,11 @@ class _LinuxDatabaseBinding:
 
         It names the state a connection reads only while that connection holds
         a SQLite lock: a shared or reserved lock keeps every commit out of the
-        file. Only a rollback-journal file moves its counter at each commit.
+        file. Only writes made through SQLite are covered: bytes put into the
+        file in place, at a counter SQLite has already read, are not, and
+        SQLite's own reads are wrong then too. Only a rollback-journal file
+        moves its counter by one at each commit that changes it, and only in
+        the normal locking mode, which every connection here keeps.
         """
         if self.closed:
             return None
