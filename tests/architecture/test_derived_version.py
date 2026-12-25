@@ -86,6 +86,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # that names its place in a series, meet their record, so a report an
     # earlier build stored can hold another answer (#2543, #2545).
     30: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2543),
+    # A manual revision: a series label or bracketed volume written in another
+    # language asks or refuses, as an English one does (#2557, #2562).
+    31: ("36b9ff878b8e7238f7aa1335b0d6a8d00e47132505728268a9626f5800f074c5", 2557),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
