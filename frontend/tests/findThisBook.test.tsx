@@ -10,6 +10,7 @@ import {
   ApiError,
   AmbiguousMutationError,
   CsrfRenewedError,
+  NetworkUnavailableError,
   mapReportDetail,
 } from '../src/api/http'
 import {
@@ -17,7 +18,9 @@ import {
   asinValid,
   isbnInput,
   isbnValid,
+  mediumOf,
   menuShift,
+  ownerText,
   ownerTextValid,
   refusalFor,
   contradictionLines,
@@ -840,6 +843,19 @@ describe('refusal words', () => {
       'Hardcover sent an answer Mechanical Librarian could not read. Search again later.',
     ],
     [
+      new ApiError(502, 'search_failed', null, null, 'key'),
+      'search',
+      'search',
+      'Hardcover refused the API key. Check it in Settings.',
+    ],
+    [
+      new ApiError(503, 'unavailable'),
+      'search',
+      'search',
+      'Hardcover did not answer. Search again.',
+    ],
+    [new NetworkUnavailableError(), 'search', 'search', 'Hardcover did not answer. Search again.'],
+    [
       new ApiError(404, 'search_not_found'),
       'choose',
       'choose',
@@ -975,6 +991,48 @@ describe('withheld scope words', () => {
       'This recording is not offered because it is a different version of this audiobook.',
     ])
   })
+
+  it('says a recording with no stated running time is not offered for that reason', () => {
+    expect(
+      withheldLines(
+        card({ scopes: ['work'], withheld: [{ scope: 'recording', reason: 'no_runtime' }] }),
+        'audible_catalog',
+      ),
+    ).toEqual(['This recording is not offered because the record states no running time.'])
+  })
+
+  it('leaves a recording in another language to the line that names the language', () => {
+    const other = card({
+      scopes: ['work'],
+      withheld: [{ scope: 'recording', reason: 'variant' }],
+      contradictions: [
+        { code: 'language', identifier: null, language: 'de', record: null, work: null },
+      ],
+    })
+    expect(contradictionLines(other)).toEqual([
+      'The record is in German (de), which is not one of this library’s languages.',
+    ])
+    expect(withheldLines(other, 'audible_catalog')).toEqual([])
+  })
+})
+
+describe('contradiction words', () => {
+  it.each([
+    [
+      'another ASIN',
+      { code: 'identifier', identifier: 'asin', record: 'B00B7NPRY8', work: 'B002V1A0WE' },
+      'The record lists ASIN B00B7NPRY8. This work has ASIN B002V1A0WE.',
+    ],
+    [
+      'a collection',
+      { code: 'compilation', identifier: null, record: null, work: null },
+      'The record is a collection of several books.',
+    ],
+  ] as const)('names %s', (_, contradiction, line) => {
+    expect(
+      contradictionLines(card({ contradictions: [{ ...contradiction, language: null }] })),
+    ).toEqual([line])
+  })
 })
 
 describe('running times', () => {
@@ -1036,6 +1094,18 @@ describe('what each scope uses', () => {
     ])
     expect(scopeLines(card({ scopes: ['work'] }), 'hardcover', 'audiobook')).toEqual([])
   })
+
+  it('says nothing of a source this medium does not link from', () => {
+    expect(scopeLines(card({ scopes: ['work'] }), 'google_books', 'audiobook')).toEqual([])
+  })
+
+  it.each([
+    ['epub', 'ebook'],
+    ['m4b', 'audiobook'],
+    ['audio', 'audiobook'],
+  ] as const)('reads a work of kind %s as an %s', (kind, medium) => {
+    expect(mediumOf(kind)).toBe(medium)
+  })
 })
 
 describe('request checks', () => {
@@ -1059,6 +1129,24 @@ describe('request checks', () => {
     expect(asinValid('B00B7NPRY8')).toBe(true)
     expect(asinValid('b00b7npry8')).toBe(false)
     expect(asinValid('B00B7NPRY')).toBe(false)
+  })
+
+  it.each([
+    ['a Windows file path', ownerTextValid, 'C:\\Books\\Dune'],
+    ['no ISBN at all', isbnValid, ''],
+    ['an ISBN one digit short', isbnValid, '978044117274'],
+    ['an ASIN one character too long', asinValid, 'B00B7NPRY80'],
+  ] as const)('refuses %s', (_, valid, value) => {
+    expect(valid(value)).toBe(false)
+  })
+
+  it('weighs the digits of an ISBN-13 by their place', () => {
+    expect(isbnValid('9780306406157')).toBe(true)
+    expect(isbnValid('9780306406517')).toBe(false)
+  })
+
+  it('sends a title in the one spelling the server accepts', () => {
+    expect(ownerText('  Dune \t  Messiah ')).toBe('Dune Messiah')
   })
 })
 

@@ -17,6 +17,7 @@ import {
   classifyDecisionFailure,
   offerChangedCopy,
   ownerRefusalCopy,
+  requestKey,
   retryableDecisionFailure,
   useReviewDecisionController,
 } from '../src/reviewDecisionController'
@@ -96,6 +97,54 @@ describe('review decision failure contract', () => {
     expect(choiceAvailable({ ...field, needsAttention: false })).toBe(true)
     expect(choiceAvailable({ ...field, editable: false, needsAttention: false })).toBe(false)
   })
+})
+
+// A comparison that is no longer current asks for a new one; a current one with
+// nothing to choose asks for nothing.
+it.each([
+  [false, true],
+  [true, false],
+])('asks about a cover with no actions by whether its comparison is current: %s', (...row) => {
+  const [current, asks] = row
+  const field = detail.fields[0]
+  if (!field) throw new Error('decision fixture requires one field')
+  expect(
+    actionable({
+      ...field,
+      destination: 'cover',
+      decisionActions: [],
+      coverConsideration: { current } as NonNullable<typeof field.coverConsideration>,
+    }),
+  ).toBe(asks)
+})
+
+// A browser gives `randomUUID` only to a secure page, and the server takes a
+// key of 16 to 128 bytes.
+it('makes a key of its own for each command on a page served without HTTPS', () => {
+  vi.stubGlobal('crypto', {})
+  try {
+    const [first, second] = [requestKey(), requestKey()]
+    expect(first).toMatch(/^[\x21-\x7e]{16,128}$/u)
+    expect(second).not.toBe(first)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it.each([
+  ['title', { kind: 'text', value: 'Old title' }, 'That is already the current value.'],
+  ['authors', { kind: 'names', value: ['Ada'] }, 'Those are already the current names.'],
+  ['genres', { kind: 'genres', value: ['Drama'] }, 'Those are already the current genres.'],
+  ['genres', { kind: 'empty', value: null }, 'This field is already empty.'],
+] as const)('says what an entry for %s that changes nothing already is (%#)', (...row) => {
+  const [destination, selectedValue, words] = row
+  const field = detail.fields[0]
+  if (!field) throw new Error('decision fixture requires one field')
+  expect(
+    ownerRefusalCopy(new ApiError(409, 'owner_value_unchanged'), { ...field, destination }, {
+      selectedValue,
+    } as unknown as DecisionCommand),
+  ).toBe(words)
 })
 
 it('keeps a current authored choice available without treating it as a provider action', () => {
