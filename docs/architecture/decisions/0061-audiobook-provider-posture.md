@@ -293,6 +293,26 @@ that would be discarded. `metadata-report-v74` marks the change, and the report
 browse facts ignore its lanes on an audio report, so it never limits or matches
 an audiobook (ADR-0013 clean rebuild). The configuration schema is unchanged.
 
+**Clause 9 amendment (#2640), accepted by the owner on 2026-12-25.** The store
+reads the search's limit as approximate and sends seven or eight listings, so
+nearly every audiobook's answer was refused for its length.
+
+- For an audiobook, iTunes Search keeps the listings whose title and complete
+  authors match the book, at most the first five in the store's order. The
+  answer's length no longer refuses it. Ebook searches are unchanged.
+- When an iTunes Search listing is matched to an audiobook, one closing
+  " (Unabridged)" on the listing's title is ignored. The rest of the title and
+  the complete authors must match exactly. It admits the listing's cover and
+  nothing else.
+
+The store names no work, so several matching listings are several covers of one
+book. The title claim leaves the ending out, unless the item's own title has
+it. The cover observer still admits four covers from one connection and twelve
+in all, the store's first listings first. ADR-0096's levels still read more
+than one matching listing as ambiguous, so those covers stay `unknown`.
+`metadata-report-v90` marks the change and needs a derived regeneration, after
+which each audiobook whose answer was refused is searched again.
+
 **Clause 9 amendment (#1724).** Replay requires the companion ISBN lane
 wherever the plan carried it: every Hardcover observation in a report whose
 plan had budget room for the lane carries it, whatever its status, lane-less

@@ -104,6 +104,7 @@ PINNED: dict[int, tuple[str, int]] = {
     # compared in one form, so a stored report can hold another answer (#2670).
     # One record behind two connections no longer agrees with itself (#2697).
     36: ("30eafbb699d5e61498e1278c07017943db32ea09f73ff61cf2504ebf7fb90fb5", 2670),
+    37: ("a3dba19f377dda00ae25822502fd6ff6830f6fda2549aa0517d7aaad35715e7c", 2640),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

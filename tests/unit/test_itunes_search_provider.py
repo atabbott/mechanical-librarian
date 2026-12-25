@@ -850,17 +850,110 @@ def test_an_empty_first_audiobook_rung_ends_the_search() -> None:
     assert ProviderStatus.NO_MATCH is observation.status
 
 
-def test_an_audiobook_overflow_sends_no_narrowing_retry() -> None:
-    results = [_work(_SUBTITLED) for _ in range(6)]
-    for index, result in enumerate(results):
-        result["collectionId"] = 1_000 + index
-    seen, handle = _pages(_page(*results), _page(_work(_SUBTITLED)))
+def _listing(title: str, collection: int, **changes: object) -> dict[str, Any]:
+    return {**_work(title), "collectionId": collection, **changes}
+
+
+def _audiobook_covers(
+    *listings: dict[str, Any], title: str = _SUBTITLED
+) -> tuple[ProviderStatus, list[int]]:
+    """The one search's status, and its covers' listings in the order offered."""
+    seen, handle = _pages(_page(*listings))
+    result = observe_provider(
+        "itunes", "itunes_search", _provider(handle), _audiobook_work_plan(title)
+    )
+    assert 1 == len(seen)
+    descriptors = sorted(result.cover_descriptors, key=lambda value: value.order)
+    kept = [
+        int(value.provenance.edition_identity.removeprefix("itunes-collection-"))
+        for value in descriptors
+        if value.provenance is not None and value.provenance.edition_identity
+    ]
+    assert sorted(f"itunes-collection-{value}" for value in kept) == [
+        candidate.identity for candidate in result.observation.candidates
+    ]
+    return result.observation.status, kept
+
+
+def test_an_audiobook_picks_its_listings_out_of_a_long_answer() -> None:
+    """The store sends more than the six listings asked for (#2640)."""
+    others = [
+        _listing(f"Another Book {index}", 2_000 + index, artistName="Someone Else")
+        for index in range(6)
+    ]
+    same_author = _listing("Another Tide", 3_000)
+    same_title = _listing(_SUBTITLED, 3_001, artistName="Someone Else")
+
+    assert (ProviderStatus.CANDIDATES, [9_001, 1_001]) == _audiobook_covers(
+        *others[:3],
+        _listing(_SUBTITLED, 9_001),
+        same_author,
+        same_title,
+        _listing(_SUBTITLED, 1_001),
+        *others[3:],
+    )
+    assert (ProviderStatus.NO_MATCH, []) == _audiobook_covers(
+        *others, same_author, same_title
+    )
+
+
+def test_an_audiobook_keeps_the_stores_first_five_matching_listings() -> None:
+    collections = [70, 60, 50, 40, 30, 20, 10]
+
+    assert (ProviderStatus.CANDIDATES, collections[:5]) == _audiobook_covers(
+        *(_listing(_SUBTITLED, value) for value in collections)
+    )
+
+
+def test_an_ebook_answer_longer_than_asked_is_still_refused() -> None:
+    _seen, handle = _pages(
+        _page(*(_listing(_SUBTITLED, 1_000 + index) for index in range(7)))
+    )
+
+    assert (
+        ProviderStatus.CANDIDATE_LIMIT_EXCEEDED
+        is _provider(handle).observe(work_plan()).observation.status
+    )
+
+
+@pytest.mark.parametrize(
+    ("title", "listed", "kept"),
+    (
+        ("Example Tide", ["Example Tide (Unabridged)"], [0]),
+        ("Example Tide", ["Example Tide (Unabridged)", "Example Tide"], [0, 1]),
+        ("Example Tide", ["Example Tide (Unabridged) "], [0]),
+        ("Example Tide", ["Example Tide (unabridged)"], []),
+        ("Example Tide", ["Example Tide (Abridged)"], []),
+        ("Example Tide", ["Example Tide (Unabridged) (Unabridged)"], []),
+        ("Example Tide", ["Example Tide: Two (Unabridged)"], []),
+        # The item's own ending: the listings stated alike come first, since a
+        # lane records one way of matching.
+        ("Example Tide (Unabridged)", ["Example Tide", "Example Tide"], [0, 1]),
+        (
+            "Example Tide (Unabridged)",
+            ["Example Tide", "Example Tide (Unabridged)"],
+            [1],
+        ),
+    ),
+)
+def test_one_closing_unabridged_is_ignored_on_an_audiobook_listing(
+    title: str, listed: list[str], kept: list[int]
+) -> None:
+    listings = [_listing(value, 100 + index) for index, value in enumerate(listed)]
+
+    assert (
+        ProviderStatus.CANDIDATES if kept else ProviderStatus.NO_MATCH,
+        [100 + index for index in kept],
+    ) == _audiobook_covers(*listings, title=title)
+
+
+def test_an_ebook_listing_keeps_its_unabridged_ending() -> None:
+    _seen, handle = _pages(_page(_listing("Example Tide (Unabridged)", 100)))
     observation = observe_provider(
-        "itunes", "itunes_search", _provider(handle), _audiobook_work_plan()
+        "itunes", "itunes_search", _provider(handle), work_plan(title="Example Tide")
     ).observation
 
-    assert 1 == len(seen)
-    assert ProviderStatus.CANDIDATE_LIMIT_EXCEEDED is observation.status
+    assert ProviderStatus.NO_MATCH is observation.status
 
 
 def test_an_admitted_audiobook_rung_states_its_cover() -> None:

@@ -85,7 +85,8 @@ Per provider, where *5xx* means 500, 502, 503 and 504:
   in `term`. It states no narrator or runtime, so it never satisfies runtime
   corroboration. An ebook walks its title-and-author ladder. An audiobook asks
   one search, the first rung of its asserted lane, for a cover only, and only
-  while iTunes' `cover_enabled` is true: no field value, backing, recording
+  while iTunes' `cover_enabled` is true. The first five listings that match
+  the book are kept (#2640), and no field value, backing, recording
   fact or recovery job comes from it (`provider_supplies_field_evidence`,
   ADR-0061 clause 9).
 

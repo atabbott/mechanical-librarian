@@ -450,7 +450,7 @@ and rate-limit holds are in
 | Hardcover | 27 attempts; three relationship levels; a work lane asks for 11 books, keeps at most 5 after folding, sends at most 4 title and 16 author spellings and no body over 16 KiB; on an audiobook, 2 books and 2 pages of 100 audio editions per book; on an ebook ISBN or work lane, only when the library lists languages, 2 books and 2 pages of 100 editions per book for covers |
 | Inventaire | 3-row search, 2 candidates; 3 attempts per request, 27 per observation; at most 2 MiB |
 | Open Library | 1 transport retry per request, 4 per observation; 49 attempts |
-| iTunes Search | work lanes; requests 6 rows, keeps 5 candidates; more is `candidate_limit_exceeded` |
+| iTunes Search | requests 6 rows, keeps 5; more is `candidate_limit_exceeded`. An audiobook keeps the first 5 that match, ignoring a listing's ` (Unabridged)` |
 
 - **Hardcover.** An HTTP 200 with a GraphQL `errors` envelope is `unavailable`
   (`provider_declared_error`). `Genre` maps to genre; `Mood` and

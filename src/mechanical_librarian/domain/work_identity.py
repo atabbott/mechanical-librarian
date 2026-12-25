@@ -1020,6 +1020,15 @@ def narrowing_work_query(value: WorkQuery) -> WorkQuery:
     )
 
 
+def without_unabridged_suffix(title: str) -> str | None:
+    """A title without its one closing " (Unabridged)", or None without one."""
+    suffix = " (Unabridged)"
+    if not title.endswith(suffix) or title.count(suffix) != 1:
+        return None
+    bare = title[: -len(suffix)]
+    return bare if _comparison_text(bare) else None
+
+
 def admit_provider_work_identity(
     *,
     local_title: str,
@@ -1078,13 +1087,10 @@ def admit_provider_work_identity(
         and _closed_author_multiset_equal(local_authors, provider_authors)
     ):
         return WorkIdentityAdmission(True)
-    suffix = " (Unabridged)"
+    bare_title = without_unabridged_suffix(local_title) if audiobook else None
     if (
-        audiobook
-        and local_title.endswith(suffix)
-        and local_title.count(suffix) == 1
-        and _comparison_text(local_title[: -len(suffix)])
-        and _closed_equal(local_title[: -len(suffix)], provider_title)
+        bare_title is not None
+        and _closed_equal(bare_title, provider_title)
         and _closed_author_multiset_equal(local_authors, provider_authors)
         and all(
             not _closed_equal(author, other)

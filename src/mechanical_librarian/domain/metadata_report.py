@@ -127,8 +127,10 @@ if TYPE_CHECKING:
 # current (#2218). v88: an owner link says whether the owner saw both running
 # times when they chose it (`runtime_confirmed`, #2220). v89: a translator a
 # source lists inside its authors is a translator claim keeping the credit as
-# listed (`listed_credit`), no longer an author (#1878).
-REPORT_SCHEMA = "metadata-report-v89"
+# listed (`listed_credit`), no longer an author (#1878). v90: an audiobook's
+# iTunes lane keeps every listing that matches, where v89 refused a page of
+# several, so a set v89 kept as refused no longer replays (#2640).
+REPORT_SCHEMA = "metadata-report-v90"
 COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v6"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
@@ -5938,6 +5940,15 @@ def provider_candidate_set_exact_work_identity_admission(
     )
 
 
+def _store_listings(candidates: tuple[ProviderCandidate, ...]) -> bool:
+    """Whether every candidate is an iTunes listing, which names no work."""
+    return all(
+        candidate.work_identity == "unresolved"
+        and re.fullmatch(r"itunes-collection-[0-9]{1,13}", candidate.identity)
+        for candidate in candidates
+    )
+
+
 def _provider_candidate_set_work_identity_admission(
     candidates: tuple[ProviderCandidate, ...],
     admit_candidate: Callable[[ProviderCandidate], WorkIdentityAdmission],
@@ -5949,6 +5960,10 @@ def _provider_candidate_set_work_identity_admission(
 
     A product `lifted` holds does not block its work identity for a
     translator its source listed inside its authors (#1878).
+
+    An audiobook's iTunes listings supply covers alone, and the store names no
+    work, so several matching listings are several covers of the one book, not
+    several works (ADR-0061 clause 9, #2640).
     """
     if type(candidates) is not tuple or any(
         type(candidate) is not ProviderCandidate for candidate in candidates
@@ -5997,6 +6012,13 @@ def _provider_candidate_set_work_identity_admission(
         for values in qualified.values()
         for _candidate, transformation in values
     }
+    if audiobook and len(lineages) == 1 and _store_listings(candidates):
+        kept = tuple(value for values in qualified.values() for value, _ in values)
+        return ProviderWorkIdentitySetAdmission(
+            len(kept) <= MAX_CANDIDATES,
+            kept if len(kept) <= MAX_CANDIDATES else (),
+            transformation=next(iter(lineages)),
+        )
     if len(qualified) != 1 or len(lineages) != 1:
         return ProviderWorkIdentitySetAdmission(False)
     work_identity, values = next(iter(qualified.items()))

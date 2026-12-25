@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import random
 import time
+from dataclasses import replace
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -98,12 +99,14 @@ from mechanical_librarian.domain.metadata_report import (
     claim_scope,
     comparison_links,
     finalize_candidate_comparisons,
+    provider_candidate_work_identity_admission,
     validate_observed_title,
 )
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkDispatchRung,
     WorkQuery,
+    without_unabridged_suffix,
     work_query_ladder,
 )
 
@@ -453,10 +456,23 @@ class ITunesSearchMetadataProvider(SchemaRejections):
                 payload,
                 lookup.local_claims,
                 schema_rejections=self._reject_schema_members,
+                matching=(
+                    None
+                    if lookup.audio is None
+                    else lambda listed: _matching_listings(listed, lookup, query)
+                ),
+                bare_titles=lookup.audio is not None
+                and without_unabridged_suffix(lookup.title or "") is None,
             )
             self._cover_descriptors = _cover_descriptors(
                 self._name, payload.get("results", []), self._cover_wait
             )
+            if lookup.audio is not None:
+                # The cover observer takes four, so the store's order decides.
+                self._cover_descriptors = tuple(
+                    replace(value, order=index)
+                    for index, value in enumerate(self._cover_descriptors)
+                )
         except ProviderFailure as error:
             return self._result(lookup, error.status)
         except _AmbiguousIdentity:
@@ -594,12 +610,17 @@ def _candidates(
     local_claims: tuple[LocalClaim, ...],
     *,
     schema_rejections: Callable[[int], None],
+    matching: Callable[[tuple[ProviderCandidate, ...]], tuple[ProviderCandidate, ...]]
+    | None = None,
+    bare_titles: bool = False,
 ) -> tuple[ProviderCandidate, ...]:
+    """Read one page. `matching` picks an audiobook's listings out of it, so
+    its length refuses nothing (#2640); without it a wide page is refused."""
     schema_rejections(len(set(payload) - _SEARCH_TOP_LEVEL))
     results = payload.get("results", [])
     if type(results) is not list:
         raise ValueError("provider candidate list is malformed")
-    if len(results) > _MAX_RETURNED_RESULTS:
+    if matching is None and len(results) > _MAX_RETURNED_RESULTS:
         # The store reads `limit` as approximate and overshoots it, so a page
         # wider than the one asked for states a match set that is too broad --
         # not a response missing required identity.  ADR-0061's vocabulary
@@ -615,6 +636,7 @@ def _candidates(
             result,
             local_claims,
             schema_rejections=schema_rejections,
+            bare_title=bare_titles,
         )
         for result in results
     ]
@@ -632,7 +654,34 @@ def _candidates(
             raise _AmbiguousIdentity("provider candidate identity is ambiguous")
     if duplicated:
         raise ValueError("provider candidates are duplicated")
-    return tuple(sorted(admitted, key=lambda value: value.identity))
+    kept = tuple(admitted) if matching is None else matching(tuple(admitted))
+    return tuple(sorted(kept, key=lambda value: value.identity))
+
+
+def _matching_listings(
+    listed: tuple[ProviderCandidate, ...], lookup: MetadataLookup, query: WorkQuery
+) -> tuple[ProviderCandidate, ...]:
+    """The first five listings, in store order, that match an audiobook (#2640).
+
+    A lane records one lineage, so listings that match as they are stated are
+    kept before any that match only through an admitted production.
+    """
+    lineage = WorkDispatchLineage.from_query(query)
+    matched = [
+        (candidate, admission.transformation)
+        for candidate in listed
+        if (
+            admission := provider_candidate_work_identity_admission(
+                candidate, lookup.title or "", lookup.authors, lineage, audiobook=True
+            )
+        ).admitted
+    ]
+    if not matched:
+        return ()
+    kept = None if any(value is None for _, value in matched) else matched[0][1]
+    return tuple(candidate for candidate, value in matched if value == kept)[
+        :_MAX_RESULTS
+    ]
 
 
 def _candidate(
@@ -641,6 +690,7 @@ def _candidate(
     local_claims: tuple[LocalClaim, ...],
     *,
     schema_rejections: Callable[[int], None],
+    bare_title: bool = False,
 ) -> ProviderCandidate:
     if type(result) is not dict:
         raise ValueError("provider result is malformed")
@@ -691,7 +741,11 @@ def _candidate(
     # and no running time, so this adapter can state neither either. That is
     # what makes an iTunes-discovered identity unable to satisfy the runtime
     # band on its own, which is exactly the posture ADR-0061 gives it.
-    add(ClaimKind.TITLE, result.get("collectionName"))
+    title = result.get("collectionName")
+    if bare_title and type(title) is str:
+        # The one part of a listing's title that names no work (#2640).
+        title = without_unabridged_suffix(title.rstrip()) or title
+    add(ClaimKind.TITLE, title)
     artist = result.get("artistName")
     add(ClaimKind.CREATOR, artist if type(artist) is str else None, role="author")
     description, transformed, formatted = projected_description(

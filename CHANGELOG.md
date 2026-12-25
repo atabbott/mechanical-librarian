@@ -809,6 +809,11 @@ brackets are GitHub issues.
   nothing else about the audiobook. An iTunes failure never puts an audiobook
   under "Some lookups gave no usable answer" in Library. An audiobook that only
   iTunes found stays in the Not matched lens (#1779).
+- **Derived regeneration required.** Audiobooks can get iTunes covers again.
+  The store sends more listings than asked for, and nearly every answer was
+  refused for its length. The listings whose title and authors match the
+  audiobook are now picked out, at most five, and a listing's closing
+  "(Unabridged)" is ignored. Ebooks are searched as before (#2640).
 - The review case page says what happened in your words: history reads "You
   chose a proposed value." and "Automatic kept the current value." instead of
   "Owner selected…" and "Automatic policy…", entries no longer repeat their
