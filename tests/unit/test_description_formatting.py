@@ -348,6 +348,28 @@ def test_a_copy_that_does_not_nest_as_a_copy_is_refused(copy: str) -> None:
         validate_formatted_description(copy, "copy", MAX_DESCRIPTION_CHARACTERS)
 
 
+def test_a_copy_holding_a_reference_that_cannot_be_decoded_is_refused() -> None:
+    # Python reads no decimal number this long, so the copy has no visible
+    # text to compare; the reader writes no such copy (#2495).
+    from mechanical_librarian.domain.metadata_report import (
+        ReportValueError,
+        TargetDestination,
+        TargetField,
+        TargetFieldState,
+    )
+
+    copy = f"<p>Words &#{'1' * 5_000};</p>"
+    with pytest.raises(EvidenceValueError, match="copy is not a formatted copy"):
+        validate_formatted_description(copy, "copy", MAX_DESCRIPTION_CHARACTERS)
+    with pytest.raises(ReportValueError):
+        TargetField(
+            TargetDestination.DESCRIPTION,
+            TargetFieldState.VALUE,
+            "Words",
+            formatted=copy,
+        )
+
+
 def test_the_deepest_copy_the_serialiser_writes_is_admitted() -> None:
     copy = "<b>" * MAX_FORMATTED_DEPTH + "Words." + "</b>" * MAX_FORMATTED_DEPTH
     assert validate_formatted_description(copy, "copy", MAX_DESCRIPTION_CHARACTERS)
