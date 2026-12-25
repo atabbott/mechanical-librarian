@@ -2286,7 +2286,8 @@ def _ebook_series_decoration(
     A product that states its series must state this one, as the band path
     requires. A product that states none admits only a decoration that names
     no volume, part or collection and does not end in a number: "(Volume 2)",
-    "(Part Two)" and "(Box Set)" are another work than the bare title.
+    "(Part Two)" and "(Box Set)" are another work than the bare title, and so
+    are "(Band 2)", "(Tome 2)" and "(第2巻)" (#2562).
     """
     paren = _PAREN.search(_normalized_query_text(local_title))
     inside = "" if paren is None else _clean(paren.group(1))
@@ -2306,6 +2307,9 @@ def _ebook_series_decoration(
     tokens = _PUNCTUATION.sub(" ", name).casefold().split()
     return bool(tokens) and not (
         any(token in _EBOOK_PART_WORDS for token in tokens)
+        # "(Band 2)" and "(第2巻)" are a volume, not a series name (#2562).
+        or (position is not None and name.casefold() in OTHER_LANGUAGE_VOLUME_WORDS)
+        or _COUNTED_VOLUME_ONLY.fullmatch(inside) is not None
         or (position is None and tokens[-1].isdigit())
         or (position is None and _ROMAN_NUMERAL.fullmatch(tokens[-1]) is not None)
         or (position is None and tokens[-1] in _NUMBER_WORDS)
@@ -2315,6 +2319,47 @@ def _ebook_series_decoration(
 _NUMBER_WORDS = frozenset(
     {"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"}
 )
+# Volume words in other languages, casefolded (#2557, #2562). They only ever
+# refuse or ask: an ebook's bracketed "(Band 2)" is another work than the bare
+# title, as "(Volume 2)" is, and a title replacement that deletes "Band 3"
+# deletes a series label. English words stay in the closed grammar above.
+OTHER_LANGUAGE_VOLUME_WORDS = frozenset(
+    {
+        "band", "bd", "teil", "buch", "folge", "tome", "livre", "tomo", "libro",
+        "volumen", "livro", "deel", "boek", "del", "bind", "bok", "bog", "osa",
+        "kirja", "część", "cz", "tom", "księga", "книга", "кн", "том", "часть",
+        "ч", "kniha", "díl", "svazek", "knjiga", "svezak", "kötet", "könyv",
+        "kitap", "cilt", "cartea", "volumul", "βιβλίο", "τόμος", "ספר", "כרך",
+        "חלק", "كتاب", "الكتاب", "جزء", "الجزء", "مجلد", "المجلد",
+    }
+)  # fmt: skip
+_VOLUME_WORD = "|".join(
+    sorted((re.escape(word) for word in OTHER_LANGUAGE_VOLUME_WORDS), key=len)[::-1]
+)
+_VOLUME_NUMBER = r"(?:\d{1,3}(?:[.,]\d{1,2})?|[ivxlc]{1,7})"
+_CJK_COUNT = r"(?:\d{1,3}|[一二三四五六七八九十百〇零两]{1,4})"
+# A counted volume written the CJK way: "第3巻", "第三卷", "제3권", "3巻".
+_COUNTED_VOLUME = (
+    rf"(?:(?:第|제)[\t\n\r\f\v ]*{_CJK_COUNT}[\t\n\r\f\v ]*[巻卷部册冊集話话章篇권부편]"
+    rf"|{_CJK_COUNT}[\t\n\r\f\v ]*[巻卷册冊권])"
+)
+_COUNTED_VOLUME_ONLY = re.compile(rf"[\t\n\r\f\v ]*{_COUNTED_VOLUME}[\t\n\r\f\v ]*")
+_OTHER_LANGUAGE_POSITION = re.compile(
+    rf"(?:^|[\s,.;:#-])(?:(?:{_VOLUME_WORD})\.?[\t\n\r\f\v ]*#?[\t\n\r\f\v ]*"
+    rf"{_VOLUME_NUMBER}|\d{{1,3}}\.?[\t\n\r\f\v ]*(?:{_VOLUME_WORD}))[\t\n\r\f\v ]*$"
+    rf"|(?:^|[^\w]|(?<=\w)(?=第|제)){_COUNTED_VOLUME}[\t\n\r\f\v ]*$",
+    re.IGNORECASE,
+)
+
+
+def other_language_position(text: str) -> bool:
+    """Whether text ends in a series position written in another language:
+    a volume word and a number ("Band 3", "Tome IV", "3. kötet") or a counted
+    volume ("第3巻"). Only refusals and asks read it (#2557, #2562)."""
+    return (
+        _OTHER_LANGUAGE_POSITION.search(unicodedata.normalize("NFC", text.strip()))
+        is not None
+    )
 
 
 def _band_decoration_corroborated(
