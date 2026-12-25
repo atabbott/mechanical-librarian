@@ -502,7 +502,7 @@ def start_rebuilding_refused(
     *,
     refused: Callable[[], bool],
     refusals: tuple[type[Exception], ...],
-    serve_waiting: Callable[[Waiting], None],
+    serve_waiting: Callable[[Waiting], object],
 ) -> None:
     """Start the server; a database this build made whose derived state the
     open refuses is regenerated once, then started again (ADR-0108, #2462).
