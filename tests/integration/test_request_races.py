@@ -24,6 +24,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from functools import cache, partial
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -48,6 +49,10 @@ _SEEDS = int(os.environ.get("ML_RACE_SEEDS", "1"))
 # Why the write lane may give up a turn that an owner's request overtook. It
 # takes the work up again at its next turn, which `_Races.end` checks.
 _HARMLESS = {"claim_conflict", "draining", "paused", "transition_conflict"}
+
+# A choice is refused while a write to its own field is under way. The page says
+# so, and everything else must end as if the choice had not been made.
+_UNDER_WAY = [409, "already_decided"]
 
 Actors = dict[str, Callable[[], object]]
 Scenario = Callable[[RaceService, Sequence[Tab]], Actors]
@@ -74,6 +79,9 @@ class _Races:
 
     library: PreparedLibrary
     copies: Iterator[Path]
+    # Every run starts at this moment, however long the runs before it took: a
+    # later start would find the next library check due.
+    starts_at: int
 
     def end(
         self,
@@ -81,7 +89,7 @@ class _Races:
         steps: Sequence[Step] = (),
         seed: int | None = None,
     ) -> _Ended:
-        now = [int(time.time()) + 120]
+        now = [self.starts_at]
         with patch("time.time", lambda: float(now[0])):
             service = self.library.service(next(self.copies))
             with service.running():
@@ -275,7 +283,11 @@ def prepared(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Races]:
         with service.running():
             tab = service.sign_in()
             assert tab.post("/api/v1/activity/consent", _grants(tab)).status == 200
-        yield _Races(PreparedLibrary(granted, demo.origin, media, library), copies)
+        yield _Races(
+            PreparedLibrary(granted, demo.origin, media, library),
+            copies,
+            int(time.time()) + 120,
+        )
     finally:
         library.close()
 
@@ -328,6 +340,14 @@ def _consent_and_revoke(service: RaceService, tabs: Sequence[Tab]) -> Actors:
     }
 
 
+def _without_choice(
+    scenario: Scenario, service: RaceService, tabs: Sequence[Tab]
+) -> Actors:
+    actors = scenario(service, tabs)
+    del actors["choice"]
+    return actors
+
+
 def _some(points: int) -> list[int]:
     """How many points the first actor passes before the others run."""
     if _ALL or points <= 2:
@@ -360,12 +380,22 @@ def test_an_overlap_ends_as_taking_turns_does(
         answer: Any = ended.answers[order[0]]
         assert answer is None or answer[1] is None, (order, answer)
     outcomes = {ended.outcome for ended in turns.values()}
+
+    @cache
+    def never_chosen() -> dict[str, object]:
+        return prepared.end(partial(_without_choice, scenario)).state
+
+    def as_in_turn(ended: _Ended) -> bool:
+        if ended.answers.get("choice") == _UNDER_WAY:
+            return ended.state == never_chosen()
+        return ended.outcome in outcomes
+
     for (one, other), ended in turns.items():
         for passed in _some(ended.run.points(one)):
             steps: list[Step] = [(one, passed), (other, None)]
-            assert prepared.end(scenario, steps).outcome in outcomes, steps
+            assert as_in_turn(prepared.end(scenario, steps)), steps
     for seed in range(_SEEDS):
-        assert prepared.end(scenario, seed=seed).outcome in outcomes, f"seed {seed}"
+        assert as_in_turn(prepared.end(scenario, seed=seed)), f"seed {seed}"
 
 
 def test_stop_writing_lets_only_the_write_under_way_finish(prepared: _Races) -> None:
