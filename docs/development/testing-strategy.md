@@ -315,8 +315,9 @@ These rules apply to every new test, beside the code economy rules in
   when it needs its own name, and say why.
 - **Build fixtures through shared builders**: `tests/support/` for the
   backend, `frontend/tests/fixtures.tsx` for the frontend. A test module never
-  imports another test module's fixtures. Inline a payload only where its
-  exact shape is under test.
+  imports another test module's fixtures: `test_shared_test_builders.py` pins
+  the exact number left from before this rule, which only falls. Inline a
+  payload only where its exact shape is under test.
 - **Force failures through a seam that survives refactoring.** Do not replace a
   method on the object under test and call a sibling that uses it: if the
   callee moves, the test stays green while testing nothing. Use a fake
