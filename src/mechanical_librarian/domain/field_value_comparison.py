@@ -13,7 +13,10 @@ from collections.abc import Sequence
 from typing import Final, TypeGuard, cast
 
 from mechanical_librarian.domain.epub_inspection import DatePrecision
-from mechanical_librarian.domain.evidence_bounds import validate_incumbent_description
+from mechanical_librarian.domain.evidence_bounds import (
+    validate_incumbent_description,
+    without_spelling_marks,
+)
 from mechanical_librarian.domain.field_outcomes import language_outcomes_compatible
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
@@ -375,7 +378,9 @@ def audiobook_format_only_genres(values: object) -> bool:
         and all(
             type(value) is str
             and audiobook_format_word(
-                " ".join(unicodedata.normalize("NFC", value).split()).casefold()
+                " ".join(
+                    unicodedata.normalize("NFC", without_spelling_marks(value)).split()
+                ).casefold()
             )
             for value in cast(Sequence[object], values)
         )

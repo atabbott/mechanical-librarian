@@ -1580,7 +1580,7 @@ def split_credit_suffix[T](
 
     The suffix follows the credit's last spaced hyphen, en dash or em dash and
     must equal a key of the caller's table once NFC-normalised,
-    whitespace-collapsed and case-folded; a name must stand before it. The
+    whitespace-collapsed, case-folded and without spelling marks; a name must stand before it. The
     table is the caller's, so each kind of credit suffix keeps its own.
     """
     if type(value) is not str:
@@ -1589,7 +1589,8 @@ def split_credit_suffix[T](
     if index < 0:
         return None
     name = value[:index].strip()
-    suffix = " ".join(unicodedata.normalize("NFC", value[index + 3 :]).split())
+    suffix = without_spelling_marks(value[index + 3 :])
+    suffix = " ".join(unicodedata.normalize("NFC", suffix).split())
     meaning = suffixes.get(suffix.casefold())
     # Spelling marks alone are no name (#2554).
     if not without_spelling_marks(name).strip() or meaning is None:

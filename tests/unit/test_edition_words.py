@@ -13,13 +13,20 @@ from mechanical_librarian.domain.edition_words import (
     closing_edition_cut,
     has_closing_edition_label,
 )
+from mechanical_librarian.domain.field_value_comparison import (
+    audiobook_format_only_genres,
+)
 from mechanical_librarian.domain.metadata_report import (
     ClaimScope,
     ProviderCandidate,
     ProviderEvidence,
     ProviderEvidenceKind,
+    TargetDestination,
+    TargetField,
+    TargetFieldState,
     _matched_audiobook_variant,
     recording_variant_conflict,
+    target_performance_claims,
 )
 from mechanical_librarian.domain.work_identity import (
     _states_recording_format,
@@ -185,3 +192,26 @@ def test_a_files_performance_tag_is_read_in_other_languages() -> None:
         "unabridged",
     )
     assert _performance_type("performancetype", "Taschenbuch") is None
+
+
+def test_a_marked_drama_genre_or_producer_credit_is_a_dramatisation() -> None:
+    fields = (
+        TargetField(
+            TargetDestination.AUTHORS,
+            TargetFieldState.VALUE,
+            ("Ada Example - Graphic\u00adAudio\u200f",),
+        ),
+        TargetField(
+            TargetDestination.GENRES, TargetFieldState.VALUE, ("Radio\u00ad Drama",)
+        ),
+    )
+    # Each claim keeps the value as the record stores it.
+    assert [claim.observed for claim in target_performance_claims(fields)] == [
+        "Ada Example - Graphic\u00adAudio\u200f",
+        "Radio\u00ad Drama",
+    ]
+
+
+def test_a_marked_format_word_is_still_no_genre() -> None:
+    assert audiobook_format_only_genres(["Un\u00adabridged", "Audiobook\u200e"])
+    assert not audiobook_format_only_genres(["Un\u00adabridged", "Fantasy\u200e"])

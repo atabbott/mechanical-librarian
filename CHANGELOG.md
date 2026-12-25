@@ -2263,6 +2263,12 @@ brackets are GitHub issues.
   longer matches one listed as abridged. A source that lists a radio play in one
   of these languages no longer matches a recording labelled abridged or
   unabridged (#2784).
+- **Derived regeneration required.** A title label such as "(Abridged)",
+  "(Unabridged)" or "(Full Cast)" is now recognised when it holds an invisible
+  mark, such as a right-to-left mark or a soft hyphen. An audiobook labelled
+  "(Abridged)" this way no longer matches a recording its source lists as
+  unabridged, and "(Unabridged)" matches the same title without the label. The
+  same holds for edition statements and a file's performance tag (#2819).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show

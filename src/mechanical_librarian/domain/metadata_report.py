@@ -4481,7 +4481,9 @@ def target_performance_claims(
             if (
                 split_credit_suffix(value, PRODUCER_CREDIT_SUFFIXES)
                 if destination is TargetDestination.AUTHORS
-                else " ".join(unicodedata.normalize("NFC", value).split()).casefold()
+                else " ".join(
+                    unicodedata.normalize("NFC", without_spelling_marks(value)).split()
+                ).casefold()
                 in DRAMA_GENRES
             ):
                 observed.append(value)
