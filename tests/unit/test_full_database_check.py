@@ -249,6 +249,25 @@ def test_a_check_answers_for_less_than_fifteen_minutes(
     assert writes.checks == checks
 
 
+def test_the_age_of_a_check_counts_from_its_start(
+    writes: Writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check that read for 30 seconds is 30 seconds old when it ends."""
+    binding = writes.binding
+    finish = binding.finish_full_check
+
+    def slow(started, *, passed):
+        writes.now += 30
+        finish(started, passed=passed)
+
+    monkeypatch.setattr(binding, "finish_full_check", slow)
+    assert writes.ready()
+    writes.now += 869.5
+    assert binding.full_check_holds()
+    writes.now += 0.5
+    assert not binding.full_check_holds()
+
+
 def test_own_saves_do_not_make_a_check_last_longer(writes: Writes) -> None:
     writes.write()
     for _ in range(9):
@@ -365,6 +384,19 @@ def test_a_foreign_commit_that_puts_the_time_back_is_seen(writes: Writes) -> Non
     os.utime(writes.path, ns=(before.st_atime_ns, before.st_mtime_ns))
     after = os.stat(writes.path)
     assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+    assert not writes.binding.full_check_holds()
+
+
+def test_a_file_of_another_size_is_seen(writes: Writes) -> None:
+    """The size alone shows it: the counter and the time stamp are the same."""
+    assert writes.ready()
+    before = writes.binding.committed_state()
+    assert before is not None
+    information = os.stat(writes.path)
+    os.truncate(writes.path, information.st_size + 4_096)
+    os.utime(writes.path, ns=(information.st_atime_ns, information.st_mtime_ns))
+    after = writes.binding.committed_state()
+    assert after == (*before[:3], before[3] + 4_096, before[4])
     assert not writes.binding.full_check_holds()
 
 
@@ -588,6 +620,24 @@ def test_a_failed_check_drops_what_another_kept_or_may_still_keep(
     assert not binding.full_check_holds()
 
 
+def test_a_check_that_raises_drops_what_an_overlapping_one_kept(
+    writes: Writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other check starts and passes while the one that raises runs."""
+    binding = writes.binding
+
+    def refused(*_: object, **__: object) -> sqlite3.Connection:
+        binding.finish_full_check(binding.start_full_check(), passed=True)
+        assert binding.full_check_holds()
+        raise sqlite3.DatabaseError("synthetic")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sqlite3, "connect", refused)
+        assert writes.ready() is False
+    assert writes.checks == 1
+    assert not binding.full_check_holds()
+
+
 def test_a_check_that_raises_is_not_kept_and_refuses_the_write(
     writes: Writes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -671,6 +721,40 @@ def test_a_commit_whose_record_fails_still_commits_and_costs_a_check(
     assert not writes.binding.full_check_holds()
     assert writes.ready()
     assert writes.checks == 2
+
+
+def test_a_commit_whose_record_waits_for_a_lock_still_succeeds(
+    writes: Writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another program locks the file straight after the commit, for longer than
+    the record waits."""
+    assert writes.ready()
+    connection = writes.repository._connection
+    connection.execute("PRAGMA busy_timeout=50")
+    binding, move_on = writes.binding, writes.binding.record_own_commit
+    raised: list[str] = []
+    with closing(sqlite3.connect(writes.path, isolation_level=None)) as other:
+
+        def locked(before, alone) -> None:
+            other.execute("BEGIN EXCLUSIVE")
+            try:
+                move_on(before, alone)
+            except sqlite3.OperationalError as error:
+                raised.append(str(error))
+                raise
+
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("UPDATE field_effects SET updated_at=7")
+        with monkeypatch.context() as patched:
+            patched.setattr(binding, "record_own_commit", locked)
+            connection.commit()
+        assert raised == ["database is locked"]
+        assert not connection.in_transaction
+        assert other.execute(
+            "SELECT DISTINCT updated_at FROM field_effects"
+        ).fetchall() == [(7,)]
+        other.execute("COMMIT")
+    assert not binding.full_check_holds()
 
 
 @pytest.mark.parametrize("name", ["alias", "database"])
