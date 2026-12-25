@@ -40,8 +40,9 @@ before the upgrade must come back, and the answer given on the candidate must
 be gone. An answer a start carries to a later case of the same field counts
 as kept (``ANSWER_COLUMNS``), and the candidate's answer is found by the rows
 an owner's answer records, not carried ones (``OWNER_RECORDED``). The two
-revisions must differ in ``DERIVED_VERSION`` or ``LEDGER_FORMAT_VERSION``, or
-there is no regeneration to roll back.
+revisions must differ in ``DERIVED_VERSION`` or ``LEDGER_FORMAT_VERSION`` for
+a start to regenerate; when neither moved, the case reports
+``"applicable": false`` and does not fail the drill.
 
 The verdict is one JSON document (``backup-restore-drill-v1``) on stdout and,
 with ``--output``, in a new owner-only file: per case, the steps that passed,
@@ -1294,13 +1295,16 @@ def _stop_product(resources: _Resources, name: str) -> None:
 
 def _events(name: str) -> list[dict[str, object]]:
     """The container's operational events: value-free JSON lines on stderr."""
-    result = subprocess.run(
-        ["docker", "logs", name],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        timeout=60,
-    )
+    try:
+        result = subprocess.run(
+            ["docker", "logs", name],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        raise DrillError("product_logs_failed") from None
     if result.returncode != 0:
         raise DrillError("product_logs_failed")
     events = []
@@ -1556,7 +1560,8 @@ def _decide(
     destination: str,
     outcome: str,
     selected: object | None = None,
-) -> str:
+) -> object:
+    """Record one answer as the browser does; return the value it selected."""
     field_value = _case_field(owner, case_id, destination)
     if outcome == "accept" and selected is None:
         proposed = field_value.get("proposed_values")
@@ -1602,9 +1607,8 @@ def _decide(
     status, value = owner.post(f"/api/v1/review-cases/{case_id}/decisions", payload)
     if status != 200:
         raise DrillError(f"decision_{outcome}_failed")
-    return _text(
-        _mapping(value, "decision_failed").get("decision_id"), "decision_failed"
-    )
+    _text(_mapping(value, "decision_failed").get("decision_id"), "decision_failed")
+    return selected
 
 
 def _grant_consent(owner: _Owner) -> list[str]:
@@ -1670,15 +1674,24 @@ def _use(owner: _Owner, service: _Service) -> _Use:
     ) = texts[0], texts[1], texts[2]
     cover_case, cover_item, _ = covers[0]
     destination = _text(written.get("destination"), "case_invalid")
-    _decide(owner, written_case, destination, "accept")
-    _decide(owner, cover_case, "cover", "accept")
+    expected_value = _mapping(
+        _decide(owner, written_case, destination, "accept"), "case_invalid"
+    ).get("value")
+    chosen_cover = _text(
+        _mapping(_decide(owner, cover_case, "cover", "accept"), "case_invalid").get(
+            "value"
+        ),
+        "case_invalid",
+    )
+    # A cover artifact is named "cover_" plus the SHA-256 of its bytes.
+    if re.fullmatch(r"cover_[0-9a-f]{64}", chosen_cover) is None:
+        raise DrillError("cover_candidate_missing")
+    expected_cover = chosen_cover.removeprefix("cover_")
     _decide(
         owner, kept_case, _text(kept.get("destination"), "case_invalid"), "keep_current"
     )
     use.pinned = (pinned_item, _text(pinned.get("destination"), "case_invalid"))
     _decide(owner, pinned_case, use.pinned[1], "pin")
-    before = _abs_metadata(service, written_item).get(destination)
-    cover_before = _abs_cover(service, cover_item)
     use.consented = _grant_consent(owner)
     status, _ = owner.post("/api/v1/field-effects/resume")
     if status != 204:
@@ -1686,15 +1699,15 @@ def _use(owner: _Owner, service: _Service) -> _Use:
     use.written_item, use.written_destination = written_item, destination
     use.cover_item = cover_item
     deadline = time.monotonic() + WRITE_SECONDS
+    # Audiobookshelf must hold exactly the accepted value and picture.
     while (
-        _abs_metadata(service, written_item).get(destination) == before
-        or _abs_cover(service, cover_item) == cover_before
+        _abs_metadata(service, written_item).get(destination) != expected_value
+        or _abs_cover(service, cover_item) != expected_cover
     ):
         if time.monotonic() > deadline:
             raise DrillError("write_did_not_land")
         time.sleep(1)
-    use.written_value = _abs_metadata(service, written_item).get(destination)
-    use.cover_digest = _abs_cover(service, cover_item)
+    use.written_value, use.cover_digest = expected_value, expected_cover
     for path, expected in (
         ("/api/v1/field-effects/pause", 204),
         ("/api/v1/review-preparation/pause", 200),
@@ -1944,7 +1957,7 @@ def _backup_restore(resources: _Resources, image: str) -> dict[str, object]:
         )
     except DrillError as error:
         case.failure = error.code
-    except (OSError, ValueError, LookupError, TypeError):
+    except (OSError, ValueError, LookupError, TypeError, subprocess.SubprocessError):
         # A refused connection, an unreadable answer or a missing key: still
         # one closed code, so the verdict is written and the steps show where.
         case.failure = "unexpected_failure"
@@ -1961,11 +1974,15 @@ def _rollback(
             "candidate": _image_versions(candidate),
         }
         case.facts["versions"] = versions
-        if (versions["previous"]["derived"], versions["previous"]["ledger"]) == (
-            versions["candidate"]["derived"],
-            versions["candidate"]["ledger"],
-        ):
-            raise DrillError("no_regeneration_between_builds")
+        # A start regenerates, and keeps a restore point, only when one of
+        # these versions moves: with neither moved there is nothing to roll
+        # back, and the case says so instead of failing the drill.
+        case.facts["applicable"] = (
+            versions["previous"]["derived"],
+            versions["previous"]["ledger"],
+        ) != (versions["candidate"]["derived"], versions["candidate"]["ledger"])
+        if not case.facts["applicable"]:
+            return case.verdict()
         deployment = _deployment(resources, previous, "rollback")
         service, use = _set_up_and_use(resources, previous, deployment, case)
         before = _inside_volume(previous, deployment.data, "census")
@@ -2066,7 +2083,7 @@ def _rollback(
         )
     except DrillError as error:
         case.failure = error.code
-    except (OSError, ValueError, LookupError, TypeError):
+    except (OSError, ValueError, LookupError, TypeError, subprocess.SubprocessError):
         # A refused connection, an unreadable answer or a missing key: still
         # one closed code, so the verdict is written and the steps show where.
         case.failure = "unexpected_failure"

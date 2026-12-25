@@ -150,10 +150,12 @@ afterwards. It needs network access to pull the Audiobookshelf image and
 build the product images.
 
 Run it from a clean checkout of the build to test. It refuses uncommitted
-changes and a checkout whose commit differs from `--source-sha`:
+or untracked changes and a checkout whose commit differs from `--source-sha`.
+Write the verdict outside the checkout, as here, or the file it leaves makes
+the next run refuse to start:
 
 ```text
-uv run python scripts/backup_restore_drill.py --source-sha "$(git rev-parse HEAD)" --previous-source-sha <previous release commit> --output drill.json
+uv run python scripts/backup_restore_drill.py --source-sha "$(git rev-parse HEAD)" --previous-source-sha <previous release commit> --output ../drill.json
 ```
 
 - **Backup and restore.** The drill sets the build up through first run,
@@ -169,24 +171,34 @@ uv run python scripts/backup_restore_drill.py --source-sha "$(git rev-parse HEAD
   foreign keys and the cover query) and checks that each kept cover original
   in `private/retained-covers/` is named by the SHA-256 of its content, then
   `.retained`. It deletes the volume, restores the copy as
-  [Restoring](#restoring) says and starts the container. Then it checks
-  through Mechanical Librarian itself, not Audiobookshelf, which a restore
-  never changes, that every answer, setting and write history entry is back,
-  that the owner password still signs in, that writes and preparation are
-  still paused, that write permission and the pin are still in force, and
-  that a new scan, once preparation is resumed, loses no report.
+  [Restoring](#restoring) says. Then it checks two things, both in
+  Mechanical Librarian itself, not Audiobookshelf, which a restore never
+  changes. First, with the container stopped, before its first start and
+  again after it, the drill compares the database's ledger (every answer,
+  setting, permission and write history entry, by row digests) with the
+  census it took before the backup. Second, with the container running, it
+  checks through Mechanical Librarian's API that the owner password still
+  signs in, that writes and preparation are still paused, that write
+  permission and the pin are still in force, and that a new scan, once
+  preparation is resumed, loses no report.
 - **Upgrade rollback.** Only with `--previous-source-sha`. The drill uses the
   previous build the same way, starts the build under test on its volume,
   which regenerates and keeps the restore point, and answers one more
   question. It goes back by the steps in
   [The restore point](upgrades.md#the-restore-point). Everything from before
   the upgrade must be back and the later answer gone, as that section says.
+  When the two builds do not differ in what a start regenerates (neither the
+  derived-state version nor the ledger format moved), there is nothing to
+  roll back, and the verdict marks this case not applicable instead of
+  failing.
 
 The result is one JSON verdict on standard output and, with `--output`, in a
 new file only you can read; an existing file is not overwritten. It holds only
 step names, counts and digests, never a title, value, path or password. The
-command exits 0 when every case passed and 1 otherwise. A failure is named by
-a short code such as `ledger_rows_lost_after_rollback`. On a small 4-core
+command exits 0 when every case passed and 1 otherwise. A command-line
+mistake, such as an `--output` file that already exists, stops it with status
+2 before it writes any verdict. A failure is named by a short code such as
+`ledger_rows_lost_after_rollback`. On a small 4-core
 cloud machine, with the two product images already built, both cases together
 took a little over two minutes in each of three runs (125 to 135 seconds).
 Building a product image from scratch takes longer. The drill builds the

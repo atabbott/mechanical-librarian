@@ -155,7 +155,9 @@ def _append_attempt(
 
 
 def _make_owner_only(path: Path) -> None:
-    """Create the database owner-only, or take group and other access off it.
+    """Create the database 0600, or take group and other access off an
+    existing regular file the runtime user owns; another user's file is left
+    as it is.
 
     Like every other private store, so neither the database nor the journal
     SQLite gives its mode is readable by anyone else, whatever the process
@@ -168,10 +170,16 @@ def _make_owner_only(path: Path) -> None:
                 path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | flags, 0o600
             )
         except FileExistsError:
-            # Non-blocking, so a FIFO in its place cannot hold the start.
-            descriptor = os.open(
-                path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | flags
-            )
+            pass
+        else:
+            # The umask can take owner bits off too; the new file gets 0600.
+            try:
+                os.fchmod(descriptor, 0o600)
+            finally:
+                os.close(descriptor)
+            return
+        # Non-blocking, so a FIFO in its place cannot hold the start.
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | flags)
         try:
             information = os.fstat(descriptor)
             if (

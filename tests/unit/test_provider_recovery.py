@@ -204,6 +204,16 @@ def test_the_recovery_database_is_owner_only_whatever_the_umask() -> None:
             finally:
                 store.close()
             assert 0o600 == stat.S_IMODE(path.stat().st_mode)
+            # A umask that takes owner bits off still leaves a usable 0600 file.
+            os.umask(0o400)
+            tight = Path(directory) / "tight.sqlite"
+            store = SQLiteProviderRecoveryStore.open(tight)
+            try:
+                assert 1 == store.enqueue_jobs((_job("member"),), enqueued_at=3)
+            finally:
+                store.close()
+            assert 0o600 == stat.S_IMODE(tight.stat().st_mode)
+            os.umask(0o022)
             # A database an earlier build left readable is made owner-only on
             # open; a read-only open changes nothing.
             path.chmod(0o644)

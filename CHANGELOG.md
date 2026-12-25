@@ -131,15 +131,12 @@ brackets are GitHub issues.
   at once. A lookup that keeps failing while its source answers others is
   still given up. Sources given up after a long failure start again a day
   after the upgrade (#2206).
-- On a new `/data` volume, the provider-recovery database
-  `/data/private/provider-recovery.sqlite` was created readable by other
-  users on the host (mode `0644`), unlike every other file under `/data`.
-  It is now created owner-only (`0600`), as
-  [backups](docs/operations/backups-and-recovery.md) asks, and a start makes
-  an existing one owner-only too. The database is now also opened without
-  following a symbolic link, so a `provider-recovery.sqlite` that is a
-  symbolic link is refused at start, where earlier builds followed it to the
-  file it pointed at (#2302).
+- Earlier builds created `/data/private/provider-recovery.sqlite` readable by
+  other users (`0644`). It is now created `0600`, and a start takes group and
+  other access off an existing one owned by the container user (a file owned
+  by another user is left as it is). A symbolic link in its place is now
+  refused instead of followed. See
+  [backups](docs/operations/backups-and-recovery.md) (#2302).
 
 ## 0.39.0 — Owner trust (in progress)
 

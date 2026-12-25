@@ -57,7 +57,8 @@ disabled and reports how to recover.
 
 All CI gates pass; upgrades from every supported prior release pass; a backup
 and restore drill passes (`scripts/backup_restore_drill.py`, with the previous
-release as `--previous-source-sha`); container security and secret-isolation tests pass;
+release as `--previous-source-sha`; its rollback case reports not applicable
+when neither `DERIVED_VERSION` nor `LEDGER_FORMAT_VERSION` moved); container security and secret-isolation tests pass;
 synthetic end-to-end curation passes; documentation matches the artifacts; and
 the release candidate has run in report-only mode before production writes are
 recommended.
