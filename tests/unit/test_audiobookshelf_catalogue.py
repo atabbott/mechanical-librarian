@@ -6,8 +6,7 @@ import socket
 import ssl
 import tempfile
 import threading
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -54,6 +53,7 @@ from mechanical_librarian.domain.metadata_report import ProviderStatus, canonica
 from mechanical_librarian.infrastructure.security.credentials import (
     target_client_token,
 )
+from tests.support.loopback import answering
 from tests.support.tls import synthetic_tls_identity
 
 
@@ -335,34 +335,6 @@ def test_transport_connection_classifications_are_preserved(
     assert raised.value.code == "unavailable"
 
 
-@contextmanager
-def _answering(answer: Callable[[socket.socket], object]) -> Iterator[str]:
-    """Serve `answer` to each connection on a loopback port, over real sockets."""
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-
-        def serve() -> None:
-            while True:
-                try:
-                    connection, _ = listener.accept()
-                except OSError:
-                    return
-                with connection:
-                    connection.settimeout(5)
-                    try:
-                        answer(connection)
-                    except OSError:
-                        # The client refused the handshake, as expected.
-                        pass
-
-        worker = threading.Thread(target=serve, daemon=True)
-        worker.start()
-        try:
-            yield f"https://127.0.0.1:{listener.getsockname()[1]}"
-        finally:
-            listener.shutdown(socket.SHUT_RDWR)
-            worker.join(5)
-
-
 @pytest.mark.parametrize(
     ("answer", "code"),
     (
@@ -395,9 +367,11 @@ def test_a_real_handshake_failure_names_its_connection_condition(
         connection.recv(16_384)
 
     answers = {"untrusted": untrusted, "no-tls": no_tls, "dropped": dropped}
-    with _answering(answers[answer]) as endpoint:
+    with answering(answers[answer]) as port:
         reader = AudiobookshelfCatalogueReader(
-            client_factory=lambda _: target_client_token(endpoint, "secret-value", 5),
+            client_factory=lambda _: target_client_token(
+                f"https://127.0.0.1:{port}", "secret-value", 5
+            ),
             mounts={},
             maximum_bytes=65_536,
             timeout_seconds=5,

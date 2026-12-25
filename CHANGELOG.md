@@ -159,6 +159,9 @@ brackets are GitHub issues.
   TLS, preparation now says the secure connection failed and waits for you. It
   said Audiobookshelf did not answer and kept checking by itself. A connection
   that drops during the handshake is still checked again by itself (#2716).
+- A connection to a source that is reset, refused or unreachable is now tried
+  again within the request, as a timeout already was. It ended the lookup at
+  once, and recovery tried the source again only two hours later (#2726).
 
 ## 0.39.0 — Owner trust (in progress)
 
