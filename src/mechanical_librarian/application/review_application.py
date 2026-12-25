@@ -59,7 +59,6 @@ from mechanical_librarian.application.operation_admission import (
     WorkClass,
 )
 from mechanical_librarian.application.operations import (
-    PROVIDER_THROTTLE_REASONS,
     OperationalStatus,
     StageTimer,
     SupportExporter,
@@ -473,7 +472,9 @@ class PreparationView:
         }
 
 
-_THROTTLE_REASONS = PROVIDER_THROTTLE_REASONS
+# A provider's throttling reasons: a throttled source is shown while nothing
+# waits, since its next lookups wait too.
+_THROTTLE_REASONS = frozenset({"rate_limited", "burst_throttled", "quota_exhausted"})
 _KEY_REASONS = frozenset({"authentication", "authorization"})
 # Reported state, in the precedence one library and source takes: a check in
 # flight first, then a scheduled retry, then a wait on the owner, then nothing.

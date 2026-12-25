@@ -785,12 +785,6 @@ def test_provider_recovery_waits_on_the_owner_only_when_nothing_retries() -> Non
         ("owner_action_required", "provider_recovery")
     ]
     assert needs_owner(exhausted)
-    # A dormant source the Activity view shows while nothing waits counts.
-    assert needs_owner(
-        provider_recovery_incidents(
-            _rows({"state": "dormant", "reason": "rate_limited", "deferred": 0})
-        )
-    )
     # Nothing deferred, a long wait and an instance still retrying by
     # itself say nothing to the monitor.
     quiet: tuple[dict[str, object], ...] = (

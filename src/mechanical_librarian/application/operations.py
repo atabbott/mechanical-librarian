@@ -83,11 +83,6 @@ OWNER_WORD_REFRESH_SECONDS: Final = 60
 OWNER_WORD_STALE_SECONDS: Final = 300
 MAX_TIMINGS = 256
 MAX_INCIDENTS = 64
-# A provider's throttling reasons: the Activity view shows a throttled source
-# while nothing waits, since its next lookups wait too.
-PROVIDER_THROTTLE_REASONS: Final = frozenset(
-    {"rate_limited", "burst_throttled", "quota_exhausted"}
-)
 MAX_SUPPORT_BYTES = 65_536
 _PREPARATION_REFERENCE = re.compile(r"^prep-[0-9a-f]{16}$")
 _PREPARATION_STAGES = frozenset(
@@ -559,9 +554,9 @@ def provider_recovery_incidents(
     `rows` are the provider recovery store's rows, one per provider instance,
     library and source, read before the Activity view groups and cuts them,
     so a second instance still retrying cannot hide one that waits. An
-    instance counts where the view shows it: a dormant one had its key,
-    permission or setting refused; an exhausted one with lookups still
-    deferred has used up its retries. A missing key's remedy, a long wait and
+    instance counts only while a lookup waits on it: a dormant one had its
+    key, permission or setting refused; an exhausted one has used up its
+    retries. A throttle, a missing key's remedy, a long wait and
     an instance still retrying by itself do not count. The incident names the
     source, never the instance.
 
@@ -575,11 +570,7 @@ def provider_recovery_incidents(
         if not isinstance(row, Mapping):
             raise OperationsError("invalid_status")
         state, deferred = row.get("state"), row.get("deferred")
-        adapter, library, reason = (
-            row.get("adapter"),
-            row.get("scope"),
-            row.get("reason"),
-        )
+        adapter, library = row.get("adapter"), row.get("scope")
         if (
             type(state) is not str
             or type(deferred) is not int
@@ -589,7 +580,7 @@ def provider_recovery_incidents(
             raise OperationsError("invalid_status")
         if configured is not None and library not in configured:
             continue
-        if state == "dormant" and (deferred > 0 or reason in PROVIDER_THROTTLE_REASONS):
+        if state == "dormant" and deferred > 0:
             kind = "authentication_failure"
         elif state == "exhausted" and deferred > 0:
             kind = "owner_action_required"
