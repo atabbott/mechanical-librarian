@@ -3051,7 +3051,8 @@ def _contended_recovery(
     While the returned holder is ``"writer"``, a second connection takes the
     database (BEGIN IMMEDIATE) for each recovery attempt and releases it once
     the attempt has failed, so the owner's own writes between attempts go
-    through. ``events`` records each recovery attempt and each scan request
+    through; it waits for an owner's write in progress before it takes the
+    database. ``events`` records each recovery attempt and each scan request
     the scheduler makes, in order.
     """
     import threading
@@ -3063,7 +3064,7 @@ def _contended_recovery(
         path, authority=root.authority, cross_thread=True
     )
     blocker = sqlite3.connect(
-        path, timeout=0, isolation_level=None, check_same_thread=False
+        path, timeout=10, isolation_level=None, check_same_thread=False
     )
     lock = threading.Lock()
     events: list[str] = []
