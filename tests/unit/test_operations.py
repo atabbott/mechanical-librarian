@@ -790,6 +790,7 @@ def test_provider_recovery_waits_on_the_owner_only_when_nothing_retries() -> Non
     quiet: tuple[dict[str, object], ...] = (
         {"state": "exhausted", "deferred": 0, "reason": "rate_limited"},
         {"state": "dormant", "deferred": 0, "reason": "authentication"},
+        {"state": "dormant", "deferred": 0, "reason": "rate_limited"},
         {"state": "waiting", "reason": "rate_limited"},
         {"state": "waiting", "waiting_since": 0, "reason": "unavailable"},
         {"state": "checking"},

@@ -172,7 +172,7 @@ def validate_formatted_description(value: object, label: str, maximum: int) -> s
     """
     text = validate_incumbent_description(value, label, maximum)
     try:
-        html.unescape(text)
+        formatted_description_text(text)
     except ValueError as error:
         # Python reads no decimal reference of thousands of digits (#2495).
         raise EvidenceValueError(f"{label} is not a formatted copy") from error

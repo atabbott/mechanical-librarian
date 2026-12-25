@@ -543,13 +543,19 @@ def test_recovery_store_names_only_reports_a_live_job_will_check(
         assert store.scheduled_recoveries(frozenset()) == frozenset()
 
         # A claim takes only a job below its fifth attempt and counts that
-        # attempt as it does, so a queued fifth is never looked up again and a
-        # running fifth is being looked up now (#2343).
-        for attempt, state, scheduled in (
-            (4, "queued", True),
-            (5, "queued", False),
-            (5, "running", True),
+        # attempt as it does, so a queued fifth is given up and a running
+        # fifth is being looked up now (#2343). A source that has failed its
+        # last checks gives its spent jobs back instead (#2206).
+        for attempt, state, source_attempt, scheduled in (
+            (4, "queued", 0, True),
+            (5, "queued", 0, False),
+            (5, "queued", 4, False),
+            (5, "queued", 5, True),
+            (5, "running", 0, True),
         ):
+            store._connection.execute(
+                "UPDATE provider_recovery_health SET attempt=?", (source_attempt,)
+            )
             claim = ("claim", 9) if state == "running" else (None, None)
             store._connection.execute(
                 "UPDATE provider_recovery_jobs SET state=?,attempt=?,claim_token=?,"
@@ -558,7 +564,7 @@ def test_recovery_store_names_only_reports_a_live_job_will_check(
             )
             assert store.scheduled_recoveries(frozenset({waiting})) == (
                 frozenset({waiting}) if scheduled else frozenset()
-            ), (attempt, state)
+            ), (attempt, state, source_attempt)
 
         # A scope waiting for the owner, or out of attempts, promises nothing.
         for state in ("dormant", "exhausted"):

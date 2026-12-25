@@ -1100,10 +1100,10 @@ brackets are GitHub issues.
   waits for that lane, or keeps the item and finishes it later without asking
   the provider again (#2301).
 - A provider retry that got an answer is kept, and finished without asking
-  again, when Audiobookshelf can't be reached (#2336). One whose work changed
-  while its answer was being saved ends as out of date, not as a failure
-  (#2316). A work not found is no longer said to be checked again when its
-  retries are used up (#2343).
+  again, while the Audiobookshelf connection is paused (#2336). One whose work
+  changed while its answer was being saved ends as out of date, not as a
+  failure (#2316). A Not matched work no longer says it will be checked again
+  once its retries are given up (#2343).
 - iTunes Search and Hardcover are now paced inside their published limits:
   iTunes starts at most one search every 3 seconds, and Hardcover requests
   are spaced by the fields each one holds, counted against its 60 a minute.

@@ -89,7 +89,10 @@ from mechanical_librarian.adapters.persistence.transactions import (
     local_operation,
 )
 from mechanical_librarian.application.catalogue import CatalogueEntry
-from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.metadata_report import (
+    CurrentnessError,
+    MetadataReportError,
+)
 from mechanical_librarian.application.review_pipeline import (
     DISCOVERY_FAILURE_CODES,
     PipelineAction,
@@ -1427,7 +1430,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ),
         ).fetchone()
         if row is None:
-            raise MetadataReportError("provider retry staging is stale")
+            # Another scan took the work back, so the source is moving on even
+            # though its current report has not changed yet (#2316).
+            raise CurrentnessError("provider retry staging is stale")
         if (
             self._connection.execute(
                 "UPDATE review_preparation_work SET stage='provider',state='queued',attempt=0,"
@@ -1447,7 +1452,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ).rowcount
             != 1
         ):
-            raise MetadataReportError("provider retry staging changed")
+            raise CurrentnessError("provider retry staging changed")
         _join_latest_scan(self._connection, (row[0],))
         _reopen_latest_scan(self._connection, row[0], staged_at)
         return cast(str, row[0])

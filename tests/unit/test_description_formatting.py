@@ -348,7 +348,18 @@ def test_a_copy_that_does_not_nest_as_a_copy_is_refused(copy: str) -> None:
         validate_formatted_description(copy, "copy", MAX_DESCRIPTION_CHARACTERS)
 
 
-def test_a_copy_holding_a_reference_that_cannot_be_decoded_is_refused() -> None:
+@pytest.mark.parametrize(
+    "copy",
+    (
+        f"<p>Words &#{'1' * 5_000};</p>",
+        # Removing the inline tag joins the digits, as reading the text does.
+        f"<p>Words &#{'1' * 3_000}<b>{'1' * 3_000}</b>;</p>",
+    ),
+    ids=("whole", "split_by_a_tag"),
+)
+def test_a_copy_holding_a_reference_that_cannot_be_decoded_is_refused(
+    copy: str,
+) -> None:
     # Python reads no decimal number this long, so the copy has no visible
     # text to compare; the reader writes no such copy (#2495).
     from mechanical_librarian.domain.metadata_report import (
@@ -358,7 +369,6 @@ def test_a_copy_holding_a_reference_that_cannot_be_decoded_is_refused() -> None:
         TargetFieldState,
     )
 
-    copy = f"<p>Words &#{'1' * 5_000};</p>"
     with pytest.raises(EvidenceValueError, match="copy is not a formatted copy"):
         validate_formatted_description(copy, "copy", MAX_DESCRIPTION_CHARACTERS)
     with pytest.raises(ReportValueError):
