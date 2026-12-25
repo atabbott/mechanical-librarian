@@ -128,11 +128,15 @@ def test_other_invisible_characters_are_still_refused(mark: str) -> None:
         normalize_title(f"Turm{mark}saga")
 
 
-def test_an_epub_title_keeps_the_choice_made_for_files() -> None:
-    # Aidan's choice for EPUB titles (#2522): drop a soft hyphen, leave out a
-    # title holding any other mark.
+def test_an_epub_title_drops_soft_hyphens_and_keeps_other_marks() -> None:
+    # Aidan's choices for EPUB titles: drop a soft hyphen (#2522), keep the
+    # other spelling marks as spelled (#2554), leave out any other invisible
+    # character.
     assert normalize_file_title("Donau\u00addampf") == "Donaudampf"
-    assert normalize_file_title("کتاب\u200cهای") is None
+    assert normalize_file_title("کتاب\u200cهای") == "کتاب\u200cهای"
+    assert normalize_file_title("Turm\u2060saga") == "Turm\u2060saga"
+    assert normalize_file_title("Turm\u200bsaga") is None
+    assert normalize_file_title("\u00ad\u200d") is None
 
 
 @pytest.mark.parametrize("spelled,plain", _SPELLED)

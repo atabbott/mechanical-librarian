@@ -1263,15 +1263,13 @@ def normalize_file_title(value: str) -> str | None:
     """The title or subtitle a book file states, or ``None`` when it states
     none this product can keep (#2522).
 
-    A soft hyphen only marks where a word may break, so it is dropped. Any
-    other invisible formatting character can change how the title reads, so
-    a title holding one is left out, as is one too long to keep.
+    A soft hyphen only marks where a word may break, so it is dropped. The
+    other spelling marks are kept as spelled, as in a library or source
+    title (#2554). A title holding any other invisible formatting character
+    is left out, as is one too long to keep.
     """
-    text = value.replace(SOFT_HYPHEN, "")
-    if any(character in SPELLING_MARKS for character in text):
-        return None
     try:
-        return normalize_title(text)
+        return normalize_title(value.replace(SOFT_HYPHEN, ""))
     except ReportValueError:
         return None
 
