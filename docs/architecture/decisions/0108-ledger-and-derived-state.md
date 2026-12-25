@@ -1616,9 +1616,10 @@ refuses, as today" and the sentence after the table, "except a clean
 rebuild's, which still exits with its message. Every other error keeps
 failing closed as it does today".
 
-A container start that meets a ledger table, index or trigger of this
-build's format that is missing, or stored differently from this build's,
-still refuses before any write and changes nothing. It now raises
+A container start that meets a ledger table, index or trigger that is
+missing, or stored differently from what its ledger format expects (this
+build's format, or an earlier one this build migrates), still refuses
+before any write and changes nothing. It now raises
 `PersistedStateRefusal` like the other refusals, and the container exits
 with one line, the words `regenerate-derived` already uses for it: "The
 database's records do not match this build, so nothing was changed. Start
