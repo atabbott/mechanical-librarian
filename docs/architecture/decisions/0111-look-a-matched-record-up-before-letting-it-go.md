@@ -171,3 +171,15 @@ really be gone or merged.
   waiting writes.
 - After the owner's upgrade, the measurement run on a copy shows matches kept
   through lookups.
+
+## Amendment note: decisions 2 and 4 edited in place (2026-12-09)
+
+This note records history and changes nothing. #2144 edited decision 4. It said
+the lookup counts "with the reads it needs for creator names"; it now says the
+lookup "counts as one request" and those reads fall under the provider
+session's usual limits. #2148 then added to decision 2 that a Hardcover edition
+"stands for its book" and that an ambiguous source carries again a record it
+already carried; before, an ambiguous source "carries nothing". It added to
+decision 4 that an edition of a carried Hardcover book includes that book. The
+owner decided both changes on 2026-12-09, as the text above and both pull
+requests say.

@@ -5,6 +5,8 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0088](0088-carried-recording-admission.md) (accepted
+  2026-10-28: tight-band reuse and the narrator gate)
 
 ## Context
 
@@ -626,3 +628,37 @@ product-level basis is derived, never stored: `target` when any lane says so.
 never coexists with `recording_identity_basis`. The report advances to
 `metadata-report-v70`. **Clean rebuild required** under ADR-0013.
 
+## Amendment: chapter lists may differ at the start and end (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "Equal complete vectors must meet the existing strong minimum and
+per-chapter tolerance without offsets" in the #1042 decision, and "equal
+counts of at least five chapters ... with no offsets or skipped rows" in the
+#1004 one. The exact match of two complete chapter lists still comes first,
+with its limits unchanged. Since #1059 (2026-09-14), when it fails,
+`complete_chapter_runtime_agreement` also accepts lists that differ only at
+the start or end. All of these must hold:
+
+- On each side, at most one first chapter and one last chapter go unmatched,
+  together at most 600 seconds.
+- At most one merge in total, of two neighbouring chapters on one side against
+  one on the other. It sits at the start or the end, and never at an end where
+  either side has an unmatched chapter.
+- No chapter is skipped or merged in the interior.
+- At least seven aligned positions remain, so at least five interior pairs.
+  Each interior pair agrees within two seconds, and the interior durations are
+  not all the same on either side.
+- An end pair of one chapter against one also agrees within two seconds.
+- The totals of the aligned chapters agree within 90 seconds. This path does
+  not hold the whole running times to that band.
+
+The alignment with the most interior pairs is preferred, then the one with the
+fewest edits. If two different alignments are equally good, the answer is no.
+The conditions on both lists before either comparison are unchanged. A
+different interior cut still fails, because no interior chapter may be skipped
+or merged.
+
+The record changes because issue #1047 states this rule and says the owner
+approved the combined implementation on 2026-09-14; #1059 built it without
+amending this record. Removing it would unmatch some audiobooks.

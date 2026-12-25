@@ -106,6 +106,24 @@ def test_title_to_subtitle_is_one_explicit_complete_combination() -> None:
     assert selections[2].target_field_fingerprint is not None
 
 
+def test_one_combination_names_every_source_that_states_it() -> None:
+    stated = {"titles": ("Secret History",), "subtitle": "A Mistborn Novella"}
+    combinations = [
+        evaluate_report(
+            _bibliographic_report(
+                current_title="Secret History: A Mistborn Novella",
+                providers=tuple(_source(name, "edition-1", **stated) for name in names),
+            )
+        ).bibliographic_combinations
+        for names in (("catalogue",), ("search",), ("catalogue", "search"))
+    ]
+    ((catalogue,), (search,), (both,)) = combinations
+
+    assert sorted(
+        (*catalogue.source_representations, *search.source_representations)
+    ) == list(both.source_representations)
+
+
 def test_title_to_series_does_not_duplicate_the_component() -> None:
     report = _bibliographic_report(
         current_title="Secret History: Mistborn 3.5",
@@ -270,6 +288,62 @@ def test_generic_subtitle_preservation_needs_a_kept_title() -> None:
     assert ("competing_evidence",) == results[TargetDestination.TITLE].reasons
     assert ("generic_provider_subtitle",) == results[TargetDestination.SUBTITLE].reasons
     assert () == proposal.bibliographic_combinations
+
+
+def test_a_series_fills_beside_no_title_at_all() -> None:
+    proposal = evaluate_report(
+        _bibliographic_report(
+            current_title=None,
+            providers=(
+                _source(
+                    "hardcover",
+                    "edition-1",
+                    titles=(),
+                    series="Example Saga",
+                    sequence="2",
+                ),
+            ),
+        )
+    )
+
+    series = next(
+        value
+        for value in proposal.results
+        if value.destination is TargetDestination.SERIES
+    )
+    assert ProposalOutcome.PROPOSE_CHANGE is series.outcome
+    assert "no_safe_bibliographic_combination" not in series.reasons
+
+
+def test_a_source_without_the_article_pairs_its_series_with_the_article_form() -> None:
+    proposal = evaluate_report(
+        _bibliographic_report(
+            current_title=None,
+            providers=(
+                _source("hardcover", "edition-1", titles=("The Plain Work",)),
+                _source(
+                    "open_library",
+                    "edition-2",
+                    titles=("Plain Work",),
+                    series="Example Saga",
+                    sequence="2",
+                ),
+            ),
+        )
+    )
+
+    title = next(
+        value
+        for value in proposal.results
+        if value.destination is TargetDestination.TITLE
+    )
+    (offered,) = title.alternatives
+    assert "The Plain Work" == offered.value.value
+    assert offered.alternative_id in {
+        selection["alternative_id"]
+        for selection in _selections(proposal)
+        if selection["destination"] == "title"
+    }
 
 
 def test_no_safe_combination_leaves_affected_results_unresolved() -> None:

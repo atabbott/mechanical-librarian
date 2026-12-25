@@ -3,6 +3,8 @@
 - Status: accepted
 - Date: 2026-09-11
 - Issue: #1007
+- Amends: ADR-0021 (the universal combination requirement), ADR-0022 (the
+  candidate summary contract) and ADR-0025 (an ISBN-linked title exception)
 
 ## Context
 
