@@ -17,6 +17,9 @@ from mechanical_librarian.adapters.providers.itunes_search_metadata import (
     ITunesSearchPacer,
 )
 from mechanical_librarian.adapters.providers.visible_text import read_description
+from mechanical_librarian.application.failure_diagnostics import (
+    provider_attempt_diagnostics,
+)
 from mechanical_librarian.application.metadata_report import (
     CoverRedirects,
     MetadataDiscoveryPlan,
@@ -69,6 +72,7 @@ from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     audio_local_claims,
 )
+from tests.support.ebook_ladder import series_titled_ebook_plan
 from tests.support.metadata_report_doubles import single_track_audio_facts
 
 
@@ -591,6 +595,22 @@ def test_a_byte_identical_repeated_collection_stays_a_malformed_response() -> No
         "https://mzstatic.com.example.invalid/image/thumb/a/100x100bb.jpg",
         "http://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg",
         "https://is1-ssl.mzstatic.com:8443/image/thumb/a/100x100bb.jpg",
+        pytest.param(
+            "https://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg#cover",
+            id="fragment",
+        ),
+        pytest.param(
+            "https://is1-ssl.mzstatic.com/image\\thumb/a/100x100bb.jpg",
+            id="backslash",
+        ),
+        pytest.param(
+            "https://is1-ssl.mzstatic.com/image/thumb/a b/100x100bb.jpg",
+            id="space",
+        ),
+        pytest.param(
+            "https://is1-ssl.mzstatic.com/image/thumb/caf\u00e9/100x100bb.jpg",
+            id="non_ascii",
+        ),
     ),
 )
 def test_an_artwork_url_outside_the_closed_host_set_is_refused_with_a_typed_state(
@@ -1292,3 +1312,64 @@ def test_an_ebook_titled_with_its_series_matches_the_store_work_without_it() -> 
     assert WorkDispatchLineage.from_query(ladder[stripped]) == lane.dispatch_lineage
     assert lane.transformation_lineage is not None
     assert "band_parenthesized_series_name" == lane.transformation_lineage.production
+
+
+@pytest.mark.parametrize("collection", (1, 9_999_999_999_999))
+def test_a_kept_collection_states_its_own_cover_source(collection: int) -> None:
+    document = payload("itunes_search")
+    document["results"] = [{**document["results"][1], "collectionId": collection}]
+    _seen, handle = _recorder(_store(document))
+    result = _provider(handle).observe(work_plan())
+
+    (candidate,) = result.observation.candidates
+    assert f"itunes-collection-{collection}" == candidate.identity
+    (descriptor,) = result.cover_descriptors
+    assert descriptor.provenance is not None
+    assert candidate.identity == descriptor.provenance.edition_identity
+    assert descriptor.source_id == cover_source_id(
+        CoverSourceKind.ITUNES_SEARCH, f"itunes:collection:{collection}"
+    )
+
+
+def test_a_title_that_is_only_decoration_is_insufficient_and_sends_nothing() -> None:
+    seen, handle = _recorder()
+    observation = (
+        _provider(handle).observe(series_titled_ebook_plan("[retail]")).observation
+    )
+
+    assert [ProviderStatus.INSUFFICIENT_INPUT] == [
+        lane.status for lane in observation.lanes
+    ]
+    assert [] == seen
+
+
+def test_a_search_past_its_deadline_sends_nothing() -> None:
+    seen, handle = _recorder()
+    observation = _provider(handle).observe(work_plan(), deadline=0.0).observation
+
+    assert ProviderStatus.INCOMPLETE is observation.status
+    assert [] == seen
+
+
+def test_a_refused_search_is_reported_as_an_authentication_failure_alone() -> None:
+    _seen, handle = _recorder(_store({"errorMessage": "no"}, 401))
+    result = _provider(handle).observe(work_plan())
+
+    assert (FailureCategory.AUTHENTICATION,) == tuple(
+        value.category
+        for value in provider_attempt_diagnostics(
+            result.evidence.attempt_records, status=result.observation.status.value
+        )
+    )
+
+
+def test_a_long_retry_after_ends_the_search_and_is_held_for_recovery() -> None:
+    pacer, _slept = _paced()
+    seen, handle = _recorder(
+        _store({"errorMessage": "slow down"}, 429, **{"retry-after": "600"})
+    )
+    observation = _provider(handle, pacer=pacer).observe(work_plan()).observation
+
+    assert ProviderStatus.RATE_LIMITED is observation.status
+    assert 1 == len(seen)
+    assert 600 == pacer.retry_after_remaining("rate_limited")

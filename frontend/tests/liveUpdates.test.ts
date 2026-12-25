@@ -14,6 +14,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import {
   coalesceMilliseconds,
+  idlePreparationRefreshMilliseconds,
   invalidationKeys,
   libraryRefreshMilliseconds,
   ownerIdleMilliseconds,
@@ -22,6 +23,7 @@ import {
 } from '../src/liveInvalidation'
 import { createLiveUpdateStream, readLiveUpdate } from '../src/liveUpdates'
 import type { LiveUpdate } from '../src/liveUpdates'
+import { createLiveStream } from './fixtures'
 import {
   beginDecisionEcho,
   endDecisionEcho,
@@ -802,6 +804,92 @@ describe('live collection completion debt', () => {
     expect(h.query.state.isInvalidated).toBe(true)
     expect(h.reads).toHaveLength(1)
   })
+
+  it('reads Library for a frame that shares its burst with another topic', async () => {
+    const h = collectionHarness(true)
+    h.reads[0]?.resolve('initial')
+    await vi.waitFor(() => expect(h.query.state.fetchStatus).toBe('idle'))
+    h.emit()
+    h.send({ sequence: 2, subject: null, topic: 'activity' })
+    h.flush()
+    expect(h.reads).toHaveLength(2)
+  })
+
+  it('does not time the bound from a read of another topic', async () => {
+    const h = collectionHarness(true)
+    h.reads[0]?.resolve('initial')
+    await vi.waitFor(() => expect(h.query.state.fetchStatus).toBe('idle'))
+    const activity = vi.fn(() => Promise.resolve('entries'))
+    onTestFinished(
+      new QueryObserver(h.client, {
+        queryKey: ['activity'],
+        initialData: 'old entries',
+        staleTime: Infinity,
+        queryFn: activity,
+      }).subscribe(() => undefined),
+    )
+    h.send({ sequence: 1, subject: null, topic: 'activity' })
+    h.flush()
+    expect(activity).toHaveBeenCalledTimes(1)
+    h.elapse(coalesceMilliseconds)
+    h.emit()
+    h.flushCoalesced()
+    expect(h.reads).toHaveLength(2)
+  })
+
+  it('times the bound from an attention read a resync began', async () => {
+    const h = collectionHarness(true, ['attention', 'rail'])
+    h.reads[0]?.resolve('initial')
+    await vi.waitFor(() => expect(h.query.state.fetchStatus).toBe('idle'))
+    h.emit('resync')
+    h.flush()
+    expect(h.reads).toHaveLength(2)
+    h.elapse(400)
+    h.emit()
+    h.flushCoalesced()
+    expect(h.reads).toHaveLength(2)
+    expect(h.pendingDelays()).toEqual([libraryRefreshMilliseconds - 400])
+  })
+
+  it('settles a deferred decision echo with the read a resync takes', async () => {
+    const h = collectionHarness(true)
+    h.reads[0]?.resolve('initial')
+    await vi.waitFor(() => expect(h.query.state.fetchStatus).toBe('idle'))
+    beginDecisionEcho(h.client, CASE)
+    endDecisionEcho(h.client, CASE, [8])
+    h.send({ sequence: 8, subject: CASE, topic: 'library' })
+    h.emit('resync')
+    h.flush()
+    expect(h.reads).toHaveLength(2)
+    h.reads[1]?.resolve('after the decision')
+    await vi.waitFor(() => expect(h.query.state.data).toBe('after the decision'))
+    // Leaving the case owes nothing: the resync already read what it deferred.
+    settleDecisionEcho(h.client)
+    expect(h.reads).toHaveLength(2)
+  })
+
+  it('keeps a page warmed before a bounded frame stale when it settles after the refresh', async () => {
+    const h = collectionHarness(true)
+    h.reads[0]?.resolve('initial')
+    await vi.waitFor(() => expect(h.query.state.fetchStatus).toBe('idle'))
+    h.emit()
+    h.flush()
+    let warm: ((value: string) => void) | undefined
+    const next = ['library', 'all', 'next page']
+    prefetchBackgroundQuery(h.client, {
+      queryKey: next,
+      queryFn: () => new Promise<string>((resolve) => (warm = resolve)),
+    })
+    await vi.waitFor(() => expect(warm).toBeDefined())
+    h.elapse(coalesceMilliseconds)
+    h.emit()
+    h.flushCoalesced()
+    h.elapse(libraryRefreshMilliseconds)
+    h.flush()
+    warm?.('before the frame')
+    await vi.waitFor(() => expect(h.client.getQueryData(next)).toBe('before the frame'))
+    expect(h.client.getQueryState(next)?.isInvalidated).toBe(true)
+  })
 })
 
 class FakeEventSource {
@@ -881,6 +969,37 @@ describe('live update frames', () => {
     expect(readLiveUpdate(`"${'a'.repeat(600)}"`)).toBeNull()
   })
 
+  const frame = { sequence: 4, subject: null, topic: 'library' }
+  it.each([
+    ['a null frame', null],
+    ['an identity inside a list', { ...frame, subject: [CASE], topic: 'case' }],
+    ['text before an identity', { ...frame, subject: `../${CASE}`, topic: 'case' }],
+    ['text after an identity', { ...frame, subject: `${CASE}/evidence`, topic: 'case' }],
+  ])('refuses %s', (_, value) => {
+    expect(readLiveUpdate(JSON.stringify(value))).toBeNull()
+  })
+
+  it('refuses a frame longer than any the server sends', () => {
+    expect(readLiveUpdate(JSON.stringify(frame).padEnd(513))).toBeNull()
+  })
+
+  it('sends no frame to a listener that has unsubscribed', () => {
+    const { stream, source, received } = openStream()
+    const left: LiveUpdate[] = []
+    const leave = stream.subscribe((update) => left.push(update))
+    leave()
+    source.emit('activity', { sequence: 1, subject: null, topic: 'activity' })
+    expect(received).toHaveLength(1)
+    expect(left).toHaveLength(0)
+  })
+
+  it('has not been live when its first connection fails', () => {
+    const { stream, source } = openStream()
+    source.onerror?.()
+    expect(stream.state).toBe('degraded')
+    expect(stream.hasBeenLive).toBe(false)
+  })
+
   it('drops a position it has already seen and adopts one a restart hands back', () => {
     const { source, received } = openStream()
 
@@ -926,6 +1045,61 @@ describe('live update frames', () => {
     timers[0]?.()
     expect(sources).toHaveLength(2)
     expect(first.closed).toBe(true)
+  })
+})
+
+describe('a stream on the browser itself', () => {
+  const browserStream = () => {
+    vi.useFakeTimers()
+    const opened: { path: string; source: FakeEventSource }[] = []
+    vi.stubGlobal(
+      'EventSource',
+      class extends FakeEventSource {
+        constructor(path: string) {
+          super()
+          opened.push({ path, source: this })
+        }
+      },
+    )
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const stream = createLiveUpdateStream()
+    onTestFinished(() => {
+      stream.close()
+      vi.stubGlobal('EventSource', undefined)
+      vi.useRealTimers()
+    })
+    const show = (state: DocumentVisibilityState) => {
+      visibility.mockReturnValue(state)
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    return { stream, opened, show }
+  }
+
+  it('connects again five seconds after a refusal', () => {
+    const { opened } = browserStream()
+    expect(opened.map(({ path }) => path)).toEqual(['/api/v1/updates'])
+    const first = opened[0]?.source
+    if (first) first.readyState = 2
+    first?.onerror?.()
+    vi.advanceTimersByTime(4_999)
+    expect(opened).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(opened).toHaveLength(2)
+  })
+
+  it('holds no connection while the tab is hidden', () => {
+    const { stream, opened, show } = browserStream()
+    opened[0]?.source.onopen?.()
+    show('hidden')
+    expect(opened[0]?.source.closed).toBe(true)
+    expect(stream.state).toBe('connecting')
+    show('visible')
+    expect(opened).toHaveLength(2)
+  })
+
+  it('reads as down in a browser that has no event stream', () => {
+    expect(globalThis.EventSource).toBeUndefined()
+    expect(createLiveUpdateStream().state).toBe('degraded')
   })
 })
 
@@ -1211,6 +1385,167 @@ describe('a tab in the background (#2213)', () => {
     ])
     expect(queryClient.getQueryData(preparationInvalidationDebtKey)).toBe(true)
   })
+
+  // A tab whose stream has never opened, with an active preparation read.
+  const unopenedTab = () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tab = openBackgroundableStream({ after: 'e-2' })
+    const timers: (() => void)[] = []
+    const reads: { signal: AbortSignal; resolve: (value: string) => void }[] = []
+    onTestFinished(
+      new QueryObserver(client, {
+        queryKey: ['review-preparation'],
+        staleTime: Infinity,
+        queryFn: ({ signal }) => new Promise<string>((resolve) => reads.push({ signal, resolve })),
+      }).subscribe(() => undefined),
+    )
+    const stop = startOwnedLiveInvalidation(tab.stream, client, {
+      schedule: (run) => timers.push(run),
+      cancel: () => undefined,
+      observeActivity: () => () => undefined,
+      ...tab.visibility,
+    })
+    onTestFinished(() => {
+      stop()
+      tab.stream.close()
+      client.clear()
+    })
+    return {
+      ...tab,
+      client,
+      reads,
+      debt: () => client.getQueryData(preparationInvalidationDebtKey),
+      flush: () => timers.splice(0).forEach((run) => run()),
+    }
+  }
+
+  it('replaces a preparation read begun before the stream first opened', async () => {
+    const { client, sources, reads, debt } = unopenedTab()
+    let librarySignal: AbortSignal | undefined
+    void client
+      .query({
+        queryKey: ['library', 'all'],
+        queryFn: ({ signal }) => {
+          librarySignal = signal
+          return new Promise<string>(() => undefined)
+        },
+      })
+      .catch(() => undefined)
+    await vi.waitFor(() => expect(librarySignal).toBeDefined())
+    // Until the stream opens, that read is the only one the owner has.
+    expect(reads.map((read) => read.signal.aborted)).toEqual([false])
+    sources[0]?.onopen?.()
+    await vi.waitFor(() => expect(reads).toHaveLength(2))
+    expect(reads.map((read) => read.signal.aborted)).toEqual([true, false])
+    expect(librarySignal?.aborted).toBe(false)
+    expect(debt()).toBe(true)
+    reads[1]?.resolve('read while live')
+    await vi.waitFor(() => expect(debt()).toBe(false))
+  })
+
+  it('reads preparation on return while the stream has never opened', async () => {
+    const { client, sources, reads, debt, setHidden, flush } = unopenedTab()
+    sources[0]?.onerror?.()
+    reads[0]?.resolve('first')
+    await vi.waitFor(() =>
+      expect(client.getQueryState(['review-preparation'])?.fetchStatus).toBe('idle'),
+    )
+    setHidden(true)
+    setHidden(false)
+    flush()
+    expect(reads).toHaveLength(2)
+    expect(debt()).toBe(false)
+  })
+
+  it('pays preparation owed from before the bridge started', () => {
+    const client = new QueryClient()
+    client.setQueryData(preparationInvalidationDebtKey, true)
+    const read = vi.fn(() => new Promise<string>(() => undefined))
+    const unsubscribe = new QueryObserver(client, {
+      queryKey: ['review-preparation'],
+      initialData: 'before',
+      staleTime: Infinity,
+      queryFn: read,
+    }).subscribe(() => undefined)
+    const stop = startOwnedLiveInvalidation(createLiveStream(), client)
+    onTestFinished(() => {
+      stop()
+      unsubscribe()
+      client.clear()
+    })
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a tab the owner has stopped touching', () => {
+  const start = () => {
+    vi.useFakeTimers()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const stream = createLiveStream()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const stop = startOwnedLiveInvalidation(stream, client)
+    const observe = (queryKey: readonly string[]) => {
+      const read = vi.fn(() => Promise.resolve('current'))
+      onTestFinished(
+        new QueryObserver(client, {
+          queryKey,
+          initialData: 'before',
+          staleTime: Infinity,
+          queryFn: read,
+        }).subscribe(() => undefined),
+      )
+      return read
+    }
+    onTestFinished(() => {
+      stop()
+      client.clear()
+      vi.useRealTimers()
+    })
+    return {
+      stream,
+      observe,
+      pass: (milliseconds: number) => vi.advanceTimersByTimeAsync(milliseconds),
+      show: (state: DocumentVisibilityState) => {
+        visibility.mockReturnValue(state)
+        document.dispatchEvent(new Event('visibilitychange'))
+      },
+    }
+  }
+
+  it.each([
+    { topic: 'activity' as const, subject: null, queryKey: ['activity'] },
+    { topic: 'case' as const, subject: CASE, queryKey: ['review-case', CASE] },
+  ])('still reads a change to $topic at once', async ({ topic, subject, queryKey }) => {
+    const { stream, observe, pass } = start()
+    const read = observe(queryKey)
+    await pass(ownerIdleMilliseconds)
+    stream.announce({ sequence: 1, subject, topic })
+    await pass(coalesceMilliseconds)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads preparation once per period, counted again from the owner returning', async () => {
+    const { stream, observe, pass, show } = start()
+    const read = observe(['review-preparation'])
+    const burst = () => {
+      for (const sequence of [1, 2, 3])
+        stream.announce({ sequence, subject: null, topic: 'preparation' })
+    }
+    await pass(ownerIdleMilliseconds)
+    burst()
+    await pass(ownerIdleMilliseconds)
+    expect(read).toHaveBeenCalledTimes(0)
+    // Leaving and returning reads everything now and starts a new period.
+    show('hidden')
+    show('visible')
+    await pass(ownerIdleMilliseconds)
+    expect(read).toHaveBeenCalledTimes(1)
+    burst()
+    await pass(idlePreparationRefreshMilliseconds - ownerIdleMilliseconds)
+    expect(read).toHaveBeenCalledTimes(1)
+    await pass(coalesceMilliseconds)
+    expect(read).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('live invalidation', () => {
@@ -1296,6 +1631,12 @@ describe('live invalidation', () => {
     // Only a resync, which is the server admitting it cannot say what changed,
     // is answered by asking about everything.
     expect(invalidationKeys({ sequence: 1, subject: null, topic: 'resync' })).toHaveLength(10)
+  })
+
+  it('reads only cases again when many case frames were collapsed into one', () => {
+    expect(invalidationKeys({ sequence: 1, subject: null, topic: 'case' })).toEqual([
+      ['review-case'],
+    ])
   })
 
   it('reads whether a restore point is kept again on a resync, and on no frame', () => {

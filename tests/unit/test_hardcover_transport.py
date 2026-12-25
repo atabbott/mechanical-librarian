@@ -19,7 +19,11 @@ from mechanical_librarian.adapters.providers.hardcover_metadata import (
     HardcoverMetadataProvider,
     HardcoverPacer,
 )
+from mechanical_librarian.adapters.providers.retry_safety import (
+    IN_REQUEST_RETRY_AFTER_SECONDS,
+)
 from mechanical_librarian.application.failure_diagnostics import (
+    provider_attempt_diagnostics,
     provider_result_diagnostics,
 )
 from mechanical_librarian.application.metadata_report import (
@@ -32,6 +36,7 @@ from mechanical_librarian.application.provider_recovery_policy import (
 )
 from mechanical_librarian.domain.cover_evidence import CoverContextField
 from mechanical_librarian.domain.epub_inspection import DatePrecision
+from mechanical_librarian.domain.failure_diagnostics import FailureCategory
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
@@ -81,6 +86,22 @@ def test_hardcover_publication_field_preserves_supported_precision(
         ClaimKind.PUBLICATION_DATE,
         lexical,
     )
+
+
+@pytest.mark.parametrize(
+    ("stated", "expected"),
+    (
+        ("0-8044-2957-X", (FieldState.VALID, "080442957X")),
+        ("0306406153", (FieldState.MALFORMED, None)),
+        # Its digits still sum to a multiple of 11 with the X read as ten.
+        ("0306X00003", (FieldState.MALFORMED, None)),
+    ),
+    ids=("x_check_digit", "wrong_check_digit", "x_inside"),
+)
+def test_a_hardcover_isbn_10_is_kept_only_with_its_own_check_digit(
+    stated: str, expected: tuple[FieldState, str | None]
+) -> None:
+    assert expected == hardcover_metadata._field(ClaimKind.ISBN, stated)
 
 
 @pytest.mark.parametrize(
@@ -785,6 +806,28 @@ def test_hardcover_429_retries_only_valid_retry_after_and_graphql_never() -> Non
             "quota_exhausted",
             70_000.0,
         ),
+        pytest.param(
+            {"ratelimit": '"free";r=0;t=30, "daily";r=1;t=80000'},
+            "burst_throttled",
+            30.0,
+            id="burst_with_one_request_left_today",
+        ),
+        pytest.param(
+            {"ratelimit": '"free";r=9;t=1, "daily";r=0;t=1'},
+            "quota_exhausted",
+            1.0,
+            id="daily_quota_back_in_one_second",
+        ),
+        pytest.param(
+            {
+                "x-ratelimit-remaining": "9",
+                "x-ratelimit-daily-remaining": "0",
+                "x-ratelimit-daily-reset": "87400",
+            },
+            "quota_exhausted",
+            86_400.0,
+            id="daily_quota_back_in_a_whole_day",
+        ),
     ),
 )
 def test_hardcover_authoritative_rate_headers_record_exact_evidence(
@@ -822,6 +865,44 @@ def test_hardcover_authoritative_rate_headers_record_exact_evidence(
             "x-ratelimit-remaining": "0",
             "x-ratelimit-daily-remaining": "4999",
         },
+        pytest.param(
+            {"ratelimit": '"free";r=none;t=30, "daily";r=4999;t=80000'},
+            id="count_is_not_a_number",
+        ),
+        pytest.param(
+            {"ratelimit": ';r=0;t=30, "daily";r=4999;t=80000'},
+            id="policy_has_no_name",
+        ),
+        pytest.param(
+            {"ratelimit": 'free";r=0;t=30, "daily";r=4999;t=80000'},
+            id="policy_name_is_half_quoted",
+        ),
+        pytest.param(
+            {
+                "ratelimit": '"free";r=4;t=30, "daily";r=4999;t=80000, '
+                '"daily";r=0;t=70000'
+            },
+            id="daily_policy_stated_twice",
+        ),
+        pytest.param(
+            {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1030"},
+            id="no_daily_count",
+        ),
+        pytest.param(
+            {
+                "x-ratelimit-remaining": "9",
+                "x-ratelimit-daily-remaining": "0",
+            },
+            id="daily_quota_without_its_reset",
+        ),
+        pytest.param(
+            {
+                "x-ratelimit-remaining": "9",
+                "x-ratelimit-daily-remaining": "0",
+                "x-ratelimit-daily-reset": "1000",
+            },
+            id="daily_quota_already_reset",
+        ),
     ),
 )
 def test_hardcover_ambiguous_rate_headers_remain_generic(
@@ -968,6 +1049,59 @@ def test_a_lane_held_after_a_sibling_answered_waits_for_the_daily_reset() -> Non
         now=1_787_896_800,
         retry_after_remaining=pacer.retry_after_remaining,
     ) == ("quota_exhausted", 3_600)
+
+
+@pytest.mark.parametrize(
+    ("headers", "waited"),
+    (
+        (
+            {"retry-after": str(IN_REQUEST_RETRY_AFTER_SECONDS)},
+            float(IN_REQUEST_RETRY_AFTER_SECONDS),
+        ),
+        ({"ratelimit": '"free";r=0;t=30, "daily";r=4999;t=80000'}, 30.0),
+    ),
+    ids=("longest_retry_after", "burst_standing"),
+)
+def test_hardcover_waits_out_a_short_throttle_and_asks_again(
+    headers: dict[str, str], waited: float
+) -> None:
+    responses = [
+        httpx.Response(429, headers=headers),
+        httpx.Response(200, json=hardcover_envelope([], [])),
+    ]
+    delays: list[float] = []
+    provider = HardcoverMetadataProvider(
+        "catalogue",
+        httpx.Client(transport=httpx.MockTransport(lambda _: responses.pop(0))),
+        65_536,
+        clock=lambda: 0.0,
+        wall_clock=lambda: 1000.0,
+        sleep=delays.append,
+    )
+    observation = provider.observe(isbn_lookup((isbn_claim(),))).observation
+    assert ProviderStatus.NO_MATCH is observation.status
+    assert [waited] == delays
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    ((401, ProviderStatus.AUTHENTICATION), (403, ProviderStatus.AUTHORIZATION)),
+)
+def test_a_refused_hardcover_key_is_reported_as_authentication_alone(
+    code: int, status: ProviderStatus
+) -> None:
+    result = HardcoverMetadataProvider(
+        "catalogue",
+        httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(code))),
+        65_536,
+    ).observe(isbn_lookup((isbn_claim(),)))
+    assert status is result.observation.status
+    assert [(FailureCategory.AUTHENTICATION, False, 1)] == [
+        (value.category, value.retryable, value.count)
+        for value in provider_attempt_diagnostics(
+            result.evidence.attempt_records, status=status.value
+        )
+    ]
 
 
 def test_hardcover_pacer_shares_one_second_dispatch_starts() -> None:
