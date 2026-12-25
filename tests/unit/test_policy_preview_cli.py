@@ -61,7 +61,7 @@ def test_preview_composition_declares_only_the_preview_store() -> None:
             "current_resolved_policy_id",
             "enter_shadow_preview",
             "get_metadata_policy_draft",
-            "list_shadow_outcomes",
+            "list_shadow_sample",
             "metadata_policy_transition",
             "retry_metadata_policy_transition",
             "shadow_posture",

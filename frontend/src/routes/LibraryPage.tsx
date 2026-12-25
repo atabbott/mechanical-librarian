@@ -525,7 +525,9 @@ export default function LibraryPage({
     selectedRow?.link?.state === 'preparation_failed'
       ? unusedLinkNotice(unusedLinkLine(selectedRow.preparation, checkRetry))
       : linkChangedNotice
-  const pendingState = linkPending && linkPendingState(linkPending, preparationState.data)
+  const pendingState =
+    linkPending &&
+    linkPendingState(linkPending, preparationState.data, detail.data?.target.connection)
   const controller = useReviewDecisionController({
     reviewCaseId: selectedReviewCaseId,
     linkNotice,
