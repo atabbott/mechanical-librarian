@@ -2022,6 +2022,13 @@ brackets are GitHub issues.
   process holds the database, /health/owner answers needs_owner and Activity
   says writes are failing. The first pass that completes clears both; shorter
   faults and Audiobookshelf outages stay quiet (#2711).
+- Writes that keep failing are now reported. When the write worker's passes
+  have failed for 30 minutes on a fault that is not an Audiobookshelf outage,
+  such as a full or failing disk or a database another process keeps locked,
+  Activity says "Writes are failing" and `/health/owner` answers
+  `503 needs_owner`, so a monitor alerts you. Nothing is lost: the worker tries
+  again every few seconds, writes the waiting changes once the fault clears,
+  and its first successful pass ends the report (#2711).
 - On a large library, Library no longer recounts every prepared change each
   time it is opened. The check for write permission that it waits for reads
   only the counts it states, and opening Library no longer discards the count

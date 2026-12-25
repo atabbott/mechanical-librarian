@@ -25,10 +25,10 @@ const recoveryDispatchLabel: Record<ProviderRecoveryDispatchReason, string> = {
 
 // Writes that have failed for 30 minutes (#2711): the pill, then the status
 // heading and paragraph. Each is said here once.
-export const writesFailingPill = '[PLACEHOLDER] Writes failing'
-export const writesFailingHeading = '[PLACEHOLDER] Writes are failing'
+export const writesFailingPill = 'Writes failing'
+export const writesFailingHeading = 'Writes are failing'
 export const writesFailingParagraph =
-  "[PLACEHOLDER] Nothing has been written for 30 minutes because the database can't be used. Writes start again by themselves once it can. If this goes on, check the server's disk or restart Mechanical Librarian."
+  'Mechanical Librarian has not been able to use its own database for at least 30 minutes. Nothing is being written to Audiobookshelf. It tries again every few seconds, and writes the waiting changes once the database works. Check that the disk that holds /data has free space and that no other program has the database open.'
 
 // What most needs the owner, said once: the heading and paragraph name the
 // first condition that applies, in this order. A checking or failed library
