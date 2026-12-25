@@ -319,15 +319,15 @@ or other marks from the current title is never automatic. Neither is one that
 uses none of the current title's writing systems, such as "Chaika" or "The
 Seagull" for "Чайка". A title with no letters, such as "1984", is unaffected,
 and a title that only adds accents is a replacement. A title withheld for
-either reason still counts as a proposal, so if sources also propose a
-different replacement title, that one is not chosen for you either and you are
-asked to decide. Keeping the current title is unaffected: when sources support
-it, it is kept automatically, even if one source drops its accents.
+either reason still counts as a proposal, so a different replacement title
+beside it is not chosen either and you are asked to decide. Keeping the
+current title is unaffected: when sources support it, it is kept automatically,
+even if one source drops its accents.
 
 Ebook automatic title replacement has three qualified operations:
 
 - `isbn_creator_supported`: an ISBN linked to the work plus a complete ordered
-  creator match. Straight and curly apostrophes compare equal.
+  creator match. It never shortens "Stone Saga, Book 2" to its series' name.
 - `provider_consensus_noise`: exactly one local title with one reversible noise
   pattern, the identical clean title from at least two independent sources,
   and no dissent. A colon subtitle is chosen only when its suffix is kept as
@@ -471,7 +471,7 @@ Language names and codes are grouped before a choice is made, on both media
 language is written as one display name, such as "English" or "Chinese
 (Simplified)", whatever spelling the evidence used. A current value already
 spelled that way stays unchanged. A current value of the same language spelled
-another way, such as `en`, `EN`, `eng` or `en-GB`, is respelled
+another way, such as `en`, `en-GB` or "Deutsch", is respelled
 automatically, as a fill is, and never asks you. Codes are read in any letter
 case. The exception is an audiobook regional tag such as `en-GB` or `EN-GB`,
 which still asks: dropping the region is a replacement the audiobook
