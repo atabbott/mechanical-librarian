@@ -40,7 +40,6 @@ from mechanical_librarian.application.owner_link_preparation import (
     resettled_owner_link,
 )
 from mechanical_librarian.application.review_web import InspectCurrentReviewCase
-from mechanical_librarian.domain import proposal_set, reviewer_decision_summary
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
     CoverDesignation,
@@ -86,47 +85,16 @@ from tests.support.cover_producers import _preview
 from tests.support.genre_reports import publish_genre_case
 from tests.support.hardcover_evidence import books_envelope, hardcover_answer
 from tests.support.owner_link_audiobooks import (
+    _LEAD_EDITION,
     AUDIO_AUTHOR,
     AUDIO_TITLE,
+    LEAD_ASIN,
     _audio_report,
     _DescriptorObserver,
+    _ungated,
 )
 from tests.support.owner_links import LINKED_AUTHOR, LINKED_TITLE
 from tests.support.review_web_doubles import review_web_context
-
-LEAD_ASIN = "B0SYNL0NG3"
-
-
-_LEAD_EDITION = {
-    "id": 77,
-    "book_id": 4321,
-    "asin": LEAD_ASIN,
-    "audio_seconds": 58_200,
-    "image": None,
-    "language": None,
-    "contributions": [
-        {
-            "id": 7,
-            "contribution": "Author",
-            "author": {"id": 9, "name": AUDIO_AUTHOR},
-        },
-        {
-            "id": 8,
-            "contribution": "Narrator",
-            "author": {"id": 10, "name": "Ilsa Brandt"},
-        },
-    ],
-}
-
-
-def _ungated() -> ExitStack:
-    """Every shadow-first gate opened: the link's records count as any other."""
-    stack = ExitStack()
-    for module in (proposal_set, reviewer_decision_summary, cover_identity):
-        stack.enter_context(
-            mock.patch.object(module, "owner_link_reached", return_value=None)
-        )
-    return stack
 
 
 def _decisions(report: MetadataReport) -> dict[str, tuple[str, str]]:
