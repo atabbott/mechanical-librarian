@@ -1846,13 +1846,20 @@ def test_list_fill_add_replace_and_no_ops_preserve_exact_order() -> None:
     )
     added = _list_preview("genres", "add", ("Epic", "Existing"))
     assert ("Epic", "Existing", "Fantasy") == added.desired_value
-    for spaced in ("Young  Epic", "Young\u00a0Epic"):
-        kept = _list_preview("genres", "add", (spaced, "Fantasy", "Epic"))
-        assert ("no_op", "unchanged") == (kept.outcome, kept.reason)
     replaced = _list_preview("tags", "replace", ("Existing",))
     assert ("Fantasy", "Epic") == replaced.desired_value
     unchanged = _list_preview("tags", "add", ("Fantasy", "Epic"))
     assert ("no_op", "unchanged") == (unchanged.outcome, unchanged.reason)
+
+
+def test_a_member_held_in_another_stored_form_is_not_added_again() -> None:
+    """The library's own members stay as they are stored (#2670)."""
+    current = ["Young\u00a0Epic", "Slow  Burn", "Cafe\u0301 Noir"]
+    offered = {"kind": "list", "value": ["Young Epic", "Slow Burn", "Café Noir", "New"]}
+    assert project_f20_automatic_decision_value("tags", "add", offered, current) == {
+        "kind": "list",
+        "value": [*current, "New"],
+    }
 
 
 @pytest.mark.parametrize(
