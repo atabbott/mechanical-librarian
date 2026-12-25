@@ -524,6 +524,28 @@ def test_half_of_an_emoji_in_one_item_leaves_the_library_read(field: str) -> Non
         assert entries[0].source_fingerprint != whole[0].source_fingerprint
 
 
+@pytest.mark.parametrize(
+    "field", ("title", "subtitle", "tags", "genres", "description", "coverPath")
+)
+def test_half_of_an_emoji_in_a_list_row_leaves_the_library_read(field: str) -> None:
+    # Audiobookshelf's list row carries the same values as the detail, so the
+    # damage reaches the row's digest too (#2373).
+    broken = _item("item-1")
+    outer = field in {"tags", "coverPath"}
+    held = broken["media"] if outer else broken["media"]["metadata"]
+    held[field] = [_HALF] if field in {"tags", "genres"} else f"/{_HALF}"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/items"):
+            return json_answer({"total": 2, "results": [broken, _item("item-2")]})
+        asked = request.url.path == "/api/items/item-1"
+        return json_answer(broken if asked else _audiobookshelf(request))
+
+    entries = _call(_scan, handler)
+    assert [entry.item_id for entry in entries] == ["item-1", "item-2"]
+    assert entries[0].listing_digest != entries[1].listing_digest
+
+
 def test_half_of_an_emoji_in_an_author_leaves_only_that_item_unread() -> None:
     broken = _item("item-1")
     broken["media"]["metadata"]["authors"] = [{"name": _HALF}]

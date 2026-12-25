@@ -72,6 +72,11 @@ from mechanical_librarian.adapters.persistence.binding import (
     DatabaseState,
     _LinuxDatabaseBinding,
 )
+from mechanical_librarian.adapters.persistence.consent_libraries import (
+    ConsentLibraryIds,
+    bind_consent_library,
+    consent_library_changed,
+)
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     expand_cover_consideration,
 )
@@ -2319,8 +2324,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             [AuthoredDescriptionDecision], tuple[object, str | None]
         ],
         documents: ActivityDocuments,
+        consent_library_ids: Callable[[], ConsentLibraryIds | None] = lambda: None,
     ) -> None:
         super().__init__(connection, binding)
+        self._consent_library_ids = consent_library_ids
         self._review_case_accepts_authority = review_case_accepts_authority
         self.get_review_case = get_review_case
         self._validate_shadow_outcome_row = validate_shadow_outcome_row
@@ -4615,6 +4622,15 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 consent = EffectConsent.from_data(raw["consent"])
                 if consent.consent_id != consent_id:
                     raise FieldEffectError("persistence")
+                if consent_library_changed(
+                    self._connection,
+                    self._consent_library_ids(),
+                    consent.connection,
+                    consent.library,
+                ):
+                    # Given for the library Settings named before (#2418).
+                    lapsed.add((consent.connection, consent.library, "library_changed"))
+                    continue
                 if resolved_id is not None:
                     resolved = ResolvedMetadataPolicy.from_data(
                         json.loads(resolved_document)
@@ -7652,8 +7668,23 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     raise FieldEffectError("consent")
                 if member.consent.envelope_identity != self._consent_envelope_identity(
                     member.library
+                ) or consent_library_changed(
+                    self._connection,
+                    self._consent_library_ids(),
+                    member.connection,
+                    member.library,
                 ):
                     raise FieldEffectError("consent")
+                # Startup binds a permission an earlier build kept; this
+                # binds one it could not, at its first write (#2418).
+                bind_consent_library(
+                    self._connection,
+                    self._consent_library_ids(),
+                    member.connection,
+                    member.library,
+                    claimed_at,
+                    granted=False,
+                )
                 authority = member.authority
                 if authority.source == "persisted_review_case":
                     self._require_review_case_authority(member, authority)
