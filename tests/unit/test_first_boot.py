@@ -4,6 +4,7 @@ import os
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -897,3 +898,29 @@ def test_a_set_aside_folder_beside_any_other_entry_fails_closed(
     (tmp_path / other).touch(mode=0o600)
     with pytest.raises(FirstBootError):
         _select(tmp_path)
+
+
+@pytest.mark.parametrize("unreadable", ["", "private", "set-aside"])
+def test_an_unreadable_folder_is_not_an_unrecognised_volume(
+    tmp_path: Path, unreadable: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder first boot cannot list keeps its cause: the start must not
+    treat it as a volume to restore or empty (#2379)."""
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    (private / "provider-responses.sqlite").write_bytes(b"")
+    (private / "provider-responses.sqlite").chmod(0o600)
+    (tmp_path / "set-aside").mkdir(mode=0o700)
+    target = tmp_path / unreadable
+    listing = Path.iterdir
+
+    def iterdir(path: Path) -> Any:
+        if path == target:
+            raise PermissionError(13, "denied", str(path))
+        return listing(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    with pytest.raises(FirstBootError) as raised:
+        _select(tmp_path)
+    assert type(raised.value) is FirstBootError
+    assert isinstance(raised.value.__cause__, PermissionError)

@@ -142,8 +142,10 @@ EXPOSE 8443
 VOLUME ["/data"]
 # The image carries no curl and no wget, and gains neither: the probe is the
 # installed interpreter asking the server over loopback. `start-period` covers
-# the first-run store creation the entrypoint does before the server binds.
-HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --start-interval=5s \
+# what a start does before the server binds: the first-run store creation and
+# the whole-database check, which grows with the library (#2492). The first
+# passing probe ends it, so a quick start is healthy at once.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=600s --start-interval=5s \
     --retries=3 \
     CMD ["/opt/mechanical-librarian/bin/mechanical-librarian-container-health"]
 ENTRYPOINT ["/opt/mechanical-librarian/bin/mechanical-librarian-container"]

@@ -236,6 +236,21 @@ class LedgerRebuildRequired(PersistedStateRefusal):
         )
 
 
+class LedgerAltered(PersistedStateRefusal):
+    """A ledger object of this build's format is missing or stored
+    otherwise: the records were changed by hand or by another tool.
+
+    The container prints it as one line, in the words ``regenerate-derived``
+    uses for the same case (#2379).
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The database's records do not match this build, so nothing was "
+            "changed. Start the build that made it, or restore your backup of /data."
+        )
+
+
 class LedgerFromNewerBuild(PersistedStateRefusal):
     """The ledger is a later format than this build's: a newer build
     upgraded the database, so going back means that build or its restore
@@ -6089,6 +6104,7 @@ __all__ = [
     "ArtifactAuthorityError",
     "InspectionResult",
     "ItemInspectionError",
+    "LedgerAltered",
     "LedgerFromNewerBuild",
     "LedgerMigrationRequired",
     "LedgerRebuildRequired",
