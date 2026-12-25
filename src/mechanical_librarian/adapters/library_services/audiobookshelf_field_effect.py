@@ -205,6 +205,10 @@ class AudiobookshelfFieldEffectTarget:
             raise TargetServiceUnavailable(
                 "connection", "connection_unavailable"
             ) from error
+        except (httpx.InvalidURL, UnicodeError) as error:
+            raise TargetServiceUnavailable(
+                "destination", "unexpected_effect_behavior"
+            ) from error
         if status == 404:
             return None
         if status != 200:
@@ -318,11 +322,13 @@ class AudiobookshelfFieldEffectTarget:
             raise TargetServiceUnavailable(
                 "connection", "connection_unavailable"
             ) from error
-        except (httpx.HTTPError, httpx.InvalidURL) as error:
+        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as error:
+            # A body that cannot be decoded is already a `ValueError`; only a
+            # redirect or header httpx cannot use arrives as these two (#2583).
             raise TargetServiceUnavailable(
                 "destination", "unexpected_effect_behavior"
             ) from error
-        except (UnicodeError, ValueError, json.JSONDecodeError) as error:
+        except ValueError as error:
             raise TargetServiceUnavailable("destination", "field_unavailable") from error
         if (type(detail) is not dict or detail.get("id") != work_id
                 or detail.get("libraryId") != self._library_id
@@ -338,7 +344,7 @@ class AudiobookshelfFieldEffectTarget:
                 raise TargetServiceUnavailable(
                     "connection", "connection_unavailable"
                 ) from error
-            except (httpx.HTTPError, httpx.InvalidURL) as error:
+            except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as error:
                 raise TargetServiceUnavailable(
                     "destination", "unexpected_effect_behavior"
                 ) from error

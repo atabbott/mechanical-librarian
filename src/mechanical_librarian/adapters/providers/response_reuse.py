@@ -116,7 +116,7 @@ class ProviderResponseReuse:
         self._served: dict[int, str] = {}
         # The requests one of whose dispatches failed in this observation.
         self._failed: set[str] = set()
-        # When each request the source answered live was asked, by digest.
+        # When each request the source answered live was dated, by digest.
         self._answered: dict[str, int] = {}
 
     def digest(
@@ -146,7 +146,7 @@ class ProviderResponseReuse:
         The failed dispatch is in the live observation's accounting and
         diagnostics. A held answer would be served in its place, so a retried
         request is asked again until it succeeds at once. `gone_at_us` is when
-        it was asked if the source answered that it has no such record.
+        the source answered that it has no such record, if it did.
         """
         if gone_at_us is not None:
             self._answered[digest] = gone_at_us
@@ -176,12 +176,14 @@ class ProviderResponseReuse:
         the re-search found (#2529). A request that only failed, which an
         adapter may tolerate for an optional read, removes nothing.
 
-        A refused observation that asked nothing live removes every answer it
-        was served: one of them reads differently from when it was kept, and
-        would be refused the same way at every later reading.
+        A refused observation removes every answer it was served, unless a live
+        request failed and may be what was refused. Otherwise one of them reads
+        differently from when it was kept, and would be refused the same way at
+        every later reading.
         """
-        if refused and not self._answered and not self._failed:
-            for digest in sorted(set(self._served.values())):
+        served = set(self._served.values())
+        if refused and not self._failed - self._answered.keys() - served:
+            for digest in sorted(served):
                 self._store.discard(self._adapter, digest)
         held = tuple(row for row in self._held.values() if row[0] not in self._failed)
         kept = {digest for digest, _, _ in held}

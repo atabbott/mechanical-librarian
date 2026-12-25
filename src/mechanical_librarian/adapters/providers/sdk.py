@@ -368,7 +368,10 @@ class BoundedProviderSession:
                 # place next time, so none is kept.
                 if self._responses is not None:
                     gone = error.status is ProviderStatus.NO_MATCH
-                    self._responses.failed(digest, self._live_at_us if gone else None)
+                    self._responses.failed(
+                        digest,
+                        epoch_microseconds(self._clocks.wall_clock()) if gone else None,
+                    )
                 retries = self._bounds.retries_per_observation
                 can_retry = (
                     error.retryable
@@ -636,6 +639,8 @@ class BoundedProviderSession:
         self.attempt_count += 1
         if is_retry:
             self.retry_count += 1
+        assert self._responses is not None
+        self._responses.served(self.attempt_count, digest)
         # A body over its bound is refused as a declared length is, before any
         # of it is charged.
         if len(payload) > min(
@@ -647,8 +652,6 @@ class BoundedProviderSession:
                 ProviderStatus.OVERSIZED, category="response_oversized"
             )
         self._consume_response_bytes(len(payload))
-        assert self._responses is not None
-        self._responses.served(self.attempt_count, digest)
         try:
             return read(payload)
         except Exception:

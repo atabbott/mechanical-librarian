@@ -66,6 +66,7 @@ from tests.support.damaged_answers import (
     Handler,
     failing,
     json_answer,
+    mutated,
     mutating,
     redirect,
 )
@@ -461,7 +462,16 @@ def test_a_write_is_sent_only_over_the_value_the_plan_read(
 ) -> None:
     before, after = _WRITES[field]
     plan = _plan(field, before, after)
-    damaged = mutating(_audiobookshelf, random.Random(f"write:{field}:{seed}"))
+    # Half of the seeds damage the planned field itself, the rest any of the item.
+    item = _item("item-1")
+    held = item["media"] if field == "tags" else item["media"]["metadata"]
+    damaged = held if seed % 2 else item
+    changed = mutated(
+        random.Random(f"write:{field}:{seed}"),
+        {field: held[field]} if seed % 2 else item,
+    )
+    damaged.clear()
+    damaged.update(changed)
     read: list[bytes] = []
     writes: list[httpx.Request] = []
 
@@ -469,7 +479,7 @@ def test_a_write_is_sent_only_over_the_value_the_plan_read(
         if request.method != "GET":
             writes.append(request)
             return httpx.Response(200)
-        answer = damaged(request)
+        answer = json_answer(item)
         read.append(answer.content)
         return answer
 
@@ -487,11 +497,14 @@ def test_a_write_is_sent_only_over_the_value_the_plan_read(
         assert shown.value == before
 
 
-@pytest.mark.parametrize("field", ("subtitle", "tags", "genres", "description"))
+@pytest.mark.parametrize(
+    "field", ("subtitle", "tags", "genres", "description", "coverPath")
+)
 def test_half_of_an_emoji_in_one_item_leaves_the_library_read(field: str) -> None:
     broken = _item("item-1")
-    held = broken["media"] if field == "tags" else broken["media"]["metadata"]
-    held[field] = [_HALF] if field in {"tags", "genres"} else _HALF
+    outer = field in {"tags", "coverPath"}
+    held = broken["media"] if outer else broken["media"]["metadata"]
+    held[field] = [_HALF] if field in {"tags", "genres"} else f"/{_HALF}"
 
     def scan(first: object) -> Any:
         def handler(request: httpx.Request) -> httpx.Response:
@@ -504,7 +517,9 @@ def test_half_of_an_emoji_in_one_item_leaves_the_library_read(field: str) -> Non
     whole = scan(_item("item-1"))
     assert [entry.eligible for entry in entries] == [True, True]
     assert entries[1] == whole[1]
-    # A change to such a value still prepares the book again.
+    _call(_read_item, lambda _request: json_answer(broken))
+    # A change to such a value still prepares the book again. No change to tags
+    # alone does yet (#2374).
     if field != "tags":
         assert entries[0].source_fingerprint != whole[0].source_fingerprint
 
@@ -577,3 +592,35 @@ def test_a_library_redirect_to_no_address_is_a_lost_connection(location: str) ->
         with pytest.raises(TargetConnectionError) as caught:
             _call(call, lambda _request: redirect(location))
         assert caught.value.code == "unavailable"
+
+
+@pytest.mark.parametrize(
+    "location", UNUSABLE_REDIRECTS.values(), ids=UNUSABLE_REDIRECTS
+)
+@pytest.mark.parametrize("read", ("item", "cover", "cover_to_restore"))
+def test_a_redirect_to_no_address_holds_a_write_as_any_redirect_does(
+    read: str, location: str
+) -> None:
+    def disposition(address: str) -> tuple[str, str]:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if read == "cover" and not request.url.path.endswith("/cover"):
+                return json_answer(_audiobookshelf(request))
+            return redirect(address)
+
+        plan = _plan("title", *_WRITES["title"])
+        if read != "item":
+            plan = _plan("cover", None, _COVER)
+        with pytest.raises(TargetServiceUnavailable) as caught:
+            _call(
+                lambda factory: (
+                    _target(factory).read_cover_bytes(plan)
+                    if read == "cover_to_restore"
+                    else _target(factory).read(plan)
+                ),
+                handler,
+            )
+        return caught.value.scope, caught.value.reason
+
+    expected = ("destination", "unexpected_effect_behavior")
+    assert disposition("https://other.invalid/") == expected
+    assert disposition(location) == expected

@@ -3,6 +3,10 @@
 No answer may leave its adapter as an unexpected error, stop the book's report
 or its proposals, or read as "no match" when the service failed. A failing case
 is repeated from its id: the source, and the seed it names.
+
+Two known gaps are left out until they are settled: the invisible characters of
+#2581, and what #2585 lists, a 200 answer with no result list and a failed read
+of only the author's name.
 """
 
 from __future__ import annotations

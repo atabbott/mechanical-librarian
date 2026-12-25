@@ -708,39 +708,56 @@ def test_a_failed_research_leaves_what_is_held(
     store.close()
 
 
-@pytest.mark.parametrize("beside_live", (False, True))
+@pytest.mark.parametrize("beside", ("nothing", "live", "failed"))
 def test_a_held_answer_the_adapter_no_longer_reads_goes_live_next(
-    tmp_path: Path, beside_live: bool
+    tmp_path: Path, beside: str
 ) -> None:
     """An adapter may refuse a held body after the session read it. Kept, it
-    would be refused at every reading. A live request may be to blame when
-    there is one, so what is held then stands."""
+    would be refused at every reading. A live request that failed may be to
+    blame instead, so what is held then stands."""
     store, reuse = _held(tmp_path)
-    session = _session(_json({"value": 2}), reuse)
+    session = _session(_json({"value": 2}) if beside == "live" else _gone, reuse)
     assert _ask(session) == {"value": 1}
-    if beside_live:
+    if beside == "live":
         _ask(session, "other")
+    elif beside == "failed":
+        with pytest.raises(ProviderFailure):
+            _ask(session, "other")
     reuse.settle(False, refused=True)
-    assert _rows(store) == (1 if beside_live else 0)
+    assert _rows(store) == (1 if beside == "failed" else 0)
     store.close()
 
 
-def test_a_held_answer_refused_by_its_adapter_heals(tmp_path: Path) -> None:
+@pytest.mark.parametrize("lanes", ("work", "isbn_and_work"))
+def test_a_held_answer_refused_by_its_adapter_heals(tmp_path: Path, lanes: str) -> None:
+    """Also when the refusal sends the book's other lane out to ask live."""
+    plan = discovery_plan() if lanes == "work" else identifier_first_plan()
     store = _store(tmp_path)
-    assert _google(_volumes, store).observe(discovery_plan()).observation.status is (
-        ProviderStatus.CANDIDATES
-    )
+
+    def observed() -> set[ProviderStatus]:
+        observation = _google(_volumes, store).observe(plan).observation
+        return {observation.status, *(lane.status for lane in observation.lanes)}
+
+    well = observed()
+    assert ProviderStatus.CANDIDATES in well
+    assert ProviderStatus.MALFORMED not in well
     held = store._connection.execute(
         "SELECT digest,fetched_at_us FROM provider_responses"
     ).fetchall()
     # As if an older build had kept what this one cannot read.
     unread = b'{"error":{"code":503}}'
     store.commit("google_books", tuple((*row, unread) for row in held))
-    statuses = [
-        _google(_volumes, store).observe(discovery_plan()).observation.status
-        for _ in range(2)
-    ]
-    assert statuses == [ProviderStatus.MALFORMED, ProviderStatus.CANDIDATES]
+    assert ProviderStatus.MALFORMED in observed()
+    assert observed() == well
+    store.close()
+
+
+def test_a_held_answer_over_a_lowered_bound_goes_live_next(tmp_path: Path) -> None:
+    store, reuse = _held(tmp_path)
+    with pytest.raises(ProviderFailure):
+        _ask(_session(_never, reuse), maximum_bytes=4)
+    reuse.settle(False, refused=True)
+    assert _rows(store) == 0
     store.close()
 
 
@@ -755,6 +772,25 @@ def test_a_late_research_leaves_a_newer_answer(tmp_path: Path) -> None:
     late.settle(True)
     ordinary = _session(_never, ProviderResponseReuse(store, "open_library", False))
     assert _ask(ordinary) == {"value": 2}
+    store.close()
+
+
+def test_a_research_outlasts_a_read_that_overlapped_it(tmp_path: Path) -> None:
+    """What another book's reading kept while the re-search ran was asked for
+    before the source said that the record is gone."""
+    store, _ = _held(tmp_path)
+    late = ProviderResponseReuse(store, "open_library", True)
+    session = _session(_gone, late, wall=_WALL + 10)
+    with pytest.raises(ProviderFailure):
+        _ask(session, "other", classify=_missing)
+    overlapping = ProviderResponseReuse(store, "open_library", True)
+    _ask(_session(_json({"value": 1}), overlapping, wall=_WALL + 15))
+    overlapping.settle(True)
+    session._clocks = _clocks(_WALL + 20)
+    with pytest.raises(ProviderFailure):
+        _ask(session, classify=_missing)
+    late.settle(True)
+    assert _rows(store) == 0
     store.close()
 
 
