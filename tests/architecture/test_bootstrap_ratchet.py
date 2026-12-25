@@ -176,8 +176,9 @@ CEILING = {
     # close once served.
     # Then +12 since #2386's _file_mode_configuration names a missing file for
     # the four by-hand commands and #2380 opens review-activity's recovery
-    # store read-only: one helper, one keyword (straight-line wiring).
-    "composition.py": 3302,
+    # store read-only: one helper, one keyword (straight-line wiring). Then
+    # -15 since #2588 removed _store_first_preparation: the store answers itself.
+    "composition.py": 3287,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -194,8 +195,9 @@ DEF_COUNT = {
     # description identity to application. 103 since #1700 shared one
     # generation builder between the store and file modes. 104 since #2108's
     # _StoreRuntimeActivation.close, which closes the Activity facts file.
-    # 105 since #2386's _file_mode_configuration, a one-call helper.
-    "composition.py": 105,
+    # 105 since #2386's _file_mode_configuration, a one-call helper; 104 since
+    # #2588 removed one.
+    "composition.py": 104,
 }
 # Set to the measured size only by an owner review; lowered by a refactor
 # stage's own net change; raised only on the owner's instruction.
@@ -280,7 +282,7 @@ RESIDUAL: dict[str, int | None] = {
     # status the provider recovery rows: one keyword. 97 since #1700 moved
     # the generation's body to _compose_review_generation, shared with file
     # mode: what stays opens the store and reads its settings.
-    _C + "compose_store_runtime_generation": 97,
+    _C + "compose_store_runtime_generation": 93,
     # One generation's pipeline, guarded writes, Activity readers and review
     # application over an open repository, for the store and the configuration
     # file alike; all adapter construction (#1700, owner's instruction,

@@ -3604,7 +3604,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     @local_operation
     def has_first_boot_preparation(self) -> bool:
-        """Read explicit setup-origin scan identities without inferring store history."""
+        """Read whether setup's first preparation is still the one to show.
+
+        A scan setup started says so by its identity. A store with no scan at
+        all has not started one: a stop between saving setup and recording the
+        first scan leaves it so (#2588). A regeneration removes scans too, so
+        a store that has had one is not read that way.
+        """
         acknowledged = self._connection.execute(
             "SELECT first_boot_acknowledged FROM review_preparation_owner_control WHERE singleton=1"
         ).fetchone()
@@ -3613,6 +3619,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         rows = self._connection.execute(
             "SELECT scan_id,connection_name,library_name FROM review_preparation_scans"
         ).fetchall()
+        if not rows:
+            return (
+                self._connection.execute(
+                    "SELECT 1 FROM derived_regenerations LIMIT 1"
+                ).fetchone()
+                is None
+            )
         return any(
             is_first_boot_scan_id(scan_id, connection, library)
             for scan_id, connection, library in rows
