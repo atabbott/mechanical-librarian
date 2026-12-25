@@ -1534,10 +1534,12 @@ _UNDECOMPOSED_MARKS: Final = {
 def _mark_clusters(text: str) -> list[tuple[str, list[str]]]:
     """Each NFD base character with the combining marks that follow it.
 
-    Blank space reads as single spaces, so it never hides a dropped mark (#2670).
+    Blank space reads as single spaces, so it never hides a dropped mark (#2670),
+    and a spelling mark is not there at all, so it never splits a word.
     """
     clusters: list[tuple[str, list[str]]] = []
-    for character in unicodedata.normalize("NFD", " ".join(text.split())):
+    unmarked = " ".join(without_spelling_marks(text).split())
+    for character in unicodedata.normalize("NFD", unmarked):
         if not unicodedata.category(character).startswith("M"):
             lower = character.lower()
             plain = _UNDECOMPOSED_MARKS.get(lower)

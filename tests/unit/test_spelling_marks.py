@@ -113,7 +113,7 @@ def _item() -> dict[str, object]:
 _LIBRARY = LibraryConfiguration("books", "primary", "library-1", "ebook", "books", ())
 
 
-def test_the_marks_are_the_five_spelling_characters() -> None:
+def test_the_marks_are_the_eight_spelling_characters() -> None:
     assert sorted(SPELLING_MARKS) == [
         "\u00ad",
         "\u061c",
