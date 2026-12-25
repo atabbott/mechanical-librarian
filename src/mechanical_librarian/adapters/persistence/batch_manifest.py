@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import stat
 import sys
@@ -16,6 +17,9 @@ from mechanical_librarian.application.batch import (
     BatchError,
     parse_manifest,
 )
+
+# The name `create` writes under before it links the manifest's own name.
+_TEMPORARY = re.compile(r"\.batch-manifest-[0-9a-f]{32}")
 
 
 def _binding(path: Path) -> tuple[_LinuxDirectoryChain | None, int]:
@@ -81,7 +85,10 @@ def create(path: Path, raw: bytes) -> None:
             dst_dir_fd=parent,
             follow_symlinks=False,
         )
-        os.unlink(temporary, dir_fd=parent)
+        try:
+            os.unlink(temporary, dir_fd=parent)
+        except FileNotFoundError:
+            pass  # a `read` in between already finished this for us
         temporary = ""
         os.fsync(parent)
     except Exception:
@@ -100,6 +107,26 @@ def create(path: Path, raw: bytes) -> None:
             os.close(parent)
 
 
+def _finish_interrupted_create(
+    parent: int, descriptor: int, info: os.stat_result
+) -> os.stat_result:
+    """Remove the second name a `create` killed after its link left (#2539).
+
+    The manifest was complete and synced before it got its own name, so only
+    the temporary name is left to remove. Any other second name stays, and
+    `read` refuses it.
+    """
+    for name in os.listdir(parent):
+        if _TEMPORARY.fullmatch(name) is None:
+            continue
+        other = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if (other.st_dev, other.st_ino) == (info.st_dev, info.st_ino):
+            os.unlink(name, dir_fd=parent)
+            os.fsync(parent)
+            return os.fstat(descriptor)
+    return info
+
+
 def read(path: Path) -> bytes:
     chain = None
     parent = -1
@@ -115,6 +142,8 @@ def read(path: Path) -> bytes:
             dir_fd=parent,
         )
         info = os.fstat(descriptor)
+        if info.st_nlink == 2:
+            info = _finish_interrupted_create(parent, descriptor, info)
         if (
             not stat.S_ISREG(info.st_mode)
             or info.st_uid != os.geteuid()
