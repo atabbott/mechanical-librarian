@@ -55,7 +55,9 @@ disabled and reports how to recover.
 
 ## Release qualification
 
-All CI gates pass; upgrades from every supported prior release pass; a backup
+All CI gates pass; upgrades from every supported prior release pass
+(`scripts/upgrade_rehearsal.py`, once per release, with that release as
+`--previous-source-sha`); a backup
 and restore drill passes (`scripts/backup_restore_drill.py`, with the previous
 release as `--previous-source-sha`; when that release has the candidate's
 `DERIVED_VERSION` and `LEDGER_FORMAT_VERSION` its rollback case reports not

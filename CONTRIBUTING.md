@@ -198,6 +198,7 @@ one, so the table can be checked against the workflow.
 | Audiobookshelf field-effect qualification | maintainer-manual | `scripts/qualify_audiobookshelf_field_effect.py` |
 | Recoverability envelope | maintainer-manual | `scripts/recoverability_evaluator.py` |
 | Backup and restore drill: a backup taken and restored as the backups page says keeps every ledger row, and, given `--previous-source-sha`, an upgrade rolls back through its restore point | maintainer-manual | `scripts/backup_restore_drill.py` |
+| Upgrade rehearsal: an earlier build's volume starts on the candidate, keeps the owner's answers, and sends Audiobookshelf each waiting answer once and nothing else of the owner's | maintainer-manual | `scripts/upgrade_rehearsal.py` |
 | The release bundle installs on a clean Docker host | maintainer-manual | `scripts/check_fresh_install.py` |
 | Closing reference to an open issue, and the `tracking-exempt` exception | maintainer-manual | the trusted delivery controller, at preflight and again immediately before merge |
 | Documentation, changelog, ADR and security-review requirements | maintainer-manual | review |
@@ -224,6 +225,9 @@ The remaining maintainer-manual checks stay out of the gate for these reasons:
   first run, writes, a backup and a restore against a disposable
   Audiobookshelf; given `--previous-source-sha` it also builds that revision
   and rolls an upgrade back. That takes longer than any gate job. Its census, comparison and backup check run in the fast tier.
+- The upgrade rehearsal needs an image of an earlier build as well as the
+  candidate's, and two first runs against a disposable Audiobookshelf. Its
+  checks run in the fast tier.
 - The recoverability envelope is measured on a private 50-book corpus. The
   evaluator and its public synthetic input are tested in the fast tier.
 - The fresh-install check qualifies a release candidate's image and bundle,

@@ -2109,34 +2109,37 @@ def _source(sha: str) -> str:
     return resolved
 
 
-def drill(
-    source_sha: str,
-    previous_sha: str | None,
-    image: str | None,
-    previous_image: str | None,
-) -> dict[str, object]:
+def require_clean_checkout(source_sha: str) -> None:
     if _git("rev-parse", "HEAD") != _source(source_sha):
         raise DrillError("source_head_mismatch")
     if _git("status", "--porcelain"):
         raise DrillError("source_not_clean")
     if shutil.which("docker") is None:
         raise DrillError("docker_unavailable")
+
+
+def image_for(resources: _Resources, source_sha: str, image: str | None) -> str:
+    """The given image, checked to be ``source_sha``'s, or one built from it."""
+    if image is not None:
+        return _checked_image(image, source_sha)
+    return _build_image(resources, source_sha)
+
+
+def drill(
+    source_sha: str,
+    previous_sha: str | None,
+    image: str | None,
+    previous_image: str | None,
+) -> dict[str, object]:
+    require_clean_checkout(source_sha)
     resources = _Resources(uuid.uuid4().hex)
     started = time.monotonic()
     try:
-        candidate = (
-            _checked_image(image, source_sha)
-            if image is not None
-            else _build_image(resources, source_sha)
-        )
+        candidate = image_for(resources, source_sha, image)
         cases = [_backup_restore(resources, candidate)]
         if previous_sha is not None:
             previous_sha = _source(previous_sha)
-            previous = (
-                _checked_image(previous_image, previous_sha)
-                if previous_image is not None
-                else _build_image(resources, previous_sha)
-            )
+            previous = image_for(resources, previous_sha, previous_image)
             cases.append(_rollback(resources, previous, candidate))
     finally:
         resources.cleanup()
@@ -2155,6 +2158,17 @@ def drill(
             )
         },
     }
+
+
+def report_verdict(verdict: dict[str, object], path: Path | None) -> int:
+    """Print the verdict, write it to a new owner-only file, return the status."""
+    text = json.dumps(verdict, indent=2, sort_keys=True) + "\n"
+    if path is not None:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            output.write(text)
+    sys.stdout.write(text)
+    return 0 if verdict["passed"] else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -2181,15 +2195,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     except DrillError as error:
         verdict = {"schema": DRILL_SCHEMA, "passed": False, "failure": error.code}
-    text = json.dumps(verdict, indent=2, sort_keys=True) + "\n"
-    if options.output is not None:
-        descriptor = os.open(
-            options.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
-        )
-        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-            output.write(text)
-    sys.stdout.write(text)
-    return 0 if verdict["passed"] else 1
+    return report_verdict(verdict, options.output)
 
 
 if __name__ == "__main__":
