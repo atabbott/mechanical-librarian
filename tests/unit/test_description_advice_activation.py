@@ -3888,8 +3888,9 @@ def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
 
     DP1: the limit and the attempt read one clock here, as in production.
     One refused at the very end of the day may be recorded just after
-    midnight, so the day resumes a minute later and that one is asked too. Negative controls: an attempt that failed before
-    the first refusal, or a minute into the next day, is not asked again."""
+    midnight, so the day resumes a minute later and that one is asked too.
+    Negative controls: an attempt that failed before the first refusal, or a
+    minute into the next day, is not asked again."""
     from mechanical_librarian.application.description_advice import (
         DescriptionAdviceSettings,
         description_digest,
