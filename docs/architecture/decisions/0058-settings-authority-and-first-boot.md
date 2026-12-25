@@ -151,21 +151,32 @@ claim would imply.
 - Security review verifies secret permissions, backup guidance, CSRF/origin
   protection, and preserved contained-reviewer isolation.
 
-## Amendment: the application database is made aside (#2552)
+## Amendment: a stopped first start begins again (#2552, #2565)
 
 - Status: proposed
 
-The application database is made under a scratch name beside its own,
-`.metadata-report-creation-<32 hex digits>.sqlite`, and renamed to
-`application.sqlite3` once its schema is committed and its connection closed,
-all under the exclusive lock on its folder. A start stopped before the rename
-leaves no application database, only scratch files.
+**The application database is made aside.** It is made under a scratch name
+beside its own, `.metadata-report-creation-<32 hex digits>.sqlite`, and
+renamed to `application.sqlite3` once its schema is committed and its
+connection closed, all under the exclusive lock on its folder. A start stopped
+before the rename leaves no application database, only scratch files.
 
 The next start removes them under that lock before it classifies the volume,
 so such a volume counts as empty. It removes only a file with exactly that
 name, or that name with `-journal`, that is the runtime user's own regular
 `0600` file with no other link. Anything else stays, and a volume that is not
 empty still fails closed.
+
+**Start preparation can be pressed again.** It makes the runtime's stores and
+folders before the transaction that saves setup as complete. So beside a setup
+that is not complete, first boot also accepts what it makes:
+
+- `private/provider-recovery.sqlite`, and a `-journal` only beside it, each
+  the runtime user's own regular file that no one else can write;
+- `artifacts/`, `private/cover-recovery/` and `private/retained-covers/`, each
+  the runtime user's own empty `0700` folder.
+
+Setup then resumes with every answer kept. Anything else still fails closed.
 
 An `application.sqlite3` that an earlier build left half made is refused as
 before and needs a clean rebuild.

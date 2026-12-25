@@ -1067,6 +1067,10 @@ brackets are GitHub issues.
   start removes what a stopped one left, and a session database left empty is
   made again. A volume an earlier build left this way is still refused and
   must be emptied (#2552).
+- Stopping the container while **Start preparation** is being saved no longer
+  leaves a volume that every later start refuses. Setup resumes with every
+  answer kept, and you press Start preparation again. A volume an earlier
+  build left this way resumes too (#2565).
 - When only the last step of an upgrade's commit fails, the upgrade reports
   what the database keeps: rolled back and unchanged, or saved and not
   finished closing, as a saved run is (#2415).
