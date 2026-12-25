@@ -6238,6 +6238,12 @@ def _activity_read_after_short_delete_journal_convoy(
     method_name: str,
     call: Callable[[SQLiteMetadataReportRepository], object],
 ) -> object:
+    """Read while a commit waits, and let it finish at the read's second attempt.
+
+    The retry is what is proved here, so its window is widened past any
+    runner's delay. The shipped window's bound has its own test, above.
+    """
+
     reader_a = open_repository(
         effects.database_path,
         create=False,
@@ -6253,15 +6259,18 @@ def _activity_read_after_short_delete_journal_convoy(
     reader_c.configure_activity_page_reader()
     writer_ready = threading.Event()
     writer_committed = threading.Event()
-    first_attempt = threading.Event()
+    retried = threading.Event()
     writer_errors: list[BaseException] = []
     attempts = [0]
     projection = reader_c._field_effect_activity
+    assert projection._activity_page_busy_retry_seconds > 0
+    projection._activity_page_busy_retry_seconds = 30.0
     original = getattr(projection, method_name)
 
     def counted(*arguments, **keywords):
         attempts[0] += 1
-        first_attempt.set()
+        if attempts[0] >= 2:
+            retried.set()
         return original(*arguments, **keywords)
 
     def pending_writer() -> None:
@@ -6282,11 +6291,10 @@ def _activity_read_after_short_delete_journal_convoy(
             connection.close()
 
     def release_reader() -> None:
-        # The convoy is held from the first attempt, not from when this thread
-        # started: on a loaded runner the read can begin later than any fixed
-        # delay, find the lock already gone, and never need the retry.
-        first_attempt.wait(5)
-        time.sleep(0.2)
+        # The convoy is held until the read has come back for a second attempt,
+        # not for a fixed time: a loaded runner can begin the read after any
+        # delay and never need the retry, or commit too late for its window.
+        retried.wait(20)
         reader_a._connection.rollback()
 
     writer = threading.Thread(target=pending_writer)
@@ -6304,10 +6312,9 @@ def _activity_read_after_short_delete_journal_convoy(
             assert writer_ready.wait(1)
             _await_pending_writer(effects.database_path)
             release.start()
-            started = time.monotonic()
             result = call(reader_c)
-            elapsed = time.monotonic() - started
         finally:
+            retried.set()
             if reader_a._connection.in_transaction:
                 reader_a._connection.rollback()
             release.join(2)
@@ -6317,7 +6324,6 @@ def _activity_read_after_short_delete_journal_convoy(
     assert writer_errors == []
     assert writer_committed.is_set()
     assert attempts[0] >= 2
-    assert elapsed < 1
     return result
 
 
