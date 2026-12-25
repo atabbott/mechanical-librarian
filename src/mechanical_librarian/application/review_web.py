@@ -111,6 +111,7 @@ from mechanical_librarian.domain.metadata_report import (
     owner_link_facts_from_data,
     recording_variant_conflict,
 )
+from mechanical_librarian.domain.offer_without_asking import OfferRule
 from mechanical_librarian.domain.owner_link import (
     OwnerLink,
     OwnerLinkError,
@@ -127,6 +128,8 @@ from mechanical_librarian.domain.owner_settings import (
 from mechanical_librarian.domain.proposal_set import (
     audiobook_review_scope,
     canonical_target_fields,
+    case_series_names,
+    subtitle_restates_series,
 )
 from mechanical_librarian.domain.review_browse import (
     CaseBrowseFacts,
@@ -147,6 +150,7 @@ from mechanical_librarian.domain.review_case import (
     level_offer_destinations,
 )
 from mechanical_librarian.domain.review_field_classification import (
+    OfferReason,
     ReviewFieldCause,
     ReviewFieldClassification,
     classify_review_field,
@@ -344,6 +348,9 @@ class CurrentReviewCaseSnapshot:
     # choice that only trims or extends (#1253), a populated subjective value
     # a fill-only option keeps, and tags while their option is off (#1310).
     settled_choice_destinations: tuple[str, ...] = ()
+    # Each field an offer rule offers without asking, and the rule, as the
+    # persisted field facts state it (#2252).
+    offer_rules: tuple[tuple[str, OfferRule], ...] = ()
     # The destinations the case's evaluated policy keeps, read live through
     # the same predicate: tags while their option is off, and a floor-passing
     # subjective value a fill-only option keeps. A fill's fact is always
@@ -1501,6 +1508,9 @@ def _classify_field(
     # A description every source repeats offers its choices only beside
     # description advice (`_field`): optional, never attention (#1905).
     repeated = preserved_description(proposal) and bool(actions)
+    # A choice no offered value answers is optional too: neither the choice
+    # nor an abstention asks about it, while a pause still does (#2252).
+    offer = dict(snapshot.offer_rules).get(destination)
     # The measured stage's decision over a current comparison: a suggested
     # switch is optional work, never attention, and a hold (a title naming
     # another book, or a current cover whose sources do) asks (#1363 S9,
@@ -1555,6 +1565,7 @@ def _classify_field(
                     policy_attention_destinations=snapshot.policy_attention_destinations,
                     settled_choice_destinations=snapshot.settled_choice_destinations,
                     cover_suggested=cover_optional,
+                    offer_rule=offer,
                 )
             )
             or (
@@ -1574,7 +1585,9 @@ def _classify_field(
             else "abstention"
             # A repeated description is optional, never attention, so neither
             # an abstention nor a pause asks about it (#1905).
-            if destination in snapshot.shadow_abstention_destinations and not repeated
+            if destination in snapshot.shadow_abstention_destinations
+            and not repeated
+            and offer is None
             else None
             if automatic_decision is None
             else str(automatic_decision["outcome"])
@@ -1608,7 +1621,10 @@ def _classify_field(
                 actions,
                 cover_admits=cover_admits,
                 cover_preparation_available=cover_preparation_available,
-                optional=policy_settled or single_source or cover_optional,
+                optional=policy_settled
+                or single_source
+                or cover_optional
+                or offer is not None,
             )
         ),
         changeable=bool(actions) or owner_entry,
@@ -1620,6 +1636,7 @@ def _classify_field(
         kept_by_fill_policy=policy_settled and destination != "tags",
         kept_by_tags_off=policy_settled and destination == "tags",
         single_source=single_source,
+        offer_rule=_offer_reason(context, proposal, offer),
         pin=pin,
         repeated_description=repeated,
         # The record's earlier answer holds the field against Automatic and
@@ -2572,6 +2589,7 @@ class InspectCurrentReviewCase:
             # The fields Book matching's level offer substitutes: the offer
             # `_read` composed and validated from this snapshot (#1355).
             substituted = level_offer_destinations(snapshot.level_offer_document)
+            offered_without_asking = {name for name, _ in snapshot.offer_rules}
             policy = ResolvedMetadataPolicy.from_data(
                 json.loads(snapshot.resolved_policy_document)
             )
@@ -2638,6 +2656,15 @@ class InspectCurrentReviewCase:
                     destination in substituted
                     and field["manual_required"] is True
                     and field["decision_actions"]
+                ):
+                    continue
+                # A field an offer rule names gives its one reason why it
+                # does not ask; why Automatic withheld a value would repeat it
+                # or contradict it (#2252). A paused field still asks, so it
+                # keeps the line.
+                if (
+                    destination in offered_without_asking
+                    and field["classification"] == "owner_choosable"
                 ):
                     continue
                 withheld, field["automatic_withheld_condition"] = _automatic_withheld(
@@ -5072,6 +5099,38 @@ def _kept_cover(proposal: dict[str, object]) -> bool:
     return proposal["destination"] == "cover" and "current_cover_verified" in reasons
 
 
+def _offer_reason(
+    context: _ReviewCaseReadContext,
+    proposal: dict[str, object],
+    offer: OfferRule | None,
+) -> OfferReason | None:
+    """The sentence an offer rule's field reads by (#2252).
+
+    The facts store a one-source subtitle that only restates the series as
+    `subtitle_single_source`, because they read no report; the page holds the
+    case's report and proposal set, so it says which, by the same test the
+    automatic subtitle guard reads (`subtitle_restates_series`).
+    """
+    if offer != "subtitle_single_source":
+        return offer
+    result = proposal["result"]
+    assert type(result) is dict
+    alternatives = result["alternatives"]
+    assert type(alternatives) is list
+    values = [
+        alternative["value"].get("value")
+        for alternative in alternatives
+        if alternative["assessment"] != "preserves_target"
+        and type(alternative["value"]) is dict
+    ]
+    if len(values) == 1 and subtitle_restates_series(
+        values[0],
+        case_series_names(context.report, context.case.proposal_set),
+    ):
+        return "subtitle_restates_series"
+    return offer
+
+
 def _single_source_choice(proposal: dict[str, object]) -> bool:
     """One uncorroborated source proposes the only alternative (#1310).
 
@@ -5102,6 +5161,7 @@ def _needs_attention(
     policy_attention_destinations: tuple[str, ...] = (),
     settled_choice_destinations: tuple[str, ...] = (),
     cover_suggested: bool = False,
+    offer_rule: OfferRule | None = None,
 ) -> bool:
     """Whether one proposal is the owner's to answer rather than settled.
 
@@ -5115,7 +5175,10 @@ def _needs_attention(
     a populated subjective value a fill-only option keeps and tags while their
     option is off; the facts read those options, so the detail passes their
     settled destinations (#1310). A value only one uncorroborated source
-    proposes is not queued either (#1310).
+    proposes is not queued either (#1310), nor is a choice an offer rule
+    names, as its facts read it; a subtitle that only repeats the title also
+    leaves the title, subtitle and series combination's manual review
+    (#2252, ADR-0097).
     """
     result = proposal["result"]
     assert type(result) is dict
@@ -5131,9 +5194,15 @@ def _needs_attention(
             and not _single_source_choice(proposal)
             and proposal["destination"] not in settled_choice_destinations
             and not cover_suggested
+            and offer_rule is None
         )
-        or proposal["manual_required"] is True
-        or "no_safe_bibliographic_combination" in reasons
+        or (
+            (
+                proposal["manual_required"] is True
+                or "no_safe_bibliographic_combination" in reasons
+            )
+            and offer_rule != "subtitle_repeats_title"
+        )
     )
 
 

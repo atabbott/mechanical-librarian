@@ -490,6 +490,43 @@ _COVER_DUE_SQL = (
     "json_extract(consideration.document,'$.replay_reference') IS NOT :replay) "
     "OR " + _FAILED_ANSWER_DUE_SQL + ")"
 )
+# Whether the current comparison `consideration` was made while a source was
+# still answering for its report and no source is answering now, even one
+# that ended by failing (#2268). The live test is the bound currentness
+# function read against the comparison's own replay reference, so only a
+# change in the sources answering, or a document that grants nothing, makes
+# it inactive. A comparison made while sources answered is never read by the
+# cover check, and a failed retry makes no new report, so without this its
+# work is not compared again until the owner asks.
+_ANSWERING_ENDED_SQL = (
+    "(json_extract(consideration.currentness_document,'$.provider_fetching') IS 1 "
+    "AND ml_cover_consideration_current(consideration.currentness_document,"
+    "json_extract(consideration.currentness_document,'$.replay_reference'))=0)"
+)
+
+
+def _cover_check_waits(connection: sqlite3.Connection, review_case_id: str) -> bool:
+    """Whether case ``review_case_id`` owes the cover check a chosen cover
+    (`cover_answer_owed`) that waited on its current comparison, made while
+    a source was still answering, and that source has ended
+    (`_ANSWERING_ENDED_SQL`): its work is projected again, which compares
+    the cover once more and runs the check (#2268). The comparison that
+    follows is made with no source answering, so it waits on nothing and
+    the work is compared once. Imported here: the check reads Book
+    matching's level, whose module imports the schema."""
+    from mechanical_librarian.adapters.persistence.cover_question_check import (
+        cover_answer_owed,
+    )
+
+    return connection.execute(
+        "SELECT 1 FROM current_cover_considerations pointer "
+        "JOIN cover_considerations consideration "
+        "ON consideration.consideration_id=pointer.consideration_id "
+        "WHERE pointer.review_case_id=? AND " + _ANSWERING_ENDED_SQL,
+        (review_case_id,),
+    ).fetchone() is not None and cover_answer_owed(connection, review_case_id)
+
+
 # The current case works with the current comparison of their case as
 # `consideration`.
 _CURRENT_COVER_WORK_SQL = (
@@ -1976,8 +2013,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
 
         It stays complete while its current case or answer stands, is projected
         again for a pending description or a cover compared under another
-        policy, due again (`_COVER_DUE_SQL`) or asked again by the owner
-        (`cover_answer_due`) when its ProposalSet has
+        policy, due again (`_COVER_DUE_SQL`), asked again by the owner
+        (`cover_answer_due`) or owing a chosen cover a check that waited on
+        a source now ended (`_cover_check_waits`) when its ProposalSet has
         anything actionable (a kept case asks no advice), and is otherwise
         admitted again. Returns its stage, state, outcome and case.
         """
@@ -2052,6 +2090,16 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 },
             ).fetchone()
             is not None
+        )
+        # A chosen cover whose check waited on a source that has since
+        # ended is compared again (#2268). Only with the live replay
+        # reference: discovery read it by composing the cover service over
+        # this store, which binds the live test of the sources answering.
+        stale_cover = stale_cover or (
+            pointer_matches
+            and review_case_id is not None
+            and replay is not None
+            and _cover_check_waits(self._connection, review_case_id)
         )
         # A case kept for a recent write goes back to admission once
         # the write is 30 days old, which retires it (#1523).

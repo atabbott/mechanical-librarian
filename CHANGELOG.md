@@ -885,6 +885,12 @@ brackets are GitHub issues.
   prepared. Some changes prepare every book with something to review, such as
   an upgrade that reads the library again or a new adviser. Turn the switch off
   first if you do not want that (#2229).
+- **Derived regeneration required.** Four kinds of field no longer ask you and
+  stay choosable on the work's page: an empty ebook ISBN with two or more
+  editions offered, an audiobook ASIN a source confirms (also under Ask me),
+  an audiobook's existing publication date, and an empty subtitle only one
+  source offers. A value only one source suggests no longer asks while
+  Automatic is on either (#2252).
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 
@@ -1039,6 +1045,25 @@ brackets are GitHub issues.
 - When only the last step of an upgrade's commit fails, the upgrade reports
   what the database keeps: rolled back and unchanged, or saved and not
   finished closing, as a saved run is (#2415).
+- A cover you chose that is not yet written is checked when its work is
+  read again and covers are compared. Some readings compare no covers,
+  for example when the work is kept unchanged because it was written to
+  recently. After such a reading Covers still showed Your choice, though
+  nothing had checked it, nothing was written and you were not asked. Covers
+  now does not show it as your choice while the work's current reading
+  compares no covers. The choice is kept, and the next reading that offers
+  covers checks it. A work read again while a source was still answering
+  also had its cover compared before that source finished, and that
+  comparison does not check your choice. If the source's retry then failed,
+  no new reading came, and Covers kept showing Your choice until you pressed
+  Try again on the cover. A source waiting for its next retry is not
+  answering. The first library scan that finds no source answering for
+  that work now compares its cover once more, which keeps your choice or
+  asks again. It does this once, not at every scan (#2268).
+- Adding a library in Settings while preparation is paused no longer stops
+  preparation or, on an install that has prepared before, leaves the app
+  reporting its database as unavailable or incompatible at the next start.
+  The added library now waits until preparation is resumed (#2471).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its
@@ -1103,20 +1128,28 @@ brackets are GitHub issues.
   suggested the cover it ranked first, which could be a different picture.
   This changes suggestions only: no release yet replaces such a cover without
   your choice (#2381).
+- An EPUB whose ZIP directory can be read two ways is now refused as
+  malformed before any member is read, instead of being read inconsistently
+  or ending as an internal failure. That covers an archive with a second
+  directory record that its end record does not ask for, and a member listed
+  under two different names. Ordinary and ZIP64 archives read as before
+  (#2403).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
   which opens the key box. Keep current key closes it again (#2142).
 - Pressing Enter in the key box of setup's AI advice step now checks the key,
   as Check key does (#2142).
-- A source that asks to wait longer than a minute is no longer asked again
-  within seconds. The request stops, and recovery waits as long as the source
-  asked, up to a day, before it tries that source again (#2432).
 - A value you accepted is now written while automatic decisions are paused or
   suspended, even when an automatic write was already queued. That write used
   to be tried first and refused, and nothing behind it went out. It now waits
   until Automatic is resumed or recovered, holds no other write back, and is
   not counted among the writes Activity shows as ready (#2338).
+- When a source answers a request by asking to wait longer than a minute,
+  that request now stops instead of retrying within seconds. Recovery waits
+  as long as the source asked, up to a day, before it tries that source again;
+  a retry already scheduled keeps its time. Other lookups still go to the
+  source at its usual pace (#2432).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
@@ -1134,13 +1167,6 @@ brackets are GitHub issues.
   some answers failed once, the retry an hour later no longer leaves the app
   reporting its database as unavailable or incompatible at the next start;
   it opens normally (#2350).
-- Scan now pressed while some of a library's books are being prepared again,
-  for example after Resume, is no longer silently dropped when that library
-  was scanned three times in an earlier run. The app also no longer reports
-  its database as unavailable or incompatible at its next start after Scan
-  now on a finished library with a failed book while another library is
-  still being prepared, or after a library's preparation finishes or is
-  queued again by Resume in the same second as its previous finish (#2417).
 - Three cases no longer leave Mechanical Librarian stopping at every start
   with `first boot state is unavailable`, which also kept you from opening
   Settings. One was pressing Scan now on a library with a failed cover
@@ -1159,6 +1185,13 @@ brackets are GitHub issues.
   matching around a failed book, or a book going stale while Scan now waits.
   Installs stopped by the same-second case or an ended run's unfinished book
   now open; others are not repaired (#2479-#2482, #2434).
+- Scan now pressed while some of a library's books are being prepared again,
+  for example after Resume, is no longer silently dropped when that library
+  was scanned three times in an earlier run. The app also no longer reports
+  its database as unavailable or incompatible at its next start after Scan
+  now on a finished library with a failed book while another library is
+  still being prepared, or after a library's preparation finishes or is
+  queued again by Resume in the same second as its previous finish (#2417).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
@@ -1541,6 +1574,15 @@ brackets are GitHub issues.
   everything they loaded. On amd64 a start fell from about 4.7 s to 1.8 s, a
   health check from 1.3 s to 0.4 s and an ebook reader's start from 0.8 s to
   0.2 s. The image is about 53 MB larger (#2324).
+- A scheduled scan that comes due while the database is busy with another
+  task, such as opening the Activity page on a library with a very long
+  history right after the app starts, is tried again a moment later.
+  Before, preparation stopped for every library until a restart (#2463).
+- The server starts sooner on a large library: its check of the whole database
+  at start no longer reads a work's stored report, case, proposals and outcomes
+  again for each field left unchanged. Every check still runs, and a damaged
+  database is refused as before. On a synthetic library of 10,000 works the
+  server was live in about 155 seconds instead of about 220 (#2368).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

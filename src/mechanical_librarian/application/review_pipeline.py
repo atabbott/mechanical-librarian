@@ -37,6 +37,7 @@ __all__ = [
     "ReviewSuccessorHeld",
     "ReviewPipelineError",
     "ReviewPipelineGuardContention",
+    "ReviewPipelineScanRequestContention",
     "ReviewPipelineRepository",
     "ReviewPreparationPipeline",
     "ReviewPreparationSupervisor",
@@ -132,6 +133,19 @@ class ReviewPipelineGuardContention(ReviewPipelineError):
         super().__init__("contention")
 
 
+class ReviewPipelineScanRequestContention(ReviewPipelineError):
+    """A scan request lost the database writer lock and changed nothing.
+
+    A repository raises this only once the request's transaction has rolled
+    back and released its scope, so the stored scans are exactly as they were.
+    The scheduler asks again on its next pass instead of latching for
+    recovery (#2463); any other caller sees an ordinary refused request.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("contention")
+
+
 class ReviewSuccessorHeld(ReviewPipelineError):
     """A staged successor cannot run yet, though nothing about it failed.
 
@@ -167,6 +181,17 @@ def _log_claim_contention() -> None:
     try:
         sys.stderr.write(
             '{"code":"contention","event":"preparation_claim_contended",'
+            '"level":"warning"}\n'
+        )
+    except Exception:
+        pass
+
+
+def _log_scan_request_contention() -> None:
+    """Record one value-free scheduled scan request retry; a failing sink cannot stop the lane."""
+    try:
+        sys.stderr.write(
+            '{"code":"contention","event":"preparation_scan_request_contended",'
             '"level":"warning"}\n'
         )
     except Exception:
@@ -2412,7 +2437,17 @@ class ReviewPreparationSupervisor:
                         with self._scan_retry_lock:
                             count = self._scan_retries.get((connection, library), 0)
                             self._scan_retries[(connection, library)] = count + 1
-                    requested = self._pipeline.request(connection, library)
+                    try:
+                        requested = self._pipeline.request(connection, library)
+                    except ReviewPipelineScanRequestContention:
+                        # A writer held the lock and nothing changed, so the
+                        # next pass asks again (#2463).
+                        _log_scan_request_contention()
+                        if retrying:
+                            with self._scan_retry_lock:
+                                self._scan_retries[(connection, library)] = count
+                        next_schedule_at = now + 1
+                        break
                     if retrying and requested.state == "completed_with_failures":
                         # The first preparation of another library is still
                         # running, so nothing was scanned (`request`).
