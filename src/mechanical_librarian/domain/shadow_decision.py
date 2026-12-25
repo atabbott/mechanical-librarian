@@ -12,15 +12,21 @@ from mechanical_librarian.domain.field_value_comparison import (
     PRAISE_OPENING,
     PRAISE_QUOTED_SHARE,
     contributor_credit_prefixed,
+    one_text_form,
     promotional_announcement,
 )
-from mechanical_librarian.domain.metadata_report import AUDIOBOOK_MARKETPLACE_LANGUAGES
+from mechanical_librarian.domain.metadata_report import (
+    AUDIOBOOK_MARKETPLACE_LANGUAGES,
+    comma_inverted_name,
+)
 from mechanical_librarian.domain.proposal_set import (
     _TITLE_PART_BOUNDARY,
     DECORATION_TIDY_TITLE_REASONS,
     EVIDENCE_LED_TITLE_REASON,
     PROVIDER_CONSENSUS_TITLE_REASONS,
-    mark_stripped_member,
+    mark_stripped_letters,
+    mark_stripped_title,
+    script_changed_title,
 )
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from mechanical_librarian.domain.shadow_review_actions import (
@@ -32,7 +38,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v30"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v31"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -48,6 +54,7 @@ _REASON_CODES = frozenset(
     {
         "ambiguous_eligible_actions",
         "bibliographic_combination_unresolved",
+        "candidate_changes_script",
         "candidate_credit_prefixed",
         "candidate_promotional_title",
         "candidate_strips_marks",
@@ -287,7 +294,11 @@ _RULE_TABLE = {
         "credit_prefixed_contributor_refused_for": ["authors", "narrators"],
         "mark_stripping_contributor_refused_for": ["authors", "narrators"],
         "mark_stripping_contributor": "member_equal_to_a_current_member_with_marks_folded_and_losing_one",
+        "mark_stripping_title_refused": True,
+        "mark_or_script_withheld_title_abstains_for_the_field": True,
+        "script_changing_title": "candidate_letters_in_none_of_the_current_title_scripts",
         "degraded_candidate_reasons": [
+            "candidate_changes_script",
             "candidate_credit_prefixed",
             "candidate_promotional_title",
             "candidate_strips_marks",
@@ -761,6 +772,16 @@ def _current_value(proposal: dict[str, object]) -> object:
     )
 
 
+def _incumbent_orders(incumbent: str) -> tuple[str, ...]:
+    """A current name as written and, when it is one person's `Family, Given`,
+    in display order with its own letters, so "Peter Weiss" strips the ß of
+    "Weiß, Peter" as it does of "Peter Weiß" (#2555)."""
+    if comma_inverted_name(incumbent) is None:
+        return (incumbent,)
+    family, given = incumbent.split(",", 1)
+    return (incumbent, f"{given.strip()} {family.strip()}")
+
+
 def _degraded_candidate_reason(
     proposal: dict[str, object], candidate: dict[str, object]
 ) -> str | None:
@@ -779,7 +800,10 @@ def _degraded_candidate_reason(
         if type(current) is list and any(
             type(member) is str
             and type(incumbent) is str
-            and mark_stripped_member(incumbent, member)
+            and any(
+                mark_stripped_letters(spelling, member)
+                for spelling in _incumbent_orders(incumbent)
+            )
             for member in value
             for incumbent in current
         ):
@@ -792,7 +816,52 @@ def _degraded_candidate_reason(
         )
     ):
         return "candidate_promotional_title"
+    # A title that drops the current title's accents, or is written in none
+    # of its scripts, is never automatic either (#2555).
+    if destination == "title" and type(value) is str and type(current) is str:
+        if mark_stripped_title(current, value):
+            return "candidate_strips_marks"
+        if script_changed_title(current, value):
+            return "candidate_changes_script"
     return None
+
+
+_TITLE_RIVAL_REASONS = frozenset({"candidate_strips_marks", "candidate_changes_script"})
+
+
+def _changes_title(
+    proposal: dict[str, object], eligible: tuple[PolicyAction, ...]
+) -> bool:
+    """Whether an eligible action would write a title other than the current
+    one; keeping the current title already keeps its marks and script."""
+    current = one_text_form(_current_value(proposal))
+    changing = {
+        candidate["candidate_id"]
+        for candidate in cast("list[dict[str, object]]", proposal["candidates"])
+        if one_text_form(_packet_value(candidate["value"])) != current
+    }
+    return any(
+        action.recommendation == "recommend_candidate"
+        and action.candidate_id in changing
+        for action in eligible
+    )
+
+
+def _title_rival_withheld(proposal: dict[str, object]) -> str | None:
+    """Name why a changing title candidate was withheld for its marks or
+    script, if one was: it abstains for the whole field rather than leave
+    another candidate unopposed (#2555)."""
+    current = one_text_form(_current_value(proposal))
+    return min(
+        (
+            reason
+            for candidate in cast("list[dict[str, object]]", proposal["candidates"])
+            if one_text_form(_packet_value(candidate["value"])) != current
+            and (reason := _degraded_candidate_reason(proposal, candidate))
+            in _TITLE_RIVAL_REASONS
+        ),
+        default=None,
+    )
 
 
 def _degraded_reason(proposal: dict[str, object]) -> str | None:
@@ -802,10 +871,12 @@ def _degraded_reason(proposal: dict[str, object]) -> str | None:
     never displaces the refusal that blocked the candidates that do.
     """
     candidates = cast("list[dict[str, object]]", proposal["candidates"])
-    current = _current_value(proposal)
+    # Read in one text form, so stored accents or spacing propose no change
+    # (#2670).
+    current = one_text_form(_current_value(proposal))
     reasons = [_degraded_candidate_reason(proposal, value) for value in candidates]
     if any(
-        reason is None and _packet_value(value["value"]) != current
+        reason is None and one_text_form(_packet_value(value["value"])) != current
         for reason, value in zip(reasons, candidates, strict=True)
     ):
         return None
@@ -1360,6 +1431,16 @@ def decide_shadow_packet(packet: ShadowReviewPacket) -> ShadowDecisionSet:
         ):
             action = _manual_action(catalogue, proposal_id)
             reason = "isbn_title_material_conflict"
+        elif (
+            destination == "title"
+            and _changes_title(proposal, eligible)
+            and (rival := _title_rival_withheld(proposal)) is not None
+        ):
+            # A title withheld for its marks or script still counts against
+            # the others: refusing it never elects another changed title in
+            # its place, while keeping the current title stays open (#2555).
+            action = _manual_action(catalogue, proposal_id)
+            reason = rival
         elif (
             destination == "title"
             and proposal["reasons"] == [EVIDENCE_LED_TITLE_REASON]

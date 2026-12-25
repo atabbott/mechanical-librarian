@@ -115,9 +115,12 @@ PINNED: dict[int, tuple[str, int]] = {
     # An audiobook takes up to five matching iTunes listings' covers as covers
     # of one book (#2640; metadata-report-v90).
     39: ("3dc2b5cee63645ba3968bd05a9ee8fbe330d35e384cbf1889311467fb409bee1", 2640),
+    # A title that loses the current title's accents or marks, or all of its
+    # writing systems, is never automatic (#2555; decision policy v31).
+    40: ("1cf0249516bc045d35d489607aab9fe1fba234e8b1402f69b62cc4a95bd7e446", 2555),
     # Series or Subtitle on Ignore leaves the title decided as on Ask me, and a
     # subtitle not split from the title follows its own setting (#2722, #2729).
-    40: ("95534b823cadd2ca8b8c0e7a2ce1ae7d5a0b6abbc25d11c5ee32d6e04fcc4417", 2722),
+    41: ("f4416b2059f82a7266cea6907277b34a060e0967543d6fe2a3b6a49ab6e103c5", 2722),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -205,6 +208,7 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
         ("mechanical_librarian.adapters.persistence.catalogue", "CATALOGUE_SCHEMA"),
         (_APPLICATION + "operations", "OPERATIONAL_STATUS_SCHEMA"),
         ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA"),
+        ("scripts.owner_latency_probe", "OWNER_LATENCY_REPORT_SCHEMA"),
         ("scripts.settled_library_report", "SETTLED_LIBRARY_REPORT_SCHEMA"),
         ("scripts.qualify_exact_artifact", "EXACT_ARTIFACT_EVIDENCE_SCHEMA"),
         ("scripts.recoverability_evaluator", "INPUT_SCHEMA"),

@@ -155,6 +155,18 @@ def test_a_healthy_store_of_another_schema_is_set_aside_and_replaced(
     _open(store, path)
 
 
+def test_a_catalogue_others_may_read_and_run_is_set_aside(tmp_path: Path) -> None:
+    """Its opener admits any mode but one others may write, so a volume that
+    shows every file as `0755` is upgraded as any other is."""
+    data = _volume(tmp_path)
+    _build(data, "catalogue", "exact").chmod(0o755)
+    _open("catalogue", data / PATHS["catalogue"])
+    (data / PATHS["catalogue"]).unlink()
+    _build(data, "catalogue", "earlier").chmod(0o755)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert os.listdir(data / "set-aside") == [f"catalogue-{STAMP}"]
+
+
 @pytest.mark.parametrize("store", list(PATHS))
 def test_an_absent_or_exact_store_is_left_and_nothing_is_made(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str
@@ -351,6 +363,58 @@ def test_a_private_store_not_in_rollback_journal_mode_is_left(
     connection.close()
     before = _snapshot(data)
     assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+
+
+def test_a_session_store_in_another_journal_mode_is_left_with_its_journal(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    path = _build(data, "review_sessions", "earlier")
+    connection = sqlite3.connect(path, isolation_level=None)
+    assert connection.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+    connection.close()
+    Path(f"{path}-journal").touch(mode=0o600)
+    before = _snapshot(data)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+
+
+@pytest.mark.parametrize("store", COPIED)
+def test_a_journaled_store_naming_a_table_that_is_not_utf8_is_left(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str
+) -> None:
+    """SQLite reads the schema but Python cannot decode the name: the start
+    goes on, and the store and its journal stay for the opener."""
+    data = _volume(tmp_path)
+    path = _build(data, store, "earlier")
+    connection = sqlite3.connect(path, isolation_level=None)
+    connection.execute("PRAGMA journal_mode=DELETE")
+    connection.execute("CREATE TABLE marked_table(value TEXT)")
+    connection.close()
+    path.write_bytes(path.read_bytes().replace(b"marked_table", b"marked_tabl\xff"))
+    Path(f"{path}-journal").touch(mode=0o600)
+    before = _snapshot(data)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+    assert _events(capsys) == []
+
+
+def test_a_store_whose_journal_cannot_be_checked_is_left(tmp_path: Path) -> None:
+    """The file beside it may be a journal, so the store alone decides
+    nothing."""
+    data = _volume(tmp_path)
+    path = _build(data, "catalogue", "earlier")
+    before = _snapshot(data)
+    lstat = os.lstat
+
+    def fails(name: object, *arguments: object, **keywords: object) -> os.stat_result:
+        if str(name) == f"{path}-journal":
+            raise OSError(errno.EIO, "failed")
+        return lstat(name, *arguments, **keywords)  # type: ignore[arg-type]
+
+    with patch.object(store_set_aside.os, "lstat", side_effect=fails):
+        assert set_aside_stores(data, clock=lambda: NOW) is None
     assert _snapshot(data) == before
 
 
@@ -832,6 +896,33 @@ def test_a_move_that_fails_after_moving_a_file_shows_set_aside_unfinished(
     assert sorted(os.listdir(data)) == ["private", "set-aside"]
 
 
+def test_a_move_that_fails_beside_an_unreadable_folder_shows_set_aside_unfinished(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Whether a file already moved cannot be read, so no store opens."""
+    data = _volume(tmp_path)
+    path = data / "catalogue.sqlite3"
+    _earlier_catalogue_in_wal(path)
+    rename = os.rename
+    renamed: list[object] = []
+
+    def second_fails(*arguments: object, **keywords: object) -> None:
+        if renamed:
+            raise OSError(errno.EIO, "failed")
+        renamed.append(arguments)
+        rename(*arguments, **keywords)  # type: ignore[arg-type]
+
+    with (
+        patch.object(store_set_aside.os, "rename", side_effect=second_fails),
+        patch.object(Path, "iterdir", side_effect=OSError(errno.EIO, "failed")),
+    ):
+        assert set_aside_stores(data, clock=lambda: NOW) is Waiting.SET_ASIDE_UNFINISHED
+    assert not path.exists()
+    assert _events(capsys) == [
+        {"event": "upgrade_waiting", "reason": "set_aside_unfinished"}
+    ]
+
+
 def test_an_unsynced_last_rename_shows_set_aside_unfinished(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -916,6 +1007,28 @@ def _same(synced: list[os.stat_result], paths: list[Path]) -> bool:
         os.path.samestat(information, os.stat(path))
         for information, path in zip(synced, paths, strict=True)
     )
+
+
+def test_an_earlier_move_is_synced_on_a_volume_without_a_private_folder(
+    tmp_path: Path,
+) -> None:
+    """The volume itself is synced too, so the catalogue's move is durable
+    before a fresh one is made."""
+    data = _volume(tmp_path)
+    _build(data, "catalogue", "earlier")
+    (data / "private").rmdir()
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    synced: list[os.stat_result] = []
+    fsync = os.fsync
+
+    def recorded(descriptor: int) -> None:
+        synced.append(os.fstat(descriptor))
+        fsync(descriptor)
+
+    with patch.object(store_set_aside.os, "fsync", side_effect=recorded):
+        assert set_aside_stores(data, clock=lambda: NOW + 5) is None
+    final = data / "set-aside" / f"catalogue-{STAMP}"
+    assert _same(synced, [final, data / "set-aside", data])
 
 
 @pytest.mark.parametrize("failing", ["listdir", "open"])
@@ -1552,6 +1665,34 @@ def test_an_interrupted_move_missing_a_recorded_file_waits(
     _earlier_catalogue_in_wal(path)
     _killed_after(data, 1)
     Path(f"{path}-wal").unlink()
+    before = _snapshot(data)
+
+    assert (
+        set_aside_stores(data, clock=lambda: NOW + 60) is Waiting.SET_ASIDE_UNFINISHED
+    )
+
+    assert _snapshot(data) == before
+    assert _events(capsys) == [
+        {"event": "upgrade_waiting", "reason": "set_aside_unfinished"}
+    ]
+
+
+@pytest.mark.parametrize("case", ["unreadable_record", "unrecorded_file"])
+def test_an_interrupted_move_its_record_does_not_account_for_waits(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    """A record cut short, or one that does not name a file in the partial
+    folder, cannot say what the move took: nothing changes, and the start
+    waits."""
+    data = _volume(tmp_path)
+    path = data / "catalogue.sqlite3"
+    _earlier_catalogue_in_wal(path)
+    _killed_after(data, 1)
+    partial = data / "set-aside" / f".catalogue-{STAMP}.partial"
+    if case == "unreadable_record":
+        (partial / ".origin").write_text("- 1")
+    else:
+        (partial / "catalogue.sqlite3-journal").touch(mode=0o600)
     before = _snapshot(data)
 
     assert (

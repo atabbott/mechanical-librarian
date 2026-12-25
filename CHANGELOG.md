@@ -211,6 +211,29 @@ brackets are GitHub issues.
   error form. It answered 400 in a form of its own. The published API now
   lists on every operation the statuses answered before its route is
   reached, such as 400 and 413, which some operations left out (#2580).
+- A page no longer keeps older content after a change in the background asked
+  it to refresh. The refresh could be lost when you pressed Load more while
+  it ran, when the page was fetched before you opened it, or when a view was
+  closed or switched off and on meanwhile. A page that refreshes on a timer
+  also keeps doing so after the computer's clock is set back (#2754).
+- When the server failed after saving a choice and the field no longer
+  offered one, the page told you to press Try the same choice again, a button
+  that was not there. It now reads the field again and says that your choice
+  is recorded, that the field was already decided, or only that your choice
+  could not be confirmed (#2755).
+- A work left open while 50 or more others finished preparation could say it
+  is not in the current list of works instead of moving to its newly prepared
+  version. It now follows that version however many others finished (#2758).
+- When your session was renewed during a search, a choice or a withdrawal in
+  Find this book, the page said the source did not answer or that no answer
+  came back. It now says your session was refreshed and to press again, as
+  other pages do (#2759).
+- The short animation that marks a change in a preparation run could play
+  again each time the run was reopened, if you had closed it while the
+  animation played. It now plays once (#2760).
+- When Anthropic or OpenAI did not offer the checked model to an API key, the
+  message could name a different model, if your tasks on that service used
+  more than one. It now names the model that was checked (#2761).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -1127,6 +1150,14 @@ brackets are GitHub issues.
   read-only workbench script runs the cold-start report, the work-route
   measurement and the Hardcover series sample over one folder of copies,
   saving each result in a new owner-only folder (#1875).
+- Tooling: the cold-start report counts one automatic decision per field of a
+  work, the latest policy's, and gives the number earlier policies left
+  separately. Until now a policy change made it count both. Its format is now
+  `cold-start-report-v11` (#2342).
+- Tooling: a read-only probe signs in to a running install and measures how fast
+  its pages answer, cold and warm. It can send nothing but reads, the sign-in
+  and the sign-out. See
+  [settled-library report](docs/operations/settled-library-report.md) (#2341).
 - **Clean rebuild required.** An audiobook asks AudioSilo only when neither
   Audible nor Audnexus has already matched its recording by running time;
   otherwise Sources shows AudioSilo as **Not needed**. Open Library gets one
@@ -2103,6 +2134,9 @@ brackets are GitHub issues.
 - One ISBN that isn't valid no longer makes a whole Google Books, Open Library
   or Inventaire answer unreadable. That ISBN is left out and the rest of the
   answer is read, as Hardcover's already is (#2734).
+- An AudioSilo or Audnexus chapter list that can't be read is now counted
+  among the parts of the answer that were left out. Until now only some of
+  them were (#2747).
 - An answer to a choice now stays with the work you made it on. When you
   opened another work before the answer arrived, that work could say your
   choice was recorded or had failed, or show as complete, while the first
@@ -2147,6 +2181,21 @@ brackets are GitHub issues.
   "(Tome 2)", "(Tom 2)", "(Том 2)" and "(第2巻)" are now refused the same way.
   A bracketed series name, such as "(Turmsaga)" or "(Turmsaga, #2)", is
   matched as before. This only makes matching stricter (#2562).
+- **Derived regeneration required.** With Title set to Automatic, a proposed
+  title that drops accents or other marks from the current title is never
+  written for you. Neither is one that uses none of the current title's
+  writing systems. Until now, one source found by ISBN could turn "Die Räuber"
+  into "Die Rauber", "Chłopi" into "Chlopi", "ガラスの塔" into "カラスの塔" or
+  "Чайка" into "Chaika". A translation such as "The Seagull" for "Чайка" is
+  refused the same way. Authors and narrators already had this protection.
+  The letters ł, ø, đ, ı, ħ, ŧ and ß now count as carrying marks, in names as
+  well as titles, so "Peter Weiss" no longer replaces "Peter Weiß"
+  automatically. A title with no letters, such as "1984", is unaffected, and
+  a title that only adds accents is still treated as a replacement. A withheld
+  title still counts as a proposal, so a different replacement title proposed
+  beside it is not chosen for you either and you are asked to decide. When your
+  sources support the current title, it is still kept automatically, even if
+  one source drops its accents (#2555).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show

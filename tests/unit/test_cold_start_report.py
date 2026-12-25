@@ -90,6 +90,7 @@ def _empty_snapshot() -> dict[str, object]:
         "stored_attention_fields": [],
         "stored_attention_works": [],
         "automatic_decisions": [],
+        "earlier_automatic_decisions": [],
         "current_cover_pointer_libraries": [],
         "provider_lanes": [],
         "unmatched_works": [],
