@@ -8615,7 +8615,9 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
       'a suggested switch',
       closeLinkSwitchCapture,
       'replace',
-      ['excluded', 'recommended', 'excluded'],
+      // The packet's order follows digests that the versions enter, restated
+      // under metadata-report-v90 (#2429).
+      ['excluded', 'excluded', 'recommended'],
     ],
     ['a healthy kept cover', closeLinkKeptCapture, 'keep', ['excluded', 'acceptable', 'excluded']],
   ] as const)('opens the book with %s left to the owner', async (_name, wire, outcome, states) => {

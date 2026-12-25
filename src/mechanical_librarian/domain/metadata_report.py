@@ -128,8 +128,8 @@ if TYPE_CHECKING:
 # times when they chose it (`runtime_confirmed`, #2220). v89: a translator a
 # source lists inside its authors is a translator claim keeping the credit as
 # listed (`listed_credit`), no longer an author (#1878).
-REPORT_SCHEMA = "metadata-report-v89"
-COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v6"
+REPORT_SCHEMA = "metadata-report-v90"
+COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v7"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
 MAX_REPORT_BYTES = 2_097_152

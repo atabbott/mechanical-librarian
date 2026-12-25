@@ -929,6 +929,11 @@ brackets are GitHub issues.
   Automatic writes none of these until you have checked a private sample of
   about 40 and a qualification record is added. Until then the field needs you
   and says why (#2253).
+- **Derived regeneration required.** A current ISBN or ASIN that is not a
+  valid one now shows as it is stored, and a valid one a source states is
+  offered in its place. Automatic makes no such replacement until a sample is
+  checked, and says why. Thirteen digits that do not start 978 or 979 no longer
+  count as an ISBN, in Find this book too (#2429, #2452).
 - **Derived regeneration required.** Four kinds of field no longer ask you and
   stay choosable on the work's page: an empty ebook ISBN with two or more
   editions offered, an audiobook ASIN a source confirms (also under Ask me),
