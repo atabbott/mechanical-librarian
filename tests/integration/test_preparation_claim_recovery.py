@@ -3213,3 +3213,193 @@ def test_restart_after_a_stopped_pending_start_resets_work_left_running_since(
         assert not pipeline.recovery_required
     finally:
         supervisor.stop()
+
+
+def _contended_recovery(
+    path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[
+    SQLiteMetadataReportRepository,
+    ReviewPreparationPipeline,
+    list[str],
+    Callable[[str], None],
+]:
+    """A configured library due at once, whose start recovery meets a held lock.
+
+    While the returned holder is ``"writer"``, a second connection takes the
+    database (BEGIN IMMEDIATE) for each recovery attempt and releases it once
+    the attempt has failed, so the owner's own writes between attempts go
+    through; it waits for an owner's write in progress before it takes the
+    database. ``events`` records each recovery attempt and each scan request
+    the scheduler makes, in order.
+    """
+    import threading
+
+    root = open_repository(path)
+    pipeline = _pipeline(root, path)
+    pipeline._discover = lambda *_: (1, "a" * 64, ())
+    pipeline._observation_repository_factory = lambda: open_repository(
+        path, authority=root.authority, cross_thread=True
+    )
+    blocker = sqlite3.connect(
+        path, timeout=10, isolation_level=None, check_same_thread=False
+    )
+    lock = threading.Lock()
+    events: list[str] = []
+    holding = ["writer"]
+    original_recover = SQLiteMetadataReportRepository.recover_review_pipeline
+    original_request = pipeline.request
+
+    def recover(repository: SQLiteMetadataReportRepository, *args: object) -> None:
+        with lock:
+            blocked = holding[0] == "writer"
+            if blocked:
+                blocker.execute("BEGIN IMMEDIATE")
+        connection = repository._connection
+        (timeout,) = connection.execute("PRAGMA busy_timeout").fetchone()
+        if blocked:
+            connection.execute("PRAGMA busy_timeout=1")
+        try:
+            original_recover(repository, *args)  # type: ignore[arg-type]
+        except BaseException:
+            events.append("recover_contended")
+            raise
+        else:
+            events.append("recover")
+        finally:
+            connection.execute(f"PRAGMA busy_timeout={timeout}")
+            if blocked:
+                with lock:
+                    blocker.execute("ROLLBACK")
+
+    def request(*args: object, **kwargs: object) -> object:
+        events.append("request")
+        return original_request(*args, **kwargs)  # type: ignore[arg-type]
+
+    def hold(state: str) -> None:
+        with lock:
+            holding[0] = state
+            if state == "closed":
+                blocker.close()
+
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "recover_review_pipeline", recover
+    )
+    monkeypatch.setattr(pipeline, "request", request)
+    return root, pipeline, events, hold
+
+
+def test_resume_during_a_pending_start_schedules_only_once_the_start_succeeds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#2466: the owner's Resume during a pending start schedules no scan.
+
+    A configured library has no scan yet, so it is due at once, and the
+    start's recovery meets a held lock on every attempt, so the start stays
+    pending and a lane tries it again about every second. The owner presses
+    Resume (`set_paused(False)`) in that window, and the lane tries recovery
+    at least twice more: no scan is requested. Once the lock is released,
+    recovery succeeds and the lane's own schedule requests the scan, after
+    recovery. Negative control: without the pending-start gate in
+    `_schedule_due`, `set_paused(False)` requests the scan before recovery
+    has succeeded, so the first assertion on ``events`` fails.
+    """
+    import time
+
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPreparationSupervisor,
+    )
+
+    path = tmp_path / "application.sqlite3"
+    root, pipeline, events, hold = _contended_recovery(path, monkeypatch)
+    supervisor = ReviewPreparationSupervisor(
+        pipeline, polling_interval_seconds=60, clock=lambda: int(time.time())
+    )
+    try:
+        supervisor.start()
+        assert events == ["recover_contended"]
+        supervisor.set_paused(False)
+        deadline = time.monotonic() + 10
+        while events.count("recover_contended") < 3:
+            assert time.monotonic() < deadline, "the lane never tried again"
+            time.sleep(0.05)
+        assert "request" not in events
+        assert not pipeline.recovery_required
+        hold("released")
+        deadline = time.monotonic() + 10
+        while "request" not in events:
+            assert time.monotonic() < deadline, "the scan was never requested"
+            assert not pipeline.recovery_required
+            time.sleep(0.05)
+        first_request = events.index("request")
+        assert "recover" in events[:first_request]
+        assert set(events[: events.index("recover")]) == {"recover_contended"}
+        assert not pipeline.recovery_required
+    finally:
+        hold("released")
+        supervisor.stop()
+        hold("closed")
+        root.close()
+
+
+def test_stop_during_a_retried_start_step_schedules_no_scan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#2466: a stop that lands while a retried start step runs schedules nothing.
+
+    A configured library is due at once and the start's recovery meets a held
+    lock, so the start stays pending. The lane's retry is held until the owner
+    has begun to stop, and then succeeds: the lane ends without requesting a
+    scan. Negative control: without the stop check after a retried step
+    succeeds in `_run`, the lane schedules the due library, so ``events``
+    records a request and this fails.
+    """
+    import threading
+    import time
+
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPreparationSupervisor,
+    )
+
+    path = tmp_path / "application.sqlite3"
+    root, pipeline, events, hold = _contended_recovery(path, monkeypatch)
+    supervisor = ReviewPreparationSupervisor(
+        pipeline, polling_interval_seconds=60, clock=lambda: int(time.time())
+    )
+    retrying = threading.Event()
+    contended_recover = SQLiteMetadataReportRepository.recover_review_pipeline
+
+    def recover_after_stop(
+        repository: SQLiteMetadataReportRepository, *args: object
+    ) -> None:
+        if events:
+            # The retry runs only once the owner has begun to stop.
+            hold("released")
+            retrying.set()
+            deadline = time.monotonic() + 10
+            while not supervisor._stop.is_set():
+                assert time.monotonic() < deadline, "the stop never began"
+                time.sleep(0.01)
+        contended_recover(repository, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "recover_review_pipeline", recover_after_stop
+    )
+    stopper = threading.Thread(target=supervisor.stop)
+    try:
+        supervisor.start()
+        assert events == ["recover_contended"]
+        assert retrying.wait(10)
+        stopper.start()
+        stopper.join(10)
+        assert not stopper.is_alive()
+        assert events == ["recover_contended", "recover"]
+        assert not pipeline.recovery_required
+    finally:
+        hold("released")
+        if not stopper.is_alive():
+            supervisor.stop()
+        hold("closed")
+        root.close()

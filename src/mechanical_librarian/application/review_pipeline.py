@@ -2493,9 +2493,14 @@ class ReviewPreparationSupervisor:
         backoff (`next_scan_at`). The count lives in this supervisor only, so
         a restart starts it again; a completed scan drops it, and the owner's
         own scans leave it (#2198).
+
+        Nothing is scheduled while a start step is still pending: the start
+        that finishes its steps schedules once they succeed (#2466).
         """
         with self._schedule_lock:
             if self._pipeline.recovery_required:
+                return
+            if self._recover_pending or self._drain_pending:
                 return
             if self._polling_interval_seconds is None:
                 return
@@ -2589,7 +2594,10 @@ class ReviewPreparationSupervisor:
                                     if self._stop.wait(1):
                                         break
                                 else:
-                                    self._schedule_due()
+                                    # A stop that landed during the step
+                                    # schedules nothing.
+                                    if not self._stop.is_set():
+                                        self._schedule_due()
                                     break
                         except Exception:
                             self._pipeline.stop_for_recovery("persistence")
