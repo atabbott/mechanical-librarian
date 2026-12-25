@@ -13,7 +13,9 @@ Issue #1402 amends recovery: a stranded claim returns unsent, and a plan a lost
 connection staled is planned again within a bound. Issue #1415 extends that to
 cover plans.
 Issues #1599 and #1657 amend policy activation for waiting plans, and #1658
-amends preparation.
+amends preparation. Issue #2566 reads back, rather than closes, such a plan
+whose request may have reached Audiobookshelf: see item 4 of
+[Consent across policy activation](#consent-across-policy-activation).
 Issue #2188 amends capability suspension: see
 [Server errors around a write](#server-errors-around-a-write).
 Issue #2200 amends reconciliation for a write kept across an upgrade: see
@@ -177,6 +179,12 @@ library's write permission and the product then showed writes as calm.
    Preparation closes the same way, in the transaction that admits or retires
    a work, every plan of that work still waiting on a case other than its
    current one, since such a case can return only as a new episode (#1658).
+   A plan among these whose history reached `applying`, so that its request
+   may have reached Audiobookshelf, is not closed unread: in the same
+   transaction it moves to `reconciling` (`restart_readback`) with its read
+   pending, and that read decides it as any reconciling plan's read does. It
+   is `verified` when Audiobookshelf holds the change, and otherwise ends
+   `stale` without being sent again (#2566).
    A waiting plan whose case returns as itself keeps waiting and is planned
    again into the same plan.
 
