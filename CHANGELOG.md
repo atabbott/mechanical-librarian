@@ -577,6 +577,12 @@ brackets are GitHub issues.
 
 ## 0.33.0 — First library (in progress)
 
+- Activity's Waiting for permission, and the prepared changes the permission
+  offer counts, no longer include an automatic field choice decided under
+  rules that a newer version has since changed. Permission never writes one.
+  Activity counts them per library beside it, as Not written because the
+  rules changed, and Events still shows each one after a restart. One no
+  longer stops the writes queued behind it or the permission check (#1261).
 - **Clean rebuild required** only for an install whose setup was interrupted.
   Setup now asks for libraries before sources, so its stored state is
   `setup-state-v5`, and startup refuses an unfinished `setup-state-v4` setup. A
@@ -656,6 +662,9 @@ brackets are GitHub issues.
 
 ## 0.31.0 — Coverage: admission rules and reviewer-informed covers (in progress)
 
+- A subtitle field that Automatic held back because the sources disagree with
+  the split, or do not support it, says so once under its question. The
+  Notice box no longer repeats it in other words (#1818).
 - **Derived regeneration required.** Audible and Audnexus list a translator
   among a book's authors, as "Name — Translator" or "Name - translator".
   Matching now reads that credit as a translator. A translated audiobook can

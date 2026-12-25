@@ -2798,6 +2798,10 @@ class _ActivityPrepared(_ClosedModel):
     automatic: _Count
     human: _Count
     total: _Count
+    # Of `automatic`, the decisions an earlier version qualified: prepared,
+    # but no consent can apply them, so they are not waiting for permission
+    # (#1261).
+    stale_manifest: _Count
 
 
 class _ActivityLibrary(_ClosedModel):
@@ -2809,6 +2813,8 @@ class _ActivityLibrary(_ClosedModel):
 class _ActivityDestination(_ClosedModel):
     consented: bool
     destination: _TargetDestination
+    # What this destination's permission would carry: not a decision an
+    # earlier version qualified (#1261).
     prepared: int = Field(default=0, ge=0)
     state: Literal["allowed", "not_ready", _SuspensionReason]
 

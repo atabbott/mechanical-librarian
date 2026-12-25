@@ -566,6 +566,15 @@ says so. Library and Activity state a lapsed permission, and neither says no
 action is needed while no library has permission
 ([ADR-0039](../architecture/decisions/0039-continuous-guarded-application.md)).
 
+Waiting for permission leaves out an automatic field choice decided under
+rules that a newer version of Mechanical Librarian has since changed.
+Permission never writes one. The permission offer and review leave them out
+of their prepared counts too. Activity counts them per library beside Waiting
+for permission, as Not written because the rules changed, and Events still
+shows each one. An automatic description chosen under description settings
+that have since changed is different: it still counts as waiting for
+permission.
+
 ### Events
 
 Events shows one row per change: the work or setting, the field, the exact

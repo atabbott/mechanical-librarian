@@ -3056,6 +3056,11 @@
             "title": "Human",
             "type": "integer"
           },
+          "stale_manifest": {
+            "minimum": 0.0,
+            "title": "Stale Manifest",
+            "type": "integer"
+          },
           "total": {
             "minimum": 0.0,
             "title": "Total",
@@ -3065,7 +3070,8 @@
         "required": [
           "automatic",
           "human",
-          "total"
+          "total",
+          "stale_manifest"
         ],
         "title": "_ActivityPrepared",
         "type": "object"
@@ -15110,7 +15116,9 @@
               {
                 "enum": [
                   "isbn_title_material_conflict",
-                  "competing_evidence"
+                  "competing_evidence",
+                  "subtitle_segment_provider_dissent",
+                  "subtitle_segment_decorated_consensus"
                 ],
                 "type": "string"
               },
