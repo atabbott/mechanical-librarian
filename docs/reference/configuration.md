@@ -144,8 +144,8 @@ settings.
 ## Example
 
 A minimal valid file is [`synthetic-config.json`](../examples/synthetic-config.json).
-The fuller example below also enables the ebook providers and the `review`
-section:
+The fuller example below has all four ebook providers, with Hardcover disabled,
+and the `review` section:
 
 ```json
 {
@@ -235,7 +235,9 @@ section:
 `provider_recovery_generation` is the only way to wake provider recovery.
 After fixing a provider credential, authorisation or configuration problem:
 
-- in store mode, press **Retry now** on Library or Settings, which raises the
+- in store mode, press **Retry now** in the popover of the status icon in the
+  workspace header, or, when a source needs you, in the notice on Library or
+  Settings. It is there only while source lookups wait, and raises the
   generation by exactly one (Settings shows no number to edit);
 - in file mode, raise it by one in the file and restart.
 
@@ -257,6 +259,10 @@ Each entry is one Audiobookshelf server.
 certificate and host name. The token is sent only to the configured origin
 and supported routes. Redirects and ambient proxies are disabled. Provider and
 reviewer traffic keep their own HTTPS requirement.
+
+Loading the file checks only the length of `endpoint`. An `endpoint` that is
+not an HTTP or HTTPS origin, or that carries a user name, password, path other
+than `/`, query or fragment, is refused when the connection is first used.
 
 ## mounts
 
@@ -290,7 +296,7 @@ same provider.
 An ebook needs the library to name a read-only mount.
 
 An audiobook is prepared only when its library names a mount too, and only
-with 1 to 512 audio files; an item with more is listed for attention. Reading
+with 1 to 512 audio files, not counting those Audiobookshelf excludes. Reading
 audio evidence needs `ffprobe`, which the shipped image includes. The full
 admission rules are in [metadata report](../operations/metadata-report.md).
 
@@ -345,8 +351,10 @@ A destination is one of `ask`, `ignore`, `automatic` or `unsupported`. The
 built-in destination of `explicit` is `unsupported`.
 
 - An unknown category, option or destination fails loading.
-- `automatic` is accepted only for qualified category and option pairs, and
-  grants decision-only authority after the owner confirms an exact Preview.
+- `automatic` grants decision-only authority after the owner confirms an exact
+  Preview. Activation, not loading, checks that each category and option pair
+  on `automatic` is qualified: while any library has an unqualified pair on
+  `automatic`, the whole activation is refused.
 - Activation stores each library's resolved override with the new generation.
   Later edits to the file need another activation.
 
@@ -417,7 +425,7 @@ An enabled `audible_catalog` also takes `marketplaces`: the ordered,
 non-empty, duplicate-free list of Audible marketplaces an ASIN is resolved
 in, drawn from `us`, `uk`, `de`, `fr`, `au`, `in`, `ca`, `jp`, `it` and `es`.
 It defaults to all ten in that order. No other adapter, and no disabled
-Audible provider, accepts it.
+Audible provider, accepts it. Settings shows the order and cannot change it.
 
 ### Dispatch
 
@@ -450,7 +458,8 @@ Settings turns its switch on. You can turn it off. While the source is off, the
 switch is off and cannot be changed. Saved values are shown as they are: covers
 saved off stay off until you switch them on, or turn the source off and on again.
 
-The screens show one fixed display name per adapter, never the instance `name`.
+The screens show one fixed display name per adapter. Under Metadata sources,
+Settings also shows the instance `name` beside it.
 
 ## limits
 
@@ -591,12 +600,18 @@ cost estimate are described in
 
 ### Cover advice
 
-The three `cover_avoid_*` and `cover_prefer_minimal_composition` booleans are
-the advisory cover policy. During
-preparation the selected reviewer makes one bounded comparison before the case
-is shown; if none is ready or it fails, the case shows the manual comparison.
-Advice never selects or writes a cover. Changing these booleans invalidates
-pending cover effects until the owner chooses again.
+The two `cover_avoid_*` booleans and `cover_prefer_minimal_composition` are the
+advisory cover policy. During preparation the selected reviewer makes one
+bounded comparison before the case is shown; if none is ready or it fails, the
+case shows the manual comparison. Advice never selects or writes a cover.
+
+Changing one of these booleans stales any planned cover change before it
+writes, and a store-mode save requests a scan, unless preparation is paused,
+that compares each prepared cover again. A cover the owner chose that is not
+yet written is kept only where the new comparison offers the same picture and
+Audiobookshelf still has the cover it was chosen over; otherwise the cover is
+asked again. An automatic cover change whose write has not started is
+withdrawn, and the new comparison decides again.
 
 ### Taste profile
 
@@ -615,6 +630,7 @@ images, within 24 MB. What is sent is in
 `cover_taste_judge_daily_requests` is how many requests the suggestion model
 may be sent in one UTC day, one per work it compares with the profile, with
 the same counting and stops; its answers are suggestions in To decide (#1372).
+Settings → Reviewer shows the limit read-only; in store mode it is 5,000.
 A suggestion kept from before an upgrade is used without a request and is
 not counted.
 

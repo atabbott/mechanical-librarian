@@ -1499,6 +1499,7 @@ def _provider_recovery_wiring(
             if pacers.google_books is not None
             else None
         ),
+        retry_after_remaining=pacer_retry_after(pacers),
     )
 
     def retry_observers(

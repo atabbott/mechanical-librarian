@@ -4,7 +4,9 @@
 - Date: 2026-08-01
 - Owners: project maintainers
 - Supersedes: none
-- Superseded by: none
+- Superseded by: ADR-0027 for the structured-output union mechanism
+- Amended by: [ADR-0075](0075-independent-evidence-led-titles.md) (an
+  ISBN-linked title exception)
 
 ## Context
 

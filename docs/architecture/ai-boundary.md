@@ -17,11 +17,10 @@ decisions and automatic decisions make no model or provider call.
 The owner selects a reviewer per task in Settings → Reviewer: an OpenRouter
 model, a model family from Anthropic or OpenAI, or none. Reviewer access is
 separate authority, and changing it makes current advice stale while keeping
-its history
-([ADR-0062](decisions/0062-owner-managed-reviewer-access.md)). Setup is in
-[deployment](../operations/deployment.md#optional-reviewers).
-A question the reviewer answered before is answered from its kept answer,
-which passes the same checks as a live reply
+its history ([ADR-0062](decisions/0062-owner-managed-reviewer-access.md)).
+Setup is in [deployment](../operations/deployment.md#optional-reviewers). A
+question the reviewer answered before is answered from its kept answer, which
+passes the same checks as a live reply
 ([ADR-0112](decisions/0112-keep-the-reviewers-answers.md)).
 
 **Cover observation.** A reviewer looks at report-bound cover previews and
@@ -45,16 +44,16 @@ its text against the sources
 ([configuration](../reference/configuration.md#description-advice),
 [ADR-0115](decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).
 
-**Taste profile.** A vision model writes the owner's
-taste profile from up to 50 of their recorded cover choices: up to 100 cover images
-and closed facts about each (size, shape, same-art group, chosen or passed
-over, current, and the book's format), never a title, author, identifier,
-path or provider text, with the rules the owner wrote or edited and the texts
-the owner removed. The reply is up to 40 numbered rules in four sections,
-merged with the owner's rules and stored as an append-only version; the owner
-edits it in Covers → Taste profile. Its suggestion model's answers are stored
-but not shown yet: no observation, recommendation or decision reads them (#1372). Builds are scheduled, at most 4 a day, and every
-request counts against a daily limit
+**Taste profile.** A vision model writes the owner's taste profile from up to
+50 of their recorded cover choices: up to 100 cover images and closed facts
+about each (size, shape, same-art group, chosen or passed over, current, and
+the book's format), never a title, author, identifier, path or provider text,
+with the rules the owner wrote or edited and the texts the owner removed. The
+reply is up to 40 numbered rules in four sections, merged with the owner's
+rules and stored as an append-only version; the owner edits it in Covers →
+Taste profile. What the suggestion model does with it is in [taste
+judge](#taste-judge). Builds are scheduled, at most 4 a day, and every request
+counts against a daily limit
 ([configuration](../reference/configuration.md#taste-profile)). The owner
 chooses its engine separately from cover review
 ([ADR-0095](decisions/0095-learned-cover-taste-profile.md)).
@@ -101,8 +100,8 @@ observation, decision or write.
   closed value this adds to what a model may receive. No title, author,
   series, identifier, path, URL, provider text or stated dimension is sent.
 - **Transport.** Each normalised preview PNG is flattened on white and
-  encoded as a deterministic JPEG at quality 90, sealed in the packet by
-  digest and re-derived and compared byte for byte before sending. The
+  encoded as a deterministic JPEG at quality 90, then re-derived and compared
+  byte for byte before sending. The
   request is at most 24 MB. The cover observer keeps the PNG.
 - **Output.** A closed schema: at most 40 rules in four sections, each at
   most 400 code points, at most 1,200 words and 8,192 code points in all,
@@ -170,16 +169,17 @@ version behind a switch.
 ## Engines
 
 Each task runs on one engine: an OpenRouter model, or a model family from
-Anthropic or OpenAI. Every reviewer is one HTTPS request from the serving
-process to one exact model; no reviewer runs as a local process
-([ADR-0109](decisions/0109-direct-lab-reviewer-access.md)). A lab family
-resolves to its exact model ID through the table each release pins, and that
-ID is what provenance records. The same packets, schemas, output ceilings and
-admission apply on every engine; a lab is sent only the schema keywords it
-accepts, and the full schema still admits the reply. A task an earlier build
-gave to the contained Codex reviewer is off until the owner chooses another
-engine, and what Codex wrote stays readable in history. The mechanics are in
-[security](security.md#reviewer-egress).
+Anthropic or OpenAI. Each reviewer call is made from the serving process and
+asks one exact model for at most one completion; no reviewer runs as a local
+process ([ADR-0109](decisions/0109-direct-lab-reviewer-access.md)). Before a
+completion, OpenRouter is also asked for the key's status and its model
+catalogue. A lab family resolves to its exact model ID through the table each
+release pins, and that ID is what provenance records. The same packets,
+schemas, output ceilings and admission apply on every engine; a lab is sent
+only the schema keywords it accepts, and the full schema still admits the
+reply. A task an earlier build gave to the contained Codex reviewer is off
+until the owner chooses another engine, and what Codex wrote stays readable in
+history. The mechanics are in [security](security.md#reviewer-egress).
 
 ## Contributor workbench
 

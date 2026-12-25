@@ -687,10 +687,10 @@ def test_initial_report_carries_retry_after_into_health() -> None:
     # The first report's generic rate limit waits as long as the source asked,
     # read by adapter from the process-local hold (#2432).
     observer = _Observer()
-    asked: list[str] = []
+    asked: list[tuple[str, str]] = []
 
     def remaining(adapter: str, kind: str) -> int | None:
-        asked.append(adapter)
+        asked.append((adapter, kind))
         return 3_600 if (adapter, kind) == ("inventaire", "rate_limited") else None
 
     observation = ProviderObservation(
@@ -714,7 +714,10 @@ def test_initial_report_carries_retry_after_into_health() -> None:
         now=7,
         retry_after_remaining=remaining,
     )
-    assert ["inventaire"] == asked
+    assert [
+        ("inventaire", "quota_exhausted"),
+        ("inventaire", "rate_limited"),
+    ] == asked
     assert [
         ("catalogue-a", "inventaire", "books", 4, "rate_limited", 7, 3_600)
     ] == observer.calls

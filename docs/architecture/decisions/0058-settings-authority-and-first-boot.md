@@ -10,6 +10,7 @@ provisions remain in force.
 - Status: accepted
 - Date: 2026-08-22
 - Owners: project maintainers
+- Superseded by: ADR-0062 for deployment-owned reviewer enablement
 
 ## Context
 

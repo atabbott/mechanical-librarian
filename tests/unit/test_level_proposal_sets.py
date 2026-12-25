@@ -33,9 +33,17 @@ from mechanical_librarian.adapters.persistence.level_reconciliation import (
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
+    ProviderLaneResult,
+    TargetSnapshot,
+    audiobook_discovery_plan,
+    metadata_discovery_plan,
     provider_observation,
 )
-from mechanical_librarian.domain import level_proposal_set, shadow_review
+from mechanical_librarian.domain import (
+    audiobook_decision_qualification,
+    level_proposal_set,
+    shadow_review,
+)
 from mechanical_librarian.domain.human_decision import (
     decision_actions,
     offer_digest,
@@ -50,6 +58,7 @@ from mechanical_librarian.domain.level_proposal_set import (
 )
 from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
+    human_review_destinations,
     resolve_policy,
 )
 from mechanical_librarian.domain.metadata_report import (
@@ -63,6 +72,8 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderCandidate,
     ProviderClaim,
     ProviderEvidenceKind,
+    ProviderQueryKind,
+    ProviderStatus,
     TargetDestination,
     TargetFacts,
     WorkIdentityContradiction,
@@ -108,7 +119,7 @@ SYNOPSIS = "A synopsis of the example book."
 
 def _claim(identity: str, kind: ClaimKind, value: str, **kwargs: Any) -> ProviderClaim:
     return ProviderClaim.create(
-        provider=retained.PROVIDER,
+        provider=kwargs.pop("provider", retained.PROVIDER),
         candidate=identity,
         kind=kind,
         value=value,
@@ -549,6 +560,235 @@ def test_automatic_field_keeps_live_proposal_at_every_level() -> None:
         ) == next(
             value for value in case.proposals if value["destination"] == "description"
         )
+
+
+def _with_coauthored_refusal(
+    report: MetadataReport,
+    second_author: str = _SECOND_AUTHOR,
+) -> MetadataReport:
+    """The report beside an answer refused for naming a second author.
+
+    Only `title_and_creator` admits it, by the closed creator comparison."""
+    title = report.target.current_title
+    assert title is not None
+    (author,) = (
+        name
+        for field in report.target.fields
+        if field.destination is TargetDestination.AUTHORS and type(field.value) is tuple
+        for name in field.value
+    )
+    snapshot = TargetSnapshot(
+        "ebook" if report.audio is None else "audiobook",
+        title,
+        (),
+        fields=report.target.fields,
+    )
+    plan = (
+        metadata_discovery_plan(snapshot, report.local_claims)
+        if report.audio is None
+        else audiobook_discovery_plan(snapshot, report.local_claims, audio=report.audio)
+    )
+    lane = next(value for value in plan.lanes if value.kind is ProviderQueryKind.WORK)
+    source, identity = "hardcover", "coauthored-1"
+    base = retained._candidate(
+        identity, title=title, author=str(author), provider=source
+    )
+    refused = replace(
+        base,
+        claims=(
+            *base.claims,
+            _claim(
+                identity,
+                ClaimKind.CREATOR,
+                second_author,
+                provider=source,
+                role="author",
+                raw_order=2,
+            ),
+            _claim(
+                identity,
+                ClaimKind.DESCRIPTION,
+                SYNOPSIS,
+                provider=source,
+                raw_order=3,
+            ),
+        ),
+    )
+    observation = provider_observation(
+        source,
+        (
+            ProviderLaneResult(
+                lane, ProviderStatus.NO_MATCH, identity_refused_candidates=(refused,)
+            ),
+        ),
+        authority=source,
+    )
+    if report.audio is not None:
+        observation = audiobook_reports.recorded_dispatch(observation)
+    created = MetadataReport.create(
+        target=report.target,
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=tuple(
+            sorted((*report.providers, observation), key=lambda value: value.provider)
+        ),
+        audio=report.audio,
+    )
+    return MetadataReport.from_json(created.to_json())
+
+
+def test_a_description_the_live_policy_fills_is_not_asked_at_the_level() -> None:
+    """S10, S13: the live set fills this description on its own, so the level's
+    further synopsis is no question for the owner. The level set still names
+    the refused answer behind each of its alternatives."""
+    report = _with_coauthored_refusal(ebook_synopsis.synopsis_report())
+    live, case = _sources(report)
+    derivation = derive_level(
+        report, live, case, _policy(report), 1, WorkIdentityLevel.TITLE_AND_CREATOR
+    )
+    assert _offered(derivation) == {"authors"}
+    document = json.loads(derivation.document)
+    assert SYNOPSIS in {
+        alternative["value"]["value"]
+        for result in document["level_set"]["results"]
+        if result["destination"] == "description"
+        for alternative in result["alternatives"]
+    }
+    assert [
+        (value["destination"], value["creator_comparison"])
+        for value in document["lineage"]
+    ] == [("title", "closed"), ("authors", "closed"), ("description", "closed")]
+
+
+@pytest.mark.parametrize(
+    ("listed", "offered"),
+    ((_SECOND_AUTHOR, True), ("Example Bea", False)),
+    ids=("as_the_book_names_it", "rotated"),
+)
+def test_a_level_leaves_out_a_rotated_author_list(listed: str, offered: bool) -> None:
+    """#1497 holds for an answer only the level admits: its author list is not
+    offered when it only rotates a name the file states."""
+    base = ebook_synopsis.synopsis_report()
+    stated = tuple(
+        LocalClaim.create(
+            kind=ClaimKind.CREATOR,
+            observed=name,
+            canonical=name,
+            excerpt=name,
+            basis="package_metadata",
+            scope=ClaimScope.WORK,
+            role="author",
+            applicability="not_applicable",
+            checksum="not_applicable",
+            applicability_basis="not_applicable",
+        )
+        for name in ("Ada Example", _SECOND_AUTHOR)
+    )
+    report = _with_coauthored_refusal(
+        MetadataReport.create(
+            target=base.target,
+            file=base.file,
+            local_claims=(*base.local_claims, *stated),
+            local_reasons=base.local_reasons,
+            providers=base.providers,
+        ),
+        second_author=listed,
+    )
+    level_set = evaluate_report(
+        report, work_identity_level=WorkIdentityLevel.TITLE_AND_CREATOR
+    )
+    assert (
+        ("Ada Example", listed)
+        in {
+            value.value.value
+            for value in _result(level_set, TargetDestination.AUTHORS).alternatives
+        }
+    ) is offered
+
+
+@pytest.mark.parametrize(
+    ("qualified", "offered", "noted"),
+    (
+        (True, {"description"}, ["description"]),
+        (False, {"authors", "description"}, []),
+    ),
+    ids=("qualified", "none_qualified"),
+)
+def test_a_recording_is_decided_automatically_only_by_a_qualified_option(
+    monkeypatch: pytest.MonkeyPatch,
+    qualified: bool,
+    offered: set[str],
+    noted: list[str],
+) -> None:
+    """#966: the live decision keeps this recording's authors, so the level
+    asks only about its description. With no qualified audiobook option
+    nothing is decided automatically, live or at the level."""
+    report = _with_coauthored_refusal(
+        audiobook_reports.synthetic_audiobook_bibliographic_report()
+    )
+    live, case = _sources(report)
+    if not qualified:
+        monkeypatch.setattr(
+            audiobook_decision_qualification,
+            "F46_PASSING_AUTOMATIC_OPTIONS",
+            frozenset(),
+        )
+    derivation = derive_level(
+        report, live, case, _policy(report), 1, WorkIdentityLevel.TITLE_AND_CREATOR
+    )
+    assert _offered(derivation) == offered
+    assert [value.field for value in derivation.notes] == noted
+
+
+@pytest.mark.parametrize("category", ("series", "title_layout"))
+def test_an_ignored_combination_member_keeps_the_live_group(category: str) -> None:
+    """A field the owner's policy ignores is not theirs to settle, so the
+    level never asks about the title, subtitle and series group it is in, and
+    every note names the live decision set the ignored field is part of."""
+    series = _claim("refused-1", ClaimKind.SERIES, "Example Saga", raw_order=3)
+    report = _report(_refused(_synopsis(), series))
+    builtin = MetadataPolicyProfile.builtin()
+    policy = resolve_policy(
+        MetadataPolicyProfile.create(
+            "Ignoring policy",
+            dict(builtin.options),
+            {**dict(builtin.destinations), category: "ignore"},
+        ),
+        report.target.library,
+    )
+    destinations = human_review_destinations(policy)
+    live = evaluate_report(report, policy.resolved_id, destinations)
+    case = ReviewCase.create(live, report)
+    derivation = derive_level(
+        report,
+        live,
+        case,
+        policy,
+        1,
+        WorkIdentityLevel.TITLE_AND_CREATOR,
+        destinations,
+    )
+    assert _offered(derivation) == {"authors", "description"}
+    decision_set_id = json.loads(_live_decisions(report, live, case))["decision_set_id"]
+    assert {value.decision_set_id for value in derivation.notes} == {decision_set_id}
+
+
+@pytest.mark.parametrize(
+    ("live_set", "level"),
+    (("its_own", _IDENTIFIER), ("another", _WIDER[0]), ("none", _WIDER[0])),
+    ids=("identifier", "another_live_set", "no_live_set"),
+)
+def test_a_derivation_refuses_a_live_set_or_level_it_cannot_use(
+    live_set: str, level: WorkIdentityLevel
+) -> None:
+    """`identifier` has no level set, and a level set is derived only beside
+    the live set its case was opened over."""
+    report = _report(_refused(_synopsis()))
+    live, case = _sources(report)
+    given: Any = {"its_own": live, "another": evaluate_report(_report()), "none": None}
+    with pytest.raises(LevelProposalSetError):
+        derive_level(report, given[live_set], case, _policy(report), 1, level)
 
 
 def test_manual_field_without_an_eligible_level_alternative_keeps_live() -> None:

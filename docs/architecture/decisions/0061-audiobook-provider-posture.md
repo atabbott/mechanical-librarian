@@ -5,6 +5,10 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0088](0088-carried-recording-admission.md) (accepted
+  2026-10-28: a new ASIN origin that only obtains evidence);
+  [ADR-0090](0090-hardcover-audio-edition-witness.md) (clause 9: Hardcover
+  reads audio editions for audiobooks)
 
 ## Context
 
