@@ -1946,6 +1946,9 @@ brackets are GitHub issues.
 - A library is read in full when Audiobookshelf's own count of its books is too
   low. Until now none of it was read until Audiobookshelf restarted or a book
   was added or removed (#2621).
+- An ISBN that Hardcover lists in digits other than 0 to 9 is left out, like
+  any other ISBN that isn't valid, and the rest of the answer is read. Until
+  now it made the whole answer unreadable (#2717).
 - An answer to a choice now stays with the work you made it on. When you
   opened another work before the answer arrived, that work could say your
   choice was recorded or had failed, or show as complete, while the first
