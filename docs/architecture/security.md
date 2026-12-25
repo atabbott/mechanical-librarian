@@ -154,8 +154,9 @@ limits. The reset runs only while the ledger still matches the digest.
   proxy, not by Uvicorn.
 - Every unsafe request body is bounded before routing, at 2 KiB unless its
   route needs more (`413 body_too_large`).
-- Every unsafe request needs the session, the CSRF token and an
-  `x-ml-build-identity` header matching the installed build.
+- Every unsafe `/api/v1` request except sign-in needs the session, the CSRF
+  token and an `x-ml-build-identity` header matching the installed build.
+  Setup's requests after its own sign-in need the session and the CSRF token.
 - The build identity, a non-secret version gate, is sent only as a response
   header to session-authenticated `/api/v1` requests, never in asset
   recovery ([ADR-0091](decisions/0091-decode-browser-responses-and-report-uncertain-writes.md)).

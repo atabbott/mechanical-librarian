@@ -20,8 +20,13 @@ records the decision they support: keep the gate.
   revision lists them itself in `shadow_decision._SUPPORTED_DESTINATIONS`. Its
   rich-preview engine handles every other field, such as series. The ebook-744
   source decides with decision policy v9 and the audiobook-1294 source with
-  v22. Main runs v29, whose scalar checks match v27 except for a gate on books
-  the owner linked, which no case in either snapshot can meet. The ledger's row
+  v22. Main runs v30. Its scalar eligibility check has v27's clauses and one
+  more, which refuses a value only the owner's link supports and which no case
+  in either snapshot can meet. v30 also selects a title differently: the only
+  eligible title, when it equals the current one in any letter case, is kept or
+  left to the owner, and a supported current title competes with a different
+  one a combination selects. The figures here predate those two title rules.
+  The ledger's row
   A6a is the scalar engine's abstentions, and row A6b is the rich-preview
   engine's leftover.
 - A field is one destination of one current review case. Both populations count

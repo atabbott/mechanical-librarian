@@ -326,7 +326,8 @@ provider and reviewer answers, and a preparation pause you set stays. The first 
 each work keeps your answer on a field when it asks the same question, and
 asks again when the choices or the value in Audiobookshelf changed. A cover
 you chose that is not yet written is kept when the work's new covers include
-the same picture, and asked again otherwise. For a
+the same picture and Audiobookshelf still has the cover you chose it over, and
+asked again otherwise. For a
 description you chose from the adviser, the choices are the descriptions its
 sources offer and your cleanup choices. One chosen before 0.40.0 is
 asked again. Activity keeps your rows, every write and every "no change

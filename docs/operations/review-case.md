@@ -380,8 +380,9 @@ recommend GPT-6 Luna (`openai/gpt-6-luna`) as the cover reviewer.
   A comparison the owner decided is not compared again for a failed answer,
   and an answer the reviewer has kept is used before it is asked.
 - A cover the owner chose and has not had written is checked against its
-  case's new comparison: it stays chosen where the same picture is offered,
-  and is asked again otherwise. A larger copy or Put back is asked again
+  case's new comparison: it stays chosen where the same picture is offered
+  and Audiobookshelf still has the cover it was chosen over, and is asked
+  again otherwise. A larger copy or Put back is asked again
   even then, as the check cannot match its picture.
   A reading with no cover comparison, such as a work kept unchanged after a
   recent write (ADR-0105), checks nothing: the choice is kept, Covers does
