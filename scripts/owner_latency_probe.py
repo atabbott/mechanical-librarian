@@ -128,6 +128,13 @@ _TIMING = """
 """
 
 
+# Records the next press's time in the tab's session storage, which outlives
+# the page load a sign-in starts.
+_PRESS_KEPT = """() => addEventListener('pointerdown', event => sessionStorage.setItem(
+    'ownerProbePressed', String(performance.timeOrigin + event.timeStamp)),
+    {capture: true, once: true})"""
+
+
 class ProbeRefused(Exception):
     """The probe stopped before measuring, with the code it prints."""
 
@@ -228,7 +235,9 @@ class _Probe:
         """From the press to the Library's works, across the page load."""
         page.get_by_label("Owner password", exact=True).fill(self._password)
         button = page.get_by_role("button", name="Sign in", exact=True)
-        pressed = page.evaluate("() => performance.timeOrigin + performance.now()")
+        # The press's own time, kept for the tab across the page load that
+        # follows it, as every other interaction starts at its input event.
+        page.evaluate(_PRESS_KEPT)
         with page.expect_response(
             lambda answer: urlsplit(answer.url).path == _LOGIN
         ) as answered:
@@ -242,8 +251,8 @@ class _Probe:
             name,
             page.evaluate(
                 "() => performance.timeOrigin + window.__ownerProbe.first.library"
-            )
-            - pressed,
+                " - Number(sessionStorage.getItem('ownerProbePressed'))"
+            ),
         )
 
     def _sign_out(self, page: Page) -> None:
@@ -267,8 +276,9 @@ class _Probe:
                     "sign_in_page",
                     partial(page.goto, self._origin + "/library?lens=all"),
                 )
-                self._sign_in(page, "cold_sign_in")
                 try:
+                    # Inside, so a sign-in accepted but never shown still ends.
+                    self._sign_in(page, "cold_sign_in")
                     self._load(page, "cold_full_reload", "library", page.reload)
                     if start == cold - 1:
                         for sample in range(warm):
@@ -315,8 +325,9 @@ class _Probe:
         self._measure(page, "negative_search", lambda: box.fill(_NO_SUCH_WORK))
         self._measure(page, "clear_search", lambda: box.fill(""))
         self._measure(page, "search", lambda: box.fill(search))
-        box.fill("")
-        page.wait_for_function("() => !new URL(location.href).searchParams.has('q')")
+        # Until the whole Library answers again, the pager and rows may still
+        # be the search's.
+        self._reach(page, "clear_search", lambda: box.fill(""))
         # A work not already open, so opening it changes the page.
         rows = page.locator("button.library-work-row:not([aria-current])")
         following = page.locator("button.library-pager-next")
@@ -361,7 +372,9 @@ class _Probe:
             self._measure(page, "activity_deep", last.click)
         else:
             self.skipped.add("activity_deep")
-        details = page.get_by_role("button", name=re.compile(r"^Details for "))
+        # A row's own toggle: a group of automatic checks opens to rows that
+        # are still closed.
+        details = page.locator('button[aria-controls^="activity-evidence-"]')
         if details.count():
             self._measure(page, "activity_expansion", details.first.click)
         else:
