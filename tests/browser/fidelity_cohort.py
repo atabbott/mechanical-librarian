@@ -2273,6 +2273,7 @@ def _activity(query: dict[str, list[str]]) -> dict[str, object]:
         "example": None,
         "lapsed_consents": [],
         "last_failure": "readback",
+        "writes_failing": False,
         "ledger": {
             "event_type": query.get("event_type", ["all"])[0],
             "page": int(query.get("page", ["1"])[0]),

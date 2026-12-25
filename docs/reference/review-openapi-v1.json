@@ -3176,7 +3176,7 @@
             "type": "array"
           },
           "schema_version": {
-            "const": "continuous-field-activity-v7",
+            "const": "continuous-field-activity-v8",
             "title": "Schema Version",
             "type": "string"
           },
@@ -3189,6 +3189,10 @@
           },
           "waiting": {
             "$ref": "#/components/schemas/_ActivityWaitingReasons"
+          },
+          "writes_failing": {
+            "title": "Writes Failing",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3209,7 +3213,8 @@
           "prepared",
           "schema_version",
           "suspensions",
-          "waiting"
+          "waiting",
+          "writes_failing"
         ],
         "title": "_ActivityResponse",
         "type": "object"

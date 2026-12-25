@@ -2017,6 +2017,11 @@ brackets are GitHub issues.
   reached again. It is read back once Audiobookshelf answers, recorded as
   written when it landed, and never sent again, so you are not asked the same
   question about a value Audiobookshelf already holds (#2566).
+- [PLACEHOLDER] Writes that keep failing are now reported. After 30 minutes in
+  which the write worker could not complete a pass, such as while another
+  process holds the database, /health/owner answers needs_owner and Activity
+  says writes are failing. The first pass that completes clears both; shorter
+  faults and Audiobookshelf outages stay quiet (#2711).
 - On a large library, Library no longer recounts every prepared change each
   time it is opened. The check for write permission that it waits for reads
   only the counts it states, and opening Library no longer discards the count

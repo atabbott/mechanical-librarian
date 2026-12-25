@@ -42,7 +42,7 @@ import {
 } from '../router'
 import { categoryLabel, dayHeading, stateLabel } from '../activityLabels'
 import { ActivityEventRow, PageJump, RowTime } from './ActivityLedgerRow'
-import { ActivityStatusCopy, ProviderRecoveryPanel } from './ActivityStatus'
+import { ActivityStatusCopy, ProviderRecoveryPanel, writesFailingPill } from './ActivityStatus'
 import { focusAfterRetry } from '../focusAfterRetry'
 import { readinessUnavailableCopy } from './ActivityPermissionCheck'
 import { ActivityWritePermissions } from './ActivityWritePermissions'
@@ -743,10 +743,12 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     recoveryCount > 0 ||
     ownerAction > 0 ||
     throttled ||
-    data.paused
+    data.paused ||
+    data.writes_failing
   // A checking or failed connection is said by the shell's connection notice
   // directly above, so the status panel adds no heading of its own (#1765).
-  const statusCopy = showOperationalSummary && !connection
+  // That notice does not say writes are failing (#2711).
+  const statusCopy = showOperationalSummary && (!connection || data.writes_failing)
   const consentFeedback = consentOpen && mutation.variables?.path === 'activity/consent'
   // Pause, resume and revoke report beside the controls that issued them. The
   // authority and page lines both stay mounted, so a live region is never
@@ -792,31 +794,33 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
           <h1>Activity</h1>
         </div>
         <StatusPill className="cm-activity-calm">
-          {connection?.state === 'checking'
-            ? 'Checking connection'
-            : connection?.state === 'paused'
-              ? 'Connection failed'
-              : recoveryCount
-                ? 'On hold'
-                : ownerAction
-                  ? 'Action needed'
-                  : throttleRemedy
+          {data.writes_failing
+            ? writesFailingPill
+            : connection?.state === 'checking'
+              ? 'Checking connection'
+              : connection?.state === 'paused'
+                ? 'Connection failed'
+                : recoveryCount
+                  ? 'On hold'
+                  : ownerAction
                     ? 'Action needed'
-                    : throttled
-                      ? 'A source is limited'
-                      : permissionNeeded
-                        ? 'Action needed'
-                        : consentState === 'enabling'
-                          ? 'Turning writes on'
-                          : consentState === 'enabled' || consentState === 'applying'
-                            ? 'Writes on'
-                            : data.paused
-                              ? 'Writes paused'
-                              : !writesHeld
-                                ? 'Writes are off'
-                                : consent.lapsed
-                                  ? 'Action needed'
-                                  : 'No action needed'}
+                    : throttleRemedy
+                      ? 'Action needed'
+                      : throttled
+                        ? 'A source is limited'
+                        : permissionNeeded
+                          ? 'Action needed'
+                          : consentState === 'enabling'
+                            ? 'Turning writes on'
+                            : consentState === 'enabled' || consentState === 'applying'
+                              ? 'Writes on'
+                              : data.paused
+                                ? 'Writes paused'
+                                : !writesHeld
+                                  ? 'Writes are off'
+                                  : consent.lapsed
+                                    ? 'Action needed'
+                                    : 'No action needed'}
         </StatusPill>
       </header>
       <UpgradeNotice http={http} focusAfterDismiss={pageHeading} />
@@ -1292,6 +1296,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
           <div className="cm-activity-status-copy">
             {statusCopy ? (
               <ActivityStatusCopy
+                writesFailing={data.writes_failing}
                 recoveryCount={recoveryCount}
                 dormantRecovery={dormantRecovery}
                 ownerAction={ownerAction}

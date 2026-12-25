@@ -14,23 +14,33 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from itertools import pairwise
 from unittest.mock import patch
 
 import pytest
 
 from mechanical_librarian.application.continuous_field_effects import (
     ContinuousGuardedApplication,
+    _unexpected,
 )
-from mechanical_librarian.application.field_effects import TargetEffectResult
+from mechanical_librarian.application.field_effects import (
+    GuardedApplicationError,
+    TargetEffectResult,
+    TargetObservation,
+    TargetServiceUnavailable,
+)
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operation_admission import AdmissionClosedError
-from mechanical_librarian.domain.field_effect import FieldEffectPlan
+from mechanical_librarian.domain.field_effect import FieldEffectError, FieldEffectPlan
 from tests.support.field_effects import _EffectEnvironment, _plan, effects  # noqa: F401
 
 _BUSY_MILLISECONDS = 200
 
 
-def _service(effects: _EffectEnvironment) -> ContinuousGuardedApplication:  # noqa: F811
+def _service(
+    effects: _EffectEnvironment,  # noqa: F811
+    monotonic: Callable[[], float] = time.monotonic,
+) -> ContinuousGuardedApplication:
     return ContinuousGuardedApplication(
         effects.repository,
         {("primary", "books"): effects.service},
@@ -40,6 +50,7 @@ def _service(effects: _EffectEnvironment) -> ContinuousGuardedApplication:  # no
         effects.clock,
         lambda *_: None,
         polling_seconds=0.1,
+        monotonic=monotonic,
     )
 
 
@@ -361,6 +372,9 @@ def test_a_failed_dormant_start_recovery_is_owed_to_the_first_pass(
             service.start_dormant()
             service.admit()
             _until(lambda: effects.service.status(plan_id).state == "verified")
+            # The start's own recovery is not a pass: it starts no run (#2711).
+            assert service._failing_since is None  # noqa: SLF001
+            assert not service.writes_failing
         finally:
             service.begin_drain()
     assert refused == [100]
@@ -386,3 +400,258 @@ def test_only_claimed_and_sent_writes_are_interrupted(
     assert set(
         effects.repository.pending_field_effect_plan_ids(100, served=served)
     ) == {claimed.plan.plan_id, read_back.plan.plan_id}
+
+
+class _Clock:
+    """The worker's monotonic clock, moved by hand."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _counted_passes(effects: _EffectEnvironment) -> list[int]:  # noqa: F811
+    """One entry per pass that read the pending cleanups, its first read."""
+    reads: list[int] = []
+    cleanups = effects.repository.pending_field_effect_cleanups
+
+    def counted(limit: int) -> tuple[str, ...]:
+        reads.append(limit)
+        return cleanups(limit)
+
+    effects.repository.pending_field_effect_cleanups = counted  # type: ignore[method-assign]  # reason: counts passes on the instance under test.
+    return reads
+
+
+@pytest.mark.usefixtures("short_busy_timeout")
+@pytest.mark.parametrize("pending", [True, False], ids=["pending", "nothing_pending"])
+def test_a_database_another_connection_keeps_locked_counts(
+    effects: _EffectEnvironment,  # noqa: F811
+    capsys: pytest.CaptureFixture[str],
+    pending: bool,
+) -> None:
+    """The issue's own case: another process holds the write lock (#2711).
+
+    The store wraps the database error in its own, so this failure is not the
+    bare kind #2623 logs; it still counts, by its cause. With nothing to
+    write, the same lock stops nothing and every pass completes.
+    """
+    if pending:
+        _plan(effects, suffix="1")
+    passes = _counted_passes(effects)
+    clock = _Clock()
+    service = _service(effects, clock)
+    try:
+        with _held(effects, "BEGIN IMMEDIATE"):
+            service.start()
+            if pending:
+                _until(lambda: service._failing_since == 0.0)  # noqa: SLF001
+                assert service._last_failure == "persistence"  # noqa: SLF001
+                clock.now = 1800.0
+                _until(lambda: service.writes_failing)
+            else:
+                reads = len(passes)
+                clock.now = 1800.0
+                _until(lambda: len(passes) >= reads + 5)
+                assert service._failing_since is None  # noqa: SLF001
+                assert not service.writes_failing
+                assert service._last_failure is None  # noqa: SLF001
+        if pending:
+            _until(lambda: not service.writes_failing)
+    finally:
+        service.begin_drain()
+    assert [event["error"] for event in _events(capsys.readouterr().err)] == (
+        ["OperationalError"] if pending else []
+    )
+
+
+def test_writes_failing_after_30_minutes_and_cleared_by_a_completed_pass(
+    effects: _EffectEnvironment,  # noqa: F811
+) -> None:
+    clock = _Clock()
+    failing = threading.Event()
+    cleanups = effects.repository.pending_field_effect_cleanups
+
+    def fail(limit: int) -> tuple[str, ...]:
+        if failing.is_set():
+            raise RuntimeError("unexpected")
+        return cleanups(limit)
+
+    service = _service(effects, clock)
+    announced: list[bool] = []
+    service.attach_updates(
+        lambda topic, _: (
+            announced.append(service.writes_failing) if topic == "activity" else None
+        )
+    )
+    with patch.object(effects.repository, "pending_field_effect_cleanups", fail):
+        try:
+            service.start()
+            failing.set()
+            service.wake()
+            _until(lambda: service._failing_since == 0.0)  # noqa: SLF001
+            clock.now = 1799.0
+            _until(lambda: service._last_failure == "unavailable")  # noqa: SLF001
+            time.sleep(0.5)
+            assert not service.writes_failing
+            assert service.activity()["writes_failing"] is False
+            clock.now = 1800.0
+            _until(lambda: service.writes_failing)
+            assert service.activity()["writes_failing"] is True
+            _until(lambda: announced[-1] is True)
+            failing.clear()
+            _until(lambda: not service.writes_failing)
+            assert service.activity()["writes_failing"] is False
+            _until(lambda: announced[-1] is False)
+        finally:
+            service.begin_drain()
+    # Each flip was announced once, as it happened.
+    flips = [now for before, now in pairwise(announced) if before != now]
+    assert flips == [True, False]
+
+
+@pytest.mark.usefixtures("short_busy_timeout")
+def test_a_lock_that_clears_before_30_minutes_stays_quiet(
+    effects: _EffectEnvironment,  # noqa: F811
+) -> None:
+    """A fault that clears ends the run; the next one starts from zero."""
+    _plan(effects, suffix="1")
+    clock = _Clock()
+    service = _service(effects, clock)
+    service.set_paused(True)
+    try:
+        service.start()
+        with _held(effects, "BEGIN EXCLUSIVE"):
+            service.wake()
+            _until(lambda: service._failing_since == 0.0)  # noqa: SLF001
+            clock.now = 1799.0
+            time.sleep(0.5)
+            assert not service.writes_failing
+        _until(lambda: service._failing_since is None)  # noqa: SLF001
+        with _held(effects, "BEGIN EXCLUSIVE"):
+            service.wake()
+            _until(lambda: service._failing_since == 1799.0)  # noqa: SLF001
+            # 30 minutes since the first fault began, not since this one.
+            clock.now = 3598.0
+            time.sleep(0.5)
+            assert not service.writes_failing
+            clock.now = 3599.0
+            _until(lambda: service.writes_failing)
+    finally:
+        service.begin_drain()
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (sqlite3.OperationalError("database is locked"), "OperationalError"),
+        (OSError("disk I/O error"), "OSError"),
+        (FieldEffectError("authority_binding"), None),
+        (GuardedApplicationError("paused"), None),
+        (ValueError("stored decision"), None),
+        (TargetServiceUnavailable("connection", "connection_unavailable"), None),
+        (None, None),
+    ],
+    ids=["sqlite", "os", "field", "guarded", "value", "target", "none"],
+)
+def test_an_unexpected_error_is_named_by_the_first_unclassified_cause(
+    error: BaseException | None, expected: str | None
+) -> None:
+    assert _unexpected(error) == expected
+    wrapped = GuardedApplicationError("persistence")
+    inner = FieldEffectError("persistence")
+    inner.__cause__ = error
+    wrapped.__cause__ = inner
+    assert _unexpected(wrapped) == expected
+    # An Audiobookshelf outage stops the walk, whatever it wraps.
+    outage = TargetServiceUnavailable("connection", "connection_unavailable")
+    outage.__cause__ = error
+    assert _unexpected(outage) is None
+
+
+@pytest.mark.parametrize(
+    ("error", "logged"),
+    [
+        (FieldEffectError("authority_binding"), []),
+        # Raised bare it is still logged as #2623 logs, but never counted.
+        (
+            TargetServiceUnavailable("connection", "connection_unavailable"),
+            ["TargetServiceUnavailable"],
+        ),
+    ],
+    ids=["classified", "target"],
+)
+def test_an_expected_failure_never_counts_and_ends_a_run(
+    effects: _EffectEnvironment,  # noqa: F811
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+    logged: list[str],
+) -> None:
+    clock = _Clock()
+    raised: list[Exception] = []
+    failure: list[Exception] = []
+    cleanups = effects.repository.pending_field_effect_cleanups
+
+    def fail(limit: int) -> tuple[str, ...]:
+        if failure:
+            raised.append(failure[0])
+            raise failure[0]
+        return cleanups(limit)
+
+    service = _service(effects, clock)
+    with patch.object(effects.repository, "pending_field_effect_cleanups", fail):
+        try:
+            service.start()
+            # An unexpected run already under way...
+            failure.append(RuntimeError("unexpected"))
+            service.wake()
+            _until(lambda: service._failing_since == 0.0)  # noqa: SLF001
+            # ...that an expected failure ends, however long it lasts.
+            failure[0] = error
+            count = len(raised)
+            _until(lambda: raised[-1] is error and len(raised) >= count + 3)
+            assert service._failing_since is None  # noqa: SLF001
+            clock.now = 1860.0
+            count = len(raised)
+            _until(lambda: len(raised) >= count + 3)
+            assert service._failing_since is None  # noqa: SLF001
+            assert not service.writes_failing
+        finally:
+            service.begin_drain()
+    assert [event["error"] for event in _events(capsys.readouterr().err)] == [
+        "RuntimeError",
+        *logged,
+    ]
+
+
+def test_an_audiobookshelf_outage_never_counts(
+    effects: _EffectEnvironment,  # noqa: F811
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A write waiting on a lost connection: every pass completes (#2711)."""
+    operation = _plan(effects, suffix="1")
+    passes = _counted_passes(effects)
+    sent = _count_sends(effects)
+
+    def unavailable(plan: FieldEffectPlan) -> TargetObservation:
+        raise TargetServiceUnavailable("connection", "connection_unavailable")
+
+    effects.target.read = unavailable  # type: ignore[method-assign]  # reason: the connection stays lost for the whole test.
+    effects.capabilities.category = "connection_unavailable"
+    clock = _Clock()
+    service = _service(effects, clock)
+    try:
+        service.start()
+        _until(lambda: len(passes) >= 3)
+        clock.now = 1860.0
+        reads = len(passes)
+        _until(lambda: len(passes) >= reads + 5)
+        assert service._failing_since is None  # noqa: SLF001
+        assert not service.writes_failing
+    finally:
+        service.begin_drain()
+    assert sent == []
+    assert effects.service.status(operation.plan.plan_id).state != "verified"
+    assert _events(capsys.readouterr().err) == []

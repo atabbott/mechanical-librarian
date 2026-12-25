@@ -7,7 +7,7 @@
 - Amends: none
 - Supersedes: none
 - Superseded by: none
-- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer)
+- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer), #2711 (writes that keep failing; accepted 2026-12-25, the owner's own answer)
 
 ## Context
 
@@ -58,11 +58,12 @@ the product sends nothing.
      for no more tries, a description whose formatting can't be written, or a
      cover whose write failed, waits for Try again in Activity or for the
      field to be chosen again (#2245);
+   - [PLACEHOLDER] the write worker's passes have failed for 30 minutes, each with an error it does not expect, such as a database it cannot use, and none completed; the first pass that completes clears it (#2711);
    - the upgrade waiting page, whatever its reason.
 
    Not counted: anything that retries by itself (outages, throttling,
    server errors, books and sources on a backoff, writes still being tried
-   again); the owner's own choices
+   again; [PLACEHOLDER] a write worker fault that clears within 30 minutes); the owner's own choices
    (preparation, writes or Automatic paused, Automatic suspended by the
    owner, consent not given, fields held by the owner); and review work (books and fields waiting for
    the owner's decision, including a field asked again because its value
@@ -98,7 +99,7 @@ the product sends nothing.
    list cannot hide an owner stop. Since #2245 a write being tried again is
    `automatic_recovery`/`write_retry`, a stopped one is
    `owner_action_required`/`write_stopped`, and the `service_incompatibility`
-   kind is gone, since its cases are now tried again.
+   kind is gone, since its cases are now tried again. [PLACEHOLDER] Since #2711 the status is operational-status-v5: writes that keep failing are owner_action_required/write_failing with the runtime scope.
 
 ## Consequences
 
@@ -163,3 +164,4 @@ would be `needs_owner` almost always and a monitor would be ignored.
 - An integration test on real stores: a book failed on a refused setting
   answers `needs_owner`, Scan now answers `ok`, and a book failed for a
   temporary reason answers `ok`.
+- [PLACEHOLDER] `tests/unit/test_continuous_write_loop_failures.py`, `tests/unit/test_operations.py` and `tests/integration/test_owner_health.py` (#2711): 30 minutes of unexpected pass failures, a database another connection keeps locked included, answer `needs_owner` and set Activity's `writes_failing`; the first completed pass clears both; a lock that clears sooner, an expected failure and an Audiobookshelf outage stay quiet.
