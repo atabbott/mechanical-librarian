@@ -268,6 +268,14 @@ def _damaged(case: str) -> str:
         document["schema_version"] = "library-correctness-labels-v0"
     elif case == "answer":
         work["fields"]["title"]["answer"] = "maybe"
+    elif case == "answer_object":
+        work["fields"]["title"]["answer"] = {}
+    elif case == "answer_list":
+        work["fields"]["title"]["answer"] = ["right"]
+    elif case == "status_object":
+        work["status"] = {}
+    elif case == "status_list":
+        work["status"] = ["checked"]
     elif case == "field":
         work["fields"]["isbn"] = work["fields"].pop("title")
     elif case == "seconds":
@@ -287,6 +295,10 @@ def _damaged(case: str) -> str:
         "not_json",
         "schema",
         "answer",
+        "answer_object",
+        "answer_list",
+        "status_object",
+        "status_list",
         "field",
         "seconds",
         "duplicate",
@@ -297,6 +309,10 @@ def _damaged(case: str) -> str:
         "not_json",
         "schema",
         "answer",
+        "answer_object",
+        "answer_list",
+        "status_object",
+        "status_list",
         "field",
         "seconds",
         "duplicate",

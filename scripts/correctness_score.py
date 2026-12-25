@@ -122,6 +122,7 @@ def _label(value: object) -> Label:
         set(given) != {"digest", "answer"}
         or type(digest) is not str
         or _DIGEST.fullmatch(digest) is None
+        or type(answer) is not str
         or answer not in _ANSWERS
     ):
         raise ValueError("label")
@@ -142,6 +143,7 @@ def _work(value: object) -> LabelledWork:
         set(given) != {"key", "status", "seconds", "fields"}
         or type(key) is not str
         or _DIGEST.fullmatch(key) is None
+        or type(status) is not str
         or status not in {"checked", "skipped"}
         or type(seconds) not in {int, float}
         or not 0 <= cast("float", seconds) < 10**7
