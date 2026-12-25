@@ -241,7 +241,9 @@ class ContinuousFieldEffectRepository(Protocol):
     def lift_field_effect_holds(self, now: int) -> int: ...
     def revive_due_field_effect_retries(self, now: int, limit: int = 100) -> int: ...
     def next_refused_field_effect_writes(
-        self, libraries: tuple[tuple[str, str], ...], after: Mapping[str, str]
+        self,
+        libraries: tuple[tuple[str, str], ...],
+        after: Mapping[tuple[str, str], str],
     ) -> tuple[tuple[str, str, str, str, str], ...]: ...
     def field_effect_connection_replan(
         self, decision_id: str
@@ -463,7 +465,7 @@ class ContinuousGuardedApplication:
         # When the refused fields were last asked about, and the stopped write
         # each was asked through (#2454).
         self._refusals_asked_at: int | None = None
-        self._refusal_probe_after: dict[str, str] = {}
+        self._refusal_probe_after: dict[tuple[str, str], str] = {}
         self._capability_cache: dict[str, tuple[int, dict[str, object]]] = {}
         self._capability_lock = threading.Lock()
         self._serialize: Callable[[Callable[[], object]], object] = lambda call: call()
@@ -864,7 +866,7 @@ class ContinuousGuardedApplication:
         ):
             if self._stop.is_set():
                 return
-            self._refusal_probe_after[destination] = plan_id
+            self._refusal_probe_after[connection, destination] = plan_id
             self._ask_refused_field(connection, library, work_id, destination)
 
     def _ask_refused_field(
