@@ -90,8 +90,9 @@ exact schema) or its exact current state, and rejects anything else clearly
 and without mutation. Its clean rebuild is deleting the file, at the cost of
 one owner re-login; it never needs adoption machinery of its own.
 
-Amendment (#2552), status: proposed. An empty `0600` session database, which
-a start stopped before the creation's commit leaves, counts as absent.
+Amendment (#2552), accepted by the owner on 2026-12-25. An empty `0600`
+session database, which a start stopped before the creation's commit leaves,
+counts as absent.
 
 This change originally shipped an exact-predecessor offline plan that dropped
 the two session tables and retargeted the two then-current older plans. ADR-0062
@@ -134,7 +135,7 @@ placement and its absent-or-exact-current restart contract remain accepted.
 
 ## Amendment: a commit also writes the folder (#2587)
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-25).
 
 The session database uses `synchronous=EXTRA` in place of `synchronous=FULL`,
 as the application and provider-recovery databases do. The journal mode stays

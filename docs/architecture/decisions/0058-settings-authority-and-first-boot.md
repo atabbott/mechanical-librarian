@@ -153,7 +153,7 @@ claim would imply.
 
 ## Amendment: a stopped first start begins again (#2552, #2565)
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-25).
 
 **The application database is made aside.** It is made under a scratch name
 beside its own, `.metadata-report-creation-<32 hex digits>.sqlite`, and
