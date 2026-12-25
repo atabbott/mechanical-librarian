@@ -737,7 +737,7 @@ REFUSALS: tuple[tuple[type[BaseModel], str, object, str], ...] = (
     (
         app._ReviewField,
         "automatic_withheld_condition",
-        "subtitle_segment_provider_dissent",
+        "subtitle_segment_uncorroborated",
         "literal_error",
     ),
     (app._TargetIdentity, "media_kind", "ebook", "literal_error"),

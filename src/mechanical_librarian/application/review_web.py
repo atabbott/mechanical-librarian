@@ -3975,10 +3975,22 @@ def _lone_candidate_for_empty(field: Mapping[str, Any]) -> bool:
 
 # The comparison condition a withheld reason already states. Library leaves out
 # the notice with that code rather than comparing the two sentences, so either
-# can be reworded alone (#1519, #1802).
+# can be reworded alone (#1519, #1802). A subtitle split's two refusals state
+# the condition of the same code (#1818).
 AutomaticWithheldCondition = Literal[
-    "isbn_title_material_conflict", "competing_evidence"
+    "isbn_title_material_conflict",
+    "competing_evidence",
+    "subtitle_segment_provider_dissent",
+    "subtitle_segment_decorated_consensus",
 ]
+# The refusal reasons that are their own comparison condition, by code.
+_REASON_CONDITIONS: Final[Mapping[str, AutomaticWithheldCondition]] = MappingProxyType(
+    {
+        "isbn_title_material_conflict": "isbn_title_material_conflict",
+        "subtitle_segment_provider_dissent": "subtitle_segment_provider_dissent",
+        "subtitle_segment_decorated_consensus": "subtitle_segment_decorated_consensus",
+    }
+)
 
 
 def _withheld_by_owner_band(
@@ -4058,8 +4070,7 @@ def _automatic_withheld(
             outcome.reason_code,
             "No value was chosen for you, and no more specific reason is known.",
         )
-        if outcome.reason_code == "isbn_title_material_conflict":
-            condition = "isbn_title_material_conflict"
+        condition = _REASON_CONDITIONS.get(outcome.reason_code)
     if paused:
         message = "Changes made for you are paused for this field." + (
             "" if message is None else " " + message

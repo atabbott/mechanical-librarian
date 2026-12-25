@@ -4970,8 +4970,8 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
                 "competing_evidence",
             ),
         ),
-        # Negative controls: the same code with two candidates, a code that is
-        # a notice in other words, and a branch earlier in the chain.
+        # Negative controls: the same code with two candidates, and a branch
+        # earlier in the chain.
         (
             "description",
             "ambiguous_evidence",
@@ -4979,14 +4979,6 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
             {"current": _EMPTY, "proposed_values": _TWO},
             False,
             ("The sources do not agree on one value.", None),
-        ),
-        (
-            "subtitle",
-            "subtitle_segment_provider_dissent",
-            None,
-            {"current": _EMPTY, "proposed_values": _TWO},
-            False,
-            ("The sources disagree with splitting the title this way.", None),
         ),
         (
             "language",
@@ -5136,6 +5128,37 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
                 "disagree about the work or title. Choose the title yourself.",
                 "isbn_title_material_conflict",
             ),
+        ),
+        # A subtitle reason states its comparison condition, so the box drops
+        # the repeat, paused or not (#1818).
+        *(
+            (
+                "subtitle",
+                code,
+                None,
+                {"current": _EMPTY, "proposed_values": _TWO},
+                paused,
+                (
+                    (
+                        "Changes made for you are paused for this field. "
+                        if paused
+                        else ""
+                    )
+                    + reason,
+                    code,
+                ),
+            )
+            for code, reason in (
+                (
+                    "subtitle_segment_provider_dissent",
+                    "The sources disagree with splitting the title this way.",
+                ),
+                (
+                    "subtitle_segment_decorated_consensus",
+                    "The sources do not support splitting this text into a subtitle.",
+                ),
+            )
+            for paused in (False, True)
         ),
     ),
 )

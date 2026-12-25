@@ -14708,7 +14708,9 @@
               {
                 "enum": [
                   "isbn_title_material_conflict",
-                  "competing_evidence"
+                  "competing_evidence",
+                  "subtitle_segment_provider_dissent",
+                  "subtitle_segment_decorated_consensus"
                 ],
                 "type": "string"
               },

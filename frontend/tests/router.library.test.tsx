@@ -18734,24 +18734,44 @@ describe('a focused field decision (#1519)', () => {
     expect(screen.queryByRole('complementary', { name: 'Comparison condition' })).toBeNull()
   })
 
-  it('keeps a subtitle condition beside its own reason', async () => {
-    // Negative control: the subtitle reason and notice are different
-    // conditions in different words, and the server names neither as stated.
-    open(
-      focused({
-        destination: 'subtitle',
-        notices: ['subtitle_segment_provider_dissent'],
-        automaticWithheldReason: 'The sources disagree with splitting the title this way.',
-        automaticWithheldCondition: null,
-      }),
-    )
-    expect(
-      await screen.findByText('The sources disagree with splitting the title this way.'),
-    ).toBeVisible()
-    expect(screen.getByRole('complementary', { name: 'Comparison condition' })).toHaveTextContent(
-      'Another source gives a different subtitle. Choose the subtitle yourself',
-    )
-  })
+  // A subtitle field Automatic held back for a reason that is also its
+  // comparison condition states that fact once, under its question, paused
+  // or not (#1818).
+  it.each(
+    [
+      {
+        code: 'subtitle_segment_provider_dissent' as const,
+        reason: 'The sources disagree with splitting the title this way.',
+        notice: 'Another source gives a different subtitle',
+      },
+      {
+        code: 'subtitle_segment_decorated_consensus' as const,
+        reason: 'The sources do not support splitting this text into a subtitle.',
+        notice: 'The part after the colon reads as part of the title',
+      },
+    ].flatMap((value) => [
+      { ...value, paused: false },
+      { ...value, paused: true },
+    ]),
+  )(
+    'states a held-back subtitle fact once for $code, paused $paused',
+    async ({ code, reason, notice, paused }) => {
+      const shown = paused ? `Changes made for you are paused for this field. ${reason}` : reason
+      open(
+        focused({
+          destination: 'subtitle',
+          notices: [code],
+          automaticWithheldReason: shown,
+          automaticWithheldCondition: code,
+        }),
+      )
+      const lines = await headerLines('Which subtitle should this work use?')
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toHaveTextContent(shown)
+      expect(screen.queryByRole('complementary', { name: 'Comparison condition' })).toBeNull()
+      expect(screen.queryByText(new RegExp(notice, 'u'))).toBeNull()
+    },
+  )
 
   it('does not repeat a paused reason as a comparison condition', async () => {
     const reason =
