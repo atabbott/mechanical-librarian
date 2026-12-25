@@ -50,8 +50,8 @@ _SEEDS = int(os.environ.get("ML_RACE_SEEDS", "1"))
 # takes the work up again at its next turn, which `_Races.end` checks.
 _HARMLESS = {"claim_conflict", "draining", "paused", "transition_conflict"}
 
-# A choice is refused while a write to its own field is under way. The page says
-# so, and everything else must end as if the choice had not been made.
+# A choice is refused only while a write to its own field is under way. The page
+# says so, and everything else must end as if the choice had not been made.
 _UNDER_WAY = [409, "already_decided"]
 
 Actors = dict[str, Callable[[], object]]
@@ -325,7 +325,15 @@ def _choice_and_scan(service: RaceService, tabs: Sequence[Tab]) -> Actors:
 
 def _choice_and_writes(service: RaceService, tabs: Sequence[Tab]) -> Actors:
     choice = _choose(tabs[0], _QUIET_BOOK, "publisher", "Penguin")
-    return {"choice": choice, "writes": service.run_writes}
+
+    def choose() -> Answer:
+        under_way = _under_way(service, _QUIET_BOOK, "publisher")
+        answer = choice()
+        if _answer(answer) == _UNDER_WAY:
+            assert under_way or _under_way(service, _QUIET_BOOK, "publisher")
+        return answer
+
+    return {"choice": choose, "writes": service.run_writes}
 
 
 def _scan_and_writes(service: RaceService, tabs: Sequence[Tab]) -> Actors:
@@ -386,7 +394,7 @@ def test_an_overlap_ends_as_taking_turns_does(
         return prepared.end(partial(_without_choice, scenario)).state
 
     def as_in_turn(ended: _Ended) -> bool:
-        if ended.answers.get("choice") == _UNDER_WAY:
+        if scenario is _choice_and_writes and ended.answers["choice"] == _UNDER_WAY:
             return ended.state == never_chosen()
         return ended.outcome in outcomes
 
@@ -482,6 +490,22 @@ def _work(service: RaceService) -> tuple[object, ...]:
     finally:
         connection.close()
     return tuple(row)
+
+
+def _under_way(service: RaceService, item: str, destination: str) -> bool:
+    """Whether a write to this field is claimed and its result not yet known."""
+    connection = sqlite3.connect(
+        f"file:{service.data / 'application.sqlite3'}?mode=ro", uri=True
+    )
+    try:
+        row = connection.execute(
+            "SELECT 1 FROM field_effects WHERE item_id=? AND destination=?"
+            " AND state IN ('claimed','applying','reconciling')",
+            (item, destination),
+        ).fetchone()
+    finally:
+        connection.close()
+    return row is not None
 
 
 def _planned(service: RaceService) -> str:
