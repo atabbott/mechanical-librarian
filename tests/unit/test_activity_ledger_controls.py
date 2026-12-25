@@ -215,6 +215,8 @@ def test_search_uses_the_same_automatic_and_policy_words_the_owner_reads(
     assert all(
         "a later automatic choice" in str(row["change"]).casefold() for row in automatic
     )
+    # A typed search takes the form the stored words have (#2556).
+    assert _all_rows(ledger, search="A LATER AUTOMAT\u0130C CHOICE") == automatic
 
     policy = _all_rows(ledger, search="Ask me")
     assert policy

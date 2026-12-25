@@ -5,7 +5,7 @@ import type { DuplicateGroup, DuplicatesMatch, DuplicatesView as DuplicatesRead 
 import { Dropdown } from '../components/Dropdown'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { ListSearch } from '../components/ListControls'
-import { byAuthors, count, formatLabel, pageOf, tierLabel } from '../duplicates'
+import { byAuthors, count, formatLabel, pageOf, searchFold, tierLabel } from '../duplicates'
 import { workIdentityLabels } from '../labels'
 import { queryWorkClass, useRetainedQuery } from '../queryWork'
 import { librarySearchIdentity } from '../libraryPreparation'
@@ -121,9 +121,8 @@ const isPhone = () =>
 
 /** Whether a group's title or authors hold every word of the search. */
 const matches = (group: DuplicateGroup, q: string) => {
-  const text = `${group.title} ${group.authors.join(' ')}`.toLocaleLowerCase()
-  return q
-    .toLocaleLowerCase()
+  const text = searchFold(`${group.title} ${group.authors.join(' ')}`)
+  return searchFold(q)
     .split(/\s+/)
     .every((word) => text.includes(word))
 }

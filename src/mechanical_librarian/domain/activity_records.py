@@ -51,6 +51,7 @@ from mechanical_librarian.domain.readable_activity import (
     value_text,
     went_back_change,
 )
+from mechanical_librarian.domain.search_fold import search_fold
 
 __all__ = [
     "ACTIVITY_CATEGORIES",
@@ -971,4 +972,4 @@ def activity_search_text(
                 value = change.get(key)
                 if type(value) is str:
                     values.append(value)
-    return "\n".join(values).casefold()
+    return search_fold("\n".join(values))

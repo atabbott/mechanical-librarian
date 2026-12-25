@@ -71,6 +71,7 @@ from mechanical_librarian.domain.metadata_report import (
     ReportValueError,
 )
 from mechanical_librarian.domain.provider_recovery import RECOVERY_FAILURES
+from mechanical_librarian.domain.search_fold import search_fold
 from mechanical_librarian.domain.validation import prefixed_hex_identity
 
 # v4: a description fact's formatted copy (#2003).
@@ -1763,7 +1764,7 @@ class ContinuousGuardedApplication:
         page: int = 1,
         page_size: int = 25,
     ) -> dict[str, object]:
-        normalized_search = search.strip().casefold() if search is not None else None
+        normalized_search = search_fold(search.strip()) if search is not None else None
         if (
             (
                 normalized_search is not None

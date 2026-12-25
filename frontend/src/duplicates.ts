@@ -22,3 +22,15 @@ export const pageOf = (groups: readonly DuplicateGroup[], key: string) =>
       groups.findIndex((g) => g.key === key),
     ) / DUPLICATES_PAGE_SIZE,
   ) + 1
+
+/**
+ * The form a search and what it searches are compared in, the Library's own
+ * `search_fold`: either Unicode form of a letter reads the same, and Turkish
+ * İ and ı read as a plain i (#2556).
+ */
+export const searchFold = (value: string) =>
+  value
+    .normalize('NFD')
+    .toLowerCase()
+    .replace(/[iı]\u0307*/gu, 'i')
+    .normalize('NFC')

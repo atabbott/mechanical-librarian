@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import json
 import os
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast, get_args
+from typing import Any, Literal, cast, get_args
 
 import pytest
 from argon2 import PasswordHasher
@@ -953,6 +954,35 @@ def test_a_search_finds_a_title_or_author_however_its_spacing_reads(
             library.cases["item-1"]
         ]
         assert _page(library.repository, "all", None, query="Lost Maps")["items"] == []
+
+
+@pytest.mark.parametrize("stored_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("typed_form", ["NFC", "NFD"])
+def test_a_search_finds_a_title_or_author_in_either_unicode_form(
+    tmp_path: Path,
+    stored_form: Literal["NFC", "NFD"],
+    typed_form: Literal["NFC", "NFD"],
+) -> None:
+    """#2556: the same letters are found whether or not their marks are joined."""
+    works = {
+        "item-1": _Work(authors=(unicodedata.normalize(stored_form, "Jörg Müller"),)),
+        "item-2": _Work(authors=("Mara Venn",)),
+    }
+    with _library(
+        tmp_path,
+        tuple(works),
+        title=unicodedata.normalize(stored_form, "Die Räuber"),
+        works=works,
+    ) as library:
+
+        def found(typed: str) -> set[object]:
+            query = unicodedata.normalize(typed_form, typed)
+            page = _page(library.repository, "all", None, query=query)
+            return {item["review_case_id"] for item in page["items"]}
+
+        assert found("räuber") == set(library.cases.values())
+        assert found("müller") == {library.cases["item-1"]}
+        assert found("rauber") == set()
 
 
 def test_a_linked_book_is_read_on_its_own_wherever_it_falls(tmp_path: Path) -> None:
