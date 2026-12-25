@@ -4890,3 +4890,39 @@ def test_an_audiobook_work_lane_asks_one_rung_and_no_narrowing_retry(
     (lane,) = observation.lanes
     assert status is lane.status
     assert 1 == observation.request_accounting.logical_requests
+
+
+def test_an_edition_ean_13_outside_978_979_is_skipped_not_fatal() -> None:
+    # A product code with a valid EAN-13 check digit is no ISBN (#2452): it
+    # costs only that value, never the edition (#2429).
+    edition = _edition("/books/OL1M")
+    edition["isbn_10"] = []
+    edition["isbn_13"] = ["9780306406157", "1234567890128"]
+    candidate, _, _ = open_library_metadata._candidate(
+        "open_library",
+        "/books/OL1M",
+        "/works/OL5W",
+        edition,
+        _work(),
+        (_isbn(),),
+        "9780306406157",
+    )
+
+    assert ["9780306406157"] == [
+        claim.value for claim in candidate.claims if claim.kind is ClaimKind.ISBN
+    ]
+
+
+def test_an_edition_isbn_with_a_wrong_check_digit_still_fails_the_edition() -> None:
+    edition = _edition("/books/OL1M")
+    edition["isbn_13"] = ["9780306406157", "9780306406158"]
+    with pytest.raises(ValueError, match="edition ISBN is malformed"):
+        open_library_metadata._candidate(
+            "open_library",
+            "/books/OL1M",
+            "/works/OL5W",
+            edition,
+            _work(),
+            (_isbn(),),
+            "9780306406157",
+        )

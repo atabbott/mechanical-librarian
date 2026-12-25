@@ -92,6 +92,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderStatus,
     comparison_links,
     finalize_candidate_comparisons,
+    isbn13_check_digit_valid,
     isbn_family,
     normalize_date_value,
     normalize_title,
@@ -1305,6 +1306,10 @@ def _candidate(
                 if character.isdigit() or character in "Xx"
             ).upper()
             if isbn_family(compact) is None:
+                # A valid EAN-13 outside 978/979 is no ISBN (#2452): skip
+                # that value alone. A wrong check digit still fails.
+                if isbn13_check_digit_valid(compact):
+                    continue
                 raise ValueError("edition ISBN is malformed")
             edition_isbns.append(compact)
     if requested_family is not None and requested_family not in {
