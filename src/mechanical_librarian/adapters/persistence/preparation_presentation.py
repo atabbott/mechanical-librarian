@@ -26,6 +26,8 @@ from mechanical_librarian.domain.validation import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from mechanical_librarian.application.catalogue import CatalogueEntry
 
 
@@ -755,6 +757,32 @@ def reopen_preparation_projection(
         "UPDATE review_preparation_presentation SET total=MAX(total,("
         "SELECT COUNT(*) FROM review_preparation_presentation WHERE row_kind='work')) WHERE row_id='run'"
     )
+
+
+def follow_requeued_works(
+    connection: sqlite3.Connection, work_ids: Iterable[str], updated_at: int
+) -> None:
+    """Keep Preparation true after work goes back to the queue with no trigger.
+
+    The open run keeps the stage and outcome each of its works reached as a
+    recovery high water, as a triggered requeue keeps them; the store refuses
+    a row of an open run that says complete over queued work with neither
+    (#2444, #2445). Only an open enrollment is marked and refreshed: a
+    finished run's rows keep the outcome they finished with, and no
+    enrollment is reopened.
+    """
+    scans: set[str] = set()
+    for work_id in work_ids:
+        row = connection.execute(
+            "SELECT scan_id FROM review_preparation_work WHERE work_id=?", (work_id,)
+        ).fetchone()
+        if row is not None:
+            scans.add(cast(str, row[0]))
+    if not scans:
+        return
+    for scan_id in sorted(scans):
+        mark_preparation_recovery(connection, scan_id)
+    refresh_preparation_presentation(connection, updated_at)
 
 
 def refresh_preparation_presentation(

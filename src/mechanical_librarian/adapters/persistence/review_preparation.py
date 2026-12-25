@@ -63,7 +63,7 @@ from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBind
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
 from mechanical_librarian.adapters.persistence.level_sql import _reconciled_level_sql
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
-    mark_preparation_recovery,
+    follow_requeued_works,
     record_preparation_names,
     refresh_preparation_presentation,
     refresh_preparation_run_state,
@@ -305,20 +305,7 @@ def requeue_projection_work(
         )
         refresh_preparation_presentation(connection, updated_at)
     elif rows:
-        # Only an open enrollment's rows are marked and refreshed; a
-        # finished run's rows keep the outcome they finished with, and no
-        # enrollment is reopened.
-        scans = {
-            cast(str, scan[0])
-            for work_id, _scan_id in rows
-            for scan in connection.execute(
-                "SELECT scan_id FROM review_preparation_work WHERE work_id=?",
-                (work_id,),
-            )
-        }
-        for scan_id in sorted(scans):
-            mark_preparation_recovery(connection, scan_id)
-        refresh_preparation_presentation(connection, updated_at)
+        follow_requeued_works(connection, (row[0] for row in rows), updated_at)
 
 
 def requeue_case_projection(
@@ -1463,6 +1450,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             raise MetadataReportError("provider retry staging changed")
         _join_latest_scan(self._connection, (row[0],))
         _reopen_latest_scan(self._connection, row[0], staged_at)
+        follow_requeued_works(self._connection, (row[0],), staged_at)
         return cast(str, row[0])
 
     def mark_owner_link_work_fresh(self, report: MetadataReport) -> None:
@@ -3201,6 +3189,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             )
         _join_latest_scan(self._connection, (row[0],))
         _reopen_latest_scan(self._connection, row[0], updated_at)
+        follow_requeued_works(self._connection, (row[0],), updated_at)
 
     def _requeue_title_projections(self, updated_at: int) -> None:
         """Reconsider completed current titles inside the safety recovery transaction."""
