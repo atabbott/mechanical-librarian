@@ -129,6 +129,7 @@ def classify_review_field(
     override_available: bool = True,
     owner_choosable: bool = False,
     changeable: bool = True,
+    choice_written: bool = False,
     owner_entry: bool = False,
     immaterial_alternatives: bool = False,
     kept_cover: bool = False,
@@ -192,6 +193,10 @@ def classify_review_field(
                 if override_available and changeable
                 else "You decided this field."
                 if override_available
+                # A checked cover write stays closed by design: nothing is in
+                # flight, so it is not said to be written still (#2611).
+                else "Your choice was written and checked. It cannot be changed here."
+                if choice_written
                 else "Your choice is being written and cannot be changed yet."
             ),
             "human_decided",

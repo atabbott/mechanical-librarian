@@ -124,9 +124,11 @@ media.
   Anything else, `//` and backslashes included, returns to Library.
 
 Sign-in allows five attempts per client in any five minutes, under a global
-ceiling of 100; a refusal is `429 throttled`. A granted session clears only
-its own client's attempts; a password change clears every client's. The
-client key is an HMAC keyed by the verifier, never a stored address.
+ceiling of 100; a refusal is `429 throttled`, or `429 throttled_all` when
+only the ceiling refused a client under its own five (#2616). A granted
+session clears only its own client's attempts; a password change clears every
+client's. The client key is an HMAC keyed by the verifier, never a stored
+address.
 
 The client comes from the transport: an untrusted peer is its socket
 address, whatever its `X-Forwarded-For` says, and a peer in

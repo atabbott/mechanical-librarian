@@ -744,6 +744,9 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   // Guarded work continues automatically only while some library holds write
   // permission; with none, the status says writes are off and why (#1370).
   const writesHeld = enabled.length > 0 || !needsConsent
+  // Prepared changes ready to write wait for Resume writes while paused, and
+  // Resume writes is offered only beside a library holding permission (#2260).
+  const pausedReady = consentState === 'enabled' && data.paused && enabled.length > 0
   // A lapse is stated once: by the write card while it is offering permission,
   // otherwise by the status paragraph, even beside a library that kept its
   // permission. The paragraph is not a live region, so until Settings settles
@@ -833,12 +836,16 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                           ? 'Action needed'
                           : consentState === 'enabling'
                             ? 'Turning writes on'
-                            : consentState === 'enabled' || consentState === 'applying'
+                            : consentState === 'applying' ||
+                                (consentState === 'enabled' && !data.paused)
                               ? 'Writes on'
-                              : data.paused
-                                ? 'Writes paused'
-                                : !writesHeld
-                                  ? 'Writes are off'
+                              : // With no library holding permission, Resume
+                                // writes would write nothing: permission is the
+                                // next step, so writes read as off.
+                                !writesHeld
+                                ? 'Writes are off'
+                                : data.paused
+                                  ? 'Writes paused'
                                   : consent.lapsed
                                     ? 'Action needed'
                                     : 'No action needed'}
@@ -1175,18 +1182,24 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                     : writesOff
                   : consentState === 'enabling'
                     ? 'Turning writes on…'
-                    : consentState === 'enabled'
-                      ? 'Writes are on.'
-                      : 'Writing prepared changes.'}
+                    : pausedReady
+                      ? 'Writes are paused.'
+                      : consentState === 'enabled'
+                        ? 'Writes are on.'
+                        : 'Writing prepared changes.'}
               </h2>
               <p>
                 {consentState === 'off'
                   ? `${consent.lapsed ? `${consent.lapsed} ` : ''}${writing ? 'Nothing else' : 'Nothing'} is written until you give permission.`
                   : consentState === 'enabling'
                     ? 'Confirming permission…'
-                    : consentState === 'enabled'
-                      ? 'Mechanical Librarian is starting to write the prepared changes.'
-                      : `Writing ${String(reasons.applying)} ${reasons.applying === 1 ? 'change' : 'changes'}. ${String(reasons.scheduled)} more ${reasons.scheduled === 1 ? 'is' : 'are'} ready.`}
+                    : pausedReady
+                      ? reasons.scheduled === 1
+                        ? '1 prepared change waits until you resume writes.'
+                        : `${String(reasons.scheduled)} prepared changes wait until you resume writes.`
+                      : consentState === 'enabled'
+                        ? 'Mechanical Librarian is starting to write the prepared changes.'
+                        : `Writing ${String(reasons.applying)} ${reasons.applying === 1 ? 'change' : 'changes'}. ${String(reasons.scheduled)} more ${reasons.scheduled === 1 ? 'is' : 'are'} ready.`}
               </p>
             </div>
             <dl>
@@ -1382,7 +1395,10 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
               </strong>
               <span>
                 {data.paused
-                  ? 'Nothing is checked or written until you resume writes.'
+                  ? // A write already under way finishes while paused (#2607).
+                    ['claimed', 'applying', 'reconciling'].includes(waitingEvent.state)
+                    ? 'This write is already under way and finishes while writes are paused.'
+                    : 'Nothing is checked or written until you resume writes.'
                   : 'The current value is checked again before anything is written.'}
               </span>
             </div>

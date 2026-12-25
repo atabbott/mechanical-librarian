@@ -63,6 +63,7 @@
         "classification_cause": "review_needed",
         "classification_reason": "This field needs your choice.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -163,6 +164,7 @@
         "classification_cause": "review_needed",
         "classification_reason": "This field needs your choice.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": {
           "candidates": [
             {
@@ -370,6 +372,7 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -438,6 +441,7 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -513,6 +517,7 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -581,6 +586,7 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -649,6 +655,7 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -746,6 +753,7 @@
         "classification_cause": "owner_choosable",
         "classification_reason": "Nothing to decide. You can still keep the current value or choose a proposed one.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -856,6 +864,7 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -924,6 +933,7 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -992,6 +1002,7 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -1060,6 +1071,7 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -1128,6 +1140,7 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -1196,6 +1209,7 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {
@@ -1264,6 +1278,7 @@
         "classification_cause": "nothing_to_decide",
         "classification_reason": "Nothing to decide for this field.",
         "corroboration_sources": [],
+        "cover_choice_written": false,
         "cover_consideration": null,
         "cover_taste_suggestion": null,
         "current": {

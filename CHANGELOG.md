@@ -2344,6 +2344,18 @@ brackets are GitHub issues.
 - While no write permission is given, a library check that finds nothing new no
   longer makes the server evaluate every waiting change again. On 10,000 books
   that took over two minutes of CPU after each check (#2653).
+- Status lines now say only what is true in their state. The masthead says a
+  source is limiting lookups when no lookup waits behind it (#2600). A removed
+  library's failed work says to add the library back in Settings → Libraries
+  (#2603). A write stopped because its permission ended says so (#2606). A
+  write already under way while writes are paused says it finishes (#2607). A
+  cover choice that was written and checked says so (#2611). Policy says when
+  Automatic is paused or held (#2614). Sign-in, setup and the upgrade page say
+  when the limit over every device was reached (#2616). While writes are
+  paused, Activity and Library say prepared changes wait for Resume writes
+  (#2260), and with no library holding permission, Activity says writes are
+  off. The masthead no longer asks for you over a book that is tried again by
+  itself.
 
 ## 0.29.2 — Delivery reliability and hygiene
 

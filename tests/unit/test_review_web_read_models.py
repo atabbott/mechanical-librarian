@@ -1281,6 +1281,7 @@ def test_activity_is_permanent_and_consent_is_csrf_bound(
             "capabilities",
             "configured_libraries",
             "lapsed_consents",
+            "paused",
             "waiting",
         )
     }

@@ -2535,13 +2535,21 @@ class ReviewApplication:
             not recovery_required
             and any(item["state"] in _PREPARATION_RUNNING for item in libraries),
             # A library whose failed books stayed listed as could not finish
-            # ends `completed` so its automatic scans go on (#2198), but those
-            # books still need the owner.
+            # ends `completed` so its automatic scans go on (#2198). Only the
+            # books that wait for Scan now or Retry need the owner; one with an
+            # automatic retry scheduled does not, as status says (ADR-0114).
             recovery_required
             or any(
-                item["state"] == "completed_with_failures"
-                or (item["state"] == "completed" and cast("int", item["blocked"]) > 0)
-                for item in libraries
+                (
+                    item["state"] in {"completed", "completed_with_failures"}
+                    and progress is not None
+                    and progress.waiting > 0
+                )
+                or (
+                    item["state"] == "completed_with_failures"
+                    and item["discovery_failure"] is not None
+                )
+                for item, progress in zip(libraries, progress_values, strict=True)
             ),
             connections,
             first_boot,

@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Generic, NoReturn, TypeVar, cast
+from typing import Any, Generic, Literal, NoReturn, TypeVar, cast
 
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
@@ -583,16 +583,17 @@ class FakeReviewRepository:
         window_seconds: int,
         client_maximum: int,
         global_maximum: int,
-    ) -> bool:
+    ) -> bool | Literal["overall_limit"]:
         self.failures = [
             value for value in self.failures if value[0] >= now - window_seconds
         ]
-        permitted = len(self.failures) < global_maximum and (
+        own = (
             sum(client == client_digest for _, client in self.failures) < client_maximum
         )
+        permitted = len(self.failures) < global_maximum and own
         if permitted:
             self.failures.append((now, client_digest))
-        return permitted
+        return "overall_limit" if not permitted and own else permitted
 
     def create_review_session(
         self,
@@ -1681,6 +1682,7 @@ class FakeActivityApplication(ContinuousGuardedApplication):
                 "capabilities",
                 "configured_libraries",
                 "lapsed_consents",
+                "paused",
                 "waiting",
             )
         }

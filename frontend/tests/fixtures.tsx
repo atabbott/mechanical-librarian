@@ -187,12 +187,14 @@ export const consentOf = ({
   capabilities,
   configured_libraries,
   lapsed_consents,
+  paused,
   waiting,
 }: ActivityView): ActivityConsentView => ({
   backup_ready,
   capabilities,
   configured_libraries,
   lapsed_consents,
+  paused,
   waiting,
 })
 

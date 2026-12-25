@@ -6448,3 +6448,163 @@ describe('Library progress on Activity', () => {
     expect(region).not.toHaveFocus()
   })
 })
+
+// Status sentences while writes are paused: each is said only in the state it
+// is true in (#2260, #2607).
+describe('Activity while writes are paused', () => {
+  // One library holding write permission for its title, one prepared change
+  // consented and planned, and writes paused by the owner.
+  const pausedWithPlanned = (scheduled: number): ActivityView =>
+    activity({
+      paused: true,
+      configured_libraries: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          prepared: { automatic: scheduled, human: 0, total: scheduled },
+        },
+      ],
+      enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+      capabilities: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          state: 'allowed',
+          destinations: [
+            { destination: 'title', state: 'allowed', consented: true, prepared: scheduled },
+          ],
+        },
+      ],
+      counts: { planned: scheduled },
+      waiting: {
+        applying: 0,
+        awaiting_permission: 0,
+        held_for_recovery: 0,
+        retrying: 0,
+        scheduled,
+      },
+    })
+
+  it('the pill does not say writes are on while writes are paused (#2260)', async () => {
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(pausedWithPlanned(1))
+    renderRoute('/activity', http)
+    expect(await screen.findByRole('heading', { name: 'Writes are paused' })).toBeVisible()
+    expect(
+      screen.getByText(
+        'No new write starts until you resume writes. Writes already under way finish.',
+      ),
+    ).toBeVisible()
+    expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Writes paused$/u)
+  })
+
+  it.each([
+    [1, '1 prepared change waits until you resume writes.'],
+    [3, '3 prepared changes wait until you resume writes.'],
+  ])(
+    'the write card says %i prepared changes wait for Resume writes (#2260)',
+    async (scheduled, line) => {
+      const http = createHttp()
+      vi.mocked(http.getActivity).mockResolvedValue(pausedWithPlanned(scheduled))
+      renderRoute('/activity', http)
+      const card = await screen.findByRole('region', { name: 'Writes are paused.' })
+      expect(within(card).getByText(line)).toBeVisible()
+      expect(card).not.toHaveTextContent('Writes are on.')
+      expect(card).not.toHaveTextContent(
+        'Mechanical Librarian is starting to write the prepared changes.',
+      )
+    },
+  )
+
+  it('the write card still says writes are starting once writes are resumed (#2260)', async () => {
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue({ ...pausedWithPlanned(1), paused: false })
+    renderRoute('/activity', http)
+    const card = await screen.findByRole('region', { name: 'Writes are on.' })
+    expect(
+      within(card).getByText('Mechanical Librarian is starting to write the prepared changes.'),
+    ).toBeVisible()
+    expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Writes on$/u)
+  })
+
+  // Writes paused, then the owner removed permission for the only library that
+  // held it: the pause stays (revoke does not clear it), and nothing holds
+  // permission now. Resume writes alone would write nothing, so the page
+  // leads with giving permission; a later grant still waits for Resume.
+  it('with no library holding permission, giving permission is the next step', async () => {
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(
+      activity({
+        paused: true,
+        configured_libraries: [
+          {
+            connection: 'primary',
+            library: 'fiction',
+            prepared: { automatic: 0, human: 0, total: 0 },
+          },
+        ],
+        enabled_libraries: [],
+        capabilities: [
+          {
+            connection: 'primary',
+            library: 'fiction',
+            state: 'allowed',
+            destinations: [
+              { destination: 'title', state: 'allowed', consented: false, prepared: 0 },
+            ],
+          },
+        ],
+      }),
+    )
+    renderRoute('/activity', http)
+    expect(await screen.findByRole('heading', { name: 'Writes are off' })).toBeVisible()
+    expect(
+      screen.getByText('No library has write permission. Nothing is written until you give it.'),
+    ).toBeVisible()
+    expect(screen.queryByRole('heading', { name: 'Writes are paused' })).toBeNull()
+    expect(
+      screen.queryByText(
+        'No new write starts until you resume writes. Writes already under way finish.',
+      ),
+    ).toBeNull()
+    expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Writes are off$/u)
+    expect(screen.queryByRole('button', { name: 'Resume writes' })).toBeNull()
+  })
+
+  it('a write already under way is not said to wait for resume (#2607)', async () => {
+    const http = createHttp()
+    vi.mocked(http.getActivity).mockResolvedValue(
+      activity({
+        paused: true,
+        enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        counts: { reconciling: 1 },
+        waiting: {
+          applying: 1,
+          awaiting_permission: 0,
+          held_for_recovery: 0,
+          retrying: 0,
+          scheduled: 0,
+        },
+        current_waiting: {
+          destination: 'title',
+          library: 'fiction',
+          state: 'reconciling',
+          work_id: 'current-work',
+          work_label: 'Current waiting work',
+        },
+      }),
+    )
+    renderRoute('/activity', http)
+    // The status says writes under way finish: this one is under way (its
+    // read-back runs while paused).
+    expect(
+      await screen.findByText(
+        'No new write starts until you resume writes. Writes already under way finish.',
+      ),
+    ).toBeVisible()
+    expect(
+      screen.getByText('This write is already under way and finishes while writes are paused.'),
+    ).toBeVisible()
+    expect(screen.queryByText('Nothing is checked or written until you resume writes.')).toBeNull()
+  })
+})

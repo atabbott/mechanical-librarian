@@ -76,10 +76,12 @@ export function ActivityStatusCopy({
                 ? 'A source needs you'
                 : throttled
                   ? 'A source is limiting lookups'
-                  : paused
-                    ? 'Writes are paused'
-                    : !writesHeld
-                      ? 'Writes are off'
+                  : // With no library holding permission, Resume writes would
+                    // write nothing, so giving permission comes first.
+                    !writesHeld
+                    ? 'Writes are off'
+                    : paused
+                      ? 'Writes are paused'
                       : lapse
                         ? 'Some writes are off'
                         : 'No action needed'}
@@ -99,7 +101,7 @@ export function ActivityStatusCopy({
                   ? throttleRemedy
                     ? 'A source needs its API key added or checked. Its lookups wait until then.'
                     : 'Some lookups wait until the source allows them again.'
-                  : paused
+                  : paused && writesHeld
                     ? 'No new write starts until you resume writes. Writes already under way finish.'
                     : (lapse ??
                       (writesHeld

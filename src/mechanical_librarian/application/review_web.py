@@ -374,6 +374,9 @@ class CurrentReviewCaseSnapshot:
     automatic_safety_suspended_destinations: tuple[str, ...] = ()
     shadow_abstention_destinations: tuple[str, ...] = ()
     override_blocked_destinations: tuple[str, ...] = ()
+    # The owner's latest cover choice was written and checked, and no write of
+    # it is in flight (#2611).
+    cover_choice_written: bool = False
     suspended_destinations: tuple[str, ...] = ()
     suspension_causes: tuple[tuple[str, ReviewFieldCause], ...] = ()
     cover_consideration_document: str | None = None
@@ -570,7 +573,12 @@ class ReviewSessionStore(Protocol):
         window_seconds: int,
         client_maximum: int,
         global_maximum: int,
-    ) -> bool: ...
+    ) -> bool | Literal["overall_limit"]:
+        """True when the attempt is admitted and counted. Refused, False when
+        this client's own limit refused it, including when both are reached,
+        and ``overall_limit`` when only the limit over every client did."""
+        ...
+
     def create_review_session(
         self,
         session_digest: str,
@@ -994,7 +1002,11 @@ class OwnerSessionService:
         except Exception as error:
             raise ReviewWebError("persistence") from error
         if permitted is not True:
-            raise ReviewWebError("throttled")
+            # Only the limit over every device refused it, so it is not said
+            # to be this device's attempts (#2616).
+            raise ReviewWebError(
+                "throttled_all" if permitted == "overall_limit" else "throttled"
+            )
         try:
             verified = verify(password)
         except Exception as error:
@@ -1666,6 +1678,7 @@ def _classify_field(
             )
         ),
         changeable=bool(actions) or owner_entry,
+        choice_written=destination == "cover" and snapshot.cover_choice_written,
         # With no alternative to list, an unsupported field is a
         # contextual row, which offers no controls (below).
         owner_entry=owner_entry and bool(alternatives),
@@ -2599,6 +2612,10 @@ class InspectCurrentReviewCase:
             # value back: the field's change is written (#1984).
             "change_written": destination in snapshot.change_waiting_destinations
             and destination not in snapshot.write_waiting_destinations,
+            # The owner's cover choice was written and checked, so the cover
+            # stays closed here rather than being written still (#2611).
+            "cover_choice_written": destination == "cover"
+            and snapshot.cover_choice_written,
             # The offer a choice binds: its value, proposal and rule (#1355).
             "offer_digest": offer_digest(proposals, destination),
             "proposal_id": proposal["proposal_id"],
@@ -3448,6 +3465,15 @@ class BrowseReviewLibrary:
                     # The promise is display-only: a recovery store that cannot
                     # answer withdraws it and never fails the page (#1407).
                     _recovery_schedule_unavailable(type(error).__name__)
+            # The libraries the settings name, for the next step a failed
+            # row gives; a caller that names none reads every one as named.
+            configured = (
+                frozenset(
+                    (connection, library)
+                    for connection, library, _label in library_labels
+                )
+                or None
+            )
             for index, (row, scope, match_reason) in enumerate(visible):
                 (
                     case_document,
@@ -3481,6 +3507,7 @@ class BrowseReviewLibrary:
                         report_facts=unavailable.get(index),
                         link=_library_link(links[index], terminal_document is not None),
                         find_offer=find_offer,
+                        configured=configured,
                     )
                 )
         except Exception as error:
@@ -5471,6 +5498,14 @@ def _provider_comparison_notices(report: MetadataReport) -> list[str]:
 # instead.
 _SCAN_AGAIN = "Scan this library again to retry it."
 _NO_LIBRARY_STEP = "Library has no step that fixes this."
+# A library the settings no longer name has no Scan now, and its failed works
+# wait for no scan (#2208), so a step that ends in a scan of it, or promises
+# an automatic one, is not true there (#2603). Adding the library back scans
+# it, and that scan queues the failed work again.
+_REMOVED_LIBRARY_STEP = (
+    "Its library is not in Settings → Libraries, so it is not tried again. "
+    "Add the library there to retry it."
+)
 _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
     "provider": ("A source stopped without a usable answer.", _SCAN_AGAIN),
     "configuration": (
@@ -5624,10 +5659,14 @@ _NOT_MATCHED_STATES = frozenset(
 )
 
 
-def _terminal_library_item(document: str) -> dict[str, object] | None:
+def _terminal_library_item(
+    document: str, configured: frozenset[tuple[str, str]] | None = None
+) -> dict[str, object] | None:
     """The Library row of a work that stopped before a report.
 
     None for any other document, which is a report and is read as one.
+    `configured` is the libraries the settings name; None reads every library
+    as named.
     """
     try:
         terminal = json.loads(document)
@@ -5649,6 +5688,13 @@ def _terminal_library_item(document: str) -> dict[str, object] | None:
                 raise ValueError
             reason, recovery = guidance
             reason += _refusing_track_sentence(status, root)
+            connection = terminal.get("connection")
+            if (
+                configured is not None
+                and recovery != _NO_LIBRARY_STEP
+                and (connection, terminal["library"]) not in configured
+            ):
+                recovery = _REMOVED_LIBRARY_STEP
             # Set by the store on a case's row whose Book matching check
             # gave up, by the rule Policy counts it with (#1355).
             check_given_up = terminal.get("check_given_up", False)
@@ -5922,9 +5968,10 @@ def _library_item(
     report_facts: LibraryReportFacts | None = None,
     link: dict[str, object] | None = None,
     find_offer: FindOffer | None = None,
+    configured: frozenset[tuple[str, str]] | None = None,
 ) -> dict[str, object]:
     if case_document is None:
-        stopped = _terminal_library_item(report_document)
+        stopped = _terminal_library_item(report_document, configured)
         if stopped is not None:
             return stopped
     case: CaseBrowseFacts | None
@@ -6064,7 +6111,9 @@ def _library_item(
         "work_id": work_id,
         "preparation": None
         if terminal_document is None
-        else _library_item(None, terminal_document, ())["preparation"],
+        else _library_item(None, terminal_document, (), configured=configured)[
+            "preparation"
+        ],
         "preparation_outcomes": _provider_outcomes(report.providers),
         # A work with no current review case has no case identity to open, so
         # its current values were unreachable from Library. The bounded target

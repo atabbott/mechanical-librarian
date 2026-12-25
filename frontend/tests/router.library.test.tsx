@@ -6386,6 +6386,40 @@ describe('Library route', () => {
       screen.getByLabelText('Choose a cover').querySelectorAll('.library-cover-card:disabled'),
     ).toHaveLength(6)
 
+    // Once its write is checked, nothing is in flight: the cover stays closed
+    // here, and the line says so (#2611).
+    cleanup()
+    renderRoute('/library?lens=all&preview=case-1&field=cover', {
+      ...createHttp(),
+      getCaseDetail: vi.fn<ReviewHttp['getCaseDetail']>(async () => ({
+        ...detail,
+        fields: [
+          {
+            ...coverField,
+            coverChoiceWritten: true,
+            humanDecision: {
+              actor: 'owner' as const,
+              application: 'apply' as const,
+              application_reason: null,
+              decision_id: 'recorded-cover',
+              destination: 'cover' as const,
+              occurred_at: 1,
+              outcome: 'accept' as const,
+              proposal_id: coverField.proposalId,
+              review_case_id: 'case-1',
+              target_fingerprint: coverField.targetFingerprint,
+              selected_value: { kind: 'cover', value: `cover_${'2'.repeat(64)}` },
+            },
+            coverConsideration: { ...consideration, providerFetching: false, ready: true },
+          },
+        ],
+      })),
+    })
+    expect(
+      await screen.findByText('Your choice was written and checked. It cannot be changed here.'),
+    ).toBeVisible()
+    expect(screen.queryByText('Your choice is being written and cannot be changed yet.')).toBeNull()
+
     cleanup()
     const recommended = {
       ...consideration,
@@ -18207,6 +18241,50 @@ describe('Library counts, search scope and grouped Attention (#1284)', () => {
     )
     expect(screen.getByRole('link', { name: 'Review write permissions' })).toBeVisible()
   })
+
+  it.each([
+    [
+      true,
+      '5 works are in Library. Writes are paused.',
+      '2 prepared changes wait until you resume writes.',
+    ],
+    [false, '5 works are in Library. Writes are on.', '2 prepared changes are ready to write.'],
+  ])(
+    'says prepared changes wait for Resume writes only while paused (paused: %s, #2260)',
+    async (paused, title, line) => {
+      const view = activity({
+        paused,
+        configured_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        enabled_libraries: [{ connection: 'primary', library: 'fiction', prepared: null }],
+        capabilities: [
+          {
+            connection: 'primary',
+            library: 'fiction',
+            state: 'allowed',
+            destinations: [
+              { consented: true, destination: 'title' as const, prepared: 2, state: 'allowed' },
+            ],
+          },
+        ],
+        waiting: {
+          applying: 0,
+          awaiting_permission: 0,
+          held_for_recovery: 0,
+          retrying: 0,
+          scheduled: 2,
+        },
+      })
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivityConsent: vi.fn(async () => consentOf(view)),
+        getLibrary: vi.fn(async () => counted(0, 5)),
+      }
+      renderRoute('/library?lens=all', http)
+
+      const heading = await screen.findByRole('heading', { name: title })
+      expect(heading.closest('.cm-library-handoff')).toHaveTextContent(line)
+    },
+  )
 
   it('reads a lapse beside a consented but suspended library as off, naming it held (#1286 L2)', async () => {
     const view = activity({

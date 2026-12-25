@@ -318,6 +318,48 @@ const view = (overrides: Partial<PreparationView> = {}): PreparationView => ({
 })
 const waits = (...entries: ProviderThrottleEntry[]) => throttling(entries, 1)
 
+describe('masthead line for a source that limits lookups (#2600)', () => {
+  // The server lists a throttled source with nothing deferred on purpose: its
+  // next lookups would wait. The line then says what Activity says.
+  it('does not say lookups are waiting when none is deferred', () => {
+    const name = mastheadState(
+      view({ active: true, provider_throttling: waits(entry({ deferred: 0 })) }),
+      NOW,
+    ).name
+    expect(name).not.toContain('Source lookups are waiting to retry.')
+    expect(name).toBe('Preparing libraries. A source is limiting lookups.')
+  })
+
+  it('keeps saying lookups are waiting while one is deferred', () => {
+    expect(
+      mastheadState(
+        view({
+          active: true,
+          provider_throttling: waits(
+            entry({ deferred: 0 }),
+            entry({ adapter: 'inventaire', deferred: 3 }),
+          ),
+        }),
+        NOW,
+      ).name,
+    ).toBe('Preparing libraries. Source lookups are waiting to retry.')
+  })
+
+  it('does not count a deferred lookup behind a source that needs you', () => {
+    expect(
+      mastheadState(
+        view({
+          provider_throttling: waits(
+            entry({ remedy: 'add_api_key', deferred: 9 }),
+            entry({ adapter: 'inventaire', deferred: 0 }),
+          ),
+        }),
+        NOW,
+      ).name,
+    ).toBe('Preparation idle. A source needs you. A source is limiting lookups.')
+  })
+})
+
 describe('mastheadState (#1494 acceptance 7)', () => {
   it.each([
     ['idle', view(), 'idle', 'Preparation idle'],
