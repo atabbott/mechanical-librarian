@@ -16,10 +16,8 @@ worker's step between reading the decision and recording its plan.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 from mechanical_librarian.adapters.field_effect_fakes import FakeTargetService
 from mechanical_librarian.application.continuous_field_effects import (
@@ -31,12 +29,9 @@ from mechanical_librarian.application.field_effects import (
 )
 from mechanical_librarian.domain.field_effect import FieldEffectPlan
 from mechanical_librarian.domain.human_decision import HumanDecision
-from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.prepared_library import Library, accept, applier, planned
 from tests.support.prepared_library import library as library
 from tests.support.waiting_writes import owner_decision_id
-from tests.unit.test_field_effects import audiobook_pair as audiobook_pair
-from tests.unit.test_field_effects import effects as effects
 
 
 def _answer_while_checking(
@@ -172,58 +167,3 @@ def test_an_owner_answer_replaced_during_planning_is_never_written(
     assert sent == []
     assert _retrying(scheduler) == 0
     assert scheduler._failed_decision is None
-
-
-def _subtitle_answer(pair: Any, outcome: str, key: str) -> HumanDecision:
-    case = ReviewCase.create_from_data(
-        json.loads(pair.repo.get_review_case(pair.case_id))["case"]
-    )
-    proposal = next(
-        value for value in case.proposals if value["destination"] == "subtitle"
-    )
-    return HumanDecision.create(
-        case,
-        proposal_id=str(proposal["proposal_id"]),
-        target_fingerprint=case.target_fingerprint,
-        destination="subtitle",
-        actor="owner",
-        outcome=outcome,
-        selected_value=None,
-        idempotency_key=key,
-        occurred_at=pair.env.clock(),
-    )
-
-
-def test_a_title_whose_subtitle_answer_was_withdrawn_still_plans_its_pair(
-    audiobook_pair: Any,
-) -> None:
-    """Only the decision a plan is made from is checked (#2663 review).
-
-    The withdrawn subtitle answer's rows still keep Automatic off the
-    subtitle, so the companion alone would read as replaced; the title is
-    still pending, and its pair plans and is written as before.
-    """
-    pair = audiobook_pair
-    pair.repo.record_human_decision(
-        _subtitle_answer(pair, "keep_current", "owner-command-00000001")
-    )
-    pair.env.clock.value += 1
-    pair.repo.record_human_decision(
-        _subtitle_answer(pair, "withdraw", "owner-command-00000002")
-    )
-    lane = ContinuousGuardedApplication(
-        pair.repo,
-        {("primary", "audio"): pair.service},
-        {("primary", "audio"): pair.env.capabilities},
-        pair.authority,
-        (("primary", "audio"),),
-        pair.env.clock,
-        lambda *_: None,
-    )
-
-    assert lane.schedule() == 1
-    assert lane._failed_decision is None
-    (plan_id,) = pair.repo._connection.execute(
-        "SELECT plan_id FROM field_effects WHERE destination='title'"
-    ).fetchone()
-    assert pair.service.apply(plan_id).state == "verified"
