@@ -173,9 +173,15 @@ def validate_formatted_description(value: object, label: str, maximum: int) -> s
     It passes the incumbent description checks, which also read it with its
     tags removed, carries at least one tag, and every tag it carries is a
     bare tag of the closed set: no other `<` or `>` is left once they are
-    removed, since the copy's text is escaped.
+    removed, since the copy's text is escaped. Every character reference
+    decodes, so `formatted_description_text` never fails on an admitted copy.
     """
     text = validate_incumbent_description(value, label, maximum)
+    try:
+        formatted_description_text(text)
+    except ValueError as error:
+        # Python reads no decimal reference of thousands of digits (#2495).
+        raise EvidenceValueError(f"{label} is not a formatted copy") from error
     bare = _FORMATTED_TAG_PATTERN.sub("", text)
     if bare == text or "<" in bare or ">" in bare or not _well_nested(text):
         raise EvidenceValueError(f"{label} is not a formatted copy")

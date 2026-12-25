@@ -5,6 +5,7 @@ from typing import Any, Callable
 import httpx
 import pytest
 
+from mechanical_librarian._version import __version__
 from mechanical_librarian.adapters.providers.inventaire_metadata import (
     INVENTAIRE_ENTITIES_URL,
     INVENTAIRE_SEARCH_URL,
@@ -104,7 +105,7 @@ def test_isbn_hydrates_linked_work_labels_and_repeated_query_parameters() -> Non
         requests.append(request)
         assert request.url.host == "inventaire.io"
         assert request.headers["user-agent"] == (
-            "MechanicalLibrarian/0.19.0 "
+            f"MechanicalLibrarian/{__version__} "
             "(+https://github.com/atabbott/mechanical-librarian)"
         )
         uris = request.url.params.get_list("uris")

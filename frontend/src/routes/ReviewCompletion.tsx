@@ -95,9 +95,11 @@ export const ReviewCompletion = ({
                 {destinationLabel(field.destination)} · {completionOutcome(field)}
               </small>
               <strong>
-                {field.destination === 'description'
-                  ? visibleText(decisionValue(field))
-                  : decisionValue(field)}
+                <bdi>
+                  {field.destination === 'description'
+                    ? visibleText(decisionValue(field))
+                    : decisionValue(field)}
+                </bdi>
               </strong>
             </button>
           </li>

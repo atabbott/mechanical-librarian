@@ -35,6 +35,7 @@ export function ListSearch({
           id={id}
           name="q"
           type="search"
+          dir="auto"
           maxLength={128}
           value={value}
           placeholder={placeholder}

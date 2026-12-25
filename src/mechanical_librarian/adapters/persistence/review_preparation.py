@@ -91,7 +91,10 @@ from mechanical_librarian.adapters.persistence.transactions import (
     local_operation,
 )
 from mechanical_librarian.application.catalogue import CatalogueEntry
-from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.application.metadata_report import (
+    CurrentnessError,
+    MetadataReportError,
+)
 from mechanical_librarian.application.review_pipeline import (
     DISCOVERY_FAILURE_CODES,
     PipelineAction,
@@ -1059,6 +1062,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         self._current_resolved_metadata_policy = current_resolved_metadata_policy
         self._check_published_cover = check_published_cover
         self._review_pipeline_claim: PipelineAction | None = None
+        # Set with the claim an extraction prepares, and known only once that
+        # publication has committed (#2349).
+        self._extraction_ending = False
         self._extraction_ended = False
         self._claim_owner: Callable[[PipelineAction | None], None] | None = None
         self._pending_claim: tuple[PipelineAction | None] | None = None
@@ -1091,11 +1097,14 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         finally:
             self._publication_admitted = False
             self._pending_claim = None
+            self._extraction_ending = False
 
     def commit_review_pipeline_claim(self) -> None:
         """Transfer the prepared receipt before post-commit reads or releases."""
         pending = self._pending_claim
         self._pending_claim = None
+        self._extraction_ended = self._extraction_ending
+        self._extraction_ending = False
         if pending is not None and self._claim_owner is not None:
             self._claim_owner(pending[0])
 
@@ -1512,7 +1521,10 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ),
         ).fetchone()
         if row is None:
-            raise MetadataReportError("provider retry staging is stale")
+            # Another lane took the work back to prepare, so this answer no
+            # longer has settled work to attach to, even while the current
+            # report has not changed yet (#2316).
+            raise CurrentnessError("provider retry staging is stale")
         if (
             self._connection.execute(
                 "UPDATE review_preparation_work SET stage='provider',state='queued',attempt=0,"
@@ -1532,7 +1544,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ).rowcount
             != 1
         ):
-            raise MetadataReportError("provider retry staging changed")
+            raise CurrentnessError("provider retry staging changed")
         _join_latest_scan(self._connection, (row[0],))
         _reopen_latest_scan(self._connection, row[0], staged_at)
         follow_requeued_works(self._connection, (row[0],), staged_at)
@@ -1573,12 +1585,28 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
     @local_operation
     def provider_retry_awaits_discovery(self, work_id: str) -> bool:
         """Whether queued work waits on its scan's discovery to be claimable."""
+        return self._queued_retry_waits(
+            work_id,
+            "JOIN review_preparation_scans s ON s.scan_id=w.scan_id "
+            "AND s.state IN ('queued','discovering')",
+        )
+
+    @local_operation
+    def provider_retry_awaits_target(self, work_id: str) -> bool:
+        """Whether queued work waits on its paused target connection (#2336)."""
+        return self._queued_retry_waits(
+            work_id,
+            "JOIN review_preparation_connection_conditions c "
+            "ON c.connection_name=w.connection_name "
+            "AND c.state IN ('paused','checking')",
+        )
+
+    def _queued_retry_waits(self, work_id: str, waits_on: str) -> bool:
+        """Whether `waits_on`, one of the joins above, finds the queued work."""
         try:
             row = self._connection.execute(
-                "SELECT 1 FROM review_preparation_work w "
-                "JOIN review_preparation_scans s ON s.scan_id=w.scan_id "
-                "WHERE w.work_id=? AND w.state='queued' "
-                "AND s.state IN ('queued','discovering')",
+                f"SELECT 1 FROM review_preparation_work w {waits_on} "
+                "WHERE w.work_id=? AND w.state='queued'",
                 (work_id,),
             ).fetchone()
         except sqlite3.Error as error:
@@ -2758,7 +2786,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             )
         self._settle_extracted_transition_item(action, report_id, completed_at)
         refresh_preparation_work(self._connection, action.action_id, completed_at)
-        self._extraction_ended = kept or provider_failure_code in {
+        self._extraction_ending = kept or provider_failure_code in {
             "evidence_only",
             "authentication",
             "configuration",

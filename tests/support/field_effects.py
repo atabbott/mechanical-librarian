@@ -225,13 +225,14 @@ def _plan(
     pre: object = "old",
     desired: object = "new",
     suffix: str = "a",
+    connection: str = "primary",
 ) -> FieldEffectOperation:
     selected = envelope(destination, desired)
     source = decision(destination, selected, suffix)
-    _authorize(effects, source)
+    _authorize(effects, source, connection=connection)
     result = effects.service.plan(
         source,
-        connection="primary",
+        connection=connection,
         library="books",
         work_id="book-1",
         destination=destination,
@@ -276,18 +277,19 @@ def _authorize(
     effects: _EffectEnvironment,
     source: HumanDecision | AutomaticDecision | CoverAutomaticDecision,
     *,
+    connection: str = "primary",
     work_id: str = "book-1",
     target_version: str = "version-1",
 ) -> None:
     effects.authority.bind(
         source,
-        connection="primary",
+        connection=connection,
         library="books",
         work_id=work_id,
         target_version=target_version,
     )
     effects.consent.allow(
-        connection="primary", library="books", destination=source.destination
+        connection=connection, library="books", destination=source.destination
     )
 
 

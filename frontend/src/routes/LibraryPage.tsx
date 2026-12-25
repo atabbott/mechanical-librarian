@@ -181,7 +181,11 @@ export default function LibraryPage({
   const activeFieldButton = useRef<HTMLButtonElement>(null)
   const fieldRail = useRef<HTMLElement>(null)
   const advanceFocus = useRef(false)
-  const advanceScroll = useRef<number | null>(null)
+  // The page position to keep when the open work shows another field: Safari
+  // shortens the page while the field's canvas is replaced, which moves it (#2590).
+  const advanceScroll = useRef<{ reviewCaseId: string; destination: string; top: number } | null>(
+    null,
+  )
   const advancePresentation = useRef<{
     destination: string
     source: string
@@ -536,7 +540,9 @@ export default function LibraryPage({
     onAdvance: async (field) => {
       const advancing = field !== selected?.destination
       advanceFocus.current = advancing
-      advanceScroll.current = advancing ? window.scrollY : null
+      advanceScroll.current = advancing
+        ? { reviewCaseId: selectedReviewCaseId, destination: field, top: window.scrollY }
+        : null
       const presented = advancing
         ? new Promise<void>((resolve) => {
             advancePresentation.current = {
@@ -872,11 +878,16 @@ export default function LibraryPage({
       revealWorkspace.current = false
   }, [search.attention, search.preview, search.work, selectedDetailReady, selectedReadError])
   useLayoutEffect(() => {
-    if (advanceScroll.current === null) return
-    const top = advanceScroll.current
+    const kept = advanceScroll.current
+    if (kept === null) return
     advanceScroll.current = null
-    window.scrollTo({ top })
-  }, [selected?.destination])
+    if (
+      kept.reviewCaseId === selectedReviewCaseId &&
+      kept.destination === selected?.destination &&
+      window.scrollY !== kept.top
+    )
+      window.scrollTo({ top: kept.top })
+  }, [selected?.destination, selectedReviewCaseId])
   const automaticHandling = useAutomaticHandling(selected, selectedReviewCaseId)
   const attentionFocus = useAttentionRail(search.attention, {
     rail: attentionRail,
@@ -936,7 +947,7 @@ export default function LibraryPage({
       setComplete(null)
       setCompletionInspection(null)
     }
-    void navigate({
+    return navigate({
       resetScroll: !revealWorkspace.current && !(field && reviewCaseId === selectedReviewCaseId),
       search: (current) => {
         const next = { ...current, preview: reviewCaseId }
@@ -957,7 +968,7 @@ export default function LibraryPage({
     if (retained) return
     revealWorkspace.current = compactWidth()
     if (work.reviewCaseId) {
-      selectCase(work.reviewCaseId)
+      void selectCase(work.reviewCaseId)
       return
     }
     setComplete(null)
@@ -1311,7 +1322,9 @@ export default function LibraryPage({
             </p>
           ) : !detail.data.current ? (
             <div className="library-selection">
-              <h2>{displayedIdentity.title}</h2>
+              <h2>
+                <bdi>{displayedIdentity.title}</bdi>
+              </h2>
               {staleCoverNotice ?? (
                 <p role="alert">
                   This review is out of date. Choose the work again in Works to open the current
@@ -1360,7 +1373,15 @@ export default function LibraryPage({
                 centreFieldRail={centreFieldRail}
                 onSelectField={(destination) => {
                   if (complete?.id === selectedReviewCaseId) setCompletionInspection(destination)
-                  selectCase(selectedReviewCaseId, destination)
+                  if (destination !== selected?.destination)
+                    advanceScroll.current = {
+                      reviewCaseId: selectedReviewCaseId,
+                      destination,
+                      top: window.scrollY,
+                    }
+                  selectCase(selectedReviewCaseId, destination).catch(() => {
+                    advanceScroll.current = null
+                  })
                 }}
                 onShowMore={() => {
                   setRevealFocusDestination(omittedFields[0]?.destination ?? null)
@@ -1397,13 +1418,13 @@ export default function LibraryPage({
                   }
                   inspect={(destination) => {
                     setCompletionInspection(destination)
-                    selectCase(selectedReviewCaseId, destination)
+                    void selectCase(selectedReviewCaseId, destination)
                   }}
                   reviewNextWork={() => {
                     if (!nextWork) return
                     setComplete(null)
                     setCompletionInspection(null)
-                    selectCase(nextWork.id, nextWork.destination, {
+                    void selectCase(nextWork.id, nextWork.destination, {
                       cursor: nextWork.attentionCursor,
                     })
                   }}

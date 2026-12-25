@@ -54,8 +54,12 @@ const copy = {
   // N10, pending the owner's approval.
   notCopied: 'The browser did not allow copying. Select the paths below and copy them.',
   chooseFirst: 'Choose a copy to keep first',
-  meta: (group: DuplicateGroup) =>
-    `${byAuthors(group.authors)}. ${tierLabel[group.tier]}, ${String(group.members.length)} copies`,
+  meta: (group: DuplicateGroup) => (
+    <>
+      <bdi>{byAuthors(group.authors)}</bdi>
+      {`. ${tierLabel[group.tier]}, ${String(group.members.length)} copies`}
+    </>
+  ),
   back: 'All duplicates',
   differsKey: 'Rows that differ between copies are marked.',
   copyPath: 'Copy path',
@@ -133,7 +137,10 @@ function GroupHead({ group, headingId }: { group: DuplicateGroup; headingId: str
   return (
     <div className="dup-group-head">
       <h2 id={headingId} tabIndex={-1}>
-        {group.title} <span className="dup-author">by {byAuthors(group.authors)}</span>
+        <bdi>{group.title}</bdi>{' '}
+        <span className="dup-author">
+          by <bdi>{byAuthors(group.authors)}</bdi>
+        </span>
       </h2>
       <span className="dup-tier" data-tier={group.tier}>
         {tierLabel[group.tier]}
@@ -210,7 +217,9 @@ function Detail(props: {
                         {differs ? <span className="dup-differs">differs</span> : null}
                       </th>
                       {values.map((value, i) => (
-                        <td key={group.members[i]?.key}>{value}</td>
+                        <td key={group.members[i]?.key}>
+                          <bdi>{value}</bdi>
+                        </td>
                       ))}
                     </tr>
                   )
@@ -427,7 +436,9 @@ export function DuplicatesCompare(props: {
                     aria-current={g.key === current?.key ? 'true' : undefined}
                     onClick={() => props.onOpen(g.key)}
                   >
-                    <span className="dup-list-title">{g.title}</span>
+                    <span className="dup-list-title">
+                      <bdi>{g.title}</bdi>
+                    </span>
                     <span className="dup-list-meta">{copy.meta(g)}</span>
                     {can ? null : (
                       <span className="dup-list-why" id={why}>

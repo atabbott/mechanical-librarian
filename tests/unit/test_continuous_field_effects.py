@@ -78,6 +78,11 @@ class _Repository:
             for plan_id, library in self.ready
         }
 
+    def next_refused_field_effect_writes(self, libraries, after):
+        # Which stopped write a refused field is asked about through is the
+        # repository's (tests/unit/test_stopped_write_retry.py).
+        return ()
+
     def field_effect_readback_pending(self, *_field):
         return False
 
@@ -426,6 +431,11 @@ class _PagedRepository:
         for key in lifted:
             del self.suspensions[key]
         return len(lifted)
+
+    def next_refused_field_effect_writes(self, libraries, after):
+        # Which stopped write a refused field is asked about through is the
+        # repository's (tests/unit/test_stopped_write_retry.py).
+        return ()
 
     def revive_due_field_effect_retries(self, now, limit=100):
         # Which stopped writes are due is the repository's
