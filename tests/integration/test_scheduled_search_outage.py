@@ -1,12 +1,13 @@
-"""A source that could not answer at a scheduled search is not evidence (#2357).
+"""A source that could not answer at a reading is not evidence (#2357, #2713).
 
 docs/product/automation-policy.md, "Evidence": source outages are operational
 facts, never evidence that a value is absent. ADR-0102 decision 5 ("Failed
-search", as amended by #2357) compares a scheduled search with the report it
-would replace source by source: when a source that answered there could not
-answer now, the search keeps the case, its decisions and its report, and is
-asked again within the week. A source that had already failed there changes
-nothing either way, so the other sources' answers decide.
+search", as amended by #2357 and #2713) compares a reading of a book, a
+scheduled search or any other, with the report it would replace source by
+source: when a source that answered there could not answer now, the reading
+keeps the case, its decisions and its report, and the book is read again
+within the week. A source that had already failed there changes nothing
+either way, so the other sources' answers decide.
 
 Each work is driven through the real ReviewPreparationPipeline, publication
 receipt, proposal, admission, projection and guarded writer; only the library
@@ -334,6 +335,11 @@ def test_a_kept_reading_is_compared_with_the_report_before_the_outage(
     work.read(_unavailable(report, "open_library"), scheduled=False)
     assert work.case_id() == case_before
     assert _mark(work) == work.now + RESEARCH_INTERVAL_SECONDS
+    # The kept reading does not start another before its mark.
+    readings = len(work.researched)
+    for _ in range(3):
+        work.drain()
+    assert len(work.researched) == readings
     work.read(_unavailable(report, "open_library"), scheduled=True)
     assert work.case_id() == case_before
     assert _mark(work) == work.now + RESEARCH_INTERVAL_SECONDS

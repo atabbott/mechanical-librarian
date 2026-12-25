@@ -281,7 +281,8 @@ read while the source is still down keeps everything too. The hold ends at the
 first reading, scheduled or not, in which the source answers. A failed answer
 is never held (ADR-0101), so every later reading asks that source live. While
 the hold lasts, the new report and any value the owner changed in the library
-wait, a week at a time. As for a kept scheduled search, no package is
+wait, a week at a time, and so does the reading that follows the product's own
+verified write. As for a kept scheduled search, no package is
 published, so provider recovery queues nothing for a kept reading, and a
 policy transition item waiting on the book fails as stale
 ([ADR-0034](0034-atomic-policy-generation-cutover.md)). The owner's waiting choice stays queued. No schema, version or rebuild changes.

@@ -2566,8 +2566,9 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         Every prepared work is marked to be searched again at its next slot
         (ADR-0102); `recording_unmatched` is an audiobook report that admitted
         no recording, whose work is searched again weekly unless its slot comes
-        first (#1451). A scheduled search that changes nothing keeps the
-        case: see `_keep_after_research`.
+        first (#1451). A scheduled search that changes nothing, and any reading
+        in which a source could not answer (#2713), keeps the case: see
+        `_keep_after_research`.
         """
         if (
             not self._connection.in_transaction
@@ -2764,8 +2765,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         if row is None:
             return
         transition_id, item_report_id, work_state, work_report_id = row
-        # A scheduled search that kept the previous report leaves the work on
-        # it, not on the report just published: the item is not rebound.
+        # A reading that kept the previous report leaves the work on it, not
+        # on the report just published: the item is not rebound.
         rebound = (
             report_id != item_report_id
             and work_report_id == report_id
