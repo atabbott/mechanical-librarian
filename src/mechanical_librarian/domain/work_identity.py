@@ -613,6 +613,14 @@ _PAREN_SERIES_POSITION = re.compile(
     rf"(?:(?:{_SERIES_WORD}|#)[\t\n\r\f\v ]*)?(?P<sequence>\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
+# A title, single-spaced, whose last parenthetical ends in one marked position:
+# "Title (Saga, #3)".
+_MARKED_PAREN_POSITION = re.compile(
+    r"(?P<title>.*[^ ]) ?\((?P<series>[^()\d]*[^()\d ,])(?:, ?| )"
+    rf"(?:{_SERIES_WORD}|#) ?\d+(?:\.\d+)?\)",
+    re.IGNORECASE,
+)
+_RANGE_JOINS = frozenset({"&", "+", "-", "\u2013", "\u2014", "and", "through", "to"})
 # A leading position token: "3. Title", "Book 2: Title", "#4 - Title".  At
 # most three digits, so a year-shaped or four-digit title ("1984", "2001: A
 # Space Odyssey") never matches, and a colon or stop must be followed by a
@@ -1798,18 +1806,16 @@ def series_label_segment(segment: str) -> bool:
 
 
 def paren_series_position(title: str) -> tuple[str, str] | None:
-    """A title and the series name its trailing "(Saga, #1)" positions it in.
+    """A title and the series its trailing "(Saga, #1)" gives one position in.
 
-    None unless the parenthetical ends in one position. A series name that holds
-    a digit is not read, because "(Saga, Books 1 - 3)" is a range (#2545).
+    None unless a marker names the number: "(Saga Trilogy, 1979)" states a year.
+    A series name that holds a digit or ends in a joining word is not read,
+    because "(Books 1 - 3)" and "(Books One to Book 3)" are ranges (#2545).
     """
-    paren = _PAREN.search(title)
-    if paren is None or not title[: paren.start()].strip():
+    matched = _MARKED_PAREN_POSITION.fullmatch(" ".join(title.split()))
+    if matched is None or matched["series"].split()[-1].casefold() in _RANGE_JOINS:
         return None
-    position = _PAREN_SERIES_POSITION.fullmatch(paren.group(1).strip())
-    if position is None or any(value.isdigit() for value in position["series"]):
-        return None
-    return title[: paren.start()], position["series"]
+    return matched["title"], matched["series"]
 
 
 def series_label_name(segment: str) -> str:
@@ -2145,8 +2151,7 @@ def _balanced_typographic_preserving_case(
 
 
 # A typographic apostrophe with a letter on each side: "Journey’s" (#1307).
-# The letter before may be stored decomposed, with its marks after it (#2543).
-_LONE_APOSTROPHE = re.compile(r"(?<=[^\W\d_])([\u0300-\u036f]*)\u2019(?=[^\W\d_])")
+_LONE_APOSTROPHE = re.compile(r"(?<=[^\W\d_])\u2019(?=[^\W\d_])")
 
 
 def fold_lone_apostrophes(value: str) -> str:
@@ -2155,8 +2160,9 @@ def fold_lone_apostrophes(value: str) -> str:
     ADR-0018 step 4 as amended by #1307: between letters the mark is an
     apostrophe, never a closing quotation mark, so it needs no partner. A mark
     anywhere else still pairs, and a lone or reversed one still disagrees.
+    Step 3 comes first, so a letter stored apart from its marks folds too (#2543).
     """
-    return _LONE_APOSTROPHE.sub(r"\1'", value)
+    return _LONE_APOSTROPHE.sub("'", unicodedata.normalize("NFC", value))
 
 
 def _identity_tokens(value: str) -> tuple[str, ...]:

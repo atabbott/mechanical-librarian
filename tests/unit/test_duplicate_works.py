@@ -118,13 +118,18 @@ def test_a_volume_naming_its_series_position_joins_its_plain_title() -> None:
 
 def test_one_title_stored_in_two_unicode_forms_is_one_group() -> None:
     """#2543: the apostrophe folds after a letter whose marks stand alone."""
-    composed = "Herv\u00e9\u2019s Journey"
-    titles = (composed, unicodedata.normalize("NFD", composed), "Herv\u00e9's Journey")
-    copies = tuple(
-        _copy(item, title=title) for item, title in zip("abc", titles, strict=True)
-    )
-    for level in (EXACT, ANY):
-        assert _items(level, *copies) == [["a", "b", "c"]]
+    for letter in ("\u00e9", "\u304c"):
+        composed = f"Her{letter}\u2019s Journey"
+        titles = (
+            composed,
+            unicodedata.normalize("NFD", composed),
+            f"Her{letter}'s Journey",
+        )
+        copies = tuple(
+            _copy(item, title=title) for item, title in zip("abc", titles, strict=True)
+        )
+        for level in (EXACT, ANY):
+            assert _items(level, *copies) == [["a", "b", "c"]]
 
 
 def test_an_ebook_and_its_audiobook_are_a_pair_never_a_group() -> None:
