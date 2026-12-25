@@ -1073,10 +1073,6 @@ brackets are GitHub issues.
   sources disagree. Choose the value yourself" says it once. A current value
   that no source confirms now gives its reason: "No source confirms the
   current value, so changing it is left to you." (#2321).
-- Pressing Tab just after typing a Library search, or after Clear search or
-  the Attention toggle, now keeps focus on the control you moved to. Library
-  used to move focus to its header when the search was applied, about 150 ms
-  later, so your next key went there instead (#2287).
 - Pressing Tab just after typing a Library search now keeps focus on the
   control you moved to. Library used to move focus to its header when the
   search was applied, about 150 ms later, so your next key went there
