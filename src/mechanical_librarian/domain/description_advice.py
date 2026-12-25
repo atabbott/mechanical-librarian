@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import re
+import unicodedata
+from collections.abc import Iterable
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -33,7 +36,10 @@ from mechanical_librarian.domain.metadata_report import (
 from mechanical_librarian.domain.proposal_set import (
     provider_candidate_represents_target_work,
 )
-from mechanical_librarian.domain.validation import shows_visible_character
+from mechanical_librarian.domain.validation import (
+    invisible_character,
+    shows_visible_character,
+)
 
 MAX_DESCRIPTION_CHARACTERS = 16_384
 MAX_DESCRIPTION_ALTERNATIVES = 256
@@ -164,6 +170,86 @@ def automatic_description_floor_met(text: str) -> bool:
         and not recognized_synopsis_placeholder(text)
         and not mostly_quoted_praise(text)
     )
+
+
+# What in a rewrite can send its reader elsewhere: a Markdown link, a web
+# address with a scheme or `www.`, an email address, and a bare domain such
+# as `example.com`, with any path after it (#2771). Each is read from the
+# text in NFKC form, so full-width letters read as the letters they show.
+_ADDRESSES = (
+    re.compile(r"\[[^\[\]\n]*\]\s*\([^()\n]*\)"),
+    re.compile(r"\b[a-z][a-z0-9+.\-]*://\S+", re.IGNORECASE),
+    re.compile(r"\bwww\.\S+", re.IGNORECASE),
+    re.compile(r"[\w.%+\-]+@(?:[^\W_][\w\-]*\.)+[^\W\d_]{2,}"),
+    re.compile(
+        r"(?<![\w@.\-])(?:[^\W_](?:[\w\-]*[^\W_])?\.)+[^\W\d_]{2,63}"
+        r"(?![\w\-@])(?:/\S*)?"
+    ),
+)
+# Punctuation that ends the sentence an address stands in, not the address.
+_ADDRESS_TRAIL = ".,;:!?'\"\u2019\u201d)]}>"
+
+
+def _readings(text: str) -> tuple[str, ...]:
+    """`text` as stated and with its character references decoded once, as
+    the description reader decodes them for the write."""
+    try:
+        decoded = html.unescape(text)
+    except ValueError:
+        return (text,)
+    return (text, decoded)
+
+
+def _folded(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
+def _addresses(text: str) -> set[str]:
+    found: set[str] = set()
+    for reading in _readings(text):
+        shown = unicodedata.normalize("NFKC", reading)
+        for pattern in _ADDRESSES:
+            for match in pattern.finditer(shown):
+                address = match.group().casefold()
+                if not address.startswith("["):
+                    address = address.rstrip(_ADDRESS_TRAIL)
+                if address:
+                    found.add(address)
+    return found
+
+
+def _sourced_address(address: str, sources: tuple[str, ...]) -> bool:
+    """Whether a source states `address` whole: not as part of a longer
+    name, so `evil.com` is not found in `devil.com` or `evil.com.example`."""
+    if address.startswith("["):
+        return any(address in source for source in sources)
+    pattern = re.compile(
+        r"(?<![\w.\-@])" + re.escape(address) + r"(?![\w\-@]|\.[\w\-])"
+    )
+    return any(pattern.search(source) for source in sources)
+
+
+def adds_unsourced_address(text: str, sources: Iterable[str]) -> bool:
+    """Whether a rewrite holds a link, an address or an invisible character
+    that none of the source descriptions it was made from holds (#2771).
+
+    Automatic never writes such a rewrite; the owner can still choose it.
+    The link and address forms are `_ADDRESSES`, compared without regard to
+    case; an invisible character is a format character or another that shows
+    nothing, such as a zero-width space or joiner, compared exactly. Text
+    and sources are read as stated and with references decoded.
+    """
+    readings = tuple(reading for source in sources for reading in _readings(source))
+    folded = tuple(_folded(reading) for reading in readings)
+    invisible = {
+        character
+        for reading in _readings(text)
+        for character in reading
+        if invisible_character(character)
+    }
+    return any(
+        not any(character in reading for reading in readings) for character in invisible
+    ) or any(not _sourced_address(address, folded) for address in _addresses(text))
 
 
 DESCRIPTION_OUTPUT_SCHEMA = description_document(

@@ -39,8 +39,9 @@ paths or credentials. The reply is one bounded description and `ready` or
 result by reference. Automatic application is off by default; when the owner
 turns it on, only a current `ready` result that passes the description floor,
 on a field that offers the owner a choice, can be admitted, through the normal
-policy and write rules. Any adviser the owner chose may write; nothing checks
-its text against the sources
+policy and write rules. Any adviser the owner chose may write; its text is
+checked against the sources only for links, addresses and invisible
+characters, which must come from one
 ([configuration](../reference/configuration.md#description-advice),
 [ADR-0115](decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).
 

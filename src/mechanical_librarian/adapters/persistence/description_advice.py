@@ -55,6 +55,7 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceInput,
     DescriptionAdviceSettings,
     DescriptionPreferences,
+    adds_unsourced_address,
     automatic_description_floor_met,
     description_digest,
     description_document,
@@ -369,7 +370,9 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             ).fetchone()
             choosable = self._description_choosable(case_id)
             if origin == "automatic_policy":
-                if self._automatic_admission_refused(candidate, case_id, choosable):
+                if self._automatic_admission_refused(
+                    candidate, expected_binding, choosable
+                ):
                     raise ValueError("description automatic admission unavailable")
             elif origin != "human":
                 raise ValueError("invalid description authority")
@@ -544,7 +547,10 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         record_answer(self._connection, "authored_description", decision.decision_id)
 
     def _automatic_admission_refused(
-        self, candidate: DescriptionAdviceCandidate, case_id: str, choosable: bool
+        self,
+        candidate: DescriptionAdviceCandidate,
+        binding: DescriptionAdviceBinding,
+        choosable: bool,
     ) -> bool:
         """Whether automatic advice may not become the case's description
         decision (17b).
@@ -559,6 +565,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         alone does not refuse the decision: a later case records it under
         that answer, and authority_value holds the write.
         """
+        case_id = binding.review_case_id
         safety = self._connection.execute(_AUTOMATIC_SAFETY_ROW_SQL).fetchone()
         posture = self._connection.execute(
             "SELECT posture FROM metadata_policy_state WHERE singleton=1"
@@ -566,7 +573,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
         return (
             not self.current_settings().automatic_application
             or candidate.output.disposition != "ready"
-            or not automatic_floor_met(candidate.output.description)
+            or not self._automatic_floor_met(candidate, binding)
             or self._connection.execute(
                 _OWNER_KEEPS_ADVICE_OUT_SQL, {"case": case_id}
             ).fetchone()
@@ -577,6 +584,33 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             or safety is None
             or not automatic_safety_row_permits(safety, "description")
         )
+
+    def _automatic_floor_met(
+        self, candidate: DescriptionAdviceCandidate, binding: DescriptionAdviceBinding
+    ) -> bool:
+        """Whether Automatic may admit or write the candidate's text: the
+        description floor, and no link, address or invisible character that
+        none of the source descriptions the adviser was given holds (#2771,
+        ADR-0115). The sources are read again from the binding's report
+        under the current cleanup choices, the request the candidate is
+        checked against; a report that offers nothing to advise refuses.
+        """
+        text = candidate.output.description
+        if not automatic_floor_met(text):
+            return False
+        row = self._connection.execute(
+            "SELECT document FROM metadata_reports WHERE report_id=?",
+            (binding.report_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        try:
+            sources = DescriptionAdviceInput.from_report(
+                MetadataReport.from_json(row[0]), self.current_settings().cleanup()
+            ).descriptions
+        except ValueError:
+            return False
+        return not adds_unsourced_address(text, sources)
 
     def _description_choosable(self, case_id: str) -> bool:
         """Whether the description offers the owner a choice with its advice.
@@ -842,7 +876,7 @@ class SQLiteDescriptionAdviceRepository(ConnectionScoped):
             if (
                 not self.current_settings().automatic_application
                 or candidate.output.disposition != "ready"
-                or not automatic_floor_met(candidate.output.description)
+                or not self._automatic_floor_met(candidate, decision.binding)
                 or owner_final is not None
                 or not choosable
                 or not linked

@@ -16,6 +16,7 @@ from mechanical_librarian.domain.description_advice import (
     DescriptionAdviceOutput,
     DescriptionAdviceSettings,
     DescriptionPreferences,
+    adds_unsourced_address,
     automatic_description_floor_met,
     description_document,
 )
@@ -176,3 +177,84 @@ def test_description_advice_never_reads_a_level_admitted_synopsis() -> None:
             for alternative in result.alternatives
         }
         assert (SYNOPSIS in offered) is (level is not WorkIdentityLevel.IDENTIFIER)
+
+
+_SOURCES = (
+    "A story set in Paris. More at https://example.com/book (the publisher).",
+    "Write to Jane.Doe@example.org, or see [the site](https://example.com/).",
+    "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u06a9\u062a\u0627\u0628",
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "adds"),
+    [
+        ("A story set in Paris.", False),
+        ("A story. More at https://example.com/book.", False),
+        ("A story. More at HTTPS://EXAMPLE.COM/book!", False),
+        ("A story. More at example.com, the publisher.", False),
+        ("A story (https://example.com/book).", False),
+        ("Write to jane.doe@example.org.", False),
+        ("See [the site](https://example.com/).", False),
+        ("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", False),
+        ("e.g. a tale, i.e. a story, U.S. edition, 3.5 stars, Ph.D., St. Louis", False),
+        ("A story. More at https://evil.example.net.", True),
+        ("A story. More at ftp://example.com/book.", True),
+        ("A story. More at www.example.com.", True),
+        ("A story. More at evil.example.net/page.", True),
+        ("A story. More at EVIL.NET.", True),
+        ("A story. More at xexample.com.", True),
+        ("A story. More at example.com.evil.net.", True),
+        ("A story. More at https&#58;//evil.example.net.", True),
+        ("A story. More at \uff45\uff56\uff49\uff4c\uff0e\uff4e\uff45\uff54.", True),
+        ("Write to someone@example.org.", True),
+        ("A [story](https://example.com/book).", True),
+        ("A [story](here).", True),
+        ("A sto\u200bry.", True),
+        ("A sto&#8203;ry.", True),
+        ("A story.\U000e0041", True),
+        ("A story.\U000e0100", True),
+        ("A story\u2060.", True),
+        ("The end.next begins.", True),
+    ],
+    ids=[
+        "plain",
+        "source_address",
+        "source_address_other_case",
+        "source_domain",
+        "source_address_in_brackets",
+        "source_email_other_case",
+        "source_markdown_link",
+        "source_joiner",
+        "abbreviations",
+        "new_address",
+        "other_scheme",
+        "www_not_in_source",
+        "bare_domain",
+        "upper_case_domain",
+        "domain_extending_a_source_one",
+        "source_domain_extended",
+        "encoded_address",
+        "full_width_domain",
+        "new_email",
+        "markdown_link_around_a_source_address",
+        "markdown_link_without_address",
+        "zero_width_space",
+        "zero_width_space_reference",
+        "tag_character",
+        "variation_selector",
+        "word_joiner",
+        "missing_space_reads_as_a_domain",
+    ],
+)
+def test_rewrite_addresses_and_invisible_characters_need_a_source(
+    text: str, adds: bool
+) -> None:
+    """#2771: a link, an address or an invisible character counts only when a
+    source description holds it whole."""
+    assert adds_unsourced_address(text, _SOURCES) is adds
+
+
+def test_no_sources_hold_nothing() -> None:
+    assert adds_unsourced_address("A story.", ()) is False
+    assert adds_unsourced_address("A story at example.com.", ()) is True

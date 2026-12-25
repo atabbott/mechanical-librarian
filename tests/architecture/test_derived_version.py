@@ -118,6 +118,10 @@ PINNED: dict[int, tuple[str, int]] = {
     # A title that loses the current title's accents or marks, or all of its
     # writing systems, is never automatic (#2555; decision policy v31).
     40: ("1cf0249516bc045d35d489607aab9fe1fba234e8b1402f69b62cc4a95bd7e446", 2555),
+    # A manual revision: Automatic never writes an adviser's rewrite holding
+    # a link, an address or an invisible character no source holds, so one
+    # admitted before the upgrade is retired (#2771).
+    41: ("1cf0249516bc045d35d489607aab9fe1fba234e8b1402f69b62cc4a95bd7e446", 2771),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

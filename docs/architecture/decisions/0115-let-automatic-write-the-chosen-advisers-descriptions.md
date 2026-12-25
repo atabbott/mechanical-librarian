@@ -135,3 +135,52 @@ suspension, switch, floor and manifest conditions, and
 `tests/unit/test_description_advice_persistence.py` and
 `tests/unit/test_repeated_description_choice.py` cover owner answers, pins,
 the offered choice and stale advice.
+
+## Amendment: no link or invisible character that no source has (#2771)
+
+- Status: proposed (2026-12-25), for the owner's answer.
+
+It amends Decisions 2 and 4 and adds to the validation.
+
+Source descriptions are untrusted text, and one can steer an adviser. Until
+now the floor admitted a rewrite holding a web address, an email address, a
+Markdown link or a zero-width character, so text that sends its reader
+elsewhere, or hides characters, could be written without anyone reading it.
+
+1. **A new condition.** Decision 2's floor gains one condition, checked at
+   admission and again at the write: every web address, email address,
+   Markdown link and invisible character in the rewrite also appears in one
+   of the source descriptions the adviser was given. A web address counts
+   with or without `https://` or `www.`, such as `example.com`. An invisible
+   character is one that shows nothing, such as a zero-width space or joiner.
+2. **The owner still chooses.** A rewrite that fails it is not written
+   automatically. The owner can choose it in Library.
+3. **Decision 4 narrows.** This is the one comparison with the sources. The
+   product still does not judge what the text says.
+
+A rewrite that keeps a source's link can still be written. An address
+spelled out in words, such as "example dot com", is not found. Two sentences
+run together without a space, such as "end.next", read as an address and
+leave that rewrite to the owner unless a source has the same words.
+
+`tests/unit/test_description_advice.py` proves which pieces need a source and
+how they are compared: case and full-width letters aside, character
+references decoded, and an address found only whole.
+`tests/unit/test_automatic_description_adviser.py` proves that such a
+rewrite is neither admitted nor written, that the owner can choose it, and
+that one keeping a source's address is written.
+`tests/unit/test_automatic_safety_sites.py` proves the condition at
+admission and at the write.
+`tests/integration/test_authored_description_carry.py`
+(`test_an_automatic_rewrite_that_adds_an_address_is_retired_by_the_upgrade`)
+proves that a decision the earlier build admitted is retired by the upgrade,
+through the command and through the container's start.
+
+The derived version moves to 41. It is a manual revision: the derived schema
+digest is unchanged. The earlier build could leave such a decision waiting to
+be written, which kept the field out of Attention. The upgrade's regeneration
+retires it where it is not yet written, and the field asks again. Its
+"recorded" row leaves Activity with it, because an automatic decision is
+derived state (ADR-0108). Owner answers are kept, and a description already
+written to Audiobookshelf is not touched. The ledger format does not change,
+and no clean rebuild is needed.

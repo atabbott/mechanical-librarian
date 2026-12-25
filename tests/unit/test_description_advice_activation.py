@@ -396,6 +396,8 @@ def test_authority_refuses_automatic_decision_below_floor(
     )
     with monkeypatch.context() as floor:
         floor.setattr(description_advice, "automatic_floor_met", lambda _text: True)
+        # Their invisible characters are in no source either (#2771).
+        floor.setattr(description_advice, "adds_unsourced_address", lambda *_: False)
         decision = store.admit(
             candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
         )
@@ -426,6 +428,8 @@ def test_advice_whose_references_show_nothing_is_never_automatic(
         store.admit(candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11)
     with monkeypatch.context() as floor:
         floor.setattr(description_advice, "automatic_floor_met", lambda _text: True)
+        # Their invisible characters are in no source either (#2771).
+        floor.setattr(description_advice, "adds_unsourced_address", lambda *_: False)
         decision = store.admit(
             candidate.candidate_id, binding, "automatic_policy", "a" * 64, 11
         )
