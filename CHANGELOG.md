@@ -555,6 +555,11 @@ brackets are GitHub issues.
   kept in memory until the database changes, so only the first request after
   a change takes that time and later ones take under a millisecond. Pages,
   counts and results are the same as before, and no rebuild is needed (#2440).
+- The first Activity request after a change is faster. Its status counts leave
+  out writes that are waiting, and that check read each write's stored record
+  several times, now once where it can. With 50,000 writes waiting on a test
+  library of 10,000 works, the count took 0.9 to 1.0 s, now 0.6 to 0.7 s. Counts
+  and which write goes next are the same, and no rebuild is needed (#2709).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
