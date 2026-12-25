@@ -1553,7 +1553,15 @@ def _field_effect_no_change_arm(
 
 
 def _cover_safeguard_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:
-    """Every cover consideration event an automatic selection does not own."""
+    """Every cover consideration event an automatic selection does not own.
+
+    An automatic preparation that asked no reviewer (no AI model connected,
+    or an audiobook's covers) has no row: no advice was asked for, so a
+    "Cover advice unavailable" row on every work would read as a fault
+    (#2320). Activity is read-time, so no regeneration is needed. Only a row
+    that passes this arm's own validity test is left out; any other stays
+    and is refused as before.
+    """
     return f"""
             SELECT event.event_id, {scalar["connection"]}, 'cover', {scalar["library"]},
                    event.occurred_at, CASE event.kind WHEN 'automatic_prepared' THEN 'automatic_pipeline' WHEN 'owner_retry_prepared' THEN 'owner_retry' WHEN 'selected' THEN 'human' WHEN 'kept_incumbent' THEN 'human' WHEN 'no_action' THEN 'human' ELSE 'unknown' END, review.report_id,
@@ -1568,7 +1576,10 @@ def _cover_safeguard_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> st
          LEFT JOIN metadata_reports report ON report.report_id=consideration.report_id
              WHERE (event.kind<>'selected' OR NOT EXISTS (
                    SELECT 1 FROM automatic_cover_selections selection
-                    WHERE selection.decision_id=event.decision_id)){scope("cover_safeguard", "event.event_id", "AND")}"""
+                    WHERE selection.decision_id=event.decision_id))
+               AND NOT CASE WHEN event.kind='automatic_prepared' AND typeof(event.document)='text' AND length(CAST(event.document AS BLOB)) BETWEEN 2 AND 2097152 AND json_valid(event.document) AND typeof(consideration.document)='text' AND length(CAST(consideration.document AS BLOB)) BETWEEN 2 AND 12582912 AND json_valid(consideration.document) AND report.report_id=review.report_id AND report.document_digest=json_extract(consideration.document,'$.report_document_digest')
+                            THEN json_extract(consideration.document, '$.reviewer_status') IS 'unavailable' AND json_extract(consideration.document, '$.reviewer_engine') IS NULL
+                            ELSE 0 END{scope("cover_safeguard", "event.event_id", "AND")}"""
 
 
 def _policy_transition_arm(scope: _ActivityArmScope, scalar: dict[str, str]) -> str:

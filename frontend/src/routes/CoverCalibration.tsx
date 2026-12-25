@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 
 import type { CoverWorkView, TasteProfileView } from '../api/http'
 import { coverField } from '../coverDecision'
-import { picksSaved } from '../coverPicks'
-import { prefetchBackgroundQuery, queryWorkClass } from '../queryWork'
+import { calibrationQuery, picksSaved } from '../coverPicks'
+import { prefetchBackgroundQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
 import { detailQuery, useReviewContext } from '../router'
 import { CoverComparison } from './CoverComparison'
@@ -14,10 +14,12 @@ import { CoverComparison } from './CoverComparison'
 // Each pick is the work's ordinary cover decision; nothing here writes
 // anything else, and the set is read from the server, never kept.
 
-const emptyCopy = 'No works have two different covers to pick from yet.'
 const ranOutCopy = 'No more works have two different covers to pick from.'
 
-/** How the screen ends: Stop, an empty set, the set run out, or 25 picks. */
+/**
+ * How the screen ends: Stop, the set run out, or 25 picks. Picks open only on
+ * a set that can finish them (#2384), so the screen never opens on none.
+ */
 export type CalibrationEnd = { kind: 'notice'; text: string } | { kind: 'done' }
 
 /**
@@ -52,13 +54,9 @@ export function CoverCalibration({
 }) {
   const { http } = useReviewContext()
   const queryClient = useQueryClient()
-  const set = useOptionalQuery({
-    queryKey: ['covers', 'calibration'] as const,
-    queryFn: (context) => http.getCoverCalibration(context.signal, queryWorkClass(context)),
-    staleTime: 0,
-    refetchOnWindowFocus: false,
-    retry: false,
-  })
+  // The set Start was offered on is the walk's first read (#2384); live
+  // invalidation, Reload and running out read it again.
+  const set = useOptionalQuery({ ...calibrationQuery(http), refetchOnMount: false })
   // The walk: every work read this session, in the order first read. A
   // re-read of the set (live invalidation, Reload, polling) refreshes the
   // works it still lists in place and adds the others to the end, so the open
@@ -120,8 +118,7 @@ export function CoverCalibration({
   // and the screen ends only when that read brings nothing new (S4).
   const ranOut =
     !done && set.isSuccess && !set.isFetching && walk.read === set.data && current === undefined
-  const empty = ranOut && items.length === 0 && seen.size === 0
-  if (ranOut && !empty && rereadAt !== seen.size) setRereadAt(seen.size)
+  if (ranOut && rereadAt !== seen.size) setRereadAt(seen.size)
   const { refetch } = set
   useEffect(() => {
     if (rereadAt === null) return
@@ -145,14 +142,12 @@ export function CoverCalibration({
     ? ({ kind: 'done' } as const)
     : stopped && counted
       ? ({ kind: 'notice', text: picksSaved(taste.chosen, required, taste.since_upgrade) } as const)
-      : empty
-        ? ({ kind: 'notice', text: emptyCopy } as const)
-        : ranOut && rereadAt === seen.size && rereadDone === seen.size && counted
-          ? ({
-              kind: 'notice',
-              text: `${picksSaved(taste.chosen, required, taste.since_upgrade)} ${ranOutCopy}`,
-            } as const)
-          : null
+      : ranOut && rereadAt === seen.size && rereadDone === seen.size && counted
+        ? ({
+            kind: 'notice',
+            text: `${picksSaved(taste.chosen, required, taste.since_upgrade)} ${ranOutCopy}`,
+          } as const)
+        : null
   useEffect(() => {
     if (end === null || ended.current) return
     ended.current = true

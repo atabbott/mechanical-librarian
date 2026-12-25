@@ -50,6 +50,7 @@ from mechanical_librarian.domain.audio_inspection import (
     AudioSidecarStrippedLimit,
 )
 from mechanical_librarian.domain.audio_sidecar_association import (
+    _EDITION_FIELDS,
     TARGET_SCANNED_EXTENSIONS,
     AudioAssociationContext,
     FileAssociationEvidence,
@@ -559,6 +560,21 @@ def test_another_editions_sidecar_loses_its_edition_facts_only() -> None:
     )
     assert outcome.refusals == (_R.OTHER_EDITION,)
     assert _fields(outcome) == {_F.SERIES, _F.SERIES_SEQUENCE, _F.DESCRIPTION}
+
+
+def test_the_edition_fields_are_the_ones_media_health_names() -> None:
+    """Media health's other-edition sentence lists these four fields (#1795).
+
+    `sidecarSetAsideSentence` in `frontend/src/labels.ts` says "its ASIN,
+    narrators, performance and language were not used", so a field
+    added to or removed from this set changes that sentence too.
+    """
+    assert _EDITION_FIELDS == {
+        _F.ASIN,
+        _F.CONTRIBUTOR,
+        _F.PERFORMANCE_TYPE,
+        _F.LANGUAGE,
+    }
 
 
 def test_a_sidecar_asin_equal_to_the_embedded_one_is_kept() -> None:

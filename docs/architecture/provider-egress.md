@@ -38,7 +38,8 @@ Per provider, where *5xx* means 500, 502, 503 and 504:
 - **Hardcover**: `POST` to the fixed GraphQL URL, with the bearer token on
   that request only. GraphQL `errors` are checked before `data` and yield
   nothing; their text is never kept. Retries 5xx, and 429 only when
-  `Retry-After` or Hardcover's rate-limit reset fits the deadline. A WORK
+  Hardcover's rate-limit reset fits the deadline or `Retry-After` is at most
+  one minute; a longer `Retry-After` ends the request and is recorded. A WORK
   lane sends one constant books document whose only variables are two
   string lists: at most four case forms of the title and at most sixteen
   author names, each at most 512 characters. It matches with `_in` only and
@@ -71,7 +72,9 @@ Per provider, where *5xx* means 500, 502, 503 and 504:
   credential-bearing controller reads, sent in a header, never the URL.
   Retries 503 only.
 - **Inventaire**: fixed-origin `GET`, no credential. Retries 5xx, and 429
-  only with a bounded `Retry-After`; at most three attempts per request.
+  only with a `Retry-After` of at most one minute; a longer one on a 429 or
+  503, up to 24 hours, ends the request and sets when recovery next tries the
+  source. At most three attempts per request.
 - **Audible catalog**: `GET` to ten hosts from a closed marketplace map, so no
   provider value becomes a host. An oversized page is refused, not truncated.
 - **Audnexus** (`api.audnex.us`) and **AudioSilo** (under
@@ -86,10 +89,11 @@ Per provider, where *5xx* means 500, 502, 503 and 504:
   fact or recovery job comes from it (`provider_supplies_field_evidence`,
   ADR-0061 clause 9).
 
-Audible, Audnexus, AudioSilo and iTunes send no credential and retry only
-after `Retry-After` on 429 and 503, which Audible caps at one minute. iTunes
-also reads its empty 403 as a throttle and retries it after the session's
-backoff.
+Audible, Audnexus, AudioSilo and iTunes send no credential. They retry a 429
+or 503 after the session's backoff, or after its `Retry-After` when that is at
+most one minute. A longer `Retry-After`, up to 24 hours, ends the request and
+sets when recovery next tries the source. iTunes also reads its empty 403 as a
+throttle and retries it after the session's backoff.
 
 ## Owner links
 
