@@ -20,6 +20,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
+    retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -1089,9 +1090,18 @@ def _owner_search_record(
 
 
 def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
-    """Map Open Library's non-success statuses; the session owns 503."""
+    """Map Open Library's non-success statuses; the session owns 503.
+
+    A 429 is never retried here; the wait it names is kept for recovery.
+    """
     if facts.status_code == 429:
-        return ProviderFailure(ProviderStatus.RATE_LIMITED, category="http_429")
+        return ProviderFailure(
+            ProviderStatus.RATE_LIMITED,
+            category="http_429",
+            retry_after=retry_after_seconds(
+                facts.headers.get("retry-after"), now=facts.now
+            ),
+        )
     if facts.status_code in {500, 502, 504}:
         return ProviderFailure(
             ProviderStatus.UNAVAILABLE,

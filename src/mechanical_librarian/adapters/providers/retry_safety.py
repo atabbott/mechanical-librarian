@@ -513,10 +513,14 @@ def bounded_attempt_elapsed(started: float, finished: float) -> float:
 def _bounded_cause_chain(
     error: BaseException,
 ) -> tuple[BaseException, ...] | None:
-    """Return a short, complete cause chain or reject ambiguous nesting."""
+    """Return a short, complete cause chain or reject ambiguous nesting.
+
+    The HTTP client re-raises a socket or TLS error `from None`, so an error
+    with no declared cause is followed through its context (#2726).
+    """
 
     seen = {id(error)}
-    current = error.__cause__
+    current = error.__cause__ or error.__context__
     causes: list[BaseException] = []
     for _ in range(4):
         if current is None:
@@ -525,7 +529,7 @@ def _bounded_cause_chain(
             return None
         seen.add(id(current))
         causes.append(current)
-        current = current.__cause__
+        current = current.__cause__ or current.__context__
     return None if current is not None else tuple(causes)
 
 

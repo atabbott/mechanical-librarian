@@ -1480,6 +1480,52 @@ def test_declared_quota_and_http_errors_are_typed() -> None:
 
 
 @pytest.mark.parametrize(
+    ("status_code", "reasons", "stated", "held"),
+    (
+        (429, (), "3600", 3_600),
+        (403, ("quotaExceeded",), "3600", 3_600),
+        (429, (), "172800", 86_400),
+        (429, (), "soon", None),
+        (429, (), None, None),
+        # The daily and burst limits keep their own waits, whatever is stated.
+        (403, ("dailyLimitExceeded",), "3600", None),
+        (403, ("rateLimitExceeded",), "3600", None),
+    ),
+)
+def test_a_generic_rate_limits_named_wait_is_kept_for_recovery(
+    status_code: int, reasons: tuple[str, ...], stated: str | None, held: int | None
+) -> None:
+    """A rate limit that says when to come back is waited out by recovery, up
+    to a day, as every other source's is (#2442)."""
+    headers = {"content-type": "application/json"}
+    if stated is not None:
+        headers["retry-after"] = stated
+    pacer = ProviderRequestPacer(clock=lambda: 0.0, sleep=lambda _: None)
+    provider = GoogleBooksMetadataProvider(
+        "google_books",
+        httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    status_code,
+                    headers=headers,
+                    json={
+                        "error": {"errors": [{"reason": value} for value in reasons]}
+                    },
+                )
+            )
+        ),
+        65_536,
+        pacer=pacer,
+        clock=lambda: 0.0,
+        wall_clock=lambda: 1_787_875_200.0,
+        sleep=lambda _: pytest.fail("a rate limit must leave the lane"),
+    )
+    result = provider.observe(_lookup())
+    assert ProviderStatus.RATE_LIMITED is result.observation.status
+    assert pacer.retry_after_remaining("rate_limited") == held
+
+
+@pytest.mark.parametrize(
     ("status_code", "reasons", "category", "delay"),
     (
         (403, ("dailyLimitExceeded",), "quota_exhausted", None),
