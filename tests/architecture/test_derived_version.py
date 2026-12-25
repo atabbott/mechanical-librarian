@@ -115,6 +115,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # An audiobook takes up to five matching iTunes listings' covers as covers
     # of one book (#2640; metadata-report-v90).
     39: ("3dc2b5cee63645ba3968bd05a9ee8fbe330d35e384cbf1889311467fb409bee1", 2640),
+    # A title that loses the current title's accents or marks, or all of its
+    # writing systems, is never automatic (#2555; decision policy v31).
+    40: ("1cf0249516bc045d35d489607aab9fe1fba234e8b1402f69b62cc4a95bd7e446", 2555),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

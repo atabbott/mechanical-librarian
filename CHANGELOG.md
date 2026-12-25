@@ -2161,6 +2161,21 @@ brackets are GitHub issues.
   "(Tome 2)", "(Tom 2)", "(Том 2)" and "(第2巻)" are now refused the same way.
   A bracketed series name, such as "(Turmsaga)" or "(Turmsaga, #2)", is
   matched as before. This only makes matching stricter (#2562).
+- **Derived regeneration required.** With Title set to Automatic, a proposed
+  title that drops accents or other marks from the current title is never
+  written for you. Neither is one that uses none of the current title's
+  writing systems. Until now, one source found by ISBN could turn "Die Räuber"
+  into "Die Rauber", "Chłopi" into "Chlopi", "ガラスの塔" into "カラスの塔" or
+  "Чайка" into "Chaika". A translation such as "The Seagull" for "Чайка" is
+  refused the same way. Authors and narrators already had this protection.
+  The letters ł, ø, đ, ı, ħ, ŧ and ß now count as carrying marks, in names as
+  well as titles, so "Peter Weiss" no longer replaces "Peter Weiß"
+  automatically. A title with no letters, such as "1984", is unaffected, and
+  a title that only adds accents is still treated as a replacement. A withheld
+  title still counts as a proposal, so a different replacement title proposed
+  beside it is not chosen for you either and you are asked to decide. When your
+  sources support the current title, it is still kept automatically, even if
+  one source drops its accents (#2555).
 - Saving Settings while books are being prepared no longer uses up the attempts
   of the book being read. The server that takes over now waits for the one it
   replaces to finish the step it is on. Before, three saves in a row could show
