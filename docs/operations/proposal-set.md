@@ -156,7 +156,12 @@ AI.
   or `associated` edition claim on a source record matched to this work, and
   `file_page_isbn` when it is the package metadata and the copyright page
   together. Nothing is elected when the file labels an ISBN of
-  the family print or ambiguous, or when a source record carrying the family
+  the family print or ambiguous (a catalogue form word such as `pbk.` reads as
+  print, another format such as an audiobook as ambiguous), when the back of
+  the book states another ISBN (an ISBN there with a format named on its line
+  or the line before reads as ambiguous), when the ISBN is a placeholder
+  (a repeated digit, the counting sequence, or no 978 or 979 prefix), or when
+  a source record carrying the family
   is `unrelated`, names another book, or cannot be compared because the work
   lacks a title or a complete author list. A record reached only through the
   owner's link can stop the election but is never a witness. A populated

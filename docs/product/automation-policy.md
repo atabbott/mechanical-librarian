@@ -489,7 +489,11 @@ states when a source record for the same book states it too. The same holds
 when the file states it in both its package details and copyright page. The
 ISBN must be the only one on offer once ISBN-10 and ISBN-13 forms are joined.
 The file must never label it print, hardcover or paperback, or label it
-unclearly. No source record carrying it may belong to another book, or go
+unclearly. Catalogue forms such as "pbk." or "cloth" count as print. The file
+must not state it for another format, such as an audiobook or Kindle. The rule
+takes no ISBN when the back of the book states a different ISBN, or names any
+format on an ISBN's line or the line before it. It never takes a placeholder: a repeated digit, 123456789X, or 13
+digits not starting 978 or 979. No source record carrying it may belong to another book, or go
 unchecked because this work lacks a title or a complete author list. The rule
 never replaces an ISBN and never covers an audiobook or an ASIN. Automatic
 does not write these

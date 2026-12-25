@@ -152,7 +152,7 @@ PROPOSAL_SCHEMA = "proposal-set-v8"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v53"
+POLICY_VERSION = "fixed-conservative-v54"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
@@ -7166,8 +7166,9 @@ def file_stated_isbn_witness(
     list shows exactly the records the rule counted (ADR-0080 amendment,
     #2253). It returns the reason and the providers whose same-book records
     witness the ISBN (none for the page case), or ``None`` when any condition
-    fails: the file's own accepted claim of the family, no print or ambiguous
-    label of it in the file, no record of it that is unrelated, names another
+    fails: not a placeholder, no other ISBN stated at the back of the book, the
+    file's own accepted claim of the family, no print or ambiguous label of
+    it in the file, no record of it that is unrelated, names another
     book or cannot be compared with a complete work identity, and a second
     witness. Owner-link-reached records may refuse but never witness. The
     caller checks that the ISBN is the only family on offer for an ebook.
@@ -7178,16 +7179,22 @@ def file_stated_isbn_witness(
         and type(alternative.value.value) is str
         else None
     )
-    if family is None:
+    if family is None or _placeholder_isbn_family(family):
         return None
     evidence = {value.reference: value for value in report.identifier_evidence}
-    local = tuple(
+    stated = tuple(
         claim
         for claim in report.local_claims
-        if claim.kind is ClaimKind.ISBN
-        and claim.state is FieldState.VALID
-        and isbn_family(claim.canonical) == family
+        if claim.kind is ClaimKind.ISBN and claim.state is FieldState.VALID
     )
+    # The back of the book is read without telling which edition a label
+    # names, so another ISBN stated there may be the ebook's.
+    if any(
+        claim.rear_provenance is not None and isbn_family(claim.canonical) != family
+        for claim in stated
+    ):
+        return None
+    local = tuple(claim for claim in stated if isbn_family(claim.canonical) == family)
     if not any(
         claim.reference in alternative.evidence_references
         and (bound := evidence.get(claim.reference)) is not None
@@ -7241,6 +7248,21 @@ def file_stated_isbn_witness(
     ):
         return FILE_PAGE_ISBN_REASON, ()
     return None
+
+
+def _placeholder_isbn_family(family: str) -> bool:
+    """Whether an ISBN-13 family is a placeholder rather than a book's ISBN.
+
+    Every repeated-digit ISBN-10 passes its checksum, and so do the counting
+    sequence and an EAN outside the 978 and 979 book prefixes, so templates
+    and test files carry them in both the package and the copyright page.
+    """
+    body = family[3:12]
+    return (
+        family[:3] not in {"978", "979"}
+        or len(set(body)) == 1
+        or body in {"123456789", "012345678", "987654321"}
+    )
 
 
 def _eligible_description(destination: TargetDestination, value: str) -> bool:
