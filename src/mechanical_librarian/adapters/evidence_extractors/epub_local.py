@@ -596,7 +596,8 @@ def rear_facts(
             eligible_ordinals,
         )
         bibliographic_owners: list[tuple[int, EpubInspectionField, str]] = []
-        # The line read before this one, for a format label above an ISBN.
+        # The whole line read before this one, for a format label above an
+        # ISBN anywhere on it.
         previous_line = ""
         for element in projection.elements:
             if element.ordinal in promotion_exclusions:
@@ -606,7 +607,7 @@ def rear_facts(
             line_before, previous_line = (
                 (previous_line, previous_line)
                 if is_ancestor
-                else (previous_line, value[-48:])
+                else (previous_line, value)
             )
             if not value or len(value) > 280:
                 continue

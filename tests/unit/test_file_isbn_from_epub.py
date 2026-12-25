@@ -209,6 +209,11 @@ def test_an_ebook_label_or_a_printing_notice_keeps_the_election(
         (f"<p>ISBN {H_PAGE}</p>", f"<p>Hardcover ISBN: {H_PAGE}</p>"),
         (f"<p>ISBN {H_PAGE}</p>", f"<p>eBook ISBN: {E_PAGE}</p>"),
         (f"<p>ISBN {H_PAGE}</p>", f"<p>Hardcover</p><p>ISBN {H_PAGE}</p>"),
+        (
+            f"<p>ISBN {H_PAGE}</p>",
+            "<p>Hardcover edition first published in Great Britain in 2016 by"
+            f" a small and careful publisher of fine books</p><p>ISBN {H_PAGE}</p>",
+        ),
         (f"<p>ISBN {H_PAGE}</p>", f"<p>ISBN {E_PAGE}</p>"),
     ],
     ids=[
@@ -216,6 +221,7 @@ def test_an_ebook_label_or_a_printing_notice_keeps_the_election(
         "rear_labels_it_hardcover",
         "rear_names_another",
         "rear_label_on_the_line_before",
+        "rear_label_early_on_a_long_line_before",
         "rear_bare_other_isbn",
     ],
 )
