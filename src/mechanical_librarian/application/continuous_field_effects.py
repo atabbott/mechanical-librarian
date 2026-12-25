@@ -1990,11 +1990,11 @@ class ContinuousGuardedApplication:
         # Prepared work that no destination in the offer can carry is what an
         # owner is actually looking at when a screen says a number and an
         # `Enable writes` action beside it. Keeping the two apart is why this is
-        # counted per destination rather than per library (#639).
-        prepared_by_destination: dict[tuple[str, str], int] = {}
-        # What consent could apply: a decision an earlier version qualified
-        # never writes, so it is counted on its own and not as waiting for
-        # permission (#1261).
+        # counted per destination rather than per library (#639). It counts
+        # what consent could apply: a decision an earlier version qualified
+        # never writes, so it is counted on its own, per library, and neither
+        # as waiting for permission nor in the offer's prepared changes
+        # (#1261).
         applicable_by_destination: dict[tuple[str, str], int] = {}
         for item in prepared_rows:
             library = str(item["library"])
@@ -2007,7 +2007,6 @@ class ContinuousGuardedApplication:
             values["total"] += count
             values["stale_manifest"] += stale
             key = (library, prepared_destination)
-            prepared_by_destination[key] = prepared_by_destination.get(key, 0) + count
             applicable_by_destination[key] = (
                 applicable_by_destination.get(key, 0) + count - stale
             )
@@ -2029,7 +2028,7 @@ class ContinuousGuardedApplication:
             ):
                 name = str(destination["destination"])
                 destination["consented"] = (connection, library, name) in consented
-                destination["prepared"] = prepared_by_destination.get(
+                destination["prepared"] = applicable_by_destination.get(
                     (library, name), 0
                 )
         prepared = {

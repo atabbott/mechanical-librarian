@@ -128,7 +128,12 @@ export const ActivityWritePermissions = ({
               />
               <strong>{displayName}</strong>
               <small>
-                {(library.prepared?.total ?? 0).toLocaleString('en-US')} prepared ·{' '}
+                {/* What permission would write, as each field below says: not a
+                    change an earlier version decided (#1261). */}
+                {(
+                  (library.prepared?.total ?? 0) - (library.prepared?.stale_manifest ?? 0)
+                ).toLocaleString('en-US')}{' '}
+                prepared ·{' '}
                 {permission?.backup_ready !== true
                   ? 'Backup not confirmed'
                   : libraryWritesHeld(destinations)

@@ -4970,8 +4970,9 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
                 "competing_evidence",
             ),
         ),
-        # Negative controls: the same code with two candidates, and a branch
-        # earlier in the chain.
+        # Negative controls: the same code with two candidates, a reason that
+        # does not state the subtitle notice it sits beside (so the box stays,
+        # #1818), and a branch earlier in the chain.
         (
             "description",
             "ambiguous_evidence",
@@ -4979,6 +4980,21 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
             {"current": _EMPTY, "proposed_values": _TWO},
             False,
             ("The sources do not agree on one value.", None),
+        ),
+        (
+            "subtitle",
+            "evidence_sufficiency_manual",
+            None,
+            {
+                "current": _EMPTY,
+                "proposed_values": _TWO,
+                "notices": ["subtitle_segment_provider_dissent"],
+            },
+            False,
+            (
+                "No value was chosen for you, and no more specific reason is known.",
+                None,
+            ),
         ),
         (
             "language",

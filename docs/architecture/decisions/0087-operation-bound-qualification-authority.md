@@ -141,3 +141,19 @@ load, and #1396 would close with nothing to delete.
   constant fails the verifier and the parity test.
 - `AutomaticDecision.from_json` rejects a decision carrying any digest other
   than the current one.
+
+## Amendment 1 (proposed): a decision an earlier digest qualified is still history (2026-12-25, #1261)
+
+The Decision's "rejected as invalid" is about authority. A prepared decision
+whose manifest a newer version rotated stays in the store, and it still
+happened. So:
+
+- `AutomaticDecision.from_json` still rejects it, as the Validation says, and
+  everything that plans, schedules, claims or writes reads decisions that way.
+  The lane steps over one rather than stopping on it, and Activity counts
+  those per library apart from Awaiting permission.
+- Activity's ledger reads it with `AutomaticDecision.from_history_json`
+  (`parse_automatic_history` for either automatic kind). That read keeps every
+  other check, the exact canonical document and the identity digests
+  included, and skips only whether the manifest is current. It shows the row;
+  it grants nothing.

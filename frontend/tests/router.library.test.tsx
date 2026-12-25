@@ -18734,6 +18734,24 @@ describe('a focused field decision (#1519)', () => {
     expect(screen.queryByRole('complementary', { name: 'Comparison condition' })).toBeNull()
   })
 
+  it('keeps a subtitle condition beside a reason that does not state it', async () => {
+    // Negative control: a reason the server names no condition for leaves the
+    // subtitle notice in its box (#1818).
+    const reason = 'No value was chosen for you, and no more specific reason is known.'
+    open(
+      focused({
+        destination: 'subtitle',
+        notices: ['subtitle_segment_provider_dissent'],
+        automaticWithheldReason: reason,
+        automaticWithheldCondition: null,
+      }),
+    )
+    expect(await screen.findByText(reason)).toBeVisible()
+    expect(screen.getByRole('complementary', { name: 'Comparison condition' })).toHaveTextContent(
+      'Another source gives a different subtitle. Choose the subtitle yourself',
+    )
+  })
+
   // A subtitle field Automatic held back for a reason that is also its
   // comparison condition states that fact once, under its question, paused
   // or not (#1818).

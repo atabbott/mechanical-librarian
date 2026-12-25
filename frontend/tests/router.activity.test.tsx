@@ -2570,7 +2570,8 @@ describe('Activity route', () => {
           prepared: { automatic: 3, human: 1, total: 4, stale_manifest: 2 },
         },
       ],
-      capabilities: [earlierVersionCapability('fiction', 4)],
+      // A destination counts what its permission would carry (#1261).
+      capabilities: [earlierVersionCapability('fiction', 2)],
       waiting: {
         applying: 0,
         awaiting_permission: 2,
@@ -2668,6 +2669,54 @@ describe('Activity route', () => {
 
     expect(await screen.findByText('Awaiting permission')).toBeVisible()
     expect(screen.queryByText(/Decided by an earlier version/u)).toBeNull()
+  })
+
+  it('offers only the prepared changes permission would write (#1261)', async () => {
+    // Two of the four prepared changes were decided by an earlier version:
+    // the offer's heading, its per-field count and Awaiting permission all
+    // say the two permission would write.
+    const initial = activity({
+      configured_libraries: [
+        {
+          connection: 'primary',
+          library: 'fiction',
+          prepared: { automatic: 3, human: 1, total: 4, stale_manifest: 2 },
+        },
+      ],
+      capabilities: [earlierVersionCapability('fiction', 2)],
+      waiting: {
+        applying: 0,
+        awaiting_permission: 2,
+        held_for_recovery: 0,
+        retrying: 0,
+        scheduled: 0,
+      },
+    })
+    const user = userEvent.setup()
+    renderRoute('/activity', {
+      ...createHttp(),
+      getActivity: vi.fn(async () => initial),
+      getActivityPermissionReadiness: vi.fn(async () => permissionReadiness(initial)),
+      getActivityConsent: vi.fn(async () => consentOf(initial)),
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'Review write permissions' }))
+    const heading = await screen.findByRole('heading', {
+      name: '2 prepared changes are ready. Writes are off.',
+    })
+    const card = heading.closest('section')
+    if (!card) throw new Error('the write card is missing')
+    const list = within(card).getByText('Awaiting permission').closest('dl')
+    if (!list) throw new Error('the waiting reasons are missing')
+    expect(earlierVersionLines(list).slice(0, 2)).toEqual([
+      'Awaiting permission=2',
+      'Decided by an earlier version=2',
+    ])
+    expect(screen.queryByText(/4 prepared changes/u)).toBeNull()
+    // The permission review counts the same two, for the library and its field.
+    const fiction = await screen.findByRole('list', { name: 'fiction fields' })
+    expect(fiction).toHaveTextContent('Included · 2 prepared')
+    expect(fiction.previousElementSibling).toHaveTextContent(/^fiction2 prepared · /u)
   })
 
   it('never says no action is required while its own prepared work awaits consent', async () => {

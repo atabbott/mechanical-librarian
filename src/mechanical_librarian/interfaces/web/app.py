@@ -2726,6 +2726,8 @@ class _ActivityLibrary(_ClosedModel):
 class _ActivityDestination(_ClosedModel):
     consented: bool
     destination: _TargetDestination
+    # What this destination's permission would carry: not a decision an
+    # earlier version qualified (#1261).
     prepared: int = Field(default=0, ge=0)
     state: Literal["allowed", "not_ready", _SuspensionReason]
 

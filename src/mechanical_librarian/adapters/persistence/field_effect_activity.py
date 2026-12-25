@@ -152,7 +152,7 @@ from mechanical_librarian.domain.automatic_decision import (
 )
 from mechanical_librarian.domain.cover_automatic_decision import (
     CoverAutomaticDecision,
-    parse_automatic_authority,
+    parse_automatic_history,
 )
 from mechanical_librarian.domain.cover_evidence import LOCAL_COVER_SOURCE_KINDS
 from mechanical_librarian.domain.cover_qualification_policy import (
@@ -624,12 +624,15 @@ def _earlier_qualification(qualification: str) -> bool:
     """Whether a prepared automatic field decision was qualified by an
     earlier version: its category, option and manifest, as the pending
     relation carries them, name a manifest that is no longer current, so the
-    decision can no longer authorize a write (#1261)."""
+    decision can no longer authorize a write (#1261). A manifest that is not
+    a string, null included, is not current, as the lane's
+    ``_pending_decision`` reads it."""
     values = json.loads(qualification)
     return (
         type(values) is list
         and len(values) == 3
-        and all(type(value) is str for value in values)
+        and type(values[0]) is str
+        and type(values[1]) is str
         and not qualification_manifest_is_current(values[0], values[1], values[2])
     )
 
@@ -1233,7 +1236,9 @@ def _activity_automatic_decisions(
                 or not 2 <= len(document.encode("utf-8")) <= document_limit
             ):
                 raise FieldEffectError("persistence")
-            automatic_decision = parse_automatic_authority(document)
+            # History: a decision a newer version's manifest no longer
+            # qualifies still happened and is shown (#1261).
+            automatic_decision = parse_automatic_history(document)
             if (
                 automatic_decision.decision_id != row[17]
                 or automatic_decision.decision_id in automatic_decisions

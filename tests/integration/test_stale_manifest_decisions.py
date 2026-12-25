@@ -11,14 +11,14 @@ pending still works.
 These drive the real preparation harness of `tests/support/prepared_library.py`.
 An upgrade that changes the manifest is stood in for by changing the current
 manifest of the decision's option after it was recorded, which is the only
-input `qualification_manifest_is_current` reads. Activity's ledger is read
-once before that, as the earlier version read it: projecting an automatic
-decision's ledger row afresh parses it as an authority, which a stale
-manifest refuses.
+input `qualification_manifest_is_current` reads. Activity's ledger still
+shows the decision, read afresh after a restart: it is history, parsed
+without asking whether it could still authorize a write.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
@@ -27,6 +27,9 @@ import pytest
 
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
+)
+from mechanical_librarian.adapters.persistence.field_effect_activity import (
+    _earlier_qualification,
 )
 from mechanical_librarian.application.continuous_field_effects import (
     SUPPORTED_DESTINATIONS,
@@ -162,15 +165,24 @@ def test_activity_counts_them_beside_awaiting_permission(
     consent = reader.activity_consent()
     assert cast(dict[str, int], consent["waiting"])["awaiting_permission"] == 1
     assert consent["configured_libraries"] == after["configured_libraries"]
-    # Each destination's prepared count still counts every prepared decision.
-    capabilities = cast(list[dict[str, object]], after["capabilities"])
-    authors = next(
-        destination
-        for capability in capabilities
-        for destination in cast(list[dict[str, object]], capability["destinations"])
-        if destination["destination"] == "authors"
-    )
-    assert authors["prepared"] == 1
+
+    # Each destination counts what its permission would carry, so the offer's
+    # prepared changes agree with Awaiting permission.
+    def destination_prepared(activity: dict[str, object]) -> dict[str, int]:
+        return {
+            str(destination["destination"]): int(cast(int, destination["prepared"]))
+            for capability in cast(list[dict[str, object]], activity["capabilities"])
+            for destination in cast(list[dict[str, object]], capability["destinations"])
+            if destination["prepared"]
+        }
+
+    before_prepared = destination_prepared(before)
+    assert before_prepared["authors"] == 1
+    assert sum(before_prepared.values()) == 2
+    after_prepared = destination_prepared(after)
+    assert "authors" not in after_prepared
+    assert sum(after_prepared.values()) == 1
+    assert destination_prepared(consent) == after_prepared
 
 
 def test_a_stale_manifest_holds_up_nothing_behind_it(
@@ -214,3 +226,98 @@ def test_the_consent_check_steps_over_a_stale_manifest(
         for destination in cast(list[dict[str, object]], readiness["destinations"])
         if destination["state"] == "allowed"
     } == set(SUPPORTED_DESTINATIONS)
+
+
+def _decision_event(activity: dict[str, object], decision_id: str) -> dict[str, object]:
+    (event,) = (
+        event
+        for event in cast(list[dict[str, object]], activity["events"])
+        if event["event_id"] == decision_id
+    )
+    return event
+
+
+def test_activity_shows_a_stale_decision_read_afresh_after_a_restart(
+    library: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After an upgrade the process starts again with no Activity memo: the
+    first read projects the stale decision's ledger row and shows it."""
+    decision = library.automatic()
+    _owner_accept_without_consent(library)
+    shown = _decision_event(_activity(_reader(library)), decision.decision_id)
+    _make_stale(monkeypatch, decision)
+    library.close()
+    library.reopen()
+
+    after = _activity(_reader(library))
+
+    assert _decision_event(after, decision.decision_id) == shown
+    assert cast(dict[str, int], after["waiting"])["awaiting_permission"] == 1
+    # History parses it; authority still refuses it.
+    with pytest.raises(automatic_decision.AutomaticDecisionError):
+        AutomaticDecision.from_json(decision.to_json())
+
+
+def test_granting_permission_with_a_stale_decision_returns_activity(
+    library: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`enable` commits the grant and then answers with Activity, which must
+    project the stale decision's ledger row rather than fail after the grant."""
+    decision = library.automatic()
+    _owner_accept_without_consent(library)
+    _make_stale(monkeypatch, decision)
+    library.close()
+    library.reopen()
+    lane = FieldLane(library, tmp_path)
+    library.now[0] = 13
+
+    activity = lane.scheduler.enable(
+        (("ebooks", tuple(sorted(SUPPORTED_DESTINATIONS))),)
+    )
+
+    assert _decision_event(activity, decision.decision_id)["origin"] == (
+        "automatic_policy"
+    )
+    assert activity["enabled_libraries"] == [
+        {"connection": "primary", "library": "ebooks"}
+    ]
+    # The grant does not make the stale decision writable.
+    for _ in range(3):
+        lane.scheduler._run_until_idle()
+    assert decision_plans(library.root, decision.decision_id) == []
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    ["f" * 64, None, 7, ["f" * 64]],
+    ids=("other-digest", "null", "number", "list"),
+)
+def test_the_count_and_the_lane_agree_on_what_an_earlier_version_decided(
+    library: Library, manifest: object
+) -> None:
+    """A manifest that is not a current digest string, null included, is
+    counted as decided by an earlier version, as the lane steps over it."""
+    decision = library.automatic()
+    data = json.loads(decision.to_json())
+    data["qualification_manifest_sha256"] = manifest
+    document = json.dumps(data, separators=(",", ":"), sort_keys=True)
+    qualification = json.dumps(
+        [decision.policy_category, decision.policy_option, manifest]
+    )
+
+    stepped_over = ContinuousGuardedApplication._pending_decision(document)
+
+    assert stepped_over == (decision.occurred_at, decision.decision_id)
+    assert _earlier_qualification(qualification) is True
+    # The current manifest is neither.
+    current = json.dumps(
+        [
+            decision.policy_category,
+            decision.policy_option,
+            decision.qualification_manifest_sha256,
+        ]
+    )
+    assert _earlier_qualification(current) is False
+    assert (
+        ContinuousGuardedApplication._pending_decision(decision.to_json()) == decision
+    )
