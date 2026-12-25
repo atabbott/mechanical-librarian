@@ -131,6 +131,7 @@ from mechanical_librarian.domain.review_case import (
     is_actionable,
 )
 from mechanical_librarian.domain.review_field_classification import ReviewFieldCause
+from mechanical_librarian.domain.search_fold import search_fold
 
 # What each filtering Library lens selects from the candidate relation. A
 # work no provider matched has no case and so no attention, and it is neither
@@ -1591,8 +1592,7 @@ def _review_search_pattern(search: str | None) -> tuple[str | None, str]:
     ):
         raise MetadataReportError("review search is invalid")
     escaped = (
-        without_spelling_marks(search)
-        .casefold()
+        search_fold(without_spelling_marks(search))
         .replace("\\", "\\\\")
         .replace("%", "\\%")
         .replace("_", "\\_")

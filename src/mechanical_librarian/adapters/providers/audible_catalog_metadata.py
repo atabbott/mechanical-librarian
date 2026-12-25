@@ -42,8 +42,10 @@ from mechanical_librarian.adapters.providers.sdk import (
 )
 from mechanical_librarian.adapters.providers.visible_text import (
     HTML_VISIBLE_TEXT_VERSION,
+    StatedMembers,
     formatted_claim,
     projected_description,
+    trimmed_text,
 )
 from mechanical_librarian.application.metadata_report import (
     CoverRedirects,
@@ -1157,18 +1159,18 @@ def _names(
     if type(value) is not list or len(value) > _MAX_VALUES:
         schema_rejections(1)
         return (_UNPROJECTABLE,)
-    names: list[object] = []
+    names = StatedMembers[object]()
     for item in value:
         if type(item) is not dict:
             schema_rejections(1)
-            names.append(_UNPROJECTABLE)
+            names.add(_UNPROJECTABLE, _UNPROJECTABLE)
             continue
         try:
-            names.append(_text(item.get("name")))
+            names.add(item.get("name"), _text(item.get("name")))
         except (ValueError, EvidenceValueError):
             schema_rejections(1)
-            names.append(_UNPROJECTABLE)
-    return tuple(names)
+            names.add(_UNPROJECTABLE, _UNPROJECTABLE)
+    return names.values
 
 
 def _series(
@@ -1235,7 +1237,9 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
 
 
 def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(value, "provider evidence value", maximum)
+    return validate_projection_text(
+        trimmed_text(value), "provider evidence value", maximum
+    )
 
 
 AudibleCatalogPacer = ProviderRequestPacer

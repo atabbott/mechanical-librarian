@@ -28,7 +28,8 @@ tested, generated artifacts reproduce, and the gate passes at the exact head.
 re-run files those three own, because what they add is an execution
 environment, not tests: the installed wheel, the shipped `ffprobe`, or the
 shipped SQLite, which plans some reads differently from a newer one. Wall-clock
-budgets measure the host, not the engine, so they stay out of `shipped-sqlite`.
+budgets measure the host, not the engine, so a file joins `shipped-sqlite` for
+its plans and VM steps, never for a time limit it also holds.
 
 `scripts/run_test_tier.py` is the only way to run or list a tier. A cohort
 admits exactly the paths its patterns match. `--list` with no tier prints a
@@ -91,10 +92,10 @@ tier uses recorded probe documents.
 
 ### Parallel and sharded runs
 
-`--workers N` (N at least 2) runs `fast` or `browser` in N fresh
-interpreters, largest work unit first: a file for `fast`, a group of functions
-from one file for `browser`. The result matches a serial run's. The tier is
-refused if any unit refuses or leaves no record, or a split loses a collected
+`--workers N` (N at least 2) runs `fast`, `browser` or `shipped-sqlite` in N
+fresh interpreters, largest work unit first: a group of functions from one file
+for `browser`, a file for the others. The result matches a serial run's. The
+tier is refused if any unit refuses or leaves no record, or a split loses a collected
 case. A test that passes only after another file has run is a defect.
 
 `--shard K/N` runs one share of the tier: `fast` with `--workers`, `browser`
@@ -166,6 +167,22 @@ seconds; setup, build, probes and `required-installed` have 825.
 commands. The first failure or timeout stops the sequence, and evidence is
 issued only when every command succeeds.
 
+`test_crash_consistency.py` kills the real service, or cuts its power, at
+moments a fixed seed chooses from four recorded runs: a first setup, later
+changes, a restart after a kill and an upgrade. It then starts the service
+again and lets the owner finish. It and `test_crash_recorder.py` in the fast
+tier need Linux and a C compiler, and fail without the compiler. To look at
+other moments for longer, run it by hand:
+
+```bash
+uv run python -m tests.support.crash_consistency \
+  --run first_run --seconds 1800 --seed 7 --results /tmp/crashes
+```
+
+The results directory holds the recording, a line for each case, and the data
+directory of each failing one. `--replay` with the recording and `--case` with
+a line's moment, kind and seed runs that case again.
+
 The largest slow fixtures are synthetic, run through the installed wheel, and
 need Chromium installed and verified first. Their receipts hold timings (every
 sample and p50/p95/max), counts, budgets and RSS, never routes, identifiers,
@@ -200,8 +217,8 @@ pull-request runs.
   payload within one Playwright version.
 - **Container image.** `container-image` builds the shipped image at the same
   revision, so a Dockerfile regression fails the gate. It extracts the pinned
-  `ffprobe` and SQLite for the `probe` and `shipped-sqlite` tiers and never
-  starts or pushes the image.
+  `ffprobe` and SQLite for the `probe` and `shipped-sqlite` tiers, runs the
+  second with `--workers 2`, and never starts or pushes the image.
 - **Container lifecycle.** `container-lifecycle` builds its own image, with no
   layer cache, from an archive of the same revision, then starts it on an
   existing configuration, restarts it, runs the recovery fixtures inside it and
@@ -288,6 +305,21 @@ source as text cannot kill mutants, and code reached only through a subprocess,
 the console script or a container shows as "reached by no test". Survivors in
 `help=`, `metavar=` or `description=` strings, and in error messages no seam
 exposes, need no test.
+
+## Overlapping requests
+
+`tests/integration/test_request_races.py` runs the real service in the test
+process and switches between owner requests and the background lanes at chosen
+points: before a product lock, a database turn or a call to Audiobookshelf. On
+one prepared library the same order always gives the same run. A change to a runtime handover, a claim or
+a write runs it wider than the gate does:
+
+```bash
+export ML_RACE_ORDERS=all ML_RACE_SEEDS=50      # every single overlap, 50 seeds
+uv run python -m pytest tests/integration/test_request_races.py
+```
+
+A failure names the order or seed. A new overlap is one scenario there. `tests/support/interleaving.py` explains the scheduler.
 
 ## Test economy
 

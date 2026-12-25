@@ -393,11 +393,11 @@ describe('Library review ownership', () => {
       })),
       getEvidence,
     })
-    await screen.findByText('A <b>title</b>', { selector: '.evidence-values p bdi' })
+    await screen.findByText('A <b>title</b>', { selector: '.evidence-values p *' })
     expect(document.querySelector('.evidence-values .description-formatted')?.innerHTML).toBe(
       '<p>Kept <strong>bold</strong></p>',
     )
-    expect(screen.getByText('A <b>title</b>', { selector: '.evidence-values p bdi' })).toBeVisible()
+    expect(screen.getByText('A <b>title</b>', { selector: '.evidence-values p *' })).toBeVisible()
     expect(document.querySelectorAll('.evidence-values strong')).toHaveLength(1)
   })
 
@@ -456,7 +456,7 @@ describe('Library review ownership', () => {
     const user = userEvent.setup()
     renderRoute('/review/case-1?field=title&subview=evidence', { ...createHttp(), getEvidence })
     // Under the Title heading the value drops its repeated "Title: " prefix.
-    expect(await screen.findByText('A Book', { selector: '.evidence-values p bdi' })).toBeVisible()
+    expect(await screen.findByText('A Book', { selector: '.evidence-values p *' })).toBeVisible()
     expect(screen.queryByText('Title: A Book')).toBeNull()
     expect(screen.getByText(/2 source answers are no longer available/u)).toBeVisible()
     // Fields with nothing from the sources are left out, not captioned.
@@ -471,7 +471,7 @@ describe('Library review ownership', () => {
     await user.click(screen.getByRole('button', { name: 'Load more evidence' }))
     expect(
       await screen.findByText('<script>Second observation</script>', {
-        selector: '.evidence-values p bdi',
+        selector: '.evidence-values p *',
       }),
     ).toBeVisible()
     expect(document.querySelector('script')).toBeNull()

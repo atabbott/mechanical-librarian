@@ -10,10 +10,12 @@ import type {
   NameWork,
 } from '../api/http'
 import { Dropdown } from '../components/Dropdown'
+import { Isolates } from '../components/Isolates'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { ListPager } from '../components/ListControls'
 import { SegmentedControl } from '../components/SegmentedControl'
 import { bookSearch } from '../coverDecision'
+import { isolated } from '../labels'
 import { boundedSearchName, workCount } from '../libraryWork'
 import { queryWorkClass, useRequiredQuery as useQuery, useRetainedQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
@@ -58,6 +60,7 @@ const copy = {
   same: 'Looks the same as another form',
   notListed: (n: number) =>
     n === 1 ? '1 more form is not listed' : `${number(n)} more forms are not listed`,
+  worksUnder: (form: string) => `Works under ${isolated(form)}`,
   chooseGroup: 'Choose a group to see its forms.',
   chooseForm: 'Choose a form to see its works.',
   empty: 'No author or narrator appears under more than one form.',
@@ -176,8 +179,7 @@ function FormWorks(props: {
   return (
     <section ref={section} className="names-works" aria-labelledby={headingId}>
       <h2 id={headingId}>
-        {/* The form is isolated, so a direction mark in it stays inside (ADR-0018). */}
-        Works under <bdi>{props.form.form}</bdi>
+        <Isolates text={copy.worksUnder(props.form.form)} />
       </h2>
       {read.isPending ? (
         <p role="status">{copy.loading}</p>

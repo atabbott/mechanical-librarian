@@ -3,7 +3,6 @@
 import { useState } from 'react'
 
 import type { OwnerSearchCard, OwnerSearchView } from '../api/http'
-import { IsolatedList } from '../components/Isolated'
 import { cardFacts, runtimeText } from '../findThisBook'
 
 function Spine({ title }: { title: string }) {
@@ -54,12 +53,12 @@ export function CardLines({ card }: { card: OwnerSearchCard }) {
       ) : null}
       {card.creators.length ? (
         <p>
-          By <IsolatedList values={card.creators} />
+          By <bdi>{card.creators.join(', ')}</bdi>
         </p>
       ) : null}
       {card.narrators.length ? (
         <p>
-          Read by <IsolatedList values={card.narrators} />
+          Read by <bdi>{card.narrators.join(', ')}</bdi>
         </p>
       ) : null}
       {facts ? <p className="find-book-card-line">{facts}</p> : null}

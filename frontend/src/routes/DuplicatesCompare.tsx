@@ -4,8 +4,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import type { DuplicateGroup, DuplicateMember } from '../api/http'
 import { formatRunningTime } from '../dates'
 import { ListPager } from '../components/ListControls'
-import { count, DUPLICATES_PAGE_SIZE, formatLabel, tierLabel } from '../duplicates'
-import { IsolatedList } from '../components/Isolated'
+import { byAuthors, count, DUPLICATES_PAGE_SIZE, formatLabel, tierLabel } from '../duplicates'
 
 // Library → Duplicates, the list beside one group's copies compared row by row
 // (#1342, the owner's layout C), in the Works frame with search and paging
@@ -55,6 +54,12 @@ const copy = {
   // N10, pending the owner's approval.
   notCopied: 'The browser did not allow copying. Select the paths below and copy them.',
   chooseFirst: 'Choose a copy to keep first',
+  meta: (group: DuplicateGroup) => (
+    <>
+      <bdi>{byAuthors(group.authors)}</bdi>
+      {`. ${tierLabel[group.tier]}, ${String(group.members.length)} copies`}
+    </>
+  ),
   back: 'All duplicates',
   differsKey: 'Rows that differ between copies are marked.',
   copyPath: 'Copy path',
@@ -72,13 +77,7 @@ const sizeLabel = (bytes: number) => {
 const notRead = 'Not read'
 // `report`: the row's value comes only from a copy's current report, so a
 // copy not read has none to show and never makes the row differ.
-// `list`: the names the value joins, each shown isolated (ADR-0018).
-const rows: {
-  label: string
-  report?: true
-  value: (m: DuplicateMember) => string
-  list?: (m: DuplicateMember) => readonly string[]
-}[] = [
+const rows: { label: string; report?: true; value: (m: DuplicateMember) => string }[] = [
   { label: 'Library', value: (m) => m.library_display_name },
   {
     label: 'Format',
@@ -91,12 +90,7 @@ const rows: {
     value: (m) =>
       m.running_seconds === null ? '' : (formatRunningTime(String(m.running_seconds)) ?? ''),
   },
-  {
-    label: 'Narrator',
-    report: true,
-    value: (m) => m.narrators.join(', '),
-    list: (m) => m.narrators,
-  },
+  { label: 'Narrator', report: true, value: (m) => m.narrators.join(', ') },
   { label: 'ISBN or ASIN', report: true, value: (m) => m.isbn ?? m.asin ?? '' },
   { label: 'Publisher', report: true, value: (m) => m.publisher ?? '' },
   { label: 'Year', report: true, value: (m) => m.year ?? '' },
@@ -145,7 +139,7 @@ function GroupHead({ group, headingId }: { group: DuplicateGroup; headingId: str
       <h2 id={headingId} tabIndex={-1}>
         <bdi>{group.title}</bdi>{' '}
         <span className="dup-author">
-          by <IsolatedList values={group.authors} />
+          by <bdi>{byAuthors(group.authors)}</bdi>
         </span>
       </h2>
       <span className="dup-tier" data-tier={group.tier}>
@@ -212,15 +206,7 @@ function Detail(props: {
                 .filter(({ row, known }) => known.some((m) => row.value(m)))
                 .map(({ row, known }) => {
                   const values = group.members.map((m) =>
-                    m.read || !row.report ? (
-                      row.list && row.value(m) ? (
-                        <IsolatedList values={row.list(m)} />
-                      ) : (
-                        <bdi>{row.value(m) || 'None'}</bdi>
-                      )
-                    ) : (
-                      notRead
-                    ),
+                    m.read || !row.report ? row.value(m) || 'None' : notRead,
                   )
                   const differs = new Set(known.map(row.value)).size > 1
                   return (
@@ -231,7 +217,9 @@ function Detail(props: {
                         {differs ? <span className="dup-differs">differs</span> : null}
                       </th>
                       {values.map((value, i) => (
-                        <td key={group.members[i]?.key}>{value}</td>
+                        <td key={group.members[i]?.key}>
+                          <bdi>{value}</bdi>
+                        </td>
                       ))}
                     </tr>
                   )
@@ -451,11 +439,7 @@ export function DuplicatesCompare(props: {
                     <span className="dup-list-title">
                       <bdi>{g.title}</bdi>
                     </span>
-                    <span className="dup-list-meta">
-                      {/* The authors, each isolated, then the tier and the copies. */}
-                      <IsolatedList values={g.authors} />. {tierLabel[g.tier]},{' '}
-                      {String(g.members.length)} copies
-                    </span>
+                    <span className="dup-list-meta">{copy.meta(g)}</span>
                     {can ? null : (
                       <span className="dup-list-why" id={why}>
                         {copy.chooseFirst}

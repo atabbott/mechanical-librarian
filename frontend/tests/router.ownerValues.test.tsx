@@ -23,7 +23,6 @@ import {
   recordedAcknowledgement,
   renderRoute,
   loadRouteModules,
-  wholeText,
 } from './fixtures'
 import { caseHistory, historyDecisionItem } from './wireFixtures'
 
@@ -291,7 +290,7 @@ describe('owner-entered values', () => {
     await user.click(within(panel).getByRole('button', { name: 'Use “The Silent Orchard”' }))
     fields = [enteredTitle]
     await user.click(within(panel).getByRole('button', { name: 'Record this value' }))
-    const recorded = await screen.findByText(wholeText('You entered “The Silent Orchard”.'))
+    const recorded = await screen.findByText('You entered “The Silent Orchard”.')
     await waitFor(() => expect(recorded).toHaveFocus())
     expect(screen.getByText('Your value is recorded.')).toBeVisible()
   })
@@ -352,7 +351,7 @@ describe('owner-entered values', () => {
     const user = userEvent.setup()
     const http = owner(() => [enteredTitle])
     const panel = await open(http)
-    expect(within(panel).getByText(wholeText('You entered “The Silent Orchard”.'))).toBeVisible()
+    expect(within(panel).getByText('You entered “The Silent Orchard”.')).toBeVisible()
     await user.click(within(panel).getByRole('button', { name: 'Change' }))
     expect(within(panel).getByRole('textbox', { name: 'Your value for Title' })).toHaveValue(
       'The Silent Orchard',
@@ -447,7 +446,7 @@ describe('owner-entered values', () => {
         }),
       )
       const outcome = await screen.findByText(
-        command === 'withdraw' ? 'Withdrawn.' : wholeText('You entered “The Silent Orchard”.'),
+        command === 'withdraw' ? 'Withdrawn.' : 'You entered “The Silent Orchard”.',
       )
       await waitFor(() => expect(outcome).toHaveFocus())
       failing = true
@@ -496,7 +495,7 @@ describe('owner-entered values', () => {
         await user.click(within(panel).getByRole('button', { name: 'Use “The Silent Orchard”' }))
         fields = [enteredTitle]
         await user.click(within(panel).getByRole('button', { name: 'Record this value' }))
-        const recorded = await screen.findByText(wholeText('You entered “The Silent Orchard”.'))
+        const recorded = await screen.findByText('You entered “The Silent Orchard”.')
         await waitFor(() => expect(recorded).toHaveFocus())
       } else {
         fields = [{ ...contextTitle, needsAttention: false }]
@@ -1398,7 +1397,7 @@ describe('a pin on each value', () => {
     const foot = await show(http)
     expect(screen.getByRole('heading', { name: 'Which title should this work use?' })).toBeVisible()
     expect(screen.getAllByText(CHANGED)).toHaveLength(1)
-    expect(within(foot).getByText(wholeText('You pinned “An older title”.'))).toBeVisible()
+    expect(within(foot).getByText('You pinned “An older title”.')).toBeVisible()
     // No card carries a changed pin: each offers a pin, and Unpin is at the foot.
     for (const name of [CURRENT, PROPOSED]) {
       expect(card(name)).not.toHaveTextContent('Pinned')
@@ -1473,7 +1472,7 @@ describe('a pin on each value', () => {
     const foot = await show(http)
     expect(screen.getByRole('heading', { name: 'Title', level: 3 })).toBeVisible()
     expect(screen.getAllByText(CHANGED)).toHaveLength(1)
-    expect(within(foot).getByText(wholeText('You pinned “The Silent Orchard”.'))).toBeVisible()
+    expect(within(foot).getByText('You pinned “The Silent Orchard”.')).toBeVisible()
     expect(within(foot).getByRole('button', { name: 'Unpin' })).toBeVisible()
     const value = screen.getByRole('region', { name: 'Title current value' })
     expect(within(value).getByText('Current value')).toBeVisible()
@@ -2197,7 +2196,7 @@ describe('an earlier answer asked again', () => {
   it('says why under the question, ahead of the server reason', async () => {
     const http = owner(() => [asked])
     renderRoute('/library?lens=all&preview=case-1&field=title', http)
-    expect(await screen.findByText(wholeText(sentence))).toBeVisible()
+    expect(await screen.findByText(sentence)).toBeVisible()
     expect(screen.queryByText('This field needs your choice.')).toBeNull()
   })
 

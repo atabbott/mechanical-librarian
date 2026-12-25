@@ -140,7 +140,6 @@ from mechanical_librarian.adapters.persistence.review_cases import (
 from mechanical_librarian.adapters.persistence.review_preparation import (
     SQLiteReviewPreparationRepository,
     cover_answer_due,
-    matching_check_counts,
     request_cover_comparison,
     request_matching_check,
 )
@@ -430,7 +429,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             ),
         )
         self._owner_settings = OwnerSettingsStore(
-            connection, self._setup_serialization_lock, book_matching=True
+            connection,
+            self._setup_serialization_lock,
+            binding=binding,
+            book_matching=True,
         )
         self._reviewer_access = ReviewerAccessStore(
             connection, self._setup_serialization_lock
@@ -1389,6 +1391,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def revive_due_field_effect_retries(self, now: int, limit: int = 100) -> int:
         return self._field_effects.revive_due_field_effect_retries(now, limit)
 
+    def next_refused_field_effect_writes(
+        self,
+        libraries: tuple[tuple[str, str], ...],
+        after: Mapping[tuple[str, str], str],
+    ) -> tuple[tuple[str, str, str, str, str], ...]:
+        return self._field_effects.next_refused_field_effect_writes(libraries, after)
+
     def retry_stopped_field_effect(
         self, plan_id: str, changed_at: int
     ) -> FieldEffectOperation:
@@ -1646,8 +1655,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             transaction.begin()
             before = None if binding is None else binding.committed_state()
             held = self._connection.execute(stored).fetchall()
-            # This may write `library_visit` alone: Activity keeps its counts
-            # across this commit, and they never read that table (#2517).
+            # This may write `library_visit` alone: Activity and settings keep
+            # their counts across this commit, and never read it (#2517).
             moved = record_library_visit(self._connection, listing, now)
             # A visit that leaves its row as it was does not move the file, so
             # a commit just after it could pass for the visit's own.
@@ -1787,6 +1796,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     def provider_retry_awaits_discovery(self, work_id: str) -> bool:
         return self._review_preparation.provider_retry_awaits_discovery(work_id)
+
+    def provider_retry_awaits_target(self, work_id: str) -> bool:
+        return self._review_preparation.provider_retry_awaits_target(work_id)
 
     def completed_provider_retry_successor(self, source_report_id: str) -> str | None:
         return self._review_preparation.completed_provider_retry_successor(
@@ -2369,23 +2381,49 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             raise
 
     @local_operation
-    def align_book_matching(self, work_identity_level: str, aligned_at: int) -> None:
+    def align_book_matching(
+        self,
+        work_identity_level: str,
+        aligned_at: int,
+        *,
+        libraries: tuple[tuple[str, str], ...] | None = None,
+    ) -> None:
         """Make the configured Book matching level the one every case follows.
 
         Startup calls this in both modes (#1355, amendment 5): the level is
         written where the gates read it and every case reconciled or compared
         at another level is checked again, so a level changed while the
-        server was stopped is reconciled before any owner write.
+        server was stopped is reconciled before any owner write. Given the
+        configured ``libraries``, it checks only theirs: it runs before
+        preparation recovers, which would close again the scan of a removed
+        library that checking had reopened (#2657).
         """
-        if work_identity_level not in {level.value for level in WorkIdentityLevel} or (
-            type(aligned_at) is not int or aligned_at < 0
+        if (
+            work_identity_level not in {level.value for level in WorkIdentityLevel}
+            or type(aligned_at) is not int
+            or aligned_at < 0
+            or (
+                libraries is not None
+                and (
+                    type(libraries) is not tuple
+                    or any(
+                        type(pair) is not tuple
+                        or len(pair) != 2
+                        or any(type(part) is not str for part in pair)
+                        for pair in libraries
+                    )
+                )
+            )
         ):
             raise MetadataReportError("book matching alignment request is invalid")
         transaction = self._transaction("align_book_matching")
         try:
             transaction.begin()
             request_matching_check(
-                self._connection, work_identity_level, updated_at=aligned_at
+                self._connection,
+                work_identity_level,
+                updated_at=aligned_at,
+                libraries=libraries,
             )
             transaction.commit()
         except sqlite3.Error as error:
@@ -2428,18 +2466,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def require_reconciled_case(self, review_case_id: str, refused_at: int) -> None:
         self._decisions.require_reconciled_case(review_case_id, refused_at)
 
+    @local_operation
     def matching_check(self, work_identity_level: str) -> MatchingCheck:
         """How far current works follow ``work_identity_level`` (Policy's counts).
 
         File mode reads it here; a store reads it with its settings (#1355).
         """
         try:
-            current, checking, failed = matching_check_counts(
-                self._connection, work_identity_level
-            )
+            return self._owner_settings.matching_check(work_identity_level)
         except sqlite3.Error as error:
             raise MetadataReportError("matching check is unavailable") from error
-        return MatchingCheck(current_works=current, checking=checking, failed=failed)
 
     def _persisted_shadow_packet_source(
         self,

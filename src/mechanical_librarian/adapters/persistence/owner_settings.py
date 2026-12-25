@@ -6,6 +6,7 @@ import re
 import sqlite3
 from _thread import RLock
 from contextlib import AbstractContextManager, nullcontext
+from typing import TYPE_CHECKING
 
 from mechanical_librarian.adapters.persistence.description_advice import (
     request_description_preparation,
@@ -38,6 +39,12 @@ from mechanical_librarian.domain.owner_settings import (
 from mechanical_librarian.domain.setup_state import SetupStateDocument, SetupStateError
 from mechanical_librarian.domain.validation import credential
 
+if TYPE_CHECKING:
+    from mechanical_librarian.adapters.persistence.binding import (
+        DatabaseState,
+        _LinuxDatabaseBinding,
+    )
+
 
 class OwnerSettingsStore(ConnectionScoped):
     """The only persistence boundary that ever receives raw settings secrets."""
@@ -47,6 +54,7 @@ class OwnerSettingsStore(ConnectionScoped):
         connection: sqlite3.Connection,
         serialization_lock: RLock | None = None,
         *,
+        binding: _LinuxDatabaseBinding | None = None,
         book_matching: bool = False,
     ) -> None:
         """`book_matching` joins Book matching's re-check to each save (#1355).
@@ -55,8 +63,11 @@ class OwnerSettingsStore(ConnectionScoped):
         consideration tables the re-check reads, so only its repository opens
         the store with it.
         """
-        super().__init__(connection, serialization_lock=serialization_lock)
+        super().__init__(connection, binding, serialization_lock)
         self._book_matching = book_matching
+        # Book matching's last counts, with the level they were counted for
+        # and the committed state they were read from (#2517).
+        self._kept_matching: tuple[str, DatabaseState, MatchingCheck] | None = None
 
     def read(self) -> SettingsView:
         def read() -> SettingsView:
@@ -288,6 +299,10 @@ class OwnerSettingsStore(ConnectionScoped):
                     self._connection,
                     document.matching.work_identity,
                     updated_at=accepted_at,
+                    libraries=tuple(
+                        (library.connection, library.name)
+                        for library in document.libraries
+                    ),
                 )
             committed = _settings_view(document, values, self._matching_check(document))
             transaction.commit()
@@ -381,9 +396,50 @@ class OwnerSettingsStore(ConnectionScoped):
     def _matching_check(self, document: OwnerSettingsDocument) -> MatchingCheck | None:
         if not self._book_matching:
             return None
-        current, checking, failed = matching_check_counts(
-            self._connection, document.matching.work_identity
-        )
+        return self.matching_check(document.matching.work_identity)
+
+    def matching_check(self, level: str) -> MatchingCheck:
+        """Book matching's counts for `level`, counted once per committed state.
+
+        A Library visit writes `library_visit` alone, which the count never
+        reads, so the counts are also served while visits alone are proved to
+        have committed since (#2517). A save counts its own uncommitted rows:
+        inside an open transaction nothing is served or kept.
+        """
+        if self._binding is None or self._connection.in_transaction:
+            return self._count_matching(level)
+        transaction = self._transaction("read_matching_check", deferred=True)
+        transaction.begin()
+        try:
+            # This read takes the shared lock, which the transaction keeps: no
+            # commit reaches the file until it ends, so the state read next is
+            # the one the count reads.
+            self._connection.execute("PRAGMA data_version").fetchone()
+            state = self._binding.committed_state()
+            kept = self._kept_matching
+            if (
+                kept is not None
+                and kept[0] == level
+                and (
+                    kept[1] == state
+                    or self._binding.only_library_visits_between(kept[1], state)
+                )
+            ):
+                check = kept[2]
+            else:
+                check = self._count_matching(level)
+            if (
+                state is not None
+                and self._connection.in_transaction
+                and state == self._binding.committed_state()
+            ):
+                self._kept_matching = level, state, check
+        finally:
+            transaction.rollback()
+        return check
+
+    def _count_matching(self, level: str) -> MatchingCheck:
+        current, checking, failed = matching_check_counts(self._connection, level)
         return MatchingCheck(current_works=current, checking=checking, failed=failed)
 
     @staticmethod

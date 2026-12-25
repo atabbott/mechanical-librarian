@@ -1,6 +1,7 @@
 // A Library field's settled reading: its current value, its recorded outcome
 // and the automatic statements beside it. Moved out of the Library route under
 // the route-size rule (#1571).
+import { Isolates } from '../components/Isolates'
 import { displayValue, isClear } from '../api/http'
 import {
   completionOutcome,
@@ -18,7 +19,7 @@ import {
   ownerContext,
   selectedAutomaticLanguageForm,
 } from '../fieldReasons'
-import { clearedSentence, destinationLabel } from '../labels'
+import { clearedSentence, destinationLabel, isolated } from '../labels'
 import { ChoiceEvidencePanel, DescriptionText } from './FieldDecisionChoices'
 import { FormattedDescription, visibleText } from '../descriptionFormatting'
 import type { PinControl } from '../fieldPin'
@@ -57,12 +58,9 @@ export function SettledFieldContext({
       {reasonShown ? (
         <p className={actionable ? 'decision-recorded' : 'decision-context'}>
           {actionable ? (
-            <>
-              {fieldReason(field)}
-              {field.humanDecision || field.automaticDecision ? (
-                <> {recordedValueSentence(field)}</>
-              ) : null}
-            </>
+            <Isolates
+              text={`${fieldReason(field)}${field.humanDecision || field.automaticDecision ? ` ${recordedValueSentence(field)}` : ''}`}
+            />
           ) : held ? (
             fieldReason(field)
           ) : field.earlierAutomaticValue ? (
@@ -79,23 +77,11 @@ export function SettledFieldContext({
   )
 }
 
-// A recorded clear has no value to remain; its sentence says what was done
-// (#1523). The value is isolated, so a direction mark in it never moves the
-// full stop after it.
+// A recorded clear has no value to remain; its sentence says what was done (#1523).
 const recordedValueSentence = (field: ReviewField) =>
-  isClear(field.humanDecision?.selected_value) ? (
-    clearedSentence(field.destination)
-  ) : (
-    <>
-      The recorded value remains{' '}
-      <bdi>
-        {field.destination === 'description'
-          ? visibleText(decisionValue(field))
-          : decisionValue(field)}
-      </bdi>
-      .
-    </>
-  )
+  isClear(field.humanDecision?.selected_value)
+    ? clearedSentence(field.destination)
+    : `The recorded value remains ${isolated(field.destination === 'description' ? visibleText(decisionValue(field)) : decisionValue(field))}.`
 
 export function ContextValue({
   field,

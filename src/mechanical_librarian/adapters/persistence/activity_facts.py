@@ -22,6 +22,7 @@ import sqlite3
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import Lock
@@ -472,7 +473,10 @@ def _bindings(
     elif table in {"owner_cover_selections", "automatic_cover_selections"}:
         dependency("cover_considerations", row["consideration_id"])
         aliases.add(_key("cover_identity", row["decision_id"]))
-        if table == "automatic_cover_selections":
+        if table == "owner_cover_selections":
+            dependency("human_identity", row["decision_id"])
+            candidate("cover_safeguard", row["selection_id"])
+        else:
             document = json.loads(json.loads(row["document"])["decision_document"])
             for name, field in (
                 ("review_cases", "review_case_id"),
@@ -955,6 +959,22 @@ class _Check:
 
 Project = Callable[[set[Candidate]], dict[Candidate, ActivityFact]]
 
+# How the borrower ends its application read before this store writes its own
+# file, set for one refresh. The file's commit makes its own fsyncs, and under
+# a rollback journal an open read holds off every writer of the application
+# database until it ends (#2518).
+_RELEASE: ContextVar[Callable[[], None] | None] = ContextVar(
+    "activity_fact_release", default=None
+)
+
+
+def _release_read() -> None:
+    """End the borrower's read, once: nothing reads its snapshot after this."""
+    release = _RELEASE.get()
+    if release is not None:
+        _RELEASE.set(None)
+        release()
+
 
 class ActivityFactStore:
     """One root-lifetime store over the private file at ``path``.
@@ -1068,8 +1088,10 @@ class ActivityFactStore:
         """Run ``write`` in one file transaction published by compare-and-swap.
 
         Raises ``_Lost`` when another borrower published since ``version``;
-        a counter that moved outside this store is a foreign write.
+        a counter that moved outside this store is a foreign write. The
+        borrower's read, if it gave a way to end it, ends first.
         """
+        _release_read()
         with self._held(writing=True) as db:
             if self._version != version:
                 raise _Lost
@@ -1172,6 +1194,7 @@ class ActivityFactStore:
         *,
         unchanged: Version | None = None,
         step: bool = False,
+        release: Callable[[], None] | None = None,
     ) -> ActivityFactStatus | None:
         """Admit this borrower's open read snapshot; None once disabled.
 
@@ -1184,7 +1207,25 @@ class ActivityFactStore:
         ``_PROJECT_CANDIDATES`` affected candidates are projected; the rest
         are published pending, with their facts removed, and a state with any
         pending serves nothing (#1225).
+
+        ``release``, when given, ends the borrower's read; it is called at
+        most once, just before this refresh first writes the file, and the
+        snapshot is not read after it (#2518).
         """
+        token = _RELEASE.set(release)
+        try:
+            return self._refresh_with(connection, project, borrower, unchanged, step)
+        finally:
+            _RELEASE.reset(token)
+
+    def _refresh_with(
+        self,
+        connection: sqlite3.Connection,
+        project: Project,
+        borrower: int,
+        unchanged: Version | None,
+        step: bool,
+    ) -> ActivityFactStatus | None:
         try:
             if not self._opened(connection):
                 return self._gone()
@@ -1549,6 +1590,7 @@ class ActivityFactStore:
     def _store_marks(self, version: int, marks: dict[str, tuple[int, int]]) -> None:
         """Record marks that moved while no fact changed, keeping the version,
         so what every borrower stamped at it stays current."""
+        _release_read()
         with self._held(writing=True) as db:
             if self._version != version:
                 raise _Lost

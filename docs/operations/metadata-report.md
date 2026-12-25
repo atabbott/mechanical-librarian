@@ -518,13 +518,14 @@ fetch time of the held answer that served it, or now when it goes live.
   through its admitted recording, with no ISBN. Other dates stay visible as
   incompatible.
 - Title and creator links record one comparison method: exact; normalized
-  (NFC, case, whitespace, and the spelling marks: soft hyphens, joiners,
-  direction marks); typographic punctuation
+  (NFC, case, whitespace, spelling marks); typographic punctuation
   (non-breaking spaces, curly quotes, en and em dashes); or single-author
   `Family, Given` inversion. Links never strip diacritics.
-- A provider title or subtitle made only of those marks, or with another
-  control or format character (U+200B), is a value-free `malformed` claim;
-  over-long text is `oversized`. Other Unicode is kept.
+- A provider title or subtitle of spelling marks alone, or with another
+  control or format character (such as U+200B), is a value-free `malformed`
+  claim; over-long text is `oversized`. Blank space around a value is dropped,
+  any inside a line reads as one space, and accents join their letters (NFC).
+  Other safe Unicode is kept exactly.
 - Creator agreement needs the complete ordered same-role set; a producer
   suffix is ignored. Fuzzy matching, token subsets, rank and repeated queries
   never agree.

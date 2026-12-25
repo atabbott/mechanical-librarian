@@ -855,6 +855,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
               data-activity-focus="search"
               aria-label="Search activity"
               type="search"
+              dir="auto"
               value={queryText}
               placeholder="Work, field or result"
               onChange={(event) => changeQuery(event.target.value)}

@@ -1,3 +1,4 @@
+import { Isolates } from '../components/Isolates'
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode, Ref } from 'react'
@@ -9,12 +10,11 @@ import { coverCommand, coverField, failureOf, staleCopy, submitCover } from '../
 import { focusAfterRetry, retryInPlace } from '../focusAfterRetry'
 import type { Failure } from '../coverDecision'
 import type { ReviewField } from '../fieldDecision'
-import { coverFaultLabel } from '../labels'
+import { coverFaultLabel, isolated, mediaKindLabels } from '../labels'
 import { useRequiredQuery as useQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
 import { detailQuery, useReviewContext } from '../router'
 import { StatusPill } from '../components/StatusPill'
-import { CoverByline } from './CoverComparison'
 import { TasteRuleGroups } from './TasteRuleGroups'
 
 // The preview before Automatic is turned on (#1372 PR 5, K7): up to five
@@ -132,7 +132,11 @@ function PreviewItem({ item, onAnswered }: { item: Item; onAnswered: () => Promi
           <bdi>{item.title}</bdi>
         </strong>
         <small>
-          <CoverByline authors={item.authors} mediaKind={item.media_kind} />
+          <Isolates
+            text={[isolated(item.authors.join(', ')), mediaKindLabels[item.media_kind]]
+              .filter(Boolean)
+              .join(' · ')}
+          />
         </small>
         {fault === null ? null : (
           <p>

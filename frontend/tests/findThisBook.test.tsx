@@ -542,9 +542,7 @@ describe('the dialog', () => {
     )
     // The confirmation stays open on the same card, so nothing is lost.
     expect(
-      within(dialog).getByText(
-        wholeText('Link this work to Dune by Frank Herbert from Hardcover?'),
-      ),
+      within(dialog).getByText('Link this work to Dune by Frank Herbert from Hardcover?'),
     ).toBeVisible()
     expect(within(dialog).getByRole('button', { name: 'This book' })).toBeVisible()
   })
@@ -589,7 +587,7 @@ describe('the dialog', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Search' }))
     await user.click(await within(dialog).findByRole('button', { name: 'Choose Dune' }))
     const question = within(dialog).getByText(
-      wholeText('Link this work to Dune by Frank Herbert from Hardcover?'),
+      'Link this work to Dune by Frank Herbert from Hardcover?',
     )
     expect(question).toHaveFocus()
     expect(

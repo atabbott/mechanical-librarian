@@ -85,17 +85,11 @@ export const underPin = (field: ReviewField): ReviewField =>
 // A description in a sentence reads as its visible text, not its markup.
 const pinnedText = (destination: ReviewField['destination'], text: string) =>
   destination === 'description' ? visibleText(text) : valueText(destination, text)
-// The pinned value as the foot quotes it, or null for a field pinned empty.
-// The foot isolates it, so a direction mark in it never moves the quotes.
-export const pinnedValue = (field: ReviewField) => {
+const pinnedValueSentence = (field: ReviewField) => {
   const value = field.pin?.value
   return value?.state === 'value'
-    ? pinnedText(field.destination, targetValueText(value.state, value.value))
-    : null
-}
-const pinnedValueSentence = (field: ReviewField) => {
-  const value = pinnedValue(field)
-  return value === null ? 'You pinned this field empty.' : `You pinned “${value}”.`
+    ? `You pinned “${pinnedText(field.destination, targetValueText(value.state, value.value))}”.`
+    : 'You pinned this field empty.'
 }
 
 // Why a field that could be pinned offers no pin now. With no answer of the

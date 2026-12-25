@@ -5483,15 +5483,15 @@ class GenerateMetadataReport:
             return persisted
         except TargetConnectionError:
             raise
-        except MetadataReportError as error:
-            if str(error) in {"target or media changed", "current report changed"}:
-                raise CurrentnessError("target or media changed") from error
+        except CurrentnessError as error:
+            raise CurrentnessError("target or media changed") from error
+        except MetadataReportError:
             raise
         except Exception as error:
             # Publication runs the currentness guard, the injected receipt, and
             # the durable write and read-back through one undeclared repository
-            # seam. The typed outcomes callers act on -- a lost connection and
-            # the two currentness messages -- are already re-raised above, so
+            # seam. The typed outcomes callers act on -- a lost connection and a
+            # source that is no longer current -- are already re-raised above, so
             # what remains is a publication that did not complete, whatever
             # stopped it, and the cause is chained.
             raise MetadataReportError("report publication failed") from error
@@ -5666,12 +5666,9 @@ class GenerateMetadataReport:
             # original failure while releasing the already-open repository.
             _release_repository(repository, error)
             raise
-        recording_title = (
-            TargetFacts(
-                self._connection.name, self._library.name, item, initial.fields
-            ).current_title
-            or ""
-        )
+        recording_title = TargetFacts(
+            self._connection.name, self._library.name, item, initial.fields
+        ).work_title
         phase = self._observe_owner_link(
             repository, link, base_plan, cover_aggregate_deadline, item, initial
         )
@@ -5823,8 +5820,7 @@ class GenerateMetadataReport:
             descriptors,
             work_title=TargetFacts(
                 self._connection.name, self._library.name, item, initial.fields
-            ).current_title
-            or "",
+            ).work_title,
         )
 
     def _main_bindings(self, phase: OwnerLinkPhase) -> tuple[ProviderBinding, ...]:

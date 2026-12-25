@@ -522,12 +522,14 @@ jobs:
       # own SQLite, or ignores the library path, cannot pass in its place. The
       # path is prepended, since setup-python's interpreter finds its own
       # shared library through the same variable.
+      # Two worker processes, because one took up to fourteen of this job's
+      # fifteen minutes on a slow runner. They inherit the library path.
       - name: Run the plan assertions on the image's SQLite
         run: |
           export LD_LIBRARY_PATH="$RUNNER_TEMP/shipped-sqlite${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           version="$(sed -n '/^Package: libsqlite3-0$/,/^$/s/^Version: \([0-9.]*\)-.*/\1/p' "$RUNNER_TEMP/shipped-sqlite/dpkg-status")"
           test "$(uv run python -c 'import sqlite3; print(sqlite3.sqlite_version)')" = "${version:?}"
-          uv run python scripts/run_test_tier.py shipped-sqlite
+          uv run python scripts/run_test_tier.py shipped-sqlite --workers 2
 
   # The supported container lifecycle: the qualifier builds its own image from
   # an archive of the exact revision, then runs the file-managed sentinel and

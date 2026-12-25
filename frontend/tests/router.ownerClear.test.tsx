@@ -21,7 +21,6 @@ import {
   recordedAcknowledgement,
   renderRoute,
   loadRouteModules,
-  wholeText,
 } from './fixtures'
 
 beforeAll(loadRouteModules)
@@ -402,9 +401,7 @@ describe('names entry', () => {
       outcome: 'owner_entered',
       selectedValue: { kind: 'list', value: ['Old Writer', 'Ada Example'] },
     })
-    const recorded = await within(panel).findByText(
-      wholeText('You entered Old Writer and Ada Example.'),
-    )
+    const recorded = await within(panel).findByText('You entered Old Writer and Ada Example.')
     await waitFor(() => expect(recorded).toHaveFocus())
   })
 
@@ -417,7 +414,7 @@ describe('names entry', () => {
     await user.clear(names)
     await user.type(names, 'Bo Reader')
     await user.click(within(panel).getByRole('button', { name: 'Record these names' }))
-    expect(await within(panel).findByText(wholeText('You entered Bo Reader.'))).toBeVisible()
+    expect(await within(panel).findByText('You entered Bo Reader.')).toBeVisible()
   })
 
   it.each([
@@ -1057,7 +1054,7 @@ describe('the keep card on a field this case wrote (#1523)', () => {
     await screen.findByRole('radio', { name: /^Choose proposed value/u })
     expect(keepCardShown()).toBeNull()
     expect(screen.queryByRole('radio', { name: /^Choose current value/u })).toBeNull()
-    expect(screen.getByText(wholeText(said))).toBeVisible()
+    expect(screen.getByText(said)).toBeVisible()
     // The value read has one pin, the recorded entry's, beside the proposed value's.
     const pins = screen.getAllByRole('button', { name: 'Pin this value' })
     expect(pins).toHaveLength(2)
@@ -1201,7 +1198,7 @@ describe('an emptied form that clears nothing (#1523)', () => {
     })
     const http = owner(pending)
     const panel = await open(http, 'subtitle')
-    expect(within(panel).getByText(wholeText('You entered “Foo bar”.'))).toBeVisible()
+    expect(within(panel).getByText('You entered “Foo bar”.')).toBeVisible()
     await user.click(within(panel).getByRole('button', { name: 'Change' }))
     await user.clear(within(panel).getByRole('textbox', { name: 'Your value for Subtitle' }))
     expect(within(panel).queryByRole('button', { name: /^Clear/u })).toBeNull()
@@ -1350,7 +1347,7 @@ describe('names the store keeps apart (#1523)', () => {
     await user.paste('Nilay Yılmaz\nNilay Yilmaz')
     await user.click(within(panel).getByRole('button', { name: 'Record these names' }))
     expect(
-      await within(panel).findByText(wholeText('You entered Nilay Yılmaz and Nilay Yilmaz.')),
+      await within(panel).findByText('You entered Nilay Yılmaz and Nilay Yilmaz.'),
     ).toBeVisible()
     expect(http.recordDecision).toHaveBeenCalledOnce()
   })

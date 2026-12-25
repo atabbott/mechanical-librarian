@@ -1,3 +1,4 @@
+import { Isolates } from '../components/Isolates'
 import { useQueryClient } from '@tanstack/react-query'
 import { useQuery as useOptionalQuery } from '@tanstack/react-query'
 import type { UseQueryResult } from '@tanstack/react-query'
@@ -17,6 +18,7 @@ import type {
 } from '../api/http'
 import {
   bookSearch,
+  byline,
   coverCommand,
   coverField,
   failureOf,
@@ -29,7 +31,7 @@ import { calibrationQuery, picksDue, picksOffered, readySet, tasteQuery } from '
 import { audioMedia, showKeeps, useSwitchedShow } from '../coverShow'
 import { formatClock } from '../dates'
 import type { ReviewField } from '../fieldDecision'
-import { coverFaultLabel, coverReasonLine } from '../labels'
+import { coverFaultLabel, coverReasonLine, isolated } from '../labels'
 import {
   invalidateForegroundQueries,
   queryWorkClass,
@@ -39,13 +41,12 @@ import { librarySearchIdentity } from '../libraryPreparation'
 import { useLibrarySearchNavigation } from '../librarySearchNavigation'
 import { routeFailureCopy } from '../routeFailure'
 import { detailQuery, libraryRoute, usePreparation, useReviewContext } from '../router'
-import { IsolatedList } from '../components/Isolated'
 import { ListPager, ListSearch } from '../components/ListControls'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { StatusPill } from '../components/StatusPill'
 import { CoverCalibration } from './CoverCalibration'
 import type { CalibrationEnd } from './CoverCalibration'
-import { CoverByline, CoverComparison } from './CoverComparison'
+import { CoverComparison } from './CoverComparison'
 import { CalibrationStart, CoversWalkthrough } from './CoversIntro'
 import TasteProfileView from './TasteProfileView'
 import { TasteRuleGroups } from './TasteRuleGroups'
@@ -153,19 +154,14 @@ const focusBook = (reviewCaseId: string) =>
     ),
   )
 
-const outcomeVerbs = {
-  switched: 'Switched',
-  kept: 'Kept',
-  changed: 'Changed',
-  put_back: 'Put back',
-  skipped: 'Skipped',
-} satisfies Record<Outcome, string>
-// The title is isolated, so a direction mark in it never moves the full stop.
-const outcomeCopy = (outcome: Outcome, title: string) => (
-  <>
-    {outcomeVerbs[outcome]} <bdi>{title}</bdi>.
-  </>
-)
+const outcomeCopy = (outcome: Outcome, title: string) =>
+  ({
+    switched: `Switched ${isolated(title)}.`,
+    kept: `Kept ${isolated(title)}.`,
+    changed: `Changed ${isolated(title)}.`,
+    put_back: `Put back ${isolated(title)}.`,
+    skipped: `Skipped ${isolated(title)}.`,
+  })[outcome]
 const donePills = {
   switched: 'Changed',
   kept: 'Kept',
@@ -486,7 +482,7 @@ function SwitchedRow({
           </Link>
         </h3>
         <p>
-          <CoverByline authors={work.authors} mediaKind={work.media_kind} />
+          <bdi>{byline(work)}</bdi>
         </p>
         <p>{switchedLead(switched.at, new Date())}</p>
         {switched.taste ? (
@@ -556,7 +552,7 @@ function QueueItem({
             <bdi>{work.title}</bdi>
           </strong>
           <small>
-            <CoverByline authors={work.authors} mediaKind={work.media_kind} />
+            <bdi>{byline(work)}</bdi>
           </small>
           {/* The 48 px frame is too small for the words, so the state is read here. */}
           {work.cover ? null : (
@@ -656,7 +652,7 @@ function CoverWall({
                 <bdi>{work.title}</bdi>
               </strong>
               <small>
-                <IsolatedList values={work.authors} />
+                <bdi>{work.authors.join(', ')}</bdi>
               </small>
               <CoverStateText work={work} />
             </button>
@@ -791,7 +787,7 @@ function CoverTabs({
 function useCoverQueue(
   tab: CoverTab,
   inList: boolean,
-  setNotice: (notice: ReactNode) => void,
+  setNotice: (notice: string | null) => void,
   searching: {
     pending: boolean
     automatic: (search: object) => void
@@ -1209,7 +1205,7 @@ export default function CoversView() {
   // As Works says it: only a confirmed snapshot with no library names the
   // way to fill the list.
   const noLibraryConnected = usePreparation().data?.libraries.length === 0
-  const [notice, setNotice] = useState<ReactNode>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const q = search.q ?? ''
   // The switched row whose Others comparison is open.
   const [othersFor, setOthersFor] = useState<string>()
@@ -1404,7 +1400,7 @@ export default function CoversView() {
   ) : (
     <>
       <p className="covers-notice" role="status">
-        {notice}
+        {notice === null ? null : <Isolates text={notice} />}
       </p>
       {selectedId && !listed && linked.isError ? (
         <div className="covers-failure" role="alert">

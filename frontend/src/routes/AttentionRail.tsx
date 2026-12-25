@@ -6,12 +6,12 @@ import { BuildMismatchError } from '../api/http'
 import type { AttentionItemView, AttentionView, LibrarySearch } from '../api/http'
 import { drawerQuery } from '../attentionRail'
 import { StaleBuildRead } from '../components/StaleBuildRead'
-import { IsolatedList, IsolatedQuotes } from '../components/Isolated'
 import { UpgradeNotice } from '../components/UpgradeNotice'
 import { focusAfterRetry } from '../focusAfterRetry'
 import type { ReviewField } from '../fieldDecision'
 import { askedAgainSentence } from '../fieldReasons'
-import { destinationLabel, mediaKindLabels } from '../labels'
+import { Isolates } from '../components/Isolates'
+import { destinationLabel, isolated, mediaKindLabels } from '../labels'
 import { useReviewContext } from '../router'
 
 /** An attention row, with the cursor of the page that listed it. */
@@ -124,11 +124,9 @@ const AttentionWorkGroup = ({
             <bdi>{work.title}</bdi>
           </strong>
           <small>
-            {work.authors.length ? (
-              <IsolatedList values={work.authors} />
-            ) : (
-              'Author details unavailable'
-            )}
+            <bdi>
+              {work.authors.length ? work.authors.join(', ') : 'Author details unavailable'}
+            </bdi>
           </small>
           <small>
             {work.libraryDisplayName ?? work.library} · {mediaKindLabels[work.mediaKind]}
@@ -140,9 +138,7 @@ const AttentionWorkGroup = ({
       </div>
       <ul className="attention-field-rows">
         {group.map((item) => {
-          const reason =
-            askedAgainSentence(item.askedAgain) ?? item.classificationReason ?? 'Needs you'
-          const line = `${destinationLabel(item.destination)} · ${reason}`
+          const line = `${destinationLabel(item.destination)} · ${askedAgainSentence(item.askedAgain) ?? item.classificationReason ?? 'Needs you'}`
           return (
             <li key={item.destination}>
               <button
@@ -158,9 +154,7 @@ const AttentionWorkGroup = ({
                 onClick={() => selectFromQueue(item.id, item.destination, item.attentionCursor)}
               >
                 <span className="attention-queue-copy">
-                  <b>
-                    {destinationLabel(item.destination)} · <IsolatedQuotes text={reason} />
-                  </b>
+                  <b>{line}</b>
                 </span>
               </button>
             </li>
@@ -326,7 +320,13 @@ export const AttentionRail = ({
         // away from it. A read that starts at a later page can be empty while
         // earlier pages hold works, so only the first page speaks (#2224).
         <div className="attention-empty">
-          <p>{search.q ? `No works matching “${search.q}” need you.` : 'No works need you.'}</p>
+          <p>
+            {search.q ? (
+              <Isolates text={`No works matching “${isolated(search.q)}” need you.`} />
+            ) : (
+              'No works need you.'
+            )}
+          </p>
           {search.q ? (
             <button
               type="button"

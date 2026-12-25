@@ -37,7 +37,11 @@ from mechanical_librarian.adapters.providers.sdk import (
     provider_client_lifetime,
     run_owner_search,
 )
-from mechanical_librarian.adapters.providers.visible_text import stated_description
+from mechanical_librarian.adapters.providers.visible_text import (
+    StatedMembers,
+    stated_description,
+    trimmed_text,
+)
 from mechanical_librarian.application.failure_diagnostics import (
     provider_attempt_diagnostics,
 )
@@ -1529,7 +1533,7 @@ def _audio_edition(
     narrators: list[str] = []
     for item in () if overflow else contributions:
         try:
-            role = validate_role_projection(item["contribution"]).casefold()
+            role = _role(item["contribution"]).casefold()
         except (EvidenceValueError, TypeError):
             continue
         author = _optional_mapping(item["author"])
@@ -2502,7 +2506,7 @@ def _parse_edition_enrichment_overflow(
         # An illustrator or translator names no one the work is by, so it is
         # passed over as `_contributions` does, rather than refused (#1380).
         role = contribution["contribution"]
-        if role is not None and validate_role_projection(role).casefold() != "author":
+        if role is not None and _role(role).casefold() != "author":
             continue
         if author_id in author_ids or title_key(author["name"]) in author_names:
             raise ValueError("provider overflow authors are contradictory")
@@ -3192,9 +3196,9 @@ def _work_evidence(book: dict[str, Any]) -> tuple[ProviderEvidence, ...]:
                 ),
             )
         )
-    for contribution in contributions:
+    for contribution in _contributions_once(contributions):
         try:
-            role = validate_role_projection(contribution["contribution"]).casefold()
+            role = _role(contribution["contribution"]).casefold()
         except EvidenceValueError:
             # The claim projection records the malformed role. It cannot
             # safely support identity evidence, but it must not discard the
@@ -3241,6 +3245,23 @@ def _work_evidence(book: dict[str, Any]) -> tuple[ProviderEvidence, ...]:
     )
 
 
+def _contributions_once(contributions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Contributions, with one that only blank space repeats counted once (#2637)."""
+    members = StatedMembers[tuple[object, ...]]()
+    for index, item in enumerate(contributions):
+        author = item["author"]
+        name = author.get("name") if type(author) is dict else None
+        stated = (item["contribution"], name)
+        if all(type(value) is str for value in stated):
+            who = repr(author.get("id"))
+            read = tuple(trimmed_text(value) for value in stated)
+            members.add((who, *stated), (who, *read))
+        else:
+            # Nothing readable repeats another, so it is a member of its own.
+            members.add((index,), (index,))
+    return [contributions[index] for index in members.positions]
+
+
 def _contributions(
     provider: str,
     identity: str,
@@ -3270,13 +3291,13 @@ def _contributions(
             )
             for index, kind in enumerate((ClaimKind.CREATOR, ClaimKind.CONTRIBUTOR))
         ]
-    for item in contributions:
+    for item in _contributions_once(contributions):
         raw_role = item["contribution"]
         if raw_role is None:
             role = None
         else:
             try:
-                role = validate_role_projection(raw_role).casefold()
+                role = _role(raw_role).casefold()
             except EvidenceValueError:
                 if rejected:
                     rejected.reject()
@@ -3362,7 +3383,7 @@ def _contributions(
 def _author_name(value: object, local: tuple[LocalClaim, ...]) -> object:
     """Read one Hardcover author name in display order (#1497).
 
-    Whitespace runs collapse. A name equal to one of the book's own author
+    Whitespace runs collapse and accents compose. A name equal to one of the book's own author
     names is kept as it is. Otherwise it is reordered only when Hardcover marks
     it inverted, as one personal `Family, Given` comma. A name that is one of
     the book's own only with its words rotated keeps its order here: it stays
@@ -3371,9 +3392,13 @@ def _author_name(value: object, local: tuple[LocalClaim, ...]) -> object:
     """
     if type(value) is not str or len(value) > MAX_SCALAR_CHARACTERS:
         return value
-    name = " ".join(value.split())
+    name = " ".join(unicodedata.normalize("NFC", value).split())
     local_names = {
-        " ".join(without_spelling_marks(claim.canonical).split()).casefold()
+        " ".join(
+            without_spelling_marks(
+                unicodedata.normalize("NFC", claim.canonical)
+            ).split()
+        ).casefold()
         for claim in local
         if claim.kind is ClaimKind.CREATOR
         and claim.role == "author"
@@ -3496,7 +3521,9 @@ def _field(
         ):
             # The guard above admits only exact `Decimal` and `int` values.
             return FieldState.VALID, _position(cast("Decimal | int", value))
-        text = validate_projection_text(value, "provider claim value", maximum)
+        text = validate_projection_text(
+            trimmed_text(value), "provider claim value", maximum
+        )
         if kind is ClaimKind.ISBN:
             text = _isbn(text, len(text.replace("-", "").replace(" ", "")))
         if kind is ClaimKind.ASIN:
@@ -3685,7 +3712,12 @@ def _identifier(value: object) -> int:
     return value
 
 
+def _role(value: object) -> str:
+    return validate_role_projection(trimmed_text(value))
+
+
 def _text(value: object, maximum: int) -> str:
+    value = trimmed_text(value)
     if (
         type(value) is not str
         or not value

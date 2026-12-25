@@ -1,15 +1,21 @@
 // A Library field's owner controls. Moved out of the Library route under the
 // route-size rule (#1571).
+import { Isolates } from '../components/Isolates'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, RefObject, SyntheticEvent } from 'react'
 
 import { displayValue, isClear } from '../api/http'
 import type { DecisionCommand } from '../api/http'
 import type { ReviewField } from '../fieldDecision'
-import { clearedSentence, destinationLabel, destinationPhrase } from '../labels'
+import {
+  clearedSentence,
+  destinationLabel,
+  destinationPhrase,
+  isolated,
+  listPhrase,
+} from '../labels'
 import { writtenRefusal } from '../reviewDecisionController'
 import { StatusPill } from '../components/StatusPill'
-import { IsolatedListPhrase } from '../components/Isolated'
 import type { PinControl } from '../fieldPin'
 import { PinButton } from './FieldDecisionPin'
 
@@ -36,15 +42,8 @@ const sameList = (left: readonly string[], right: unknown) =>
   left.every((item, index) => item === right[index])
 const EMPTY_VALUE = { kind: 'empty', value: null } as const
 // A clear has no value to quote; its own sentence says it (#1523).
-// The quoted value is isolated, so a direction mark in it never moves the quotes.
 const quotedValue = (value: { kind: string; value: unknown } | null | undefined) =>
-  value && !isClear(value) ? (
-    <>
-      “<bdi>{displayValue(value.value)}</bdi>”
-    </>
-  ) : (
-    'nothing'
-  )
+  value && !isClear(value) ? `“${isolated(displayValue(value.value))}”` : 'nothing'
 const withdrawCopy = {
   in_progress:
     'This choice is being written to your library. You can change it once the write finishes.',
@@ -290,16 +289,13 @@ export function OwnerControls({
     ? (recordedValue.value as unknown[]).map(displayValue)
     : null
   const recordedCopy =
-    decision?.outcome !== 'owner_entered' ? null : isClear(recordedValue) ? (
-      clearedSentence(field.destination)
-    ) : recordedList === null ? (
-      <>You entered {quotedValue(recordedValue)}.</>
-    ) : (
-      <>
-        {field.destination === 'genres' ? 'You chose' : 'You entered'}{' '}
-        <IsolatedListPhrase values={recordedList} />.
-      </>
-    )
+    decision?.outcome !== 'owner_entered'
+      ? null
+      : isClear(recordedValue)
+        ? clearedSentence(field.destination)
+        : recordedList === null
+          ? `You entered ${quotedValue(recordedValue)}.`
+          : `${field.destination === 'genres' ? 'You chose' : 'You entered'} ${listPhrase(recordedList.map(isolated))}.`
   // The record button of a form, which clears the field once it is emptied.
   const submitLabel = (empty: boolean, record: string) =>
     clearing(empty) ? (busy ? 'Clearing…' : `Clear ${noun}`) : busy ? 'Recording…' : record
@@ -326,7 +322,7 @@ export function OwnerControls({
   )
   const recordedLine = recordedCopy ? (
     <p ref={recorded} id={recordedId} tabIndex={-1} className="owner-recorded">
-      {recordedCopy}
+      <Isolates text={recordedCopy} />
     </p>
   ) : null
   return (
@@ -389,6 +385,7 @@ export function OwnerControls({
             ref={input}
             id={inputId}
             type="text"
+            dir="auto"
             value={draft}
             autoComplete="off"
             aria-invalid={refusal ? true : undefined}
@@ -439,6 +436,7 @@ export function OwnerControls({
           <textarea
             ref={namesInput}
             id={inputId}
+            dir="auto"
             rows={Math.min(8, Math.max(3, namesDraft.split('\n').length))}
             value={namesDraft}
             autoComplete="off"

@@ -1,3 +1,4 @@
+import { Isolates } from '../components/Isolates'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { FormattedDescription } from '../descriptionFormatting'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -17,7 +18,7 @@ import { RecordedTime } from '../components/RecordedTime'
 import { StaleBuildRead } from '../components/StaleBuildRead'
 import { formatWhen } from '../dates'
 import { focusAfterRetry, retryInPlace } from '../focusAfterRetry'
-import { languageName } from '../labels'
+import { isolated, languageName } from '../labels'
 import {
   invalidateForegroundQueries,
   queryWorkClass,
@@ -346,28 +347,6 @@ const languageChange = (text: string) =>
       /^(.+) → (.+)$/u,
       (_, before: string, after: string) => `${languages(before)} → ${languages(after)}`,
     )
-// The visible change with the values the server's words hold isolated, so a
-// direction mark in a value never moves the arrow or the words around it
-// (ADR-0018): `before → after`, `Set the title to after` and `Kept value`.
-// Any other change is the server's own words and reads as written.
-function ChangeText({ text }: { text: string }) {
-  const arrow = /^(.+) → (.+)$/u.exec(text)
-  if (arrow)
-    return (
-      <>
-        <bdi>{arrow[1]}</bdi> → <bdi>{arrow[2]}</bdi>
-      </>
-    )
-  const set = /^(Set .+? to |Kept )(.+)$/u.exec(text)
-  if (set)
-    return (
-      <>
-        {set[1]}
-        <bdi>{set[2]}</bdi>
-      </>
-    )
-  return text
-}
 // One durable record's row. It stands on its own in the ledger, or as one
 // member of a preparation's checks row, with the same Details either way.
 export function ActivityEventRow({
@@ -395,6 +374,9 @@ export function ActivityEventRow({
   const language = event.destination === 'language'
   const change = language ? languageChange(event.change) : event.change
   const changeDetail = language ? languageChange(event.change_detail) : event.change_detail
+  // Each side of the arrow keeps its own direction, so two right-to-left
+  // values never change places around it (#2558).
+  const shownChange = change.split(' → ').map(isolated).join(' → ')
   const advice =
     event.destination === 'description' && event.origin === 'adviser'
       ? 'description'
@@ -430,7 +412,7 @@ export function ActivityEventRow({
       <div className="cm-activity-change">
         {change === changeDetail ? (
           <span>
-            <ChangeText text={change} />
+            <Isolates text={shownChange} />
           </span>
         ) : (
           <>
@@ -438,7 +420,7 @@ export function ActivityEventRow({
                 never past a clipped change. */}
             <span className="sr-only">{changeDetail}</span>
             <span aria-hidden="true">
-              <ChangeText text={change} />
+              <Isolates text={shownChange} />
             </span>
           </>
         )}
@@ -511,7 +493,7 @@ export function ActivityEventRow({
                   <dt>{item.label}</dt>
                   <dd>
                     {language && item.label.endsWith(' value') ? (
-                      <bdi>{languages(item.value)}</bdi>
+                      languages(item.value)
                     ) : event.destination === 'description' && item.formatted ? (
                       // A description value's own copy, cut well nested by
                       // the server; a value without one is text (#2003).

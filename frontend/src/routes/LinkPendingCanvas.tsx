@@ -1,8 +1,7 @@
 // The decision canvas's place while no preparation has read the work's current
 // book link (#2219): the field's name, its value or the owner's answer, and one
 // line where its new values will be. Nothing here chooses, pins or records.
-import type { ReactNode } from 'react'
-
+import { Isolates } from '../components/Isolates'
 import { FormattedDescription } from '../descriptionFormatting'
 import { authoredOwnerRecorded, recordedAnswer, valueText } from '../fieldDecision'
 import type { ReviewField } from '../fieldDecision'
@@ -21,7 +20,7 @@ export function LinkPendingCanvas({
   /** The field on screen; none when the case has no field to show. */
   field: ReviewField | undefined
   state: LinkPendingState
-  line: ReactNode
+  line: string
   controller: Pick<
     ReturnType<typeof useReviewDecisionController>,
     'alertFor' | 'messageFor' | 'statusFor'
@@ -86,7 +85,9 @@ export function LinkPendingCanvas({
               between fields, so it is announced when it changes, not on each. */}
           <p className={`live-state link-pending-line is-${state}`} role="status">
             <i aria-hidden="true" />
-            <span>{line}</span>
+            <span>
+              <Isolates text={line} />
+            </span>
           </p>
         </section>
       </div>

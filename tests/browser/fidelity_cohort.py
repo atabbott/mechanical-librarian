@@ -58,6 +58,7 @@ from mechanical_librarian.domain.owner_settings import (
     OWNER_SETTINGS_SCHEMA,
     OwnerSettingsDocument,
 )
+from mechanical_librarian.domain.search_fold import search_fold
 from mechanical_librarian.domain.upgrade_notice import UPGRADE_NOTICE_SCHEMA
 from mechanical_librarian.interfaces.web.app import (
     METADATA_POLICY_NOTEBOOK_SCHEMA,
@@ -1374,21 +1375,23 @@ def _clear(item: dict[str, object]) -> bool:
 
 def _library(query: dict[str, list[str]]) -> dict[str, object]:
     lens = query.get("lens", ["all"])[0]
-    needle = query.get("q", [""])[0].casefold().strip()
+    needle = search_fold(query.get("q", [""])[0]).strip()
     # Like the server, counts cover the search but not the lens or the page.
     matched = [
         item
         for item in LIBRARY_WORKS
         if not needle
         or needle
-        in " ".join(
-            [
-                str(item["title"]),
-                *[str(author) for author in item["authors"]],
-                str(item["library"]),
-                str(item["media_kind"]),
-            ]
-        ).casefold()
+        in search_fold(
+            " ".join(
+                [
+                    str(item["title"]),
+                    *[str(author) for author in item["authors"]],
+                    str(item["library"]),
+                    str(item["media_kind"]),
+                ]
+            )
+        )
     ]
     works = matched
     if lens == "needs_attention":
@@ -3035,16 +3038,17 @@ def _covers(query: dict[str, list[str]]) -> dict[str, object]:
     view = query.get("view", ["decide"])[0]
     # The server echoes the search with its spaces folded, as it read it.
     search = " ".join(query.get("q", [""])[0].split())
-    text = search.casefold()
+    text = search_fold(search)
     show = query.get("show", [None])[0]
     works = [
         work
         for work in map(_cover_work, _COVER_TABS[view])
         if (
             not text
-            or text in str(work["title"]).casefold()
+            or text in search_fold(str(work["title"]))
             or any(
-                text in author.casefold() for author in cast(list[str], work["authors"])
+                text in search_fold(author)
+                for author in cast(list[str], work["authors"])
             )
         )
         and (

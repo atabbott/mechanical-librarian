@@ -12,7 +12,6 @@ import {
   reasonCopy,
   summaryLine,
 } from '../identifierImport'
-import { IsolatedList } from './Isolated'
 import { SegmentedControl } from './SegmentedControl'
 
 const page = 100
@@ -108,11 +107,7 @@ export function IdentifierImportPreview({
                   <bdi>{row.title}</bdi>
                 </strong>
                 <small>
-                  {row.authors.length ? (
-                    <IsolatedList values={row.authors} />
-                  ) : (
-                    authorsText(row.authors)
-                  )}
+                  <bdi>{authorsText(row.authors)}</bdi>
                 </small>
               </span>
               <span className="identifier-import-id">

@@ -58,7 +58,6 @@ export const RowGroup = ({
           <li key={index} className="write-plan-row">
             {row.work ? (
               <p className="write-plan-work">
-                {/* Library values are isolated, so a direction mark stays inside (ADR-0018). */}
                 <strong>
                   <bdi>{row.work}</bdi>
                 </strong>{' '}

@@ -6,7 +6,6 @@ import type { DecisionCommand, MediaKind } from '../api/http'
 import type { useAutomaticHandling } from '../automaticHandling'
 import { choiceRadios, moveChoiceFocus } from '../choiceGroup'
 import { DescriptionAdvicePreparation } from '../components/DescriptionAdvice'
-import { IsolatedQuotes } from '../components/Isolated'
 import type { useCoverPrepareFailure } from '../coverChoices'
 import {
   authoredOwnerRecorded,
@@ -496,7 +495,7 @@ export function FieldDecisionCanvas({
                   onError={() => setFailedPicture(askedAgainPictureShown.url)}
                 />
               ) : null}
-              <IsolatedQuotes text={questionReason(selected, mediaKind)} />
+              {questionReason(selected, mediaKind)}
               {wayBackSentence ? ` ${wayBackSentence}` : ''}
             </p>
           ) : selectedRevisitable ? (

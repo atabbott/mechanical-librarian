@@ -1,3 +1,4 @@
+import { Isolates } from './Isolates'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
@@ -12,7 +13,7 @@ import type {
   UpgradeNoticeView,
 } from '../api/http'
 import { bookSearch } from '../coverDecision'
-import { destinationLabel, destinationPhrase, listPhrase } from '../labels'
+import { destinationLabel, destinationPhrase, isolated, listPhrase } from '../labels'
 import { useLibraryName } from '../libraryNames'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useKeptUntil } from '../restorePointDay'
@@ -188,24 +189,26 @@ const SetAsideWork = ({
   // has opens in Library on the field that is asked again, as Attention does,
   // titled or not; the whole line is the link, so its name says the field.
   const text =
-    item.title === null ? (
-      upgradeNoticeCopy.untitledWork(field, libraryName(item.library))
-    ) : (
-      <>
-        <bdi>{item.title}</bdi>
-        {upgradeNoticeCopy.workField(field)}
-      </>
-    )
+    item.title === null
+      ? upgradeNoticeCopy.untitledWork(field, libraryName(item.library))
+      : `${isolated(item.title)}${upgradeNoticeCopy.workField(field)}`
+  // One run inside the row's flex box, so a title in an element of its own
+  // wraps with the words after it (#2558).
+  const line = (
+    <span>
+      <Isolates text={text} />
+    </span>
+  )
   return (
     <li {...focusable}>
       {item.review_case_id === null ? (
-        <span>{text}</span>
+        <span>{line}</span>
       ) : (
         <Link
           to="/library"
           search={{ ...bookSearch(item.review_case_id), field: item.destination }}
         >
-          {text}
+          {line}
         </Link>
       )}
     </li>

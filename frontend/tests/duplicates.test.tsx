@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { ApiError, ReviewApiClient } from '../src/api/http'
 import type { DuplicatesView, ReviewHttp } from '../src/api/http'
-import { createHttp, idlePreparation, loadRouteModules, renderRoute, wholeText } from './fixtures'
+import { createHttp, idlePreparation, loadRouteModules, renderRoute } from './fixtures'
 import {
   cartographer,
   duplicatesRead,
@@ -453,9 +453,7 @@ describe('Library → Duplicates (#1342)', () => {
     cleanup()
     open(duplicatesHttp(duplicatesRead({ pairs: [], left_out: 1 })))
     expect(
-      await screen.findByText(
-        wholeText('Resolved since the last scan: Paper Moons now has one copy.'),
-      ),
+      await screen.findByText('Resolved since the last scan: Paper Moons now has one copy.'),
     ).toBeVisible()
     expect(screen.queryByText('Ebook and audiobook pairs')).toBeNull()
     expect(
@@ -770,6 +768,33 @@ describe('Library → Duplicates search, pages and selection (#2194)', () => {
       expect(router.state.location.search).toEqual({ lens: 'all', view: 'duplicates' }),
     )
     expect(within(await list()).getAllByRole('checkbox')).toHaveLength(25)
+  })
+
+  it.each([
+    ['Die Räuber'.normalize('NFD'), 'räuber'.normalize('NFC')],
+    ['Die Räuber'.normalize('NFC'), 'RÄUBER'.normalize('NFD')],
+    ['İstanbul', 'istanbul'],
+    ['Kızıl', 'KIZIL'],
+  ])('finds %s by typing %s (#2556)', async (title, typed) => {
+    const user = userEvent.setup()
+    open(
+      duplicatesHttp(
+        duplicatesRead({
+          groups: [...many, group('typed', title, { members: [member('typed')] })],
+        }),
+      ),
+    )
+    const column = await side()
+    await user.type(
+      within(column).getByRole('searchbox', { name: 'Search title or author' }),
+      typed,
+    )
+    await waitFor(() =>
+      expect(within(column).getAllByRole('checkbox', { name: /^Select (?!this)/u })).toHaveLength(
+        1,
+      ),
+    )
+    expect(within(column).getByRole('checkbox', { name: `Select ${title}` })).toBeVisible()
   })
 
   it('keeps focus in the search box when a search hides the open group and lets it back', async () => {

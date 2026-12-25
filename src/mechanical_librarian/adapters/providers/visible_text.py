@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import html
 import re
+import unicodedata
+from collections.abc import Hashable
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 
@@ -542,7 +544,15 @@ def projected_description(
             continue
         shown, rendered, formatted, _ = read_description(value)
         if type(shown) is str:
-            return shown, rendered, formatted
+            composed = unicodedata.normalize("NFC", shown)
+            if formatted is not None and composed != shown:
+                # The field projection composes the text, so the copy is read
+                # again from its own composed form, or not kept (#2670).
+                again, _, formatted, _ = read_description(
+                    unicodedata.normalize("NFC", formatted)
+                )
+                formatted = formatted if again == composed else None
+            return composed, rendered, formatted
         if shown is DESCRIPTION_OVERSIZED:
             return "x" * (MAX_DESCRIPTION_CHARACTERS + 1), False, None
         return UNPROJECTABLE_DESCRIPTION, False, None
@@ -584,9 +594,68 @@ def stated_description(value: object) -> object:
     return UNPROJECTABLE_DESCRIPTION if rendered else projected
 
 
+# The blank space a source may leave at either end of a value. Any other
+# control or space character stays, for the caller's validation to refuse.
+_EDGE_SPACE = (
+    " \t\r\n\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+)
+
+
+# Blank space inside one line; a line end is never folded into it.
+_INLINE_SPACE = re.compile(
+    f"[{_EDGE_SPACE.replace(chr(13), '').replace(chr(10), '')}]+"
+)
+
+
+def trimmed_text(value: object) -> object:
+    """Read one stated value in the one form every comparison expects.
+
+    A stray, doubled or no-break space at a source, and an accent it sends as a
+    separate character, say nothing about the book, so they neither lose the value nor
+    change what it agrees with (#2637, #2670). Anything but text is returned as
+    stated, and so is every other character inside it.
+    """
+    if type(value) is not str:
+        return value
+    composed = unicodedata.normalize("NFC", value.strip(_EDGE_SPACE))
+    return _INLINE_SPACE.sub(" ", composed)
+
+
+class StatedMembers[Member: Hashable]:
+    """One stated list's members, each counted once however it is spaced.
+
+    Statements of one member that differ only in blank space or accent form are
+    that member once. A member repeated exactly as it stands is kept each time,
+    as stated. The order they are stated in changes neither.
+    """
+
+    def __init__(self) -> None:
+        self._read: list[Member] = []
+        self._forms: dict[Member, set[object]] = {}
+
+    def add(self, stated: object, read: Member) -> None:
+        self._read.append(read)
+        self._forms.setdefault(read, set()).add(stated)
+
+    @property
+    def positions(self) -> tuple[int, ...]:
+        """Where each member that counts was added."""
+        return tuple(
+            index
+            for index, member in enumerate(self._read)
+            if len(self._forms[member]) == 1 or self._read.index(member) == index
+        )
+
+    @property
+    def values(self) -> tuple[Member, ...]:
+        return tuple(self._read[index] for index in self.positions)
+
+
 __all__ = [
     "DESCRIPTION_OVERSIZED",
     "HTML_VISIBLE_TEXT_VERSION",
+    "StatedMembers",
     "UNPROJECTABLE_DESCRIPTION",
     "carries_markup",
     "decoded_description",
@@ -596,5 +665,6 @@ __all__ = [
     "reading_references_decode",
     "shown_description",
     "stated_description",
+    "trimmed_text",
     "visible_description",
 ]

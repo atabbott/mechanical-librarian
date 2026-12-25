@@ -94,7 +94,7 @@ def test_interpretation_imports_nothing_that_reaches_the_world() -> None:
         value.__name__
         for value in vars(audio_local).values()
         if type(value) is ModuleType
-    } == {"json", "re"}
+    } == {"json", "re", "unicodedata"}
 
 
 def test_container_duration_becomes_one_canonical_claim() -> None:
@@ -303,6 +303,15 @@ def test_mp3_tags_separate_mapped_frames_from_user_text_frames() -> None:
         ("id3_frame", "Frame Narrator"),
         ("id3_user_text", "User Text Narrator"),
     }
+
+
+def test_a_tag_with_separate_accents_reads_as_the_same_text() -> None:
+    """A source's name in the usual form agrees with the file's (#2670)."""
+    interpretation = _read(_probe(tags={"narrator": "Zoe\u0301  Ng"}))
+
+    assert {
+        value for _, value in _values(interpretation, AudioInspectionField.CONTRIBUTOR)
+    } == {"Zoé Ng"}
 
 
 def test_album_never_becomes_a_series() -> None:
@@ -1287,14 +1296,13 @@ def test_a_cut_is_made_on_code_points_and_stays_within_its_byte_bound(
     assert len(observed.encode("utf-8")) <= 4 * 512
 
 
-def test_a_cut_through_a_decomposed_character_loses_only_the_tail() -> None:
+def test_a_cut_at_a_decomposed_character_keeps_its_accent() -> None:
     description = "a" * 511 + "e\u0301" + "b" * 40
     interpretation = _read(_probe(tags={"description": description}))
 
     [(observed, _canonical, state, _support)] = _descriptions(interpretation)
     assert state == "oversized"
-    assert observed == "a" * 511 + "e"
-    assert description.startswith(observed)
+    assert observed == "a" * 511 + "é"
 
 
 def test_whitespace_that_collapses_under_the_bound_is_not_a_cut() -> None:

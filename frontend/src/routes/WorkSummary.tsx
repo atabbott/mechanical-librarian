@@ -28,7 +28,6 @@ import {
   standaloneLabelStatuses,
 } from '../labels'
 import { authorLine, reportEvidenceUrl } from '../libraryWork'
-import { IsolatedList } from '../components/Isolated'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useReviewContext } from '../router'
 import { FindThisBookEntry } from './FindThisBook'
@@ -210,11 +209,7 @@ function WorkEvidence({ detailUrl }: { detailUrl: string }) {
           <ol>
             {data.chapters.map((chapter) => (
               <li key={chapter.ordinal}>
-                {chapter.title === null ? (
-                  `Chapter ${String(chapter.ordinal)}`
-                ) : (
-                  <bdi>{chapter.title}</bdi>
-                )}
+                <bdi>{chapter.title ?? `Chapter ${String(chapter.ordinal)}`}</bdi>
                 <small>{chapterSpan(chapter.startMilliseconds, chapter.endMilliseconds)}</small>
               </li>
             ))}
@@ -268,8 +263,8 @@ export function WorkSummary({ work }: { work: LibraryWorkView }) {
             <bdi>{work.title}</bdi>
           </h2>
           <p>
-            {work.authors.length ? <IsolatedList values={work.authors} /> : authorLine(work)} ·{' '}
-            {work.libraryDisplayName ?? work.library} · {mediaKindLabels[work.mediaKind]}
+            <bdi>{authorLine(work)}</bdi> · {work.libraryDisplayName ?? work.library} ·{' '}
+            {mediaKindLabels[work.mediaKind]}
           </p>
         </div>
         {evidenceUrl ? <WorkActions work={work} detailUrl={evidenceUrl} /> : null}

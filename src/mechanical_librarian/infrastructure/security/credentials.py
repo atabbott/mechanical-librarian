@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 
+from mechanical_librarian._version import SOURCE_USER_AGENT
 from mechanical_librarian.application.metadata_report import CredentialError
 from mechanical_librarian.domain.validation import credential, http_origin
 
@@ -158,9 +159,7 @@ def inventaire_client(
     timeout_seconds: int, *, transport: httpx.BaseTransport | None = None
 ) -> httpx.Client:
     return httpx.Client(
-        headers={
-            "User-Agent": "MechanicalLibrarian/0.19.0 (+https://github.com/atabbott/mechanical-librarian)"
-        },
+        headers={"User-Agent": SOURCE_USER_AGENT},
         follow_redirects=False,
         trust_env=False,
         verify=True,

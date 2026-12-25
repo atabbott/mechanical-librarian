@@ -1,13 +1,13 @@
+import { Isolates } from '../components/Isolates'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useRef, useState, useSyncExternalStore } from 'react'
 
 import type { DuplicateGroup, DuplicatesMatch, DuplicatesView as DuplicatesRead } from '../api/http'
 import { Dropdown } from '../components/Dropdown'
-import { IsolatedList } from '../components/Isolated'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { ListSearch } from '../components/ListControls'
-import { count, formatLabel, pageOf, tierLabel } from '../duplicates'
-import { workIdentityLabels } from '../labels'
+import { byAuthors, count, formatLabel, pageOf, searchFold, tierLabel } from '../duplicates'
+import { isolated, workIdentityLabels } from '../labels'
 import { queryWorkClass, useRetainedQuery } from '../queryWork'
 import { librarySearchIdentity } from '../libraryPreparation'
 import { useLibrarySearchNavigation } from '../librarySearchNavigation'
@@ -51,22 +51,11 @@ const copy = {
   searchPlaceholder: 'Search duplicates…',
   pairs: 'Ebook and audiobook pairs',
   pairsNote: 'These are kept apart from the copies above.',
-}
-
-// The works resolved since the last scan, each title isolated (ADR-0018):
-// `A, B and C`, with no comma before the last.
-function ResolvedLine({ titles }: { titles: readonly string[] }) {
-  return titles.length === 1 ? (
-    <>
-      Resolved since the last scan: <bdi>{titles[0] ?? ''}</bdi> now has one copy.
-    </>
-  ) : (
-    // N5, pending the owner's approval.
-    <>
-      Resolved since the last scan: <IsolatedList values={titles.slice(0, -1)} /> and{' '}
-      <bdi>{titles.at(-1) ?? ''}</bdi> now have one copy each.
-    </>
-  )
+  resolved: (titles: readonly string[]) =>
+    titles.length === 1
+      ? `Resolved since the last scan: ${titles[0] ?? ''} now has one copy.`
+      : // N5, pending the owner's approval.
+        `Resolved since the last scan: ${andList(titles)} now have one copy each.`,
 }
 
 function Summary({ groups }: { groups: readonly DuplicateGroup[] }) {
@@ -106,7 +95,7 @@ function Others({ read }: { read: DuplicatesRead }) {
                 <strong>
                   <bdi>{pair.title}</bdi>
                 </strong>{' '}
-                by <IsolatedList values={pair.authors} />: {andList(pair.formats.map(formatLabel))}
+                by <bdi>{byAuthors(pair.authors)}</bdi>: {andList(pair.formats.map(formatLabel))}
               </li>
             ))}
           </ul>
@@ -116,7 +105,7 @@ function Others({ read }: { read: DuplicatesRead }) {
       {read.left_out ? <p className="dup-left-out">{copy.leftOut(read.left_out)}</p> : null}
       {read.resolved.length ? (
         <p className="dup-resolved">
-          <ResolvedLine titles={read.resolved.map((work) => work.title)} />
+          <Isolates text={copy.resolved(read.resolved.map((work) => isolated(work.title)))} />
         </p>
       ) : null}
     </div>
@@ -135,9 +124,8 @@ const isPhone = () =>
 
 /** Whether a group's title or authors hold every word of the search. */
 const matches = (group: DuplicateGroup, q: string) => {
-  const text = `${group.title} ${group.authors.join(' ')}`.toLocaleLowerCase()
-  return q
-    .toLocaleLowerCase()
+  const text = searchFold(`${group.title} ${group.authors.join(' ')}`)
+  return searchFold(q)
     .split(/\s+/)
     .every((word) => text.includes(word))
 }

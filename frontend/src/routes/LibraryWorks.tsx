@@ -23,7 +23,6 @@ import { ValueFlags } from '../components/ValueFlags'
 import { mediaKindLabels, sourceStatusLabels } from '../labels'
 import type { PreparationPresentation } from '../libraryPreparation'
 import { authorLine, RESTART_SENTENCE, reportEvidenceUrl, workCount } from '../libraryWork'
-import { IsolatedList } from '../components/Isolated'
 import { PreparationSummary } from './PreparationDetail'
 import { givenUpCopy, useBookMatchingRetry } from '../bookMatchingRetry'
 import { useReviewContext } from '../router'
@@ -371,7 +370,7 @@ const LibraryWorkRow = ({
           <bdi>{work.title}</bdi>
         </strong>
         <span className="library-work-author">
-          {work.authors.length ? <IsolatedList values={work.authors} /> : authorLine(work)}
+          <bdi>{authorLine(work)}</bdi>
         </span>
         <span className="library-work-origin">
           {work.libraryDisplayName ?? work.library} · {mediaKindLabels[work.mediaKind]}

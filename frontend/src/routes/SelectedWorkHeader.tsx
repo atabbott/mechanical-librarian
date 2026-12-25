@@ -9,7 +9,6 @@ import type { ReactNode } from 'react'
 
 import type { LibraryCoverView, LibrarySearch, MediaKind, WorkAddress } from '../api/http'
 import { BookMark } from '../components/BookMark'
-import { IsolatedList } from '../components/Isolated'
 import type { ReviewField } from '../fieldDecision'
 import { menuShift, WORK_ACTIONS } from '../findThisBook'
 import { mediaKindLabels } from '../labels'
@@ -174,11 +173,9 @@ export function SelectedWorkHeader({
           <bdi>{identity.title}</bdi>
         </h2>
         <p>
-          {identity.authors.length ? (
-            <IsolatedList values={identity.authors} />
-          ) : (
-            'Author details unavailable'
-          )}{' '}
+          <bdi>
+            {identity.authors.length ? identity.authors.join(', ') : 'Author details unavailable'}
+          </bdi>{' '}
           · {identity.libraryDisplayName ?? identity.library} ·{' '}
           {mediaKindLabels[identity.mediaKind]}
         </p>
