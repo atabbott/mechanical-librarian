@@ -1989,3 +1989,27 @@ def test_an_unreadable_author_beside_a_listed_translator_still_refuses(
     assert not _walk_admits(stored, product, _claims())
     # The control: the same listing without the unreadable credit admits.
     assert _walk_admits(stored, _product(), _claims())
+
+
+@pytest.mark.parametrize(
+    "stored_translator",
+    (
+        "Trans T (Translator)",
+        "Trans T, translator",
+        "Trans T - Translator/Editor",
+        "T, Trans",
+    ),
+)
+def test_a_stored_translator_in_any_spelling_is_never_proposed_for_removal(
+    stored_translator: str,
+) -> None:
+    # Second review of PR 2488: the keep rule knew only the bare name and a
+    # "Name - translator" credit. A stored author holding every word of the
+    # listed translator's name is kept, whatever else it says.
+    alternatives = _alternatives(
+        _own_asin_report((_CORIN, stored_translator)), TargetDestination.AUTHORS
+    )
+    assert alternatives
+    for _assessment, value in alternatives:
+        assert type(value) is tuple
+        assert stored_translator in value, value

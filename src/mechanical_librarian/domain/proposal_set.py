@@ -133,7 +133,6 @@ from mechanical_librarian.domain.work_identity import (
     comparison_author,
     direct_work_title_election_matches,
     initials_folded_name,
-    listed_translator_name,
     series_label_name,
     series_label_segment,
     work_title_election_matches,
@@ -6562,6 +6561,11 @@ def _alternatives(
     return tuple(sorted(alternatives, key=lambda value: value.alternative_id))
 
 
+def _name_words(value: str) -> frozenset[str]:
+    """The words of one creator name, compared as creator names are."""
+    return frozenset(re.findall(r"\w+", creator_comparison_key(value)))
+
+
 def _stored_translators_kept(
     destination: TargetDestination,
     target: TargetField,
@@ -6573,10 +6577,13 @@ def _stored_translators_kept(
 
     Audible and Audnexus list a translator inside a product's authors, and
     that credit is a translator claim, not an author. A stored author whom
-    the products behind one alternative credit that way, by name or by a
-    stored "Name - translator" credit, and whom the alternative does not
-    name, is added back after its authors in stored order, so the
-    alternative never removes them (accepted 2026-12-24); `None` when none is.
+    the products behind one alternative credit that way, and whom the
+    alternative does not name, is added back after its authors in stored
+    order, so the alternative never removes them (accepted 2026-12-24);
+    `None` when none is. A stored author is that translator when it holds
+    every word of the translator's name, whatever else it says: "Name -
+    translator", "Name (Translator)" or an inverted "Surname, Given" all
+    stay. Keeping is the safe side, so a wider match only keeps more.
     """
     if (
         destination is not TargetDestination.AUTHORS
@@ -6589,7 +6596,7 @@ def _stored_translators_kept(
         return None
     references = {reference for value in values for reference in value.references}
     translators = {
-        creator_comparison_key(claim.value)
+        _name_words(claim.value)
         for provider in report.providers
         for candidate in provider.candidates
         if any(claim.reference in references for claim in candidate.claims)
@@ -6603,7 +6610,7 @@ def _stored_translators_kept(
     missing = tuple(
         value
         for value in cast("tuple[str, ...]", target.value)
-        if creator_comparison_key(listed_translator_name(value) or value) in translators
+        if any(words and words <= _name_words(value) for words in translators)
         and creator_comparison_key(value) not in named
     )
     if not missing:
