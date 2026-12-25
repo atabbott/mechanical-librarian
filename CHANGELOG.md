@@ -1102,6 +1102,12 @@ brackets are GitHub issues.
   decisions by what they did, the abstentions, the extraction failures and how
   each provider's lookups ended. Rebuild checks saves it as
   `settled-library-report.json` (#2340).
+- EPUB files up to the documented 256 MiB limit for one archive
+  (`source_archive_bytes`) are now read. Before, a file larger than about
+  100 MB was refused with "The file is too complex for Mechanical Librarian
+  to read.", and its embedded cover was reported as an invalid declaration.
+  Reading a very large EPUB now uses up to about 300 MB of memory while it
+  is read. No rebuild or setting change is needed (#2572).
 - Import identifiers in Settings, Libraries now works when the workspace is
   opened over plain HTTP at a network address. There, in every browser,
   Preview always ended with "This page couldn't be shown. Try again." The
