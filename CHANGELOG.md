@@ -163,11 +163,11 @@ brackets are GitHub issues.
   counts as empty for a fill, and that
   a library's policy override comes only from a configuration file (#2725).
 - **Derived regeneration required.** Setting Series or Subtitle to Ignore no
-  longer changes how the title is decided: it is decided exactly as with that
-  field on Ask me, and the ignored field is still never changed or offered
-  (#2722). A subtitle the title is not split for now follows the Subtitle
-  setting alone, whatever Title and subtitle is set to; splitting a title
-  still needs both on Automatic (#2729).
+  longer changes how a book's title is decided. The title is decided as it is
+  with that field on Ask me, and the ignored field is still never changed or
+  offered (#2722). A subtitle that does not come from splitting the title now
+  follows the Subtitle setting alone, whatever "Title and subtitle" is set to.
+  Splitting a title still needs both on Automatic (#2729).
 
 ## 0.39.0 — Owner trust (in progress)
 

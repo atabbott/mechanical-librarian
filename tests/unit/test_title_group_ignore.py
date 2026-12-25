@@ -20,6 +20,7 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalValueError,
 )
 from mechanical_librarian.domain.review_case import ReviewCase
+from mechanical_librarian.domain.shadow_decision import decide_shadow_packet
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
 from tests.support.decision_books import Decided, decide, generated_book
 
@@ -42,6 +43,12 @@ def test_series_on_ignore_decides_the_title_as_on_ask_me(media: str, seed: int) 
         assert ask.fields.get(name) == ignore.fields.get(name), name
     series = ignore.fields.get("series")
     assert series is None or (series.disposition == "ignore" and not series.writes)
+    # Nothing is chosen for the ignored series, even from its kept result.
+    assert all(
+        value.candidate_id is None
+        for value in ignore.outcome.outcomes
+        if value.destination == "series"
+    )
 
 
 @pytest.mark.parametrize(("media", "seed"), SERIES_BOOKS)
@@ -73,6 +80,24 @@ def test_an_ignored_series_is_kept_for_the_title_decision_alone(
     decision = ShadowReviewPacket.create(
         case, proposal, ignored.report, include_policy_ignored=True
     )
+    # The decision preview reads this packet, so it names the title the
+    # stored decision does, as on Ask me (#2722).
+    asked_case = ReviewCase.create(ask, ignored.report)
+    asked_title = {
+        value.destination: value
+        for value in decide_shadow_packet(
+            ShadowReviewPacket.create(
+                asked_case, ask, ignored.report, include_policy_ignored=True
+            )
+        ).decisions
+    }["title"]
+    decided_title = {
+        value.destination: value for value in decide_shadow_packet(decision).decisions
+    }["title"]
+    assert (decided_title.recommendation, decided_title.reason_code) == (
+        asked_title.recommendation,
+        asked_title.reason_code,
+    )
     (offered,) = (
         value for value in decision.proposals if value["destination"] == "series"
     )
@@ -91,6 +116,11 @@ def test_subtitle_follows_its_own_setting(media: str, seed: int) -> None:
     subtitle = decided["ignore"].fields.get("subtitle")
     assert subtitle is None or (
         subtitle.disposition == "ignore" and not subtitle.writes
+    )
+    assert all(
+        value.candidate_id is None
+        for value in decided["ignore"].outcome.outcomes
+        if value.destination == "subtitle"
     )
     asked = decided["ask"].fields.get("subtitle")
     assert asked is None or asked.disposition == "manual"

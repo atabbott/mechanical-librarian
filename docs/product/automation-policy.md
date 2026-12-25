@@ -43,8 +43,8 @@ chosen, and one of these settings:
   `policy_ignored`, with no Attention row and no automatic decision. Your choice
   there that is not yet written is still written while Audiobookshelf holds
   the value you saw. A title, subtitle or series choice waits while another
-  of the three is asked again. Subtitle or Series on Ignore decides the
-  title as on Ask me.
+  of the three is asked again. The title is decided as if Subtitle or
+  Series were on Ask me.
 - Not supported leaves the explicit-content flag unchanged. It is fixed while
   the flag's option is `unsupported`.
 
@@ -398,8 +398,8 @@ An empty subtitle from one source, which nothing in the file confirms, does
 not ask, even when it repeats the title or restates the series.
 
 A confirmed title and subtitle split needs `title_layout` and `subtitle` both
-Automatic, each with a current decision and write permission. Any other
-subtitle follows `subtitle` alone. One request
+Automatic, each with a current decision and write permission. Other
+subtitles follow `subtitle` alone. One request
 writes the pair, and both read-backs must match. A partial or uncertain result
 is read back and settled like any interrupted write.
 

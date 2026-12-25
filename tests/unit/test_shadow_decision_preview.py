@@ -218,7 +218,7 @@ def test_invalid_shadow_packet_becomes_a_report_error_on_both_previews() -> None
     `MetadataReportError`. This regression test exercises the handler.
     """
 
-    def _invalid(review_case_id: str) -> ShadowReviewPacket:
+    def _invalid(review_case_id: str, **_: object) -> ShadowReviewPacket:
         raise ShadowReviewValueError("shadow-review packet is invalid")
 
     with tempfile.TemporaryDirectory() as temporary:
