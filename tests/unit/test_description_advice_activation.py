@@ -3872,3 +3872,95 @@ def test_a_description_refused_for_credit_is_asked_again_once_the_pause_ends(
     assert access.release_hold("openrouter", 2, 30) is False
     assert pending() == []
     repository.close()
+
+
+@pytest.mark.parametrize("refused_before_attempt", [False, True])
+def test_a_description_refused_at_its_daily_limit_is_asked_once_after_midnight(
+    tmp_path, refused_before_attempt
+):
+    """Criteria 3 and 4 (#2773): at the description limit the question is
+    refused unsent, the case finishes with no advice, and it is not counted
+    as asked; after the UTC midnight that ends the day, each description
+    that failed from the first refusal on is asked again once, as a retry.
+
+    DP1: the limit and the attempt read one clock here, as in production.
+    Negative control: an attempt that failed before the first refusal is not
+    asked again."""
+    from mechanical_librarian.application.description_advice import (
+        DescriptionAdviceSettings,
+        description_digest,
+    )
+
+    captured = []
+    repository, store, binding, _original, _ = _prepared(
+        tmp_path,
+        pipeline_probe=lambda _repository, report, _decision, access, calls: (
+            captured.append((report, access, calls))
+        ),
+    )
+    report, access, calls = captured[0]
+    day = 20_000
+    now = day * 86_400 + 500
+    limited = ReviewerAccessOperations(
+        repository.reviewer_access_store(),
+        openrouter_factory=access._openrouter_factory,
+        description_daily_requests=1,
+        clock=lambda: now,
+    )
+    connection = repository._connection
+    connection.execute(
+        "INSERT INTO reviewer_task_requests(task,day,requests) "
+        "VALUES('description_rewrite',?,1)",
+        (day,),
+    )
+
+    def asked() -> int:
+        row = connection.execute(
+            "SELECT requests FROM reviewer_requests WHERE task='description_rewrite'"
+        ).fetchone()
+        return 0 if row is None else row[0]
+
+    before = asked()
+    # A new question: other preferences make another request.
+    settings = DescriptionAdviceSettings(
+        automatic_application=True, remove_marketing=False
+    )
+    store.bind_settings(settings)
+    fresh = binding.model_copy(
+        update={"preferences_digest": description_digest(settings.model_dump())}
+    )
+    candidate = DescriptionAdviceService(
+        store, limited, store.current_settings, lambda: now
+    ).prepare(report, fresh, lambda: store.binding_is_current(fresh))
+    assert candidate is None
+    assert len(calls) == 1
+    assert asked() == before
+    assert (
+        store.read(fresh.review_case_id)["state"],
+        store.read(fresh.review_case_id)["failure"],
+    ) == ("failed", "unavailable")
+    assert limited.daily_limits() == (
+        {
+            "task": "description_rewrite",
+            "limit": 1,
+            "reached_at": now,
+            "resumes_at": (day + 1) * 86_400,
+        },
+    )
+    if refused_before_attempt:
+        connection.execute("UPDATE reviewer_task_requests SET reached_at=?", (now + 1,))
+
+    def pending() -> list[tuple[str, int]]:
+        return connection.execute(
+            "SELECT review_case_id,retry FROM description_preparation_pending"
+        ).fetchall()
+
+    connection.execute("DELETE FROM description_preparation_pending")
+    assert limited.resume_after_daily_limits((day + 1) * 86_400 - 1) is False
+    assert pending() == []
+    assert limited.resume_after_daily_limits((day + 1) * 86_400) is True
+    assert pending() == ([] if refused_before_attempt else [(fresh.review_case_id, 1)])
+    connection.execute("DELETE FROM description_preparation_pending")
+    assert limited.resume_after_daily_limits((day + 2) * 86_400) is False
+    assert pending() == []
+    repository.close()

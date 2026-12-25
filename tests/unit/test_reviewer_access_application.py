@@ -1957,7 +1957,7 @@ def test_a_question_that_fails_before_it_is_sent_leaves_the_check_untaken() -> N
         operations.dispatch_description_rewrite()
 
 
-@pytest.mark.parametrize("failing", ["revision_is_current", "claim_hold"])
+@pytest.mark.parametrize("failing", ["revision_is_current", "at_limit", "claim_hold"])
 def test_a_question_whose_store_fails_as_it_is_handed_out_is_closed(
     failing: str,
 ) -> None:
@@ -1982,3 +1982,239 @@ def test_a_question_whose_store_fails_as_it_is_handed_out_is_closed(
     with pytest.raises(ReviewerAccessStoreError):
         operations.dispatch_cover_observation()
     assert [call[:2] for call in calls] == [("close", "anthropic")]
+
+
+# --- Daily limits (#2773) -----------------------------------------------------
+
+_DAY = 86_400
+
+
+def _limited_operations(
+    path: Any, *, cover: int = 2, description: int = 1
+) -> tuple[
+    ReviewerAccessOperations,
+    list[tuple[str, str, str]],
+    list[int],
+    list[tuple[str, int]],
+]:
+    """Covers and descriptions on Anthropic over a store file, each daily
+    limit the test's; the clock is the test's to move. Each lab question
+    records the count a fresh connection reads as it is sent."""
+    from mechanical_librarian.adapters.persistence.schema import _create_schema
+
+    database = path / "access.sqlite"
+    connection = sqlite3.connect(database, isolation_level=None)
+    _create_schema(connection)
+    calls: list[tuple[str, str, str]] = []
+    seen: list[tuple[str, int]] = []
+    now = [3 * _DAY + 100]
+
+    class _Counting(_Lab):
+        def _seen(self, task: str) -> None:
+            fresh = sqlite3.connect(database)
+            try:
+                (count,) = fresh.execute(
+                    "SELECT coalesce(sum(requests),0) FROM reviewer_task_requests "
+                    "WHERE task=?",
+                    (task,),
+                ).fetchone()
+            finally:
+                fresh.close()
+            seen.append((task, count))
+
+        def run(self, profile: bytes, *args: object) -> str:
+            self._seen("cover_observation")
+            return super().run(profile, *args)
+
+        def run_description(self, profile: bytes, *args: object) -> str:
+            self._seen("description_rewrite")
+            return super().run_description(profile, *args)
+
+    operations = ReviewerAccessOperations(
+        ReviewerAccessStore(connection),
+        openrouter_factory=lambda key, model: _OpenRouter(key, model, []),
+        lab_factory=cast(
+            "Any", lambda engine, key, model: _Counting(engine, key, model, calls)
+        ),
+        cover_daily_requests=cover,
+        description_daily_requests=description,
+        clock=lambda: now[0],
+    )
+    revision = 1
+    for task in ("cover_observation", "description_rewrite"):
+        revision = operations.configure_lab(
+            "anthropic", revision, "anthropic-key", "claude_sonnet", cast("Any", task)
+        ).revision
+    calls.clear()
+    return operations, calls, now, seen
+
+
+def _requests(operations: ReviewerAccessOperations) -> list[tuple[Any, ...]]:
+    store = cast("ReviewerAccessStore", operations._repository)
+    return store._connection.execute(
+        "SELECT task,day,requests,reached_at,resumed_at FROM reviewer_task_requests "
+        "ORDER BY task,day"
+    ).fetchall()
+
+
+def test_each_request_is_counted_and_committed_before_it_is_sent(
+    tmp_path: Any,
+) -> None:
+    """DP2, criterion 1: the count is committed before the question is sent,
+    so a fresh connection inside the request reads it, per task and UTC day;
+    the view says each limit."""
+    operations, calls, now, seen = _limited_operations(tmp_path)
+    assert (_ask(operations), _ask(operations), _ask(operations, "description")) == (
+        "{}",
+        "{}",
+        "{}",
+    )
+    assert seen == [
+        ("cover_observation", 1),
+        ("cover_observation", 2),
+        ("description_rewrite", 1),
+    ]
+    assert _requests(operations) == [
+        ("cover_observation", 3, 2, None, None),
+        ("description_rewrite", 3, 1, None, None),
+    ]
+    view = operations.read()
+    assert (view.cover_daily_requests, view.description_daily_requests) == (2, 1)
+    assert operations.daily_limits() == ()
+    assert [call[0] for call in calls].count("run") == 2
+
+
+def test_at_the_limit_nothing_is_sent_until_the_next_utc_midnight(
+    tmp_path: Any,
+) -> None:
+    """Criterion 2: at its limit a task's question is refused unsent and its
+    client closed, whichever service it is on; the other task still asks;
+    the refusal is recorded once, and the next UTC day asks again.
+
+    Negative control: below the limit the same question is sent."""
+    operations, calls, now, _seen = _limited_operations(tmp_path)
+    _ask(operations)
+    _ask(operations)
+    calls.clear()
+    with pytest.raises(ReviewerAccessApplicationError, match="^daily_limit$") as error:
+        _ask(operations)
+    assert error.value.identity is not None
+    assert error.value.identity[1] == "anthropic"
+    assert [call[:2] for call in calls] == [("close", "anthropic")]
+    reached = now[0]
+    resumes = 4 * _DAY
+    assert operations.daily_limits() == (
+        {
+            "task": "cover_observation",
+            "limit": 2,
+            "reached_at": reached,
+            "resumes_at": resumes,
+        },
+    )
+    now[0] += 60
+    with pytest.raises(ReviewerAccessApplicationError, match="^daily_limit$"):
+        _ask(operations)
+    assert _requests(operations)[0] == ("cover_observation", 3, 2, reached, None)
+    # One limit per task, across services.
+    operations.configure_openrouter(
+        expected_revision=operations.read().revision,
+        api_key="openrouter-key",
+        model="example/vision",
+    )
+    with pytest.raises(ReviewerAccessApplicationError, match="^daily_limit$"):
+        _ask(operations)
+    assert _ask(operations, "description") == "{}"
+    now[0] = resumes
+    assert operations.daily_limits() == ()
+    assert _ask(operations) == "{}"
+    assert _requests(operations)[1] == ("cover_observation", 4, 1, None, None)
+
+
+def test_a_raised_limit_lets_questions_through_the_same_day(tmp_path: Any) -> None:
+    """A limit the owner raises after a refusal is no longer shown, and the
+    next question is sent; a lowered one refuses at once."""
+    operations, _calls, now, _seen = _limited_operations(tmp_path)
+    _ask(operations)
+    _ask(operations)
+    with pytest.raises(ReviewerAccessApplicationError, match="^daily_limit$"):
+        _ask(operations)
+    raised = ReviewerAccessOperations(
+        operations._repository,
+        openrouter_factory=operations._openrouter_factory,
+        lab_factory=operations._lab_factory,
+        cover_daily_requests=3,
+        clock=lambda: now[0],
+    )
+    assert raised.daily_limits() == ()
+    assert _ask(raised) == "{}"
+    lowered = ReviewerAccessOperations(
+        operations._repository,
+        openrouter_factory=operations._openrouter_factory,
+        lab_factory=operations._lab_factory,
+        cover_daily_requests=1,
+        clock=lambda: now[0],
+    )
+    with pytest.raises(ReviewerAccessApplicationError, match="^daily_limit$"):
+        _ask(lowered)
+    assert [value["limit"] for value in lowered.daily_limits()] == [1]
+
+
+def test_a_count_the_store_cannot_keep_refuses_the_question_unsent(
+    tmp_path: Any,
+) -> None:
+    """A store fault while counting refuses the question as reviewer access
+    unavailable, nothing sent and its client closed."""
+    operations, calls, _now, _seen = _limited_operations(tmp_path)
+
+    def fault(*_args: object) -> bool:
+        raise ReviewerAccessStoreError("reviewer access is unavailable")
+
+    cast("Any", operations._repository).count_request = fault
+    with pytest.raises(
+        ReviewerAccessApplicationError, match="^reviewer_access_invalid$"
+    ):
+        _ask(operations)
+    assert [call[:2] for call in calls] == [("close", "anthropic")]
+
+
+def test_a_count_inside_a_callers_transaction_is_refused(tmp_path: Any) -> None:
+    """A count that would be lost with a caller's transaction is not kept:
+    the question is refused unsent."""
+    operations, calls, _now, _seen = _limited_operations(tmp_path)
+    store = cast("ReviewerAccessStore", operations._repository)
+    store._connection.execute("BEGIN")
+    with pytest.raises(
+        ReviewerAccessApplicationError, match="^reviewer_access_invalid$"
+    ):
+        _ask(operations)
+    store._connection.execute("ROLLBACK")
+    assert [call[:2] for call in calls] == [("close", "anthropic")]
+
+
+def test_a_paused_services_check_at_the_limit_is_refused_without_taking_it() -> None:
+    """While the cover limit holds, the paused service's due check is
+    refused unsent and stays due; once the limit lifts the check goes
+    through (#2279, #2773).
+
+    Negative control: without the limit the same check is taken."""
+    operations, calls, refusal, now = _paused_operations()
+    refusal[0] = "quota_exhausted"
+    with pytest.raises(OpenRouterReviewerError):
+        _ask(operations)
+    refusal[0] = None
+    now[0] = 4_600
+    store = cast("ReviewerAccessStore", operations._repository)
+    # The refused question was sent, so it was counted.
+    assert _requests(operations) == [("cover_observation", 0, 1, None, None)]
+    store._connection.execute("UPDATE reviewer_task_requests SET requests=5000")
+    calls.clear()
+    with pytest.raises(ReviewerAccessApplicationError, match="^daily_limit$"):
+        operations.dispatch_cover_observation()
+    assert [call[:2] for call in calls] == [("close", "anthropic")]
+    assert operations.paused_services()[0]["next_check_at"] == 4_600
+    assert [value["task"] for value in operations.daily_limits()] == [
+        "cover_observation"
+    ]
+    store._connection.execute("DELETE FROM reviewer_task_requests")
+    assert _ask(operations) == "{}"
+    assert operations.paused_services() == ()

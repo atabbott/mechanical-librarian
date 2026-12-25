@@ -1746,6 +1746,24 @@ class CoverConsiderationService:
                 asked=dispatched,
             )
         except Exception as error:
+            if (
+                dispatched
+                and not observed
+                and isinstance(error, ReviewerAccessApplicationError)
+            ):
+                # Reviewer access refused the question unsent, as at its
+                # daily limit (#2773): no answer, and nothing was asked.
+                return _ReviewerEvidence(
+                    replay_digest,
+                    None,
+                    "unavailable",
+                    {"attempts": [], "code": error.code},
+                    engine,
+                    model,
+                    profile,
+                    access_revision,
+                    replay_reference,
+                )
             if not dispatched or observed:
                 # Two ends of the contained process, and this layer owns both.
                 # Before dispatch, ``observe_cover_packet`` binds the packet,
@@ -2268,8 +2286,8 @@ class CoverConsiderationService:
             "reviewer_access_revision": value["reviewer_access_revision"],
             "reviewer_status": value["reviewer_status"],
             "reviewer_engine": value["reviewer_engine"],
-            # A question refused unsent while its service was paused is
-            # unavailable, and says why (#2279).
+            # A question refused unsent while its service was paused, or at
+            # its daily limit, is unavailable, and says why (#2279, #2773).
             "reviewer_failure_code": (
                 failure_code
                 if value["reviewer_engine"] in {"anthropic", "openai", "openrouter"}
@@ -2280,7 +2298,10 @@ class CoverConsiderationService:
                     )
                     or (
                         value["reviewer_status"] == "unavailable"
-                        and failure_code in CREDIT_REFUSALS
+                        and (
+                            failure_code in CREDIT_REFUSALS
+                            or failure_code == "daily_limit"
+                        )
                     )
                 )
                 else None

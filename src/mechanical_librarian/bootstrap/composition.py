@@ -265,6 +265,7 @@ from mechanical_librarian.application.review_web import (
 )
 from mechanical_librarian.application.reviewer_access import (
     ReviewerAccessOperations,
+    resuming_after_daily_limits,
 )
 from mechanical_librarian.application.reviewer_contracts import (
     description_reviewer_identity,
@@ -1830,22 +1831,25 @@ def create_review_pipeline(
             recovery_drain=recovery_cancel.set,
             recovery_resume=recovery_cancel.clear,
             on_stop=stopping.close,
-            background_wake=CoverTasteBackground(
-                _compose_cover_taste(
-                    taste_lease.store,
-                    artifact_store_path,
-                    review_configuration,
-                    reviewer_access,
-                ),
-                _compose_cover_taste_judge(
-                    taste_lease.judge_store,
-                    artifact_store_path,
-                    review_configuration,
-                    reviewer_access,
-                    reviewer_answers,
-                ),
-                CoverTasteSwitching(taste_lease.switching_store),
-            ).wake,
+            background_wake=resuming_after_daily_limits(
+                reviewer_access,
+                CoverTasteBackground(
+                    _compose_cover_taste(
+                        taste_lease.store,
+                        artifact_store_path,
+                        review_configuration,
+                        reviewer_access,
+                    ),
+                    _compose_cover_taste_judge(
+                        taste_lease.judge_store,
+                        artifact_store_path,
+                        review_configuration,
+                        reviewer_access,
+                        reviewer_answers,
+                    ),
+                    CoverTasteSwitching(taste_lease.switching_store),
+                ).wake,
+            ),
             background_close=taste_lease.close,
         )
         on_failure.pop_all()
@@ -3165,6 +3169,8 @@ def _compose_reviewer_access(
         ),
         taste_daily_requests=review.cover_taste_build_daily_requests,
         judge_daily_requests=review.cover_taste_judge_daily_requests,
+        cover_daily_requests=review.cover_observation_daily_requests,
+        description_daily_requests=review.description_rewrite_daily_requests,
     )
 
 

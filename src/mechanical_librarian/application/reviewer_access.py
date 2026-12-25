@@ -131,6 +131,8 @@ ReviewerAccessFailure = Literal[
     "access_changed",
     OpenRouterPublicFailure,
     "reviewer_access_invalid",
+    # A question refused unsent at its task's daily limit (#2773).
+    "daily_limit",
 ]
 
 
@@ -164,6 +166,21 @@ class ReviewerHold:
     reason: CreditRefusal
     refusals: int
     next_check_at: int
+
+
+# The tasks whose requests have a daily limit counted just before each is
+# sent (#2773); the taste tasks keep their own ceilings.
+LimitedTask = Literal["cover_observation", "description_rewrite"]
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewerDailyLimit:
+    """A limited task's day that refused a request: how many it sent, and
+    when the first was refused (#2773)."""
+
+    task: LimitedTask
+    requests: int
+    reached_at: int
 
 
 class ReviewerAccessRepository(Protocol):
@@ -200,6 +217,15 @@ class ReviewerAccessRepository(Protocol):
     ) -> None: ...
 
     def release_hold(self, engine: ReviewerEngine, revision: int, now: int) -> bool: ...
+
+    # The daily limits (#2773), per task and UTC day, in the ledger.
+    def count_request(self, task: LimitedTask, now: int, limit: int) -> bool: ...
+
+    def at_limit(self, task: LimitedTask, now: int, limit: int) -> bool: ...
+
+    def limits_reached(self, now: int) -> tuple[ReviewerDailyLimit, ...]: ...
+
+    def resume_limited_descriptions(self, now: int) -> bool: ...
 
 
 class OpenRouterClient(Protocol):
@@ -331,6 +357,9 @@ class ReviewerAccessView(_Closed):
     judge_mapping: OpenRouterTaskSelection | None = None
     judge_metadata: CoverModelMetadata | None = None
     judge_daily_requests: Annotated[StrictInt, Field(ge=1, le=50_000)] = 5_000
+    # The daily limits on cover comparisons and description rewrites (#2773).
+    cover_daily_requests: Annotated[StrictInt, Field(ge=1, le=50_000)] = 5_000
+    description_daily_requests: Annotated[StrictInt, Field(ge=1, le=50_000)] = 5_000
     # The measured judge (#1372 issue contract Q4, settled R5): the cover
     # reviewer's measured model.
     judge_recommendations: tuple[_OpenRouterModel, ...] = (
@@ -447,12 +476,19 @@ class ReviewerAccessOperations:
         lab_factory: LabFactory | None = None,
         taste_daily_requests: int = 8,
         judge_daily_requests: int = 5_000,
+        cover_daily_requests: int = 5_000,
+        description_daily_requests: int = 5_000,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        # The pause pace's clock (#2279), the one preparation reads.
+        # The pause pace's and the daily limits' clock (#2279, #2773), the
+        # one preparation reads.
         self._clock = clock
         self._taste_daily_requests = taste_daily_requests
         self._judge_daily_requests = judge_daily_requests
+        self._daily_requests: dict[LimitedTask, int] = {
+            "cover_observation": cover_daily_requests,
+            "description_rewrite": description_daily_requests,
+        }
         self._command_lock = RLock()
         self._changed: Callable[[], None] = lambda: None
         self._repository = repository
@@ -661,6 +697,8 @@ class ReviewerAccessOperations:
             judge_mapping=_openrouter(document.cover_taste_judge),
             judge_metadata=document.judge_metadata,
             judge_daily_requests=self._judge_daily_requests,
+            cover_daily_requests=self._daily_requests["cover_observation"],
+            description_daily_requests=self._daily_requests["description_rewrite"],
             description=(
                 description
                 or (
@@ -1273,7 +1311,7 @@ class ReviewerAccessOperations:
             )
         except Exception:
             raise ReviewerAccessApplicationError("unreachable", identity) from None
-        checked = self._hand_out(identity, paused, dispatch.close, expected)
+        checked = self._hand_out(identity, paused, dispatch.close, expected, task)
         return dispatch
 
     def _lab_dispatch(
@@ -1308,8 +1346,8 @@ class ReviewerAccessOperations:
         ) -> str:
             try:
                 return self._answer(
-                    selection.engine,
-                    revision,
+                    cast("LimitedTask", task),
+                    identity,
                     checked,
                     lambda: (
                         client.run_description(profile, instruction, packet, schema)
@@ -1321,7 +1359,7 @@ class ReviewerAccessOperations:
                 client.close()
 
         # `run` reads `checked` when it asks, after `_hand_out`.
-        checked = self._hand_out(identity, paused, client.close, expected)
+        checked = self._hand_out(identity, paused, client.close, expected, task)
         return ReviewerDispatch(
             revision, selection.engine, model, profile, run, client.close
         )
@@ -1418,12 +1456,15 @@ class ReviewerAccessOperations:
         paused: CreditRefusal | None,
         close: Callable[[], None],
         expected: tuple[int, str, str, bytes] | None,
+        task: ReviewerTask,
     ) -> bool:
         """Hand out a question that is built: refused, and closed, if access
         changed or it is not the question ``expected``; while its service is
         paused, it takes the due check now, so one that fails before it is
         sent never spends it, or is refused if another question took it.
-        Whether it is the check. A store that fails meanwhile closes it too."""
+        A check its task's daily limit would refuse is refused first, so it
+        never spends the check (#2773). Whether it is the check. A store that
+        fails meanwhile closes it too."""
         revision, engine = identity[0], cast("ReviewerEngine", identity[1])
         try:
             current = self._repository.revision_is_current(revision)
@@ -1436,6 +1477,22 @@ class ReviewerAccessOperations:
         if paused is None:
             return False
         now = int(self._clock())
+        limited = cast("LimitedTask", task)
+        try:
+            capped = cast(
+                "bool",
+                self._serialized(
+                    lambda: self._repository.at_limit(
+                        limited, now, self._daily_requests[limited]
+                    )
+                ),
+            )
+        except BaseException:
+            close()
+            raise
+        if capped:
+            close()
+            raise ReviewerAccessApplicationError("daily_limit", identity)
         try:
             claimed = cast(
                 "bool",
@@ -1453,14 +1510,32 @@ class ReviewerAccessOperations:
 
     def _answer(
         self,
-        engine: ReviewerEngine,
-        revision: int,
+        task: LimitedTask,
+        identity: tuple[int, str, str, bytes],
         checked: bool,
         ask: Callable[[], str],
     ) -> str:
-        """One question's answer: a credit refusal pauses the service (or, for
-        its check, paces it on), and any answer ends its pause. Recording is
-        best effort and never replaces the question's own outcome."""
+        """One question's answer. It is counted toward its task's daily limit
+        just before it is sent, and refused unsent at the limit, or when the
+        count cannot be kept (#2773). A credit refusal pauses the service (or,
+        for its check, paces it on), and any answer ends its pause. Recording
+        a pause is best effort and never replaces the question's own outcome."""
+        revision, engine = identity[0], cast("ReviewerEngine", identity[1])
+        try:
+            counted = cast(
+                "bool",
+                self._serialized(
+                    lambda: self._repository.count_request(
+                        task, int(self._clock()), self._daily_requests[task]
+                    )
+                ),
+            )
+        except Exception:
+            raise ReviewerAccessApplicationError(
+                "reviewer_access_invalid", identity
+            ) from None
+        if not counted:
+            raise ReviewerAccessApplicationError("daily_limit", identity)
         try:
             answer = ask()
         except OpenRouterReviewerError as error:
@@ -1514,6 +1589,36 @@ class ReviewerAccessOperations:
                 ),
             }
             for hold in holds
+        )
+
+    # --- Daily limits (#2773) ---------------------------------------------------
+
+    def daily_limits(self) -> tuple[dict[str, object], ...]:
+        """Each limited task at its daily limit today, and the UTC midnight
+        its questions resume at. A limit the owner has raised since a request
+        was refused is not shown."""
+        now = int(self._clock())
+        reached = cast(
+            "tuple[ReviewerDailyLimit, ...]",
+            self._serialized(lambda: self._repository.limits_reached(now)),
+        )
+        return tuple(
+            {
+                "task": value.task,
+                "limit": self._daily_requests[value.task],
+                "reached_at": value.reached_at,
+                "resumes_at": (now // 86_400 + 1) * 86_400,
+            }
+            for value in reached
+            if value.requests >= self._daily_requests[value.task]
+        )
+
+    def resume_after_daily_limits(self, now: int) -> bool:
+        """After a day the description limit refused requests on, ask once
+        more each description it left without advice; whether it did."""
+        return cast(
+            "bool",
+            self._serialized(lambda: self._repository.resume_limited_descriptions(now)),
         )
 
     def revision_is_current(self, revision: int) -> bool:
@@ -1576,6 +1681,16 @@ class ReviewerAccessOperations:
         checked: Callable[[], bool] = lambda: False,
     ) -> ReviewerDispatch:
         client = self._openrouter_factory(key, model)
+        identity = (
+            revision,
+            "openrouter",
+            model,
+            (
+                openrouter_cover_profile(model)
+                if task == "cover_observation"
+                else openrouter_profile(model)
+            ),
+        )
 
         def run(
             profile: bytes,
@@ -1586,8 +1701,8 @@ class ReviewerAccessOperations:
         ) -> str:
             try:
                 return self._answer(
-                    "openrouter",
-                    revision,
+                    cast("LimitedTask", task),
+                    identity,
                     checked(),
                     lambda: (
                         client.run_description(profile, instruction, packet, schema)
@@ -1599,17 +1714,28 @@ class ReviewerAccessOperations:
                 client.close()
 
         return ReviewerDispatch(
-            revision,
-            "openrouter",
-            model,
-            (
-                openrouter_cover_profile(model)
-                if task == "cover_observation"
-                else openrouter_profile(model)
-            ),
-            run,
-            client.close,
+            revision, "openrouter", model, identity[3], run, client.close
         )
+
+
+def resuming_after_daily_limits(
+    access: ReviewerAccessOperations,
+    wake: Callable[[int, Callable[[], object]], bool],
+) -> Callable[[int, Callable[[], object]], bool]:
+    """Preparation's background wake, first asking once more the
+    descriptions a passed day's limit left without advice (#2773). The
+    resume is retried at the next wake when it fails, and never holds up
+    the work after it."""
+
+    def resuming(now: int, changed: Callable[[], object] = lambda: None) -> bool:
+        try:
+            if access.resume_after_daily_limits(now):
+                changed()
+        except Exception:  # noqa: BLE001 - retried at the next wake
+            pass
+        return wake(now, changed)
+
+    return resuming
 
 
 def _cover_engine(
@@ -1655,6 +1781,8 @@ def _public_openrouter_failure(error: OpenRouterReviewerError) -> ReviewerAccess
 
 __all__ = [
     "CreditRefusal",
+    "LimitedTask",
+    "ReviewerDailyLimit",
     "ReviewerHold",
     "ReviewerAccessApplicationError",
     "ReviewerAccessOperations",
@@ -1667,6 +1795,7 @@ __all__ = [
     "ReviewerLabAccessView",
     "ReviewerEngineStatus",
     "recognised_engine",
+    "resuming_after_daily_limits",
     "OpenRouterRecommendation",
     "TasteJudgeClient",
 ]

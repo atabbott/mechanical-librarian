@@ -16,7 +16,9 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
 from mechanical_librarian.adapters.persistence.transactions import ConnectionScoped
 from mechanical_librarian.application.reviewer_access import (
     CreditRefusal,
+    LimitedTask,
     ReviewerAccessRepositoryError,
+    ReviewerDailyLimit,
     ReviewerHold,
 )
 from mechanical_librarian.domain.reviewer_access import (
@@ -335,6 +337,125 @@ class ReviewerAccessStore(ConnectionScoped):
                 raise
 
         return self._serialized(release)
+
+    # --- Daily limits (#2773) ---------------------------------------------------
+
+    def count_request(self, task: LimitedTask, now: int, limit: int) -> bool:
+        """Count one request of ``task`` on the UTC day of ``now``, in its own
+        committed transaction, just before it is sent; whether it may be sent.
+        At ``limit`` nothing is counted, and the day records when a request
+        was first refused."""
+        return self._limited(task, now, limit, count=True)
+
+    def at_limit(self, task: LimitedTask, now: int, limit: int) -> bool:
+        """Whether ``task`` is at ``limit`` today, recording the refusal of a
+        question that will not be sent; nothing is counted."""
+        return not self._limited(task, now, limit, count=False)
+
+    def _limited(self, task: LimitedTask, now: int, limit: int, *, count: bool) -> bool:
+        if (
+            task not in ("cover_observation", "description_rewrite")
+            or type(now) is not int
+            or now < 0
+            or type(limit) is not int
+            or limit < 1
+        ):
+            raise ReviewerAccessStoreError("reviewer access is invalid")
+
+        def limited() -> bool:
+            # A count inside a caller's transaction would be lost with it.
+            if self._connection.in_transaction:
+                raise ReviewerAccessStoreError("reviewer access is unavailable")
+            transaction = self._transaction("count_reviewer_request")
+            try:
+                transaction.begin()
+                day = now // 86_400
+                row = self._paused(
+                    "SELECT requests FROM reviewer_task_requests "
+                    "WHERE task=? AND day=?",
+                    (task, day),
+                ).fetchone()
+                allowed = (0 if row is None else row[0]) < limit
+                if allowed and count:
+                    self._paused(
+                        "INSERT INTO reviewer_task_requests(task,day,requests) "
+                        "VALUES(?,?,1) "
+                        "ON CONFLICT(task,day) DO UPDATE SET requests=requests+1",
+                        (task, day),
+                    )
+                elif not allowed:
+                    self._paused(
+                        "UPDATE reviewer_task_requests SET "
+                        "reached_at=COALESCE(reached_at,?) WHERE task=? AND day=?",
+                        (now, task, day),
+                    )
+                transaction.commit()
+                return allowed
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        return self._serialized(limited)
+
+    def limits_reached(self, now: int) -> tuple[ReviewerDailyLimit, ...]:
+        """Each limited task that refused a request on the UTC day of
+        ``now``: its count and when it was first refused."""
+
+        def read() -> tuple[ReviewerDailyLimit, ...]:
+            rows = self._paused(
+                "SELECT task,requests,reached_at FROM reviewer_task_requests "
+                "WHERE day=? AND reached_at IS NOT NULL ORDER BY task",
+                (now // 86_400,),
+            ).fetchall()
+            return tuple(ReviewerDailyLimit(*row) for row in rows)
+
+        return self._serialized(read)
+
+    def resume_limited_descriptions(self, now: int) -> bool:
+        """After the UTC midnight that ends a day the description limit
+        refused requests on, ask once more each current case whose
+        description failed unavailable from when it was first refused to that
+        midnight, and record the day as resumed; whether a day was."""
+
+        def resume() -> bool:
+            transaction = self._transaction("resume_limited_descriptions")
+            try:
+                transaction.begin()
+                days = self._paused(
+                    "SELECT day,reached_at FROM reviewer_task_requests "
+                    "WHERE task='description_rewrite' AND day<? "
+                    "AND reached_at IS NOT NULL AND resumed_at IS NULL ORDER BY day",
+                    (now // 86_400,),
+                ).fetchall()
+                cases: set[str] = set()
+                for day, reached_at in days:
+                    cases.update(
+                        case_id
+                        for (case_id,) in self._paused(
+                            "SELECT p.review_case_id FROM current_description_advice p "
+                            "JOIN description_advice_attempts a "
+                            "ON a.attempt_id=p.attempt_id "
+                            "WHERE a.state='failed' AND a.failure='unavailable' "
+                            "AND a.updated_at>=? AND a.updated_at<?",
+                            (reached_at, (day + 1) * 86_400),
+                        )
+                    )
+                    self._paused(
+                        "UPDATE reviewer_task_requests SET resumed_at=? "
+                        "WHERE task='description_rewrite' AND day=?",
+                        (max(now, reached_at), day),
+                    )
+                for case_id in sorted(cases):
+                    request_description_preparation(
+                        self._connection, now, review_case_id=case_id, retry=True
+                    )
+                transaction.commit()
+                return bool(days)
+            except BaseException:
+                transaction.rollback()
+                raise
+
+        return self._serialized(resume)
 
     def _paused(
         self, statement: str, parameters: tuple[object, ...] | dict[str, object]
