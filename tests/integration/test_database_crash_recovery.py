@@ -35,6 +35,9 @@ def stop(sql):
 repository._connection.set_trace_callback(stop)
 if sys.argv[2] in ('multi', 'spilled'):
     repository._connection.execute('BEGIN IMMEDIATE')
+    if sys.argv[2] == 'spilled':
+        # Journals the first page now, so the commit has no page left to journal.
+        repository._connection.execute('CREATE TABLE scratch (value)')
     repository._connection.execute('UPDATE review_preparation_scans SET updated_at=11')
     if sys.argv[2] == 'spilled':
         # Reading the table back through the one-page cache spills the last
@@ -194,17 +197,14 @@ def test_root_recovers_each_write_boundary_a_killed_write_leaves(
     assert set(tmp_path.iterdir()) == {path}
 
 
-def test_root_recovers_a_kill_after_a_commit_synced_a_segment_without_records(
-    tmp_path: Path,
-) -> None:
-    """A commit syncs the journal's last header even when no record follows it.
+def _commit_synced_last_header(path: Path) -> tuple[Path, Path, int]:
+    """Leave the journal a commit leaves when its last segment has no records.
 
-    A transaction larger than the page cache whose last changed page was already
-    spilled ends on such a header. The child is killed just before COMMIT; the
-    magic is then written over the zeroed one, which is the one journal write
-    the commit makes before it writes the database and deletes the journal.
+    The child is killed just before COMMIT with every changed page already
+    journaled. The magic is then written over the last, zeroed header, which is
+    the one journal write the commit makes before it writes the database and
+    deletes the journal. Returns the alias, the journal and that header's offset.
     """
-    path = tmp_path / "application.sqlite3"
     alias, journal = _crash(path, "spilled")
     data = bytearray(journal.read_bytes())
     header, sector, _ = _terminal_header(bytes(data))
@@ -212,6 +212,19 @@ def test_root_recovers_a_kill_after_a_commit_synced_a_segment_without_records(
     assert len(data) == header + sector
     data[header : header + 8] = data[:8]
     journal.write_bytes(data)
+    return alias, journal, header
+
+
+def test_root_recovers_a_kill_after_a_commit_synced_a_segment_without_records(
+    tmp_path: Path,
+) -> None:
+    """A commit syncs the journal's last header even when no record follows it.
+
+    A transaction larger than the page cache whose last changed page was already
+    spilled ends on such a header.
+    """
+    path = tmp_path / "application.sqlite3"
+    alias, journal, _ = _commit_synced_last_header(path)
     # SQLite itself rolls this state back.
     native = tmp_path / "native"
     native.mkdir()
@@ -325,7 +338,6 @@ def test_inert_journal_changed_after_admission_is_kept_and_refused(
         "padding",
         "count",
         "no_records_alone",
-        "no_records_then_more",
     ],
 )
 def test_journal_refusal_preserves_original_bytes_and_inodes(
@@ -346,12 +358,31 @@ def test_journal_refusal_preserves_original_bytes_and_inodes(
     elif fault == "count":
         data[8:12] = bytes.fromhex("ffffffff")
     else:
-        # A synced header without records is what a commit leaves at the end of
-        # a journal with earlier segments; SQLite writes it nowhere else.
         data[8:12] = bytes(4)
-        if fault == "no_records_alone":
-            del data[sector:]
+        del data[sector:]
     journal.write_bytes(data)
+    before = _snapshot((path, alias, journal))
+    with pytest.raises(MetadataReportError):
+        open_repository(path, recover_stale_bindings=True)
+    assert _snapshot((path, alias, journal)) == before
+    assert set(tmp_path.iterdir()) == {path, alias, journal}
+
+
+@pytest.mark.parametrize("more", ["empty_segment", "full_segment", "one_byte"])
+def test_a_segment_without_records_followed_by_more_refuses(
+    tmp_path: Path, more: str
+) -> None:
+    path = tmp_path / "application.sqlite3"
+    alias, journal, last = _commit_synced_last_header(path)
+    data = journal.read_bytes()
+    count, _, _, sector, size = struct.unpack(">5I", data[8:28])
+    segment = data[: sector + count * (size + 8)]
+    added = {
+        "empty_segment": data[last:],
+        "full_segment": segment,
+        "one_byte": bytes(1),
+    }[more]
+    journal.write_bytes(data + added)
     before = _snapshot((path, alias, journal))
     with pytest.raises(MetadataReportError):
         open_repository(path, recover_stale_bindings=True)
