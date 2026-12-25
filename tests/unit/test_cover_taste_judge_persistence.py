@@ -452,9 +452,10 @@ def test_changed_is_called_at_most_every_ten_seconds_and_when_a_pass_ends(
     library.repository.close()
 
 
-def test_the_background_lane_runs_a_due_build_before_any_judgement() -> None:
-    """One step per wake: a due build, else a taste switch retired or
-    admitted (#1372 PR 5), else at most one judgement."""
+def test_the_background_lane_withdraws_stale_switches_before_a_build() -> None:
+    """One step per wake (ADR-0095 K6, #2382): stale unwritten taste switches
+    are revoked first, before a due build; else a due build; else a taste
+    switch admitted (#1372 PR 5); else at most one judgement."""
     calls: list[str] = []
 
     class _Lane:
@@ -465,19 +466,67 @@ def test_the_background_lane_runs_a_due_build_before_any_judgement() -> None:
             calls.append(self.name)
             return self.ran
 
-    def lanes(build: bool, switch: bool) -> CoverTasteBackground:
-        return CoverTasteBackground(
+    class _Switching:
+        def __init__(self, retired: bool, admitted: bool) -> None:
+            self.retired, self.admitted = retired, admitted
+
+        def retire(self, _now: int) -> bool:
+            calls.append("retire")
+            return self.retired
+
+        def admit(self, _now: int) -> bool:
+            calls.append("admit")
+            return self.admitted
+
+    def wake(retired: bool, build: bool, admitted: bool) -> list[str]:
+        calls.clear()
+        changed: list[str] = []
+        ran = CoverTasteBackground(
             _Lane("build", build),  # type: ignore[arg-type]  # reason: wake-only lanes
             _Lane("judge", True),  # type: ignore[arg-type]  # reason: as above
-            _Lane("switch", switch),  # type: ignore[arg-type]  # reason: as above
-        )
+            _Switching(retired, admitted),  # type: ignore[arg-type]  # reason: as above
+        ).wake(1, lambda: changed.append("changed"))
+        assert ran
+        return [*calls, *changed]
 
-    assert lanes(True, True).wake(1)
-    assert calls == ["build"]
-    assert lanes(False, True).wake(1)
-    assert calls == ["build", "build", "switch"]
-    assert lanes(False, False).wake(1)
-    assert calls == ["build", "build", "switch", "build", "switch", "judge"]
+    # A due build waits for the withdrawal, which tells the browser.
+    assert wake(True, True, True) == ["retire", "changed"]
+    assert wake(False, True, True) == ["retire", "build"]
+    assert wake(False, False, True) == ["retire", "build", "admit", "changed"]
+    assert wake(False, False, False) == ["retire", "build", "admit", "judge"]
+
+
+def test_switching_retires_and_admits_as_separate_steps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`retire` only revokes and `admit` never revokes, and neither touches
+    the store until a qualification record exists (#2382)."""
+    from mechanical_librarian.application import cover_taste_switching
+
+    calls: list[str] = []
+
+    class _Store:
+        def retire_switches(self, _now: int, limit: int) -> int:
+            calls.append(f"retire {limit}")
+            return 1
+
+        def taste_switching(self) -> bool:
+            calls.append("switching")
+            return False
+
+    store = _Store()
+    switching = cover_taste_switching.CoverTasteSwitching(lambda: store)  # type: ignore[arg-type, return-value]  # reason: two-method store
+    assert not switching.retire(1)
+    assert not switching.admit(1)
+    assert calls == []
+
+    monkeypatch.setattr(
+        cover_taste_switching, "taste_replacement_record", lambda: object()
+    )
+    assert switching.retire(1)
+    assert calls == [f"retire {cover_taste_switching.RETIRE_LIMIT}"]
+    assert not switching.admit(1)
+    assert calls[1:] == ["switching"]
 
 
 def test_binding_admission_reaches_every_aggregate_store(tmp_path: Path) -> None:

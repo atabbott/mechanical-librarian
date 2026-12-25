@@ -23,6 +23,7 @@ from mechanical_librarian.application.metadata_report import PersistedStateRefus
 from mechanical_librarian.application.regenerate_derived import (
     regenerate_derived,
     upgrade_on_start,
+    wait_for_upgrade,
 )
 from mechanical_librarian.bootstrap.composition import (
     run_review_server,
@@ -106,13 +107,20 @@ def _data_volume() -> None:
 def _serve() -> None:
     signal.signal(signal.SIGTERM, _exit_on_container_stop)
     _data_volume()
-    waiting = upgrade_on_start(
-        SQLiteRegenerationStore(DATABASE, lambda: int(time.time())),
-        configuration=lambda: load_configuration_file(CONFIG),
-        grace_seconds=STOP_GRACE_SECONDS,
-    ) or set_aside_stores(DATA, grace_seconds=STOP_GRACE_SECONDS)
-    if waiting is not None:
-        serve_upgrade_waiting(CONFIG, HOST, PORT, waiting)
+    store = SQLiteRegenerationStore(DATABASE, lambda: int(time.time()))
+    # A reset's page hands back the owner's confirmation for one more attempt.
+    if not wait_for_upgrade(
+        lambda confirmation: (
+            upgrade_on_start(
+                store,
+                configuration=lambda: load_configuration_file(CONFIG),
+                grace_seconds=STOP_GRACE_SECONDS,
+                confirmation=confirmation,
+            )
+            or set_aside_stores(DATA, grace_seconds=STOP_GRACE_SECONDS)
+        ),
+        lambda waiting: serve_upgrade_waiting(CONFIG, HOST, PORT, waiting),
+    ):
         return
 
     def complete_store() -> bool:

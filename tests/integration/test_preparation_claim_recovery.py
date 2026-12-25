@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import cast
+from typing import TypeVar, cast
 
 import pytest
 
+from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -22,9 +23,14 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPipelineRepository,
     ReviewPreparationPipeline,
 )
+from mechanical_librarian.domain.owner_settings import (
+    OWNER_SETTINGS_SCHEMA,
+    OwnerSettingsDocument,
+)
 from tests.support.review_cases import _report
 
 _PRODUCER = "f" * 64
+_T = TypeVar("_T")
 
 
 @pytest.fixture
@@ -2068,3 +2074,484 @@ def test_guard_busy_retries_without_unknown_and_every_other_failure_settles_unkn
     for lane in lanes:
         lane.close()
     root.close()
+
+
+def _owner_settings(revision: int, *libraries: str) -> OwnerSettingsDocument:
+    return OwnerSettingsDocument.model_validate(
+        {
+            "schema_version": OWNER_SETTINGS_SCHEMA,
+            "revision": revision,
+            "connections": [{"name": "primary", "endpoint": "https://library.invalid"}],
+            "providers": [],
+            "libraries": [
+                {
+                    "name": name,
+                    "connection": "primary",
+                    "library_id": library_id,
+                    "media_kind": "ebook",
+                    "provider_connections": [],
+                    "mount": name,
+                }
+                for name, library_id in (
+                    ("fiction", "lib-1"),
+                    ("nonfiction", "lib-2"),
+                    ("other", "lib-3"),
+                )
+                if name in libraries
+            ],
+        }
+    )
+
+
+def _defer_addition_after_last_work(
+    root: SQLiteMetadataReportRepository,
+    *,
+    route: str,
+    earlier_run: bool,
+    still_paused: bool,
+) -> None:
+    before = ("fiction", "other") if earlier_run else ("fiction",)
+    # The configured libraries, as Settings stores them.
+    root._connection.execute(
+        "INSERT INTO owner_settings VALUES(1,1,?)",
+        (_canonical_json(_owner_settings(1, *before).model_dump()),),
+    )
+    root._connection.executemany(
+        "INSERT INTO owner_setting_secrets VALUES(?,?)",
+        (
+            ("connection.primary.key", "target-secret-1234"),
+            ("owner.password.verifier", "$argon2id$synthetic"),
+        ),
+    )
+    if earlier_run:
+        # A library added before the pause shows a run that started then.
+        assert root.request_library_addition("primary", "other", "lib-3", _PRODUCER, 3)
+    # An earlier process claimed the work and stopped before settling it.
+    assert root.claim_review_pipeline_action(4) is not None
+    # Preparation was paused and a library added much later, while nothing
+    # wrote a scan or work, so the addition was deferred at its own time.
+    root.set_review_pipeline_paused(True, 5)
+    if route == "settings":
+        root.owner_settings_store().write(
+            _owner_settings(2, *before, "nonfiction"), 1, (), accepted_at=50
+        )
+    else:
+        root._connection.execute(
+            "UPDATE owner_settings SET revision=2,document=? WHERE singleton=1",
+            (_canonical_json(_owner_settings(2, *before, "nonfiction").model_dump()),),
+        )
+        assert (
+            root.request_library_addition(
+                "primary", "nonfiction", "lib-2", _PRODUCER, 50
+            )
+            is None
+        )
+    if not still_paused:
+        root.set_review_pipeline_paused(False, 60)
+    assert root.deferred_library_additions() == (("primary", "nonfiction"),)
+    assert root._connection.execute(
+        "SELECT MAX(updated_at) FROM (SELECT updated_at FROM review_preparation_scans "
+        "UNION ALL SELECT updated_at FROM review_preparation_work)"
+    ).fetchone() == (4,)
+
+
+def _libraries_with_additions(
+    earlier_run: bool,
+) -> tuple[tuple[str, str, str, str], ...]:
+    return (
+        ("primary", "fiction", "lib-1", _PRODUCER),
+        ("primary", "nonfiction", "lib-2", _PRODUCER),
+        *((("primary", "other", "lib-3", _PRODUCER),) if earlier_run else ()),
+    )
+
+
+@pytest.mark.parametrize("still_paused", (True, False), ids=("paused", "resumed"))
+@pytest.mark.parametrize("earlier_run", (False, True), ids=("new_run", "earlier_run"))
+@pytest.mark.parametrize("route", ("settings", "request"))
+def test_recovery_keeps_an_addition_deferred_after_the_last_work_valid(
+    root: SQLiteMetadataReportRepository,
+    tmp_path: Path,
+    route: str,
+    earlier_run: bool,
+    still_paused: bool,
+) -> None:
+    """#2471: recovery keeps a later deferred addition and a valid presentation.
+
+    A library added in Settings, or requested directly, while preparation was
+    paused is stamped at its own time, later than any scan or work. Recovery returns the interrupted claim and
+    keeps the addition waiting, and the run it shows never moves back before
+    the addition: with no run before the pause it still starts at the
+    addition, and with an earlier run every row stays within it, so the
+    database opens again. Negative control: with recovery refreshing the
+    presentation at the latest scan or work time only, a run started by the
+    addition fails the run row's CHECK and recovery raises, and an earlier run
+    is committed older than the addition, so reopening the database fails.
+    """
+    _defer_addition_after_last_work(
+        root, route=route, earlier_run=earlier_run, still_paused=still_paused
+    )
+
+    root.recover_review_pipeline(_libraries_with_additions(earlier_run))
+    root.close()
+
+    # The database opens again, so what recovery committed is valid.
+    reopened = open_repository(tmp_path / "application.sqlite3")
+    try:
+        assert {
+            state
+            for (state,) in reopened._connection.execute(
+                "SELECT state FROM review_preparation_work"
+            )
+        } == {"queued"}
+        assert reopened.deferred_library_additions() == (("primary", "nonfiction"),)
+        started_at, run_updated_at = reopened._connection.execute(
+            "SELECT started_at,updated_at FROM review_preparation_presentation "
+            "WHERE row_id='run'"
+        ).fetchone()
+        assert started_at == (3 if earlier_run else 50)
+        # Resuming showed the run at its own later time, which recovery keeps.
+        assert run_updated_at == (50 if still_paused else 60)
+        earliest, last = reopened._connection.execute(
+            "SELECT MIN(updated_at),MAX(updated_at) "
+            "FROM review_preparation_presentation"
+        ).fetchone()
+        assert started_at <= earliest and last == run_updated_at
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("still_paused", (True, False), ids=("paused", "resumed"))
+@pytest.mark.parametrize("dormant", (False, True), ids=("start", "dormant"))
+@pytest.mark.parametrize("route", ("settings", "request"))
+def test_start_carries_on_with_an_addition_deferred_after_the_last_work(
+    root: SQLiteMetadataReportRepository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    dormant: bool,
+    still_paused: bool,
+) -> None:
+    """#2471: start recovers past a later deferred addition without latching.
+
+    The app restarts after a library was added while preparation was paused,
+    later than any scan or work. Plain start and dormant start then `admit`
+    both recover the interrupted claim without stopping preparation for
+    recovery: still paused, the addition keeps waiting; resumed, it is taken
+    in before the first claim. Negative control: with recovery refreshing the
+    presentation at the latest scan or work time only, plain start raises
+    "persistence", and dormant start latches recovery while still paused, so
+    this test fails for those cases.
+    """
+    import threading
+
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPreparationSupervisor,
+    )
+
+    path = tmp_path / "application.sqlite3"
+    _defer_addition_after_last_work(
+        root, route=route, earlier_run=False, still_paused=still_paused
+    )
+    pipeline = _pipeline(root, path)
+    pipeline._clock = lambda: 100
+    # The added library is configured now.
+    pipeline._libraries[("primary", "nonfiction")] = ("lib-2", _PRODUCER)
+    pipeline._observation_repository_factory = lambda: open_repository(
+        path, authority=root.authority, cross_thread=True
+    )
+    claimed = threading.Event()
+    additions_at_claim: list[tuple[tuple[str, str], ...]] = []
+
+    def claim(
+        repository: SQLiteMetadataReportRepository, _claimed_at: int
+    ) -> PipelineAction | None:
+        if not claimed.is_set():
+            additions_at_claim.append(repository.deferred_library_additions())
+            claimed.set()
+        return None
+
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "claim_review_pipeline_action", claim
+    )
+    supervisor = ReviewPreparationSupervisor(pipeline)
+    try:
+        if dormant:
+            supervisor.start_dormant()
+            supervisor.admit()
+            assert supervisor._startup_ready.wait(5)
+        else:
+            supervisor.start()
+        assert not supervisor.recovery_required
+        assert pipeline.recovery_incidents == ()
+        assert {
+            state
+            for (state,) in root._connection.execute(
+                "SELECT state FROM review_preparation_work"
+            )
+        } == {"queued"}
+        if still_paused:
+            assert root.deferred_library_additions() == (("primary", "nonfiction"),)
+        else:
+            assert claimed.wait(5)
+            assert additions_at_claim == [()]
+            assert root._connection.execute(
+                "SELECT state FROM review_preparation_scans "
+                "WHERE library_name='nonfiction'"
+            ).fetchone() == ("queued",)
+        assert not supervisor.recovery_required
+    finally:
+        supervisor.stop()
+
+
+_SCAN_REQUEST_CONTENTION_LOG = (
+    '{"code":"contention","event":"preparation_scan_request_contended",'
+    '"level":"warning"}'
+)
+
+
+@pytest.mark.parametrize("holder", ("writer", "reader"))
+def test_scheduled_scan_request_blocked_by_another_connection_retries_on_a_later_pass(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    holder: str,
+) -> None:
+    """#2463: a scheduled scan request that meets a held lock waits a pass.
+
+    From the scheduler's first scan request a second connection holds the
+    database. As a writer (BEGIN IMMEDIATE, RESERVED) it makes the request's
+    own BEGIN IMMEDIATE plainly busy with nothing begun. As a reader (an open
+    read transaction, SHARED, as a long Activity read holds), the request
+    begins and writes its rows, and its commit is busy, so the rows are rolled
+    back. Either is contention, not a persistence failure: start
+    and later scheduling passes leave the stored scans exactly as they were and
+    keep preparation running, and once the lock is released a later pass
+    requests the scan. Negative control: without the scheduler's catch of
+    ReviewPipelineScanRequestContention in `_schedule_due`, `start()` raises
+    and latches `recovery_required`, so this test fails at `start()`.
+    """
+    import threading
+    import time
+
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPreparationSupervisor,
+        pipeline_scan_id,
+    )
+
+    path = tmp_path / "application.sqlite3"
+    root = open_repository(path)
+    admission = OperationAdmission()
+    pipeline = _pipeline(root, path, admission=admission)
+    pipeline._discover = lambda *_: (1, "a" * 64, ())
+    pipeline._observation_repository_factory = lambda: open_repository(
+        path, authority=root.authority, cross_thread=True
+    )
+    blocker = sqlite3.connect(
+        path, timeout=0, isolation_level=None, check_same_thread=False
+    )
+    blocking = threading.Lock()
+    attempts = threading.Semaphore(0)
+    blocked_attempts: list[bool] = []
+    original_request = SQLiteMetadataReportRepository.request_review_scan
+    original_claim = SQLiteMetadataReportRepository.claim_review_pipeline_action
+
+    def short_timeout_while_blocked(
+        repository: SQLiteMetadataReportRepository, call: Callable[[], _T]
+    ) -> tuple[bool, _T]:
+        with blocking:
+            blocked = blocker.in_transaction
+        connection = repository._connection
+        (timeout,) = connection.execute("PRAGMA busy_timeout").fetchone()
+        # Only an attempt the blocker holds waits 1 ms instead of the production
+        # busy timeout, so it contends at once.
+        if blocked:
+            connection.execute("PRAGMA busy_timeout=1")
+        try:
+            return blocked, call()
+        finally:
+            connection.execute(f"PRAGMA busy_timeout={timeout}")
+
+    def request(
+        repository: SQLiteMetadataReportRepository,
+        *args: object,
+        **kwargs: object,
+    ) -> object:
+        with blocking:
+            if not blocked_attempts:
+                # Another connection takes the database just as the first
+                # scan is scheduled.
+                if holder == "writer":
+                    blocker.execute("BEGIN IMMEDIATE")
+                else:
+                    blocker.execute("BEGIN")
+                    blocker.execute(
+                        "SELECT count(*) FROM review_preparation_scans"
+                    ).fetchone()
+            blocked_attempts.append(blocker.in_transaction)
+        try:
+            return short_timeout_while_blocked(
+                repository,
+                lambda: original_request(repository, *args, **kwargs),  # type: ignore[arg-type]
+            )[1]
+        finally:
+            attempts.release()
+
+    def claim(
+        repository: SQLiteMetadataReportRepository, claimed_at: int
+    ) -> PipelineAction | None:
+        return short_timeout_while_blocked(
+            repository, lambda: original_claim(repository, claimed_at)
+        )[1]
+
+    monkeypatch.setattr(SQLiteMetadataReportRepository, "request_review_scan", request)
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "claim_review_pipeline_action", claim
+    )
+    before = _preparation_rows(root)
+    assert before[0] == ()  # no scan yet, so the library is due at once
+    supervisor = ReviewPreparationSupervisor(
+        pipeline, polling_interval_seconds=60, clock=lambda: int(time.time())
+    )
+    released = False
+    try:
+        supervisor.start()
+        # The start pass and at least one `_run` pass both met the lock.
+        for _ in range(2):
+            assert attempts.acquire(timeout=10)
+        assert blocked_attempts[:2] == [True, True]
+        assert not pipeline.recovery_required
+        assert pipeline.recovery_incidents == ()
+        with blocking:
+            # The failed attempts left the stored scans exactly as they were.
+            assert _preparation_rows(root) == before
+            blocker.execute("ROLLBACK")
+            released = True
+        scan_id = pipeline_scan_id("primary", "fiction")
+        deadline = time.monotonic() + 10
+        while not root._connection.execute(
+            "SELECT 1 FROM review_preparation_scans WHERE scan_id=?", (scan_id,)
+        ).fetchone():
+            assert time.monotonic() < deadline, "the scan was never requested"
+            assert not pipeline.recovery_required
+            time.sleep(0.05)
+        assert not pipeline.recovery_required
+        assert pipeline.recovery_incidents == ()
+    finally:
+        if not released:
+            with blocking:
+                blocker.execute("ROLLBACK")
+        supervisor.stop()
+        blocker.close()
+        root.close()
+    assert False in blocked_attempts
+    lines = capsys.readouterr().err.splitlines()
+    assert lines.count(_SCAN_REQUEST_CONTENTION_LOG) >= 2
+    assert set(lines) <= {_SCAN_REQUEST_CONTENTION_LOG, _CONTENTION_LOG}
+
+
+_SCAN_REQUEST_FAULTS = (
+    "busy",
+    "busy_snapshot",
+    "locked",
+    "ioerr",
+    "busy_unreleased_scope",
+    "busy_open_connection_transaction",
+)
+
+
+@pytest.mark.parametrize("fault", _SCAN_REQUEST_FAULTS, ids=_SCAN_REQUEST_FAULTS)
+def test_only_released_plain_busy_scan_request_skips_and_every_other_failure_latches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fault: str,
+) -> None:
+    """#2463: only a released plain SQLITE_BUSY scheduled request is contention.
+
+    Every other failure of the scheduler's scan request, or one whose rollback
+    cannot be proven released, still stops preparation for recovery at start.
+    Negative control: with the busy case also latching, the ``busy`` case fails.
+    """
+    from mechanical_librarian.adapters.persistence.transactions import (
+        TransactionScope,
+    )
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPreparationSupervisor,
+    )
+
+    codes = {
+        "busy_snapshot": sqlite3.SQLITE_BUSY_SNAPSHOT,
+        "locked": sqlite3.SQLITE_LOCKED,
+        "ioerr": sqlite3.SQLITE_IOERR,
+    }
+    contended = fault == "busy"
+    path = tmp_path / "application.sqlite3"
+    root = open_repository(path)
+    pipeline = _pipeline(root, path)
+    pipeline._observation_repository_factory = lambda: open_repository(
+        path, authority=root.authority, cross_thread=True
+    )
+
+    def request_scope(scope: TransactionScope) -> bool:
+        return scope._savepoint.startswith("request_review_scan_")
+
+    def failure() -> sqlite3.OperationalError:
+        error = sqlite3.OperationalError("database is locked")
+        error.sqlite_errorcode = codes.get(fault, sqlite3.SQLITE_BUSY)
+        return error
+
+    original_begin = TransactionScope.begin
+    started = TransactionScope.started
+
+    def begin(scope: TransactionScope) -> None:
+        if request_scope(scope):
+            if fault == "busy_open_connection_transaction":
+                # The scope never started, but its connection is still inside
+                # a transaction, so the release cannot be proven.
+                scope._connection.execute("BEGIN")
+                raise failure()
+            if fault != "busy_unreleased_scope":
+                raise failure()
+        original_begin(scope)
+
+    def unreleased(scope: TransactionScope) -> bool:
+        return True if request_scope(scope) else started.fget(scope)
+
+    original_request = SQLiteMetadataReportRepository.request_review_scan
+
+    def request(
+        repository: SQLiteMetadataReportRepository, *args: object, **kwargs: object
+    ) -> object:
+        if fault == "busy_unreleased_scope":
+            # The request itself fails busy after its scope began, and the
+            # rollback cannot be shown to have released it.
+            def raise_busy(*_: object, **__: object) -> None:
+                raise failure()
+
+            monkeypatch.setattr(
+                type(repository._review_scans),
+                "_request_review_scan_unpaused",
+                raise_busy,
+            )
+        return original_request(repository, *args, **kwargs)  # type: ignore[arg-type]
+
+    before = _preparation_rows(root)
+    monkeypatch.setattr(TransactionScope, "begin", begin)
+    monkeypatch.setattr(SQLiteMetadataReportRepository, "request_review_scan", request)
+    if fault == "busy_unreleased_scope":
+        monkeypatch.setattr(TransactionScope, "started", property(unreleased))
+    supervisor = ReviewPreparationSupervisor(pipeline, polling_interval_seconds=60)
+    try:
+        if contended:
+            supervisor.start()
+        else:
+            with pytest.raises(ReviewPipelineError):
+                supervisor.start()
+        assert pipeline.recovery_required is not contended
+    finally:
+        supervisor.stop()
+        monkeypatch.undo()
+        assert _preparation_rows(root) == before
+        root.close()
+    err = capsys.readouterr().err
+    assert (_SCAN_REQUEST_CONTENTION_LOG in err) is contended

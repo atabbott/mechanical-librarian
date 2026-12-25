@@ -191,7 +191,9 @@ class SQLiteProviderRecoveryStore:
         except ProviderRecoveryStoreError:
             connection.close()
             raise
-        except (sqlite3.Error, OverflowError) as error:
+        # UnicodeError: SQLite's complaint about a damaged schema quotes it,
+        # and the quoted bytes need not be UTF-8.
+        except (sqlite3.Error, OverflowError, UnicodeError) as error:
             connection.close()
             raise ProviderRecoveryStoreError(
                 "provider recovery database is unavailable or incompatible"
@@ -988,8 +990,6 @@ class SQLiteProviderRecoveryStore:
                     now,
                     failure=failure,
                     deferred=failure in DEFERRED_RECOVERY_FAILURES,
-                    lengthens=failure in {"rate_limited", "transient"}
-                    and retry_after is not None,
                 )
                 return
         except ProviderRecoveryStoreError:
@@ -1000,13 +1000,7 @@ class SQLiteProviderRecoveryStore:
             ) from error
 
     def _observe_failure(
-        self,
-        observed: ProviderRecovery,
-        now: int,
-        *,
-        failure: str,
-        deferred: bool,
-        lengthens: bool = False,
+        self, observed: ProviderRecovery, now: int, *, failure: str, deferred: bool
     ) -> None:
         with self._rollback_on_failure(ProviderRecoveryError):
             self._connection.execute("BEGIN IMMEDIATE")
@@ -1042,65 +1036,45 @@ class SQLiteProviderRecoveryStore:
                     return
                 if observed.state == "waiting" and current[1] == "waiting":
                     if not deferred:
-                        # A source that names a later time than the scope's
-                        # wait lengthens it, keeping its attempt; it never
-                        # brings a scheduled retry forward (#2432).
-                        due = observed.next_eligible_at
-                        if (
-                            not lengthens
-                            or due is None
-                            or current[3] is None
-                            or due <= current[3]
-                        ):
-                            self._connection.execute("COMMIT")
-                            return
-                        successor = ProviderRecovery(
-                            observed.connection,
-                            observed.adapter,
-                            observed.scope,
-                            observed.generation,
-                            "waiting",
-                            current[2],
-                            due,
+                        self._connection.execute("COMMIT")
+                        return
+                    deadline = observed.next_eligible_at
+                    if deadline is None:
+                        raise ProviderRecoveryStoreError(
+                            "provider recovery observation is invalid"
                         )
-                    else:
-                        deadline = observed.next_eligible_at
-                        if deadline is None:
-                            raise ProviderRecoveryStoreError(
-                                "provider recovery observation is invalid"
-                            )
-                        identity = (
-                            observed.connection,
-                            observed.adapter,
-                            observed.scope,
-                            observed.generation,
-                        )
-                        if (
-                            current[2] > 0
-                            and deadline <= current[3]
-                            and self._connection.execute(
-                                "SELECT 1 FROM provider_recovery_events INDEXED BY provider_recovery_events_scope_latest "
-                                "WHERE connection=? AND adapter=? AND scope=? AND generation=? "
-                                "AND job_attempt IS NULL AND outcome IN ('transient','rate_limited') "
-                                "AND sequence>(SELECT COALESCE(MAX(sequence),0) FROM provider_recovery_events "
-                                "INDEXED BY provider_recovery_events_scope_latest WHERE connection=? "
-                                "AND adapter=? AND scope=? AND generation=? AND job_attempt IS NULL "
-                                "AND state='recovered') LIMIT 1",
-                                (*identity, *identity),
-                            ).fetchone()
-                            is not None
-                        ):
-                            self._connection.execute("COMMIT")
-                            return
-                        successor = ProviderRecovery(
-                            observed.connection,
-                            observed.adapter,
-                            observed.scope,
-                            observed.generation,
-                            "waiting",
-                            current[2],
-                            current[3],
-                        ).defer(now=now, retry_after=deadline - now)
+                    identity = (
+                        observed.connection,
+                        observed.adapter,
+                        observed.scope,
+                        observed.generation,
+                    )
+                    if (
+                        current[2] > 0
+                        and deadline <= current[3]
+                        and self._connection.execute(
+                            "SELECT 1 FROM provider_recovery_events INDEXED BY provider_recovery_events_scope_latest "
+                            "WHERE connection=? AND adapter=? AND scope=? AND generation=? "
+                            "AND job_attempt IS NULL AND outcome IN ('transient','rate_limited') "
+                            "AND sequence>(SELECT COALESCE(MAX(sequence),0) FROM provider_recovery_events "
+                            "INDEXED BY provider_recovery_events_scope_latest WHERE connection=? "
+                            "AND adapter=? AND scope=? AND generation=? AND job_attempt IS NULL "
+                            "AND state='recovered') LIMIT 1",
+                            (*identity, *identity),
+                        ).fetchone()
+                        is not None
+                    ):
+                        self._connection.execute("COMMIT")
+                        return
+                    successor = ProviderRecovery(
+                        observed.connection,
+                        observed.adapter,
+                        observed.scope,
+                        observed.generation,
+                        "waiting",
+                        current[2],
+                        current[3],
+                    ).defer(now=now, retry_after=deadline - now)
             self._connection.execute(
                 "INSERT INTO provider_recovery_members(connection,adapter,scope) VALUES(?,?,?) ON CONFLICT DO NOTHING",
                 (observed.connection, observed.adapter, observed.scope),

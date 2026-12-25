@@ -472,8 +472,11 @@ class ProviderRecoveryActivation:
                     delays.setdefault((job.adapter, outcome), set()).add(
                         failures[job.connection][1]
                     )
+            # The store counts a hold from when this row was written, but the
+            # pacer read it now, so a late drain adds the time since.
+            elapsed = max(0, self._clock() - created_at)
             holds = {
-                key: seconds
+                key: min(86_400, seconds + elapsed)
                 for key, found in sorted(delays.items())
                 if len(found) == 1 and type(seconds := next(iter(found))) is int
             }

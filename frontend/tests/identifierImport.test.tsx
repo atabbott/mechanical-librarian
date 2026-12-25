@@ -261,7 +261,7 @@ describe('Import identifiers in Settings › Libraries', () => {
     ).toEqual([
       'Row 6Matches no work in this library',
       'Row 9Matches more than one work. Use the item ID or a longer path.',
-      'Row 13Needs an ISBN of 10 or 13 digits with a matching check digit',
+      'Row 13Needs an ISBN of 10 digits, or 13 starting 978 or 979, with a matching check digit',
       'Row 17This is an ASIN, and an ebook needs an ISBN',
       'Row 20Matches no work in this library',
     ])

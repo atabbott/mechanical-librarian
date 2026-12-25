@@ -68,12 +68,15 @@ ENTRY_POINTS = {
     # dispatch (straight-line wiring). 113 since #2155 passes the command's
     # configuration callable to the run on start (one straight-line line).
     # 114 since #2202 sets stores of another schema aside after the upgrade:
-    # one import and one call (straight-line wiring). 138 since #2379 prints
-    # one line instead of a traceback for unreadable settings, an unrecognised
-    # volume and a /data the container's user does not own: imports, four
-    # except clauses, one exception class and the volume check's try (the
-    # lines themselves live in interfaces/cli/regenerate.py).
-    "container.py": 138,
+    # one import and one call (straight-line wiring). 121 since #2156 hands
+    # the upgrade and the waiting page to wait_for_upgrade, which gives a
+    # reset's confirmation one more attempt: one import, the store named once
+    # and two lambdas (straight-line wiring).
+    # 145 since #2379 prints one line instead of a traceback for unreadable
+    # settings, an unrecognised volume and a /data the container's user does
+    # not own: imports, four except clauses, one exception class and the
+    # volume check's try (the lines live in interfaces/cli/regenerate.py).
+    "container.py": 145,
     "container_health.py": 110,
 }
 CEILING = {
@@ -156,10 +159,20 @@ CEILING = {
     # _compose_review_generation, instead of its own copy. Then +3 since
     # #2432 passes each source's Retry-After hold to the stages and the
     # recovery activation: one import and two keywords, no decision added.
-    # 3273 since #2386's _file_mode_configuration names a missing file for
+    # Then +17 since #2156 builds a reset's confirmation for the waiting page from
+    # the listener's owner password, stops the server through the dispatcher
+    # and returns the confirmed digest, in serve_upgrade_waiting: three
+    # imports, one constructor call, the dispatcher named once and one
+    # return. It adds three conditional expressions, which the measure does
+    # not count as decisions: the hash file in file mode or none in store
+    # mode, a reset's confirmation or the plain reason as the page, and the
+    # confirmed digest or None as the return. It also adds one closure, the
+    # lambda that stops the server through the dispatcher. Each picks or
+    # passes a value already decided elsewhere, so we count them as wiring.
+    # 3290 since #2386's _file_mode_configuration names a missing file for
     # the four by-hand commands and #2380 opens review-activity's recovery
     # store read-only: one helper, one keyword (straight-line wiring).
-    "composition.py": 3273,
+    "composition.py": 3290,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {

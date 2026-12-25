@@ -71,6 +71,11 @@ DAY = 86400
 REFUSED = (CatalogueError, ProviderRecoveryStoreError, MetadataReportError, OSError)
 # The provider-response, reviewer-answer and cover-download stores (#2244).
 CACHES = [store for store in PATHS if store not in COPIED]
+# Each store's own refusal; every other store's is a `MetadataReportError`.
+_REFUSAL: dict[str, type[Exception]] = {
+    "catalogue": CatalogueError,
+    "provider_recovery": ProviderRecoveryStoreError,
+}
 
 
 def _open(store: str, path: Path) -> None:
@@ -229,6 +234,36 @@ def test_any_other_store_is_left_for_its_opener_unchanged(
     if spoil is not _foreign_owner:
         with pytest.raises(REFUSED):
             _open(store, path)
+
+
+@pytest.mark.parametrize("store", list(PATHS))
+def test_a_store_whose_schema_text_is_not_utf8_is_left_and_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str
+) -> None:
+    """One damaged bit in the schema's own text: SQLite can no longer read
+    the schema, and its complaint quotes bytes that are not UTF-8."""
+    data = _volume(tmp_path)
+    path = _build(data, store, "exact")
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA journal_mode=DELETE")
+    (statement,) = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid DESC"
+    ).fetchone()
+    connection.close()
+    content = bytearray(path.read_bytes())
+    content[content.index(statement.encode()) + len("CREATE ") + 1] ^= 0x80
+    path.write_bytes(bytes(content))
+    before = _snapshot(data)
+
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+    assert _events(capsys) == []
+    # Its opener refuses it as it refuses any damage it can read: a cache's
+    # refusal degrades the server to live requests, any other store's is the
+    # refusal Upgrades documents for it.
+    with pytest.raises(_REFUSAL.get(store, MetadataReportError)):
+        _open(store, path)
+    assert _snapshot(data) == before
 
 
 # A table of each store's file with a CHECK constraint: one row fails it, one

@@ -38,7 +38,7 @@ chosen, and one of these settings:
   Otherwise Policy will not turn Automatic on for that option, and the Policy
   page says Automatic is not offered.
 - Ask me offers you every eligible choice. The field joins Attention only when
-  a real choice remains.
+  a real choice remains. ASIN has one [exception](#identifiers).
 - Ignore leaves the field unchanged. Its proposals are marked
   `policy_ignored`, with no Attention row and no automatic decision.
 - Not supported leaves the explicit-content flag unchanged. It is fixed while
@@ -371,6 +371,9 @@ Novel" or "Saga 4". A series name is stated when the book's series field, a
 source or a proposed series gives it. Other wording is left alone, so "A Tale
 of Saga" can still be written.
 
+An empty subtitle from one source, which nothing in the file confirms, does
+not ask, even when it repeats the title or restates the series.
+
 A confirmed title and subtitle split needs `title_layout` and `subtitle` both
 Automatic, each with a current decision and write permission. One request
 writes the pair, and both read-backs must match. A partial or uncertain result
@@ -379,13 +382,16 @@ is read back and settled like any interrupted write.
 ## Series
 
 Automatic series fills empty fields only and keeps existing memberships. One
-metadata source can tie the series to the work. A missing number stays missing.
+metadata source can tie the series to the work. A missing or blank number stays
+missing.
 Malformed chosen evidence, or a failed lookup it depends on, makes Automatic
 abstain. Unrelated sources cannot veto. When exactly one source's list contains
 each other proposal as a compatible subset, it may be chosen, also in Ask me,
 with its exact order and values. Sources that list the same series with the
 same numbers in different orders give one list, in the order most of them give;
-on a tie, the same order is kept on every read. Other lists are never merged.
+on a tie, the same order is kept on every read. A list that only reorders the
+current series and numbers keeps the current value. Other lists are never
+merged.
 Leading articles and a trailing `Series` or `Trilogy` follow the series name
 rules. Known positions must agree exactly or as unsigned decimals. Names are
 never fuzzy-matched, sources never ranked and numbers never guessed. The
@@ -410,6 +416,7 @@ and day precision survive both date options, the write and later reads.
 
 For audiobooks, publication means original work publication. Recording release,
 copyright and edition dates do not vote. Year-only has no automatic effect.
+An audiobook that has a publication date keeps it without asking.
 Publisher fills; imprint does not. Publisher and imprint roles are compared
 separately and real conflicts stay visible.
 
@@ -490,6 +497,10 @@ Audiobook ASIN and ISBN operations need a confirmed link to the recording and
 valid canonical values. ASIN fills only under `preserve_exact`. An audiobook
 ISBN is not publisher-verified. Evidence also lists identifiers that do not
 vote, with their source and state. They never confirm a value.
+
+An empty ebook ISBN does not ask when sources offer two or more editions'
+ISBNs and the file does not single one out. An audiobook ASIN that a source
+confirms for the recording is kept without asking, even under Ask me.
 
 ## Cover
 
@@ -639,6 +650,9 @@ Attention holds only what you can improve:
   do
 - a destructive action that needs your permission
 - a pinned field whose value changed in Audiobookshelf
+
+A value only one source proposes, with nothing to confirm it, does not ask.
+A choice that does not ask stays yours on the work's page.
 
 A work written in the last 30 days keeps its case when nothing is left to
 decide; it joins Attention only for a pinned field whose value changed.

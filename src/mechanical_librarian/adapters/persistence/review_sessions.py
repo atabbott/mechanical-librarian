@@ -158,7 +158,9 @@ class SQLiteReviewSessionRepository:
             if created_identity is not None:
                 _unlink_created(path, created_identity)
             raise
-        except (OSError, sqlite3.Error) as error:
+        # UnicodeError: SQLite's complaint about a damaged schema quotes it,
+        # and the quoted bytes need not be UTF-8.
+        except (OSError, sqlite3.Error, UnicodeError) as error:
             if connection is not None:
                 connection.close()
             if created_identity is not None:

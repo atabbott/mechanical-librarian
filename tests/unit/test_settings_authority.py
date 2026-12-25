@@ -718,3 +718,33 @@ def test_bootstrap_predecessor_and_invalid_modes_fail_closed(
         load_review_bootstrap(path)
     assert path.read_bytes() == payload
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("read_only", [True, 1, 1.0], ids=["true", "1", "1.0"])
+def test_a_bootstrap_mount_is_read_only_by_the_boolean_alone(
+    tmp_path: Path, read_only: object
+) -> None:
+    """A mount's `read_only` is the constant `true`, and 1 == True."""
+    path = tmp_path / "bootstrap.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": REVIEW_BOOTSTRAP_SCHEMA,
+                "canonical_origin": "http://review.test",
+                "mounts": [
+                    {
+                        "name": "books",
+                        "container_path": "/synthetic/books",
+                        "service_path": "/synthetic/library/books",
+                        "read_only": read_only,
+                    }
+                ],
+            }
+        )
+    )
+    path.chmod(0o600)
+    if read_only is True:
+        assert load_review_bootstrap(path).mounts[0].read_only is True
+    else:
+        with pytest.raises(ConfigurationError, match="bootstrap"):
+            load_review_bootstrap(path)

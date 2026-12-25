@@ -8,8 +8,6 @@ from pathlib import Path
 from typing import Annotated, Final, Literal, TypeVar
 
 from pydantic import (
-    BaseModel,
-    ConfigDict,
     Field,
     StrictStr,
     ValidationError,
@@ -30,6 +28,7 @@ from mechanical_librarian.application.configuration import (
 from mechanical_librarian.domain.owner_settings import SettingsView
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from mechanical_librarian.infrastructure.configuration import (
+    _Closed,
     _read_regular,
     _reject_number,
     _unique_object,
@@ -40,10 +39,6 @@ ReviewBootstrapSchemaVersion = Literal["review-bootstrap-v2"]
 REVIEW_BOOTSTRAP_SCHEMA: Final[ReviewBootstrapSchemaVersion] = "review-bootstrap-v2"
 
 _Configuration = TypeVar("_Configuration")
-
-
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
 
 
 class BootstrapMount(_Closed):

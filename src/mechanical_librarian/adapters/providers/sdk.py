@@ -205,6 +205,7 @@ class BoundedProviderSession:
         self._responses = responses
         self._live_at_us = -1
         self.attempt_count = 0
+        self._live_dispatches = 0
         self.retry_count = 0
         self.remaining_response_bytes = bounds.aggregate_response_bytes
         self._attempt_records: list[ProviderAttemptRecord] = []
@@ -333,6 +334,7 @@ class BoundedProviderSession:
         for retry_index in range(self._bounds.attempts_per_request):
             started = self._clocks.clock()
             attempts_before_dispatch = self.attempt_count
+            live_before_dispatch = self._live_dispatches
             try:
                 value = self._request_once(
                     url,
@@ -410,17 +412,17 @@ class BoundedProviderSession:
                     kind = {"http_429": "rate_limited", "http_503": "transient"}.get(
                         error.category
                     )
-                    if (
-                        self._pacer is not None
-                        and kind is not None
-                        and error.retry_after is not None
-                        and (
+                    # The newest answer of a kind replaces the earlier hold,
+                    # so one that names no such wait clears it.
+                    if self._pacer is not None and kind is not None:
+                        if error.retry_after is not None and (
                             error.retry_after > IN_REQUEST_RETRY_AFTER_SECONDS
                             if kind == "transient"
                             else error.retry_after >= 1
-                        )
-                    ):
-                        self._pacer.note_retry_after(error.retry_after, kind=kind)
+                        ):
+                            self._pacer.note_retry_after(error.retry_after, kind=kind)
+                        else:
+                            self._pacer.clear_retry_after(kind)
                     raise
                 try:
                     self._clocks.sleep(delay)
@@ -453,6 +455,13 @@ class BoundedProviderSession:
                 delay=None,
                 outcome="response_received",
             )
+            # A source that answered has no wait left for recovery to honour;
+            # a kept answer served without asking it changes nothing.
+            if (
+                self._pacer is not None
+                and self._live_dispatches != live_before_dispatch
+            ):
+                self._pacer.clear_retry_after()
             return value
         raise ProviderFailure(ProviderStatus.UNAVAILABLE)
 
@@ -517,6 +526,7 @@ class BoundedProviderSession:
                     self._live_at_us = epoch_microseconds(wall)
             self._ledger.dispatch(retry=is_retry)
             self.attempt_count += 1
+            self._live_dispatches += 1
             if is_retry:
                 self.retry_count += 1
             with self._client.stream(

@@ -176,6 +176,14 @@ INDEXES_UPDATED = (
     "Updated in place. Your answers, settings, write history and prepared work "
     "are kept, and no library will be read again. Start the server."
 )
+# A pending migration resets what it cannot keep (#2156): the command names
+# what, and the owner finishes the upgrade on the waiting page.
+RESETS = "Nothing was changed. This upgrade resets what it cannot keep:"
+RESET_KEEPS = "Your settings, write permissions, API keys and owner password are kept."
+RESET_FINISH = (
+    "Start the container, then finish the upgrade on its page with the owner "
+    "password. To keep everything as it is, start the previous build."
+)
 # After a saved run's own line, when it could not release the database: the
 # server's open recovers what is left (#2180).
 NOT_CLOSED = (
@@ -286,8 +294,8 @@ def _regenerated(outcome: Outcome) -> list[str]:
 
 def render(outcome: Outcome, write: Callable[[str], object]) -> int:
     """Print what happened, one line per call, and return the exit status:
-    0 regenerated, updated in place or nothing to do, 1 a refusal or a
-    report. A saved run that could not release the database adds one line
+    0 regenerated, updated in place or nothing to do, 1 a refusal, a report
+    or a pending reset. A saved run that could not release the database adds one line
     and is still 0 (#2180)."""
     lines: list[str]
     if outcome.kind == "refused":
@@ -310,6 +318,10 @@ def render(outcome: Outcome, write: Callable[[str], object]) -> int:
             [STILL_WAITING, *_waiting_lines(outcome.items)] if outcome.items else []
         )
         lines = [*waiting, *_reports(outcome, done=False), GO_AHEAD]
+    elif outcome.kind == "reset":
+        assert outcome.reset is not None
+        words = [f"  {word}" for word in outcome.reset.words]
+        lines = [RESETS, *words, RESET_KEEPS, RESET_FINISH]
     elif outcome.kind == "indexes_updated":
         lines = [INDEXES_UPDATED]
     else:
