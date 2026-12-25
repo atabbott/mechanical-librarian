@@ -163,11 +163,18 @@ uv run python scripts/backup_restore_drill.py --source-sha "$(git rev-parse HEAD
   Before taking the backup, it checks that every file the build left in
   `/data` is owner-only, because startup refuses files with the wrong owner
   or mode.
-  It follows [Taking a backup](#taking-a-backup) exactly, deletes the volume,
-  restores the copy as [Restoring](#restoring) says and starts the container.
-  Every answer, setting, permission, pause, pin, written value and written
-  cover must be back, and preparation, once resumed, must rebuild what it
-  makes.
+  It follows [Taking a backup](#taking-a-backup) for the `/data` volume. The
+  deploy-side files stay in their own Docker volume and are neither copied
+  nor restored. It verifies the copy with that section's checks (integrity,
+  foreign keys and the cover query) and checks that each kept cover original
+  in `private/retained-covers/` is named by the SHA-256 of its content, then
+  `.retained`. It deletes the volume, restores the copy as
+  [Restoring](#restoring) says and starts the container. Then it checks
+  through Mechanical Librarian itself, not Audiobookshelf, which a restore
+  never changes, that every answer, setting and write history entry is back,
+  that the owner password still signs in, that writes and preparation are
+  still paused, that write permission and the pin are still in force, and
+  that a new scan, once preparation is resumed, loses no report.
 - **Upgrade rollback.** Only with `--previous-source-sha`. The drill uses the
   previous build the same way, starts the build under test on its volume,
   which regenerates and keeps the restore point, and answers one more
