@@ -1366,6 +1366,11 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def revive_due_field_effect_retries(self, now: int, limit: int = 100) -> int:
         return self._field_effects.revive_due_field_effect_retries(now, limit)
 
+    def next_refused_field_effect_writes(
+        self, libraries: tuple[tuple[str, str], ...], after: Mapping[str, str]
+    ) -> tuple[tuple[str, str, str, str, str], ...]:
+        return self._field_effects.next_refused_field_effect_writes(libraries, after)
+
     def retry_stopped_field_effect(
         self, plan_id: str, changed_at: int
     ) -> FieldEffectOperation:

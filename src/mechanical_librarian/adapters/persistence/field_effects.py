@@ -45,7 +45,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import cast
 
@@ -2237,6 +2237,53 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+
+    @local_operation
+    def next_refused_field_effect_writes(
+        self, libraries: tuple[tuple[str, str], ...], after: Mapping[str, str]
+    ) -> tuple[tuple[str, str, str, str, str], ...]:
+        """One stopped write per refused field, to ask about the field through.
+
+        A field refused for its permission or its shape is returned with the
+        connection, library, work, destination and plan of one current stopped
+        write that waits on it, in a configured library: the first whose plan
+        comes after `after`'s for that destination, else the first (#2454).
+        A lost connection is asked about by its own watch instead.
+        """
+        try:
+            rows = self._connection.execute(
+                "SELECT suspension.connection_name,effect.library_name,"
+                "effect.work_id,suspension.destination,effect.plan_id "
+                "FROM field_effect_suspensions suspension "
+                "JOIN field_effects effect "
+                "ON effect.connection_name=suspension.connection_name "
+                "AND (effect.destination=suspension.destination "
+                "OR (suspension.destination='subtitle' AND json_extract("
+                "effect.document,'$.plan.subtitle_companion') IS NOT NULL)) "
+                "JOIN json_each(?) configured "
+                "ON json_extract(configured.value,'$[0]')=effect.connection_name "
+                "AND json_extract(configured.value,'$[1]')=effect.library_name "
+                "WHERE suspension.scope='destination' AND suspension.reason IN "
+                "('insufficient_permission','field_unavailable') "
+                "AND NOT EXISTS (SELECT 1 FROM field_effect_suspensions lost "
+                "WHERE lost.scope='connection' "
+                "AND lost.connection_name=suspension.connection_name) AND "
+                + _RETRIED_STALE_SQL
+                + " AND "
+                + _STOPPED_WRITE_CURRENT_SQL
+                + " ORDER BY suspension.connection_name,suspension.destination,"
+                "effect.plan_id",
+                (json.dumps(libraries),),
+            ).fetchall()
+        except sqlite3.Error as error:
+            raise FieldEffectError("persistence") from error
+        chosen: dict[tuple[str, str], tuple[str, str, str, str, str]] = {}
+        for row in rows:
+            key = (row[0], row[3])
+            last = after.get(row[3], "")
+            if key not in chosen or chosen[key][4] <= last < row[4]:
+                chosen[key] = tuple(row)
+        return tuple(chosen.values())
 
     @local_operation
     def retry_stopped_field_effect(
