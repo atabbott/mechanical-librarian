@@ -100,11 +100,12 @@ the 64 MiB `/tmp` in `compose.yaml`. A read that finds `/tmp` full is refused.
 The Activity reader and the shadow preview use their own settings, described
 below.
 
-Connections register SQL functions: `ml_casefold` folds search and browse
-keys, `ml_value_flags` applies the Looks wrong rules, `ml_name_form_key` and
-`ml_name_form_digest` key a name form, `ml_cover_consideration_current`
-decides cover currentness and `ml_pin_fingerprint` fingerprints a pin. A
-report insert needs the first four.
+Connections register SQL functions: `ml_casefold` folds the case, spacing and
+Unicode form of search and browse keys and reads Turkish `İ` and `ı` as `i`,
+`ml_value_flags` applies the Looks wrong rules, `ml_name_form_key` and
+`ml_name_form_digest` key a name form, `ml_cover_consideration_current` decides
+cover currentness and `ml_pin_fingerprint` fingerprints a pin. A report insert
+needs the first four.
 
 ### Opening and file binding
 
@@ -386,7 +387,9 @@ rendered from. It grants no authority and feeds no write.
   row, in reads of at most 2,048 rows, and renders again only events whose
   witnesses differ. After a restore, witnesses of missing rows are swept out
   the same way. Until then Activity serves the canonical query, and
-  each request first takes about a quarter second of those steps.
+  each request first takes about a quarter second of those steps. That
+  query reads the history's keys unsorted and keeps only those of the page it
+  shows, so it needs no temporary space however long the history (#2613).
 - Mutable tables are re-witnessed whole at each changed revision.
   Insert-only tables (whose triggers refuse update and delete) record
   `max(rowid)` and `count(*)`, and a refresh reads only rows above that mark;

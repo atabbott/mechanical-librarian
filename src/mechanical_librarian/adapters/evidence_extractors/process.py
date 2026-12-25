@@ -42,6 +42,10 @@ _CONTEXT_LIMIT = 65_536
 _WALL_SECONDS = 60.0
 _CHILD_MARGIN_SECONDS = 0.25
 _TERMINATION_GRACE_SECONDS = 2.0
+# The kernel short of memory, or an operator, stops a probe with one of these.
+# A crash, or the probe's own CPU ceiling, ends in another signal and is the
+# file's doing (#2573).
+_STOPPED_FROM_OUTSIDE = frozenset((-signal.SIGKILL, -signal.SIGTERM))
 # The probe document is the whole audio child's input, so its ceiling plus the
 # rest of one context has to fit in a single bounded write.
 _AUDIO_CONTEXT_LIMIT = 12_582_912
@@ -456,6 +460,8 @@ def run_probe_child(
         )
         if run.failure is not None:
             return None, run.failure
+        if run.return_code in _STOPPED_FROM_OUTSIDE:
+            return None, AudioInspectionOutcome.CHILD_FAILURE
         if run.return_code != 0 or not run.stdout:
             return None, AudioInspectionOutcome.PROBE_FAILURE
         return run.stdout, AudioInspectionOutcome.SUCCESS

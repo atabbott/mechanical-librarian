@@ -25,7 +25,7 @@ import {
   scopeLines,
   withheldLines,
 } from '../src/findThisBook'
-import { createHttp, detail, library, renderRoute, loadRouteModules } from './fixtures'
+import { createHttp, detail, library, renderRoute, loadRouteModules, wholeText } from './fixtures'
 import { Preview } from '../src/routes/FindThisBookCard'
 import { card, linked, withLinkView } from './findThisBookFixtures'
 import { reportDetail } from './wireFixtures'
@@ -412,7 +412,7 @@ describe('the dialog', () => {
     expect(count).toHaveFocus()
     expect(within(dialog).getByText('More results. Refine the search.')).toBeVisible()
     expect(within(dialog).getByText('2 results could not be shown.')).toBeVisible()
-    expect(within(dialog).getAllByText('By Frank Herbert')).toHaveLength(3)
+    expect(within(dialog).getAllByText(wholeText('By Frank Herbert'))).toHaveLength(3)
     expect(within(dialog).getAllByText('ISBN 9780441172719')).toHaveLength(1)
     expect(within(dialog).getAllByText('1965 · Chilton')).toHaveLength(3)
     expect(within(dialog).getByRole('button', { name: 'Choose Dune' })).toBeVisible()

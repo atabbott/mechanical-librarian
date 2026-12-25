@@ -1883,6 +1883,21 @@ def test_preview_posture_and_sample_are_authenticated_non_authoritative(
     assert "qualified_decision_only_unavailable" == leaving.json()["requested_posture"]
 
 
+@pytest.mark.parametrize("posture", ("review", "preview", "automatic"))
+def test_leaving_preview_is_described_in_every_posture(
+    web: ReviewWebContext[_CloseRecordingRepository], posture: str
+) -> None:
+    """Automatic is a posture too, as the posture read already says (#2578)."""
+    web.login()
+    web.repository.shadow_mode = posture
+
+    answer = web.client.get("/api/v1/metadata-policy/preview-mode/leave-preview")
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["posture"] == posture
+    assert answer.json()["can_confirm"] is False
+
+
 def test_policy_draft_persistence_failure_is_unavailable_not_validation(
     web: ReviewWebContext[_CloseRecordingRepository],
 ) -> None:

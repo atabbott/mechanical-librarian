@@ -577,7 +577,7 @@ class GenerateProviderRetrySuccessor:
                 ),
                 (plan, main_part),
                 lookup,
-                source.target.current_title or "",
+                source.target.work_title,
                 source.providers,
             )
         return _RetryScope(

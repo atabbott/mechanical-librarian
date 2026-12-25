@@ -156,6 +156,7 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
     documents = 0
     fail_activity_once = False
     activity_failures = 0
+    policy_file_requests: list[str] = []
     transition_failures = 0
     ambiguous_decisions = 0
     fail_policy_persistently = False
@@ -397,6 +398,8 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         prefix = "/assets/review-app/"
         if path.startswith(prefix):
             relative = path.removeprefix(prefix)
+            if "PolicyPage-" in relative:
+                policy_file_requests.append(route.request.resource_type)
             if (
                 fail_activity_once
                 and "ActivityPage-" in relative
@@ -2823,12 +2826,22 @@ def _exercise_exact_built_shell_supports_every_direct_route_and_client_navigatio
         page.get_by_text("This tab cannot save changes", exact=False).wait_for()
         fail_policy_persistently = True
         stage[0] = "policy:asset-failure-recovery"
+        policy_file_requests.clear()
         page.goto("https://react-platform.invalid/policy?section=identity")
         page.get_by_role(
             "heading", name="The new version could not be loaded"
         ).wait_for()
         assert documents == (before_navigation + 2)
-        page.get_by_role("button", name="Reload", exact=True).click()
+        # Before the recovery reload the failed page file was asked for
+        # afresh: Safari's engine would otherwise answer a failed modulepreload
+        # from memory after the reload and never ask again (#2596).
+        assert policy_file_requests.index("fetch") < len(policy_file_requests) - 1, (
+            policy_file_requests
+        )
+        # The reload follows the fresh requests for the preloaded files, so
+        # the heading is still the old document's until the new one loads.
+        with page.expect_event("load"):
+            page.get_by_role("button", name="Reload", exact=True).click()
         page.get_by_role(
             "heading", name="The new version could not be loaded"
         ).wait_for()
@@ -6591,6 +6604,12 @@ _UNDER_THE_DRAFT_BAR = """() => {
 }"""
 
 
+_TASTE_LINK_HEIGHT = """() => {
+  const link = document.querySelector('a.cm-policy-settings-value');
+  return [link.getBoundingClientRect().height, parseFloat(getComputedStyle(link).minHeight)];
+}"""
+
+
 def test_policy_curation_sections_share_the_field_grid() -> None:
     """Current covers, Description advice and Book matching sit on the policy
     field grid: every control and Save start at the Setting column (or the
@@ -6662,6 +6681,11 @@ def test_policy_curation_sections_share_the_field_grid() -> None:
                 bar = page.evaluate(_UNDER_THE_DRAFT_BAR)
                 if bar["hidden"] or bar["end"] < 0:
                     failures.append(f"{where}: under the draft bar {bar}")
+                # Switching by taste's one-line link keeps the height of a
+                # segmented track, also in Safari's engine (#2591).
+                link, least = page.evaluate(_TASTE_LINK_HEIGHT)
+                if abs(link - least) > 1:
+                    failures.append(f"{where}: taste link {link}px, not {least}px")
         # Enlarged text makes segments taller and wraps long names; first
         # lines stay level wherever a name sits beside its control.
         page.set_viewport_size({"width": 1440, "height": 900})

@@ -250,6 +250,85 @@ def test_a_refused_permission_spends_no_rounds_and_resumes_when_cleared(
     assert effects.service.apply(plan_id).state == "verified"
 
 
+def test_a_refused_field_is_asked_about_through_each_stopped_write_in_turn(
+    effects: _EffectEnvironment,
+) -> None:
+    """One write at a time, so an item that keeps failing hides none (#2454)."""
+    operations = [_plan(effects, suffix=suffix) for suffix in ("a", "b")]
+    _current_case(effects, operations[0])
+    plans = sorted(operation.plan.plan_id for operation in operations)
+    for plan_id in plans:
+        effects.repository.transition_field_effect(
+            plan_id, "planned", "stale", effects.clock(), "capability"
+        )
+    plan = operations[0].plan
+    library = (plan.connection, plan.library)
+
+    def asked(after: str | None, *libraries: tuple[str, str]) -> list[str]:
+        writes = effects.repository.next_refused_field_effect_writes(
+            libraries or (library,),
+            {} if after is None else {(plan.connection, "title"): after},
+        )
+        assert all(write[:4] == (*library, plan.work_id, "title") for write in writes)
+        return [write[4] for write in writes]
+
+    def suspend(scope: str, destination: str, reason: str) -> None:
+        effects.repository.suspend_field_effect_capability(
+            scope=scope,
+            connection=plan.connection,
+            destination=destination,
+            reason=reason,
+            changed_at=effects.clock(),
+        )
+
+    assert asked(None) == []
+    suspend("destination", "title", "field_unavailable")
+    assert asked(None) == [plans[0]]
+    assert asked(plans[0]) == [plans[1]]
+    assert asked(plans[1]) == [plans[0]]
+    assert asked(None, (plan.connection, "removed")) == []
+    # A lost connection has its own watch.
+    suspend("connection", "title", "connection_unavailable")
+    assert asked(None) == []
+
+
+def test_each_connection_keeps_its_own_turn_through_its_stopped_writes(
+    effects: _EffectEnvironment,
+) -> None:
+    """Two services refusing one field do not move each other's turn (#2454)."""
+    plans: dict[str, list[str]] = {}
+    for connection, suffixes in (("primary", "ab"), ("secondary", "cd")):
+        operations = [
+            _plan(effects, suffix=suffix, connection=connection) for suffix in suffixes
+        ]
+        _current_case(effects, operations[0])
+        plans[connection] = sorted(value.plan.plan_id for value in operations)
+        for plan_id in plans[connection]:
+            effects.repository.transition_field_effect(
+                plan_id, "planned", "stale", effects.clock(), "capability"
+            )
+        effects.repository.suspend_field_effect_capability(
+            scope="destination",
+            connection=connection,
+            destination="title",
+            reason="field_unavailable",
+            changed_at=effects.clock(),
+        )
+    after: dict[tuple[str, str], str] = {}
+    asked: dict[str, list[str]] = {connection: [] for connection in plans}
+    for _ in range(3):
+        writes = effects.repository.next_refused_field_effect_writes(
+            tuple((connection, "books") for connection in plans), after
+        )
+        for connection, _library, _work_id, destination, plan_id in writes:
+            asked[connection].append(plan_id)
+            after[connection, destination] = plan_id
+    assert asked == {
+        connection: [first, second, first]
+        for connection, (first, second) in plans.items()
+    }
+
+
 def test_a_field_hold_or_paused_writes_wait_without_spending_rounds(
     effects: _EffectEnvironment,
 ) -> None:

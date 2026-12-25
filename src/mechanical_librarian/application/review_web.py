@@ -3079,7 +3079,10 @@ class RecordHumanDecision:
     ) -> dict[str, object]:
         if binding.review_case_id != review_case_id:
             raise ReviewWebError("stale")
-        digest = HumanDecision.idempotency_digest_for(idempotency_key)
+        try:
+            digest = HumanDecision.idempotency_digest_for(idempotency_key)
+        except HumanDecisionError as error:
+            raise ReviewWebError(error.code) from error
         try:
             document = self._repository.record_authored_description_decision(
                 candidate_id, binding, digest, self._clock()

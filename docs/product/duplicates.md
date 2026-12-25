@@ -82,7 +82,8 @@ Audiobookshelf, is not compared; the page counts these items.
 
 The view uses the Works layout: a list column with the Match level, a search
 and 25 works a page, beside the open work's comparison. The search keeps the
-works whose title or authors hold every word typed; it and the page are held in
+works whose title or authors hold every word typed, in either case and either
+Unicode form of its letters; it and the page are held in
 the page address. "Select this page" selects the works on the page shown.
 "Select all" selects every work in the result that has a copy to keep, on
 every page, and the line above Copy paths says how many of the selected works
