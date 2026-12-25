@@ -1165,6 +1165,12 @@ brackets are GitHub issues.
   as long as the source asked, up to a day, before it tries that source again;
   a retry already scheduled keeps its time. Other lookups still go to the
   source at its usual pace (#2432).
+- An item whose tag, genre, narrator or series name in Audiobookshelf holds an
+  invisible character, such as the joiner inside some emoji or a soft hyphen,
+  now gets its proposals. Before, it got none. The character is ignored only
+  when values are compared, so a source value that differs by nothing else
+  counts as the same, and the value is still stored and written unchanged
+  (#2359).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
