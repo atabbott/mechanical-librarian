@@ -10,7 +10,9 @@ import sqlite3
 import struct
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -113,6 +115,24 @@ def test_normal_root_opt_in_recovers_native_kill(tmp_path: Path, mode: str) -> N
     finally:
         recovered.close()
     assert set(tmp_path.iterdir()) == {path}
+
+
+def test_recovery_of_a_binding_without_a_journal_leaves_other_descriptors_open(
+    tmp_path: Path,
+) -> None:
+    """The server's own output stays its own: recovery closes only what it
+    opened."""
+    path = tmp_path / "application.sqlite3"
+    alias, _ = _crash(path, "clean")
+    kept = os.dup(1)
+    before = os.fstat(1)
+    try:
+        open_repository(path, recover_stale_bindings=True).close()
+        assert not alias.exists()
+        assert os.path.samestat(os.fstat(1), before)
+    finally:
+        os.dup2(kept, 1)
+        os.close(kept)
 
 
 def _terminal_header(data: bytes) -> tuple[int, int, int]:
@@ -338,6 +358,8 @@ def test_inert_journal_changed_after_admission_is_kept_and_refused(
         "padding",
         "count",
         "no_records_alone",
+        "record_page_zero",
+        "partial_database_page",
     ],
 )
 def test_journal_refusal_preserves_original_bytes_and_inodes(
@@ -357,6 +379,12 @@ def test_journal_refusal_preserves_original_bytes_and_inodes(
         data[28] = 1
     elif fault == "count":
         data[8:12] = bytes.fromhex("ffffffff")
+    elif fault == "record_page_zero":
+        # SQLite would end the replay there and keep the pages after it.
+        data[sector : sector + 4] = bytes(4)
+    elif fault == "partial_database_page":
+        with path.open("ab") as stream:
+            stream.write(bytes(1))
     else:
         data[8:12] = bytes(4)
         del data[sector:]
@@ -518,6 +546,38 @@ def test_unsupported_retained_inventory_preserves_every_source(
     assert _snapshot(tuple(retained)) == before
 
 
+def test_a_journal_another_user_owns_is_refused_and_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its records would be written over the owner's database."""
+    from mechanical_librarian.adapters.persistence import crash_recovery
+
+    path = tmp_path / "application.sqlite3"
+    alias, journal = _crash(path, "multi")
+    before = _snapshot((path, alias, journal))
+    inode = journal.stat().st_ino
+
+    def foreign(read: Callable[..., os.stat_result]) -> Callable[..., os.stat_result]:
+        """The journal alone reads as another user's."""
+
+        def owned(*arguments: Any, **keywords: Any) -> os.stat_result:
+            found = read(*arguments, **keywords)
+            if found.st_ino != inode:
+                return found
+            fields = list(found[:10])
+            fields[4] += 1
+            return os.stat_result(fields)
+
+        return owned
+
+    with monkeypatch.context() as patched:
+        patched.setattr(crash_recovery.os, "stat", foreign(os.stat))
+        patched.setattr(crash_recovery.os, "fstat", foreign(os.fstat))
+        with pytest.raises(MetadataReportError):
+            open_repository(path, recover_stale_bindings=True)
+    assert _snapshot((path, alias, journal)) == before
+
+
 def test_active_root_and_borrowed_authority_never_gain_recovery(tmp_path: Path) -> None:
     path = tmp_path / "application.sqlite3"
     root = open_repository(path)
@@ -587,6 +647,29 @@ def test_partial_scratch_failure_preserves_source_and_primary_refusal(
         assert not scratch.exists()
         assert not alias.exists()
         assert not journal.exists()
+
+
+def test_a_private_copy_folder_replaced_by_a_link_receives_no_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mechanical_librarian.adapters.persistence import crash_recovery
+
+    parent = tmp_path / "bound"
+    parent.mkdir(mode=0o700)
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o700)
+    path = parent / "application.sqlite3"
+    alias, journal = _crash(path, "single")
+    before = _snapshot((path, alias, journal))
+
+    def linked(name: str, _mode: int, *, dir_fd: int) -> None:
+        os.symlink(outside, name, dir_fd=dir_fd)
+
+    monkeypatch.setattr(crash_recovery.os, "mkdir", linked)
+    with pytest.raises(MetadataReportError):
+        open_repository(path, recover_stale_bindings=True)
+    assert list(outside.iterdir()) == []
+    assert _snapshot((path, alias, journal)) == before
 
 
 @pytest.mark.parametrize("fault", ["configured_path", "parent", "alias"])

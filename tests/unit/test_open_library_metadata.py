@@ -21,16 +21,20 @@ from mechanical_librarian.adapters.providers.open_library_metadata import (
     OpenLibraryPacer,
 )
 from mechanical_librarian.application.metadata_report import (
+    CompanionEbook,
     CoverRedirects,
     MetadataDiscoveryLane,
     MetadataDiscoveryPlan,
     MetadataLookup,
     ProviderObservationFailure,
+    ProviderResult,
     TargetSnapshot,
+    audiobook_discovery_plan,
     metadata_discovery_plan,
     qualify_provider_observation,
 )
 from mechanical_librarian.domain.cover_evidence import (
+    CoverContextField,
     CoverDesignation,
     CoverProvenance,
     CoverSourceKind,
@@ -38,7 +42,10 @@ from mechanical_librarian.domain.cover_evidence import (
     cover_source_id,
 )
 from mechanical_librarian.domain.epub_inspection import DatePrecision
+from mechanical_librarian.domain.failure_diagnostics import FailureCategory
 from mechanical_librarian.domain.metadata_report import (
+    MAX_PROVIDER_EVIDENCE,
+    MAX_SCALAR_CHARACTERS,
     ClaimKind,
     ClaimScope,
     Comparison,
@@ -46,6 +53,7 @@ from mechanical_librarian.domain.metadata_report import (
     FileFacts,
     LocalClaim,
     MetadataReport,
+    ProviderEvidence,
     ProviderEvidenceKind,
     ProviderObservation,
     ProviderQueryKind,
@@ -71,7 +79,9 @@ from mechanical_librarian.infrastructure.security.credentials import (
 from tests.support.audiobook_providers import (
     alternative_work_plan,
     asin_plan,
+    audio_target,
     fed_asin_plan,
+    target_title_claim,
     with_asin_lane,
     work_plan,
 )
@@ -766,6 +776,28 @@ _SERIES_AGGREGATE_CASES: tuple[
         ),
     ),
     (
+        "at_cap",
+        [f"Cycle {index}" for index in range(8)],
+        [str(index) for index in range(8)],
+        tuple(
+            (kind, FieldState.VALID, value)
+            for index in range(8)
+            for kind, value in (
+                (ClaimKind.SERIES, f"Cycle {index}"),
+                (ClaimKind.SERIES_SEQUENCE, str(index)),
+            )
+        ),
+    ),
+    (
+        "oversized_sequences",
+        ["Cycle"],
+        [str(index) for index in range(9)],
+        (
+            (ClaimKind.SERIES, FieldState.OVERSIZED, None),
+            (ClaimKind.SERIES_SEQUENCE, FieldState.OVERSIZED, None),
+        ),
+    ),
+    (
         "oversized",
         [f"Cycle {index}" for index in range(9)],
         [],
@@ -809,6 +841,26 @@ def test_series_aggregate_states_do_not_mix_valid_and_unsupported(
     assert expected == actual
 
 
+def test_a_work_that_states_no_series_is_unsupported_never_malformed() -> None:
+    candidate, _, _ = open_library_metadata._candidate(
+        "open_library",
+        "/books/OL1M",
+        "/works/OL5W",
+        _edition("/books/OL1M"),
+        _work(),
+        (_isbn(),),
+        "9780306406157",
+    )
+    assert [
+        (ClaimKind.SERIES, FieldState.UNSUPPORTED),
+        (ClaimKind.SERIES_SEQUENCE, FieldState.UNSUPPORTED),
+    ] == [
+        (claim.kind, claim.state)
+        for claim in candidate.claims
+        if claim.kind in {ClaimKind.SERIES, ClaimKind.SERIES_SEQUENCE}
+    ]
+
+
 _BY_STATEMENT_CASES = (
     ("scalar", "By Ada", ("By Ada",), 0),
     ("list", ["By Ada", "With Zed"], ("By Ada", "With Zed"), 0),
@@ -817,6 +869,12 @@ _BY_STATEMENT_CASES = (
         ["By Ada", "bad\x00byline", 7],
         ("By Ada",),
         2,
+    ),
+    (
+        "at_cap",
+        [f"By Author {index}" for index in range(8)],
+        tuple(f"By Author {index}" for index in range(8)),
+        0,
     ),
     (
         "overcap",
@@ -921,6 +979,87 @@ def test_search_author_pairs_keep_safe_names_without_misbinding_keys() -> None:
         [f"Author {index}" for index in range(9)],
         [f"OL{index + 1}A" for index in range(9)],
     )
+
+
+@pytest.mark.parametrize(
+    ("names", "keys", "expected"),
+    (
+        ([7, "Ada"], ["OL7A", "OL9A"], (("Ada", "/authors/OL9A"),)),
+        (
+            ["Ada", "ADA", "Zed"],
+            ["OL7A", "OL8A", "OL9A"],
+            (("Ada", "/authors/OL7A"), ("Zed", "/authors/OL9A")),
+        ),
+        ([f"Author {index}" for index in range(9)], ["OL7A"], ()),
+        (["Ada"], [f"OL{index}A" for index in range(1, 10)], ()),
+    ),
+    ids=("unreadable_first", "repeated_name", "nine_names", "nine_keys"),
+)
+def test_a_search_row_names_every_author_it_can_and_none_when_over_long(
+    names: object, keys: object, expected: tuple[tuple[str, str], ...]
+) -> None:
+    """A name lost here would read as a work by fewer authors than it has."""
+    assert expected == open_library_metadata._search_authors(names, keys)
+
+
+def _author_link(key: str) -> dict[str, object]:
+    return {"author": {"key": key}, "type": {"key": "/type/author_role"}}
+
+
+_EIGHT_AUTHORS = tuple(f"/authors/OL{index}A" for index in range(1, 9))
+
+
+@pytest.mark.parametrize(
+    ("authors", "expected"),
+    (
+        (None, ()),
+        ([7, _author_link("/authors/OL7A")], ("/authors/OL7A",)),
+        ([_author_link("/authors/OL7A")] * 2, ("/authors/OL7A",)),
+        ([_author_link(key) for key in _EIGHT_AUTHORS], _EIGHT_AUTHORS),
+        ([_author_link(f"/authors/OL{index}A") for index in range(1, 10)], ()),
+    ),
+    ids=("null", "malformed_first", "repeated", "eight", "nine"),
+)
+def test_work_author_links_are_each_kept_once_in_source_order(
+    authors: object, expected: tuple[str, ...]
+) -> None:
+    assert expected == open_library_metadata._work_author_keys({"authors": authors})
+
+
+@pytest.mark.parametrize(
+    "values",
+    ((), ("ebook", "unknown"), ("print", "ambiguous", "unknown")),
+    ids=("no_isbn", "one_unknown", "unknown_and_ambiguous"),
+)
+def test_an_edition_with_no_isbn_or_an_unknown_one_is_unknown(
+    values: tuple[str, ...],
+) -> None:
+    assert "unknown" == open_library_metadata._edition_applicability(values)
+
+
+@pytest.mark.parametrize(
+    ("added", "kept"),
+    ((1, MAX_PROVIDER_EVIDENCE), (2, None)),
+    ids=("at_the_bound", "over_the_bound"),
+)
+def test_joined_evidence_may_fill_its_bound_but_never_pass_it(
+    added: int, kept: int | None
+) -> None:
+    def evidence(prefix: str, count: int) -> tuple[ProviderEvidence, ...]:
+        return tuple(
+            ProviderEvidence(
+                ProviderEvidenceKind.SUBJECT,
+                f"{prefix} {index:03d}",
+                ClaimScope.WORK,
+                source_ordinal=index,
+            )
+            for index in range(count)
+        )
+
+    joined = open_library_metadata._canonical_evidence_union(
+        evidence("edition", MAX_PROVIDER_EVIDENCE - 1), evidence("work", added)
+    )
+    assert kept == (None if joined is None else len(joined))
 
 
 @pytest.mark.parametrize(
@@ -1058,6 +1197,7 @@ _OPTIONAL_DETAIL_CASES = (
     ),
     ("edition cover range", "edition", "covers", [2_147_483_648]),
     ("work cover range", "work", "covers", [2_147_483_648]),
+    ("work first publication number", "work", "first_publish_date", 1993),
 )
 
 
@@ -1116,6 +1256,13 @@ def test_optional_detail_failures_are_local_and_diagnosed_once(
             for value in observation.candidates[0].evidence
             if value.kind is ProviderEvidenceKind.CONTRIBUTOR_IDENTITY
         }
+    if field == "first_publish_date":
+        assert [FieldState.MALFORMED] == [
+            claim.state
+            for claim in observation.candidates[0].claims
+            if claim.kind is ClaimKind.PUBLICATION_DATE
+            and claim.scope is ClaimScope.WORK
+        ]
 
 
 @pytest.mark.parametrize(
@@ -2187,6 +2334,7 @@ def test_work_lookup_uses_complete_title_and_authors_then_retains_only_neutral_w
         "key,author_name,author_key,publisher,publish_date,language,edition_key,editions,editions.key"
         == requests[0].url.params["fields"]
     )
+    assert "3" == requests[0].url.params["limit"]
     qualified = qualify_provider_observation(observation, lookup)
     assert ProviderStatus.CANDIDATES == qualified.status
     candidate = qualified.candidates[0]
@@ -3735,6 +3883,11 @@ def test_malformed_optional_cover_ids_do_not_erase_metadata() -> None:
             f"{OPEN_LIBRARY_COVERS_ORIGIN}/b/id/100-L.jpg?default=false",
             None,
         ),
+        (
+            {"covers": [2_147_483_647]},
+            f"{OPEN_LIBRARY_COVERS_ORIGIN}/b/id/2147483647-L.jpg?default=false",
+            None,
+        ),
     ),
     ids=(
         "missing",
@@ -3746,6 +3899,7 @@ def test_malformed_optional_cover_ids_do_not_erase_metadata() -> None:
         "marker_beside_ids",
         "first_listed_newer_than_the_rest",
         "first_listed_older_than_the_rest",
+        "largest_int32",
     ),
 )
 def test_missing_and_empty_cover_ids_remain_absent_while_valid_ids_request(
@@ -4555,6 +4709,9 @@ def test_later_lane_failure_retains_only_the_old_boundary_descriptors(
         ("December 15, 1993", "1993-12-15"),
         (" January  2 , 2001 ", "2001-01-02"),
         ("February 29, 2000", "2000-02-29"),
+        ("March 3, 1994", "1994-03-03"),
+        ("June 6, 1995", "1995-06-06"),
+        ("September 9, 1996", "1996-09-09"),
         ("2015", "2015"),
         ("2015-09", "2015-09"),
         ("2015-09-22", "2015-09-22"),
@@ -4578,6 +4735,7 @@ def test_original_date_source_parser(raw: str, expected: str) -> None:
         1993,
         {},
         "x" * 20000,
+        "1993".ljust(MAX_SCALAR_CHARACTERS + 1),
     ],
 )
 def test_original_date_source_parser_refuses_guessing(raw: object) -> None:
@@ -4721,7 +4879,7 @@ def test_an_asin_lane_beside_served_lanes_leaves_their_answer_unchanged() -> Non
     assert expected == _recorded_observation(mixed)
 
 
-def _series_titled_plan(title: str) -> MetadataDiscoveryPlan:
+def _series_titled_plan(title: str, *extra_claims: LocalClaim) -> MetadataDiscoveryPlan:
     fields = tuple(
         TargetField(TargetDestination.AUTHORS, TargetFieldState.VALUE, ("Ada Author",))
         if field.destination is TargetDestination.AUTHORS
@@ -4740,7 +4898,7 @@ def _series_titled_plan(title: str) -> MetadataDiscoveryPlan:
         scope=ClaimScope.WORK,
     )
     return metadata_discovery_plan(
-        TargetSnapshot("ebook", title, (), fields=fields), (claim,)
+        TargetSnapshot("ebook", title, (), fields=fields), (claim, *extra_claims)
     )
 
 
@@ -4918,3 +5076,246 @@ def test_an_audiobook_work_lane_asks_one_rung_and_no_narrowing_retry(
     (lane,) = observation.lanes
     assert status is lane.status
     assert 1 == observation.request_accounting.logical_requests
+
+
+def _answered(
+    values: dict[str, object],
+    plan: MetadataDiscoveryPlan | MetadataLookup,
+) -> ProviderResult:
+    """Observe `plan` with each path answered from `values`; an ISBN search is
+    answered from "isbn" and a title search from "work"."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/search.json":
+            path = "isbn" if "q" in request.url.params else "work"
+        value = values[path]
+        return (
+            value
+            if isinstance(value, httpx.Response)
+            else httpx.Response(200, json=value)
+        )
+
+    return OpenLibraryMetadataProvider(
+        "open_library",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        65_536,
+        pacer=OpenLibraryPacer(sleep=lambda _: None),
+        sleep=lambda _: None,
+        jitter=lambda: 0.0,
+    ).observe(plan)
+
+
+def _work_search(*editions: str, author: str = "Ada Example") -> dict[str, object]:
+    return {
+        "docs": [
+            {
+                "key": "/works/OL5W",
+                "author_name": [author],
+                "author_key": ["OL7A"],
+                "editions": {"docs": [{"key": edition} for edition in editions]},
+            }
+        ]
+    }
+
+
+def test_a_work_search_offers_its_edition_cover_as_related_never_exact() -> None:
+    result = _answered(
+        {
+            "work": _work_search("/books/OL1M"),
+            "/books/OL1M.json": _edition("/books/OL1M", cover=7),
+            "/works/OL5W.json": _work(cover=3),
+        },
+        _work_lookup(),
+    )
+
+    provenances = [value.provenance for value in result.cover_descriptors]
+    assert [
+        (
+            CoverDesignation.RELATED_EDITION,
+            "open-library-work-OL5W",
+            "open-library-edition-OL1M",
+            ["2026-01-02"],
+        ),
+        (CoverDesignation.WORK, "open-library-work-OL5W", None, ["2025-12-31"]),
+    ] == [
+        (
+            value.designation,
+            value.work_identity,
+            value.edition_identity,
+            [
+                context.value
+                for context in value.context
+                if context.field is CoverContextField.PUBLICATION_DATE
+            ],
+        )
+        for value in provenances
+        if value is not None
+    ]
+
+
+def test_a_search_row_naming_two_editions_is_diagnosed_once() -> None:
+    search = _work_search("/books/OL1M", "/books/OL2M")
+    search["docs"][0]["unknown_field"] = "value"
+
+    observation = _answered(
+        {
+            "work": search,
+            "/books/OL1M.json": _edition("/books/OL1M"),
+            "/books/OL2M.json": _edition("/books/OL2M"),
+            "/works/OL5W.json": _work(),
+        },
+        _work_lookup(),
+    ).observation
+
+    assert 2 == len(observation.candidates)
+    assert [1] == [value.count for value in observation.diagnostics]
+
+
+@pytest.mark.parametrize(
+    ("status_code", "category"),
+    ((429, "http_429"), (500, "http_500"), (404, "http_other")),
+    ids=("rate_limited", "server_error", "any_other_refusal"),
+)
+def test_a_refused_request_records_the_kind_of_refusal(
+    status_code: int, category: str
+) -> None:
+    """Recovery and the provider events read a failure from this category."""
+    result = _answered({"isbn": httpx.Response(status_code)}, _isbn_lookup((_isbn(),)))
+
+    assert result.evidence.attempt_records is not None
+    assert {category} == {record.category for record in result.evidence.attempt_records}
+
+
+def test_the_edition_both_lanes_found_gains_the_works_author_beside_another() -> None:
+    """The ISBN names two editions and the work search one of them."""
+    observation = _answered(
+        {
+            "isbn": _search("/books/OL1M", "/books/OL2M"),
+            "work": _work_search("/books/OL1M", author="Ada Author"),
+            "/books/OL1M.json": _edition("/books/OL1M"),
+            "/books/OL2M.json": _edition("/books/OL2M"),
+            "/works/OL5W.json": _work(),
+        },
+        _series_titled_plan("Local work title (The Example Series)", _isbn()),
+    ).observation
+
+    assert {
+        "open-library-edition-OL1M": (["Ada Author"], ["open-library-author-OL7A"]),
+        "open-library-edition-OL2M": ([], []),
+    } == {
+        candidate.identity: (
+            [
+                claim.value
+                for claim in candidate.claims
+                if claim.kind is ClaimKind.CREATOR and claim.state is FieldState.VALID
+            ],
+            [binding.identity for binding in candidate.identity_bindings],
+        )
+        for candidate in observation.candidates
+    }
+    (work,) = (
+        lane for lane in observation.lanes if lane.kind is ProviderQueryKind.WORK
+    )
+    # How the title was matched survives the join.
+    assert work.transformation_lineage is not None
+    assert "band_parenthesized_series_name" == work.transformation_lineage.production
+
+
+def test_two_isbn_answers_that_disagree_about_one_edition_are_not_joined() -> None:
+    second = _isbn("9780140328721", applicability="print")
+    edition = _edition("/books/OL1M")
+    edition["isbn_13"] = ["9780306406157", "9780140328721"]
+    searches: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        value: dict[str, object]
+        if request.url.path == "/books/OL1M.json":
+            value = edition
+        elif request.url.path == "/works/OL5W.json":
+            value = _work()
+        elif "q" not in request.url.params:
+            value = _work_search("/books/OL1M", author="Ada Author")
+        else:
+            searches.append(request)
+            value = _search("/books/OL1M")
+            row = value["docs"][0]
+            row["publisher"] = [f"Press {len(searches)}"]
+            row["editions"]["docs"][0]["isbn"] = [
+                request.url.params["q"].removeprefix("isbn:")
+            ]
+        return httpx.Response(200, json=value)
+
+    observation = (
+        OpenLibraryMetadataProvider(
+            "open_library",
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            65_536,
+            pacer=OpenLibraryPacer(sleep=lambda _: None),
+        )
+        .observe(_series_titled_plan("Local work title", _isbn(), second))
+        .observation
+    )
+
+    assert 2 == len(searches)
+    assert ProviderStatus.MALFORMED is observation.status
+    assert [FailureCategory.IDENTITY] == [
+        value.category for value in observation.diagnostics
+    ]
+
+
+def _audiobook_answers(
+    edition_authors: list[object], work_authors: list[object]
+) -> dict[str, object]:
+    return {
+        "isbn": _search("/books/OL1M"),
+        "work": _work_search("/books/OL1M", author="Corin Halloway"),
+        "/books/OL1M.json": {**_edition("/books/OL1M"), "authors": edition_authors},
+        "/works/OL5W.json": {
+            **_work(),
+            "title": "Ember Tide Protocol",
+            "authors": work_authors,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("unreadable", "status"),
+    (((), ProviderStatus.CANDIDATES), ((7,), ProviderStatus.NO_MATCH)),
+    ids=("every_author_read", "one_more_unreadable"),
+)
+def test_an_audiobook_work_with_an_unreadable_author_is_not_matched(
+    unreadable: tuple[object, ...], status: ProviderStatus
+) -> None:
+    """The search names one author; the work itself may list one more."""
+    observation = _answered(
+        _audiobook_answers([], [_author_link("/authors/OL7A"), *unreadable]),
+        replace(work_plan(), audio=single_track_audio_facts()),
+    ).observation
+
+    assert status is observation.status
+
+
+def test_an_audiobook_keeps_its_author_past_an_unreadable_edition_credit() -> None:
+    """The companion EPUB's ISBN and the work search find the same edition."""
+    title = "Ember Tide Protocol"
+    plan = audiobook_discovery_plan(
+        audio_target(title, ("Corin Halloway",)),
+        (target_title_claim(title),),
+        audio=single_track_audio_facts(),
+        companion=CompanionEbook("e" * 64, "c" * 64, (_isbn(),)),
+    )
+
+    observation = _answered(
+        _audiobook_answers([7], [_author_link("/authors/OL7A")]), plan
+    ).observation
+
+    assert [ProviderStatus.CANDIDATES] * 2 == [
+        lane.status for lane in observation.lanes
+    ]
+    (candidate,) = observation.candidates
+    assert ["Corin Halloway"] == [
+        claim.value
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.CREATOR and claim.state is FieldState.VALID
+    ]

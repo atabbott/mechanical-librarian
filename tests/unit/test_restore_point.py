@@ -37,6 +37,8 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
     RESTORE_POINT_DAYS,
     KeptFiles,
     backup_held,
+    database_kept_files,
+    database_lists_artifacts,
     delete_restore_point,
     held_copies,
     kept_files,
@@ -60,6 +62,7 @@ _CASES = [
     "two_copies",
     "regular_file",
     "symlink",
+    "dangling_symlink",
     "wide_folder",
     "foreign_entry",
     "copy_with_list",
@@ -97,6 +100,9 @@ def _seed(root: Path, case: str) -> Path:
         outside.mkdir(mode=0o700)
         (outside / "epoch-0.sqlite3").write_bytes(b"kept outside")
         folder.symlink_to(outside)
+        return folder
+    if case == "dangling_symlink":
+        folder.symlink_to(root.parent / "gone")
         return folder
     folder.mkdir(mode=0o700)
     if case in {"one_copy", "two_copies", "wide_folder", "foreign_owner"}:
@@ -192,6 +198,22 @@ def test_the_read_is_backup_held(root: Path, case: str) -> None:
             assert set(revision) <= set("0123456789abcdef")
             # The same restore point reads the same.
             assert restore_point_revision(parent) == revision
+
+
+@pytest.mark.parametrize("failing", ["stat", "open", "listdir"])
+def test_a_folder_that_cannot_be_read_counts_as_held(
+    root: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Cleanup removes nothing while whether a copy is kept is unknown."""
+    _seed(root, "one_copy")
+
+    def fails(*_arguments: object, **_keywords: object) -> object:
+        raise OSError(errno.EIO, "failed")
+
+    with _parent(root) as parent, monkeypatch.context() as patched:
+        patched.setattr(regeneration_backup.os, failing, fails)
+        held = backup_held(parent)
+    assert held is True
 
 
 def test_the_newest_copy_goes_last_and_the_folder_with_it(
@@ -730,6 +752,59 @@ def test_the_lists_are_read_once_per_restore_point_state(
         again = kept_files(parent, first)
     assert again is not None and again.names == (frozenset({_B}), frozenset())
     assert reads == ["epoch-0.files", "epoch-0.files"]
+
+
+def test_a_folder_opened_to_others_keeps_every_file_after_its_lists_were_read(
+    root: Path,
+) -> None:
+    folder = _seed(root, "copy_with_list")
+    with _parent(root) as parent:
+        first = kept_files(parent, None)
+        assert first is not None and first.names == (frozenset(), frozenset())
+        folder.chmod(0o755)
+        again = kept_files(parent, first)
+    assert again is not None and again.names is None
+
+
+@pytest.fixture
+def unbound(root: Path) -> Iterator[sqlite3.Connection]:
+    """An open database with no private binding, as outside Linux."""
+    connection = sqlite3.connect(root / "application.sqlite3")
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+def test_an_unbound_database_reads_the_lists_beside_it_once(
+    root: Path, unbound: sqlite3.Connection
+) -> None:
+    folder = _seed(root, "one_copy")
+    _list(folder, 0, artifacts=(_A,))
+    kept = database_kept_files(unbound, None, None)
+    assert kept is not None and kept.names == (frozenset({_A}), frozenset())
+    assert database_kept_files(unbound, None, kept) is kept
+
+
+def test_an_unbound_database_whose_folder_is_gone_keeps_every_file(
+    root: Path, unbound: sqlite3.Connection
+) -> None:
+    root.rename(root.with_name("moved"))
+    kept = database_kept_files(unbound, None, None)
+    assert kept is not None and kept.names is None
+
+
+def test_only_the_artifact_folder_beside_the_database_is_the_one_listed(
+    root: Path, unbound: sqlite3.Connection
+) -> None:
+    """A link beside the database is not the folder a list was read from."""
+    store = root / "artifacts"
+    store.mkdir(mode=0o700)
+    assert database_lists_artifacts(unbound, None, store)
+    elsewhere = root.parent / "elsewhere"
+    store.rename(elsewhere)
+    store.symlink_to(elsewhere)
+    assert not database_lists_artifacts(unbound, None, store)
 
 
 def _deletes_at(root: Path) -> int | None:
