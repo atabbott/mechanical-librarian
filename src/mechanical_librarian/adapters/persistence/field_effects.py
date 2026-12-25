@@ -125,7 +125,7 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.field_effect import (
     canonical_json as canonical_effect_json,
 )
-from mechanical_librarian.domain.field_value_comparison import values_match
+from mechanical_librarian.domain.field_value_comparison import value_already_written
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import TargetDestination
 
@@ -317,7 +317,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 and source["pre_value"] is None
                 and source["decision_value"] is None
             )
-            if not explicit_absence_preservation and not values_match(
+            if not explicit_absence_preservation and not value_already_written(
                 TargetDestination(decision.destination), source["pre_value"], desired
             ):
                 transaction.commit()
@@ -2637,6 +2637,35 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                     member.authority.decision_id, changed_at, required=False
                 )
         return True
+
+    def _withdraw_automatic_cover_in_transaction(
+        self, decision_id: str, changed_at: int
+    ) -> None:
+        """Withdraw an automatic cover choice that another comparison, a
+        changed cover policy or a changed taste replaces.
+
+        Its waiting write closes, unless its request may have reached
+        Audiobookshelf: that one is read back, never closed unread, and the
+        next choice's write waits for the read (#2329, #2566).
+        """
+        for document, state in self._connection.execute(
+            "SELECT document,state FROM field_effects WHERE decision_id=? "
+            "AND (state='retryable' OR (state='stale' "
+            "AND json_extract(document,'$.failure')='connection')) ORDER BY rowid",
+            (decision_id,),
+        ).fetchall():
+            waiting = FieldEffectOperation.from_json(document)
+            # A keep's revocation may already have closed a later row of the
+            # same decision.
+            if self._connection.execute(
+                "SELECT state FROM field_effects WHERE plan_id=?",
+                (waiting.plan.plan_id,),
+            ).fetchone() != (state,):
+                continue
+            self._keep_sent_for_readback(waiting, state, changed_at)
+        self._revoke_field_effect_authority_in_transaction(
+            decision_id, changed_at, required=False
+        )
 
     def _supersede_waiting_consent_plans(
         self, connection: str, library: str, consent_id: str, changed_at: int

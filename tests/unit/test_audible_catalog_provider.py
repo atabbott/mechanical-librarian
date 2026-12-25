@@ -502,6 +502,56 @@ def test_a_long_retry_after_is_recorded_without_short_retries() -> None:
     )
 
 
+def test_a_throttle_may_name_the_time_to_ask_again() -> None:
+    # HTTP lets Retry-After be a date; this one is seven seconds away.
+    delays: list[float] = []
+    throttled = _json(
+        {"message": "slow down"},
+        429,
+        **{"retry-after": "Tue, 14 Nov 2023 22:13:27 GMT"},
+    )
+    answers = iter((throttled, _json(payload("audible_lookup"))))
+    observation = (
+        _provider(lambda _: next(answers), delays=delays)
+        .observe(asin_plan())
+        .observation
+    )
+
+    assert ProviderStatus.CANDIDATES is observation.status
+    assert [7.0] == delays
+
+
+@pytest.mark.parametrize(
+    ("status_code", "named"),
+    [
+        (401, {FailureCategory.AUTHENTICATION}),
+        (403, {FailureCategory.AUTHENTICATION}),
+        (404, {FailureCategory.HTTP_NON_SUCCESS, FailureCategory.EMPTY_NO_MATCH}),
+    ],
+    ids=["unauthenticated", "forbidden", "not_found"],
+)
+def test_a_refused_lookup_is_diagnosed_by_what_the_store_answered(
+    status_code: int, named: set[FailureCategory]
+) -> None:
+    _seen, handle = _recorder(default=_json({"message": "no"}, status_code))
+    observation = _observed(handle, asin_plan()).observation
+
+    assert named == {category for category, _ in _diagnostics(observation)}
+
+
+def test_an_asin_lookup_waits_no_longer_than_its_deadline() -> None:
+    waits: list[float] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        waits.append(request.extensions["timeout"]["read"])
+        return _json(payload("audible_lookup"))
+
+    observation = _provider(handle).observe(asin_plan(), deadline=2.0).observation
+
+    assert ProviderStatus.CANDIDATES is observation.status
+    assert [2.0] == waits
+
+
 def test_a_search_lane_contacts_only_the_first_configured_marketplace() -> None:
     seen, handle = _recorder(default=_json(payload("audible_search")))
     observation = (
@@ -892,6 +942,13 @@ def test_the_widest_stated_product_image_is_the_one_asked_for() -> None:
         "http://m.media-amazon.com/images/I/00SynthEmbr.jpg",
         "https://m.media-amazon.com:8443/images/I/00SynthEmbr.jpg",
         "https://owner:secret@m.media-amazon.com/images/I/00SynthEmbr.jpg",
+        pytest.param(
+            "https://m.media-amazon.com/images/I/00SynthEmbr.jpg#large",
+            id="fragment",
+        ),
+        pytest.param(
+            "https://m.media-amazon.com/images/I/00 SynthEmbr.jpg", id="space"
+        ),
     ),
 )
 def test_a_cover_url_outside_the_closed_host_set_is_refused_with_a_typed_state(
@@ -909,6 +966,16 @@ def test_a_cover_url_outside_the_closed_host_set_is_refused_with_a_typed_state(
     (descriptor,) = provider_result.cover_descriptors
     assert descriptor.url is None
     assert CoverSourceState.UNSAFE_REMOTE is descriptor.terminal_state
+
+
+def test_a_cover_url_may_use_the_marks_an_address_allows() -> None:
+    url = "https://m.media-amazon.com/images/I/00SynthEmbr!~(1)._SL500_.jpg"
+    document = copy.deepcopy(payload("audible_lookup"))
+    document["product"]["product_images"] = {"500": url}
+    _seen, handle = _recorder(default=_json(document))
+
+    (descriptor,) = _provider(handle).observe(asin_plan()).cover_descriptors
+    assert (url, None) == (descriptor.url, descriptor.terminal_state)
 
 
 def test_a_product_that_states_no_art_states_an_absent_cover_source() -> None:
@@ -1019,6 +1086,84 @@ def test_all_series_pairs_survive_with_explicit_partial_member_failure() -> None
         "5",
         "9",
     ]
+
+
+def _stated_product(**stated: Any) -> tuple[Any, int]:
+    """One product as the adapter read it, and the members it refused."""
+    document = {
+        "product": {
+            "asin": _ASIN,
+            "title": "Synthetic Journey",
+            "authors": [{"name": "Example Author"}],
+            **stated,
+        }
+    }
+    _seen, handle = _recorder(default=_json(document))
+    observation = _provider(handle).observe(asin_plan()).observation
+    (candidate,) = observation.candidates
+    return candidate, sum(count for _, count in _diagnostics(observation))
+
+
+@pytest.mark.parametrize(
+    ("narrators", "read", "refused"),
+    [
+        (
+            [{"name": f"Reader {index}"} for index in range(8)],
+            [f"Reader {index}" for index in range(8)],
+            0,
+        ),
+        ([{"name": f"Reader {index}"} for index in range(9)], [None], 1),
+        (
+            [{"name": "Reader 0"}, 42, {"name": 7}, {"name": "Reader 1"}],
+            ["Reader 0", None, None, "Reader 1"],
+            2,
+        ),
+    ],
+    ids=["a_full_list", "a_longer_list", "unreadable_members"],
+)
+def test_a_cast_keeps_every_member_it_can_read(
+    narrators: list[object], read: list[str | None], refused: int
+) -> None:
+    candidate, count = _stated_product(narrators=narrators)
+
+    assert [
+        (value, FieldState.MALFORMED if value is None else FieldState.VALID)
+        for value in read
+    ] == [(c.value, c.state) for c in _claims(candidate, ClaimKind.CONTRIBUTOR)]
+    assert refused == count
+
+
+@pytest.mark.parametrize(
+    ("series", "read", "refused"),
+    [
+        (
+            [{"title": f"Cycle {index}", "sequence": "1"} for index in range(8)],
+            [f"Cycle {index}" for index in range(8)],
+            0,
+        ),
+        (
+            [{"title": f"Cycle {index}", "sequence": "1"} for index in range(9)],
+            [None],
+            1,
+        ),
+        (
+            [{"title": "Cycle 0"}, 42, {"title": "Cycle 1"}],
+            ["Cycle 0", None, "Cycle 1"],
+            1,
+        ),
+    ],
+    ids=["a_full_list", "a_longer_list", "an_unreadable_member"],
+)
+def test_series_memberships_keep_every_member_they_can_read(
+    series: list[object], read: list[str | None], refused: int
+) -> None:
+    candidate, count = _stated_product(series=series)
+
+    assert [
+        (value, FieldState.MALFORMED if value is None else FieldState.VALID)
+        for value in read
+    ] == [(c.value, c.state) for c in _claims(candidate, ClaimKind.SERIES)]
+    assert refused == count
 
 
 def _cast_report(
@@ -1631,6 +1776,33 @@ def test_empty_and_refused_rungs_are_counted_apart() -> None:
         (FailureCategory.EMPTY_NO_MATCH, 1),
         (FailureCategory.WORK_IDENTITY_REFUSED, 1),
     ) == _diagnostics(observation)
+
+
+@pytest.mark.parametrize(
+    ("minutes", "state", "value", "refused"),
+    [
+        (1, FieldState.VALID, "60.000", 0),
+        (10_080, FieldState.VALID, "604800.000", 0),
+        (10_081, FieldState.MALFORMED, None, 1),
+        (0, FieldState.MALFORMED, None, 1),
+        ("970", FieldState.MALFORMED, None, 1),
+    ],
+    ids=["a_minute", "a_week", "over_a_week", "zero", "text"],
+)
+def test_a_running_time_is_whole_minutes_up_to_a_week(
+    minutes: object, state: FieldState, value: str | None, refused: int
+) -> None:
+    # The search's one product is another work, which its lane keeps as refused.
+    page = _search_page(1)
+    page["products"][0]["runtime_length_min"] = minutes
+    _seen, handle = _recorder(default=_json(page))
+    observation = _observed(handle, work_plan()).observation
+
+    (candidate,) = observation.identity_refused_candidates
+    (claim,) = _claims(candidate, ClaimKind.DURATION)
+    assert (state, value) == (claim.state, claim.value)
+    counts = dict(_diagnostics(observation))
+    assert refused == counts.get(FailureCategory.SCHEMA_CONSTRUCTION, 0)
 
 
 def test_an_empty_ladder_records_its_dispatches_and_stays_an_empty_no_match() -> None:
@@ -2608,10 +2780,16 @@ def _refused_page(title: str, minutes: int, local_minutes: int) -> dict[str, Any
     return {"total_results": len(products), "products": products}
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "nearest"),
+    [(875, 835, -900), (865, 825, 900)],
+    ids=["the_second_rung", "the_first_rung"],
+)
 def test_the_near_miss_is_the_minimum_over_every_rung_walked(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, first: int, second: int, nearest: int
 ) -> None:
-    # 850 minutes locally: 875 is 1500 s long and 835 is 900 s short.
+    # 850 minutes locally: 875 is 1500 s long and 835 is 900 s short, then
+    # 865 is 900 s long and 825 is 1500 s short.
     plan = m.audiobook_discovery_plan(
         audio_target(_SUBTITLED, ("Corin Halloway",)),
         (target_title_claim(_SUBTITLED), local_runtime_claim("51000.000")),
@@ -2620,8 +2798,8 @@ def test_the_near_miss_is_the_minimum_over_every_rung_walked(
     observation, bare, seen, bare_seen = _observed_twice(
         monkeypatch,
         plan,
-        _refused_page(_SUBTITLED, 875, 850),
-        _refused_page(_SUBTITLED, 835, 850),
+        _refused_page(_SUBTITLED, first, 850),
+        _refused_page(_SUBTITLED, second, 850),
     )
 
     ladder = _ladder(_SUBTITLED, ("Corin Halloway",))
@@ -2629,7 +2807,7 @@ def test_the_near_miss_is_the_minimum_over_every_rung_walked(
     assert seen == bare_seen
     assert _stripped(observation) == _stripped(bare)
     assert d.ProviderLaneDispatch(
-        d.DispatchOutcome.REFUSED, len(ladder), -900
+        d.DispatchOutcome.REFUSED, len(ladder), nearest
     ) == _dispatch(observation, plan)
 
 

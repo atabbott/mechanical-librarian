@@ -1245,8 +1245,8 @@ def test_two_sources_naming_a_recordings_authors_in_different_orders_keep_it() -
         ("Seán Example", "Sean Examples", False),
         ("Sean Example", "Sean Example", False),
         pytest.param("Élodie Example", "Elodie Example", True, id="first_letter"),
-        # A dotless i is a letter of its own, not an i that lost a mark.
-        pytest.param("Işık Example", "Isik Example", False, id="another_letter"),
+        # A dotless i counts as an i with a mark, as ł, ø and ß do (#2555).
+        pytest.param("Işık Example", "Isik Example", True, id="undecomposed_letter"),
     ),
 )
 def test_a_mark_stripped_member_drops_a_current_mark_from_the_same_letters(

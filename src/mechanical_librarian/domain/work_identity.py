@@ -35,6 +35,7 @@ class WorkDispatchRung(StrEnum):
 
 class WorkTitleTransformationFamily(StrEnum):
     LOCAL_AUDIOBOOK_UNABRIDGED = "local_audiobook_unabridged"
+    PROVIDER_AUDIOBOOK_UNABRIDGED = "provider_audiobook_unabridged"
     PROVIDER_ASSOCIATED_SERIES_SUFFIX = "provider_associated_series_suffix"
     FILENAME_UNDERSCORES = "filename_underscores"
     FILENAME_AUTHOR_TITLE_PREFIX = "filename_author_title_prefix"
@@ -168,6 +169,12 @@ class WorkTitleCompoundProduction:
 WORK_TITLE_TRANSFORMATION_RULES = (
     WorkTitleTransformationRule(
         WorkTitleTransformationFamily.LOCAL_AUDIOBOOK_UNABRIDGED,
+        False,
+        False,
+        WorkDispatchRung.NORMALIZED,
+    ),
+    WorkTitleTransformationRule(
+        WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,
         False,
         False,
         WorkDispatchRung.NORMALIZED,
@@ -445,6 +452,11 @@ WORK_TITLE_COMPOUND_PRODUCTIONS = (
         True,
     ),
     WorkTitleCompoundProduction(
+        "provider_audiobook_unabridged",
+        (WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,),
+        True,
+    ),
+    WorkTitleCompoundProduction(
         "provider_associated_series_suffix",
         (WorkTitleTransformationFamily.PROVIDER_ASSOCIATED_SERIES_SUFFIX,),
         True,
@@ -506,9 +518,21 @@ CORROBORATED_TITLE_APPLICATION = WorkTitleTransformationApplication(
 )
 
 
+# The one application an audiobook's iTunes listing records when its closing
+# " (Unabridged)" is ignored (ADR-0061 clause 9, #2640).
+PROVIDER_UNABRIDGED_APPLICATION = WorkTitleTransformationApplication(
+    WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,
+    WorkTitleTransformationSide.PROVIDER,
+    WorkTitleTransformationField.TITLE,
+    None,
+)
+
+
 def _lineage_production(
     applications: tuple[WorkTitleTransformationApplication, ...],
 ) -> str | None:
+    if applications == (PROVIDER_UNABRIDGED_APPLICATION,):
+        return "provider_audiobook_unabridged"
     if (
         len(applications) == 1
         and applications[0].family
@@ -1022,6 +1046,15 @@ def narrowing_work_query(value: WorkQuery) -> WorkQuery:
     )
 
 
+def without_unabridged_suffix(title: str) -> str | None:
+    """A title without its one closing " (Unabridged)", or None without one."""
+    suffix = " (Unabridged)"
+    if not title.endswith(suffix) or title.count(suffix) != 1:
+        return None
+    bare = title[: -len(suffix)]
+    return bare if _comparison_text(bare) else None
+
+
 def admit_provider_work_identity(
     *,
     local_title: str,
@@ -1080,13 +1113,10 @@ def admit_provider_work_identity(
         and _closed_author_multiset_equal(local_authors, provider_authors)
     ):
         return WorkIdentityAdmission(True)
-    suffix = " (Unabridged)"
+    bare_title = without_unabridged_suffix(local_title) if audiobook else None
     if (
-        audiobook
-        and local_title.endswith(suffix)
-        and local_title.count(suffix) == 1
-        and _comparison_text(local_title[: -len(suffix)])
-        and _closed_equal(local_title[: -len(suffix)], provider_title)
+        bare_title is not None
+        and _closed_equal(bare_title, provider_title)
         and _closed_author_multiset_equal(local_authors, provider_authors)
         and all(
             not _closed_equal(author, other)

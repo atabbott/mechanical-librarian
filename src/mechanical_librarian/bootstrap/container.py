@@ -18,6 +18,7 @@ from mechanical_librarian.adapters.persistence.store_set_aside import set_aside_
 from mechanical_librarian.application.configuration import (
     ConfigurationFileInvalid,
     ReviewBootstrapUnavailable,
+    StartupVariablesRefused,
 )
 from mechanical_librarian.application.metadata_report import (
     MetadataReportError,
@@ -92,6 +93,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(str(refusal)) from None
     except ConfigurationFileInvalid:
         raise SystemExit(CONFIGURATION_UNREADABLE) from None
+    except StartupVariablesRefused as refusal:
+        # Already the owner's one line: the variable to correct, no value.
+        raise SystemExit(str(refusal)) from None
     except ReviewBootstrapUnavailable:
         raise SystemExit(SETUP_SETTINGS_UNREADABLE) from None
     except VolumeUnrecognised:

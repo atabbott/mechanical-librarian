@@ -113,7 +113,8 @@ class SQLiteReviewSessionRepository:
                     raise MetadataReportError(
                         "review session database is unavailable or incompatible"
                     )
-                _validate_delete_mode_header(descriptor)
+                if not _left_empty(information):
+                    _validate_delete_mode_header(descriptor)
             else:
                 descriptor = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
                 information = os.fstat(descriptor)
@@ -138,13 +139,22 @@ class SQLiteReviewSessionRepository:
                 raise MetadataReportError(
                     "review session database is unavailable or incompatible"
                 )
-            connection.execute("PRAGMA synchronous=FULL")
+            connection.execute("PRAGMA synchronous=EXTRA")
             connection.execute("PRAGMA busy_timeout=5000")
-            if created_identity is not None:
+            if created_identity is None:
+                # The first read applies the journal of a creation stopped as
+                # it committed, which leaves the file empty again.
+                connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            if created_identity is not None or _left_empty(os.fstat(descriptor)):
                 connection.execute("BEGIN IMMEDIATE")
                 try:
-                    connection.execute(_REVIEW_SESSIONS_SQL)
-                    connection.execute(_REVIEW_LOGIN_FAILURES_SQL)
+                    # An empty file another open has filled since is left to
+                    # the schema check below.
+                    if connection.execute(
+                        "SELECT count(*) FROM sqlite_master"
+                    ).fetchone() == (0,):
+                        connection.execute(_REVIEW_SESSIONS_SQL)
+                        connection.execute(_REVIEW_LOGIN_FAILURES_SQL)
                     connection.execute("COMMIT")
                 except BaseException:
                     if connection.in_transaction:
@@ -403,6 +413,13 @@ def other_schema(connection: sqlite3.Connection) -> bool:
         "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
     ).fetchall()
     return tuple(tuple(value) for value in objects) != _EXPECTED_OBJECTS
+
+
+def _left_empty(information: os.stat_result) -> bool:
+    """Whether the file is what a start stopped before the creation's commit
+    leaves: no bytes, at the mode this opener creates it with. It is made as
+    if absent, as an empty kept-answer store is (#2244)."""
+    return information.st_size == 0 and stat.S_IMODE(information.st_mode) == 0o600
 
 
 def _validate_session_schema(connection: sqlite3.Connection) -> None:

@@ -94,6 +94,10 @@ def test_a_direction_mark_is_text_but_not_a_description_or_path(mark: str) -> No
     assert validate_text(f"\u05e1\u05e4\u05e8{mark} 2", "title", 64)
     with pytest.raises(EvidenceValueError):
         validate_incumbent_description(f"\u05e1\u05e4\u05e8{mark} 2", "label", 64)
+    with pytest.raises(EvidenceValueError):
+        evidence_bounds.validate_source_description(
+            f"\u05e1\u05e4\u05e8{mark}\n2", "label", 64
+        )
     assert evidence_bounds.has_forbidden_codepoints(f"Books/\u05e1{mark}")
     assert replace_forbidden_codepoints(f"A{mark}B") == "A\ufffdB"
 

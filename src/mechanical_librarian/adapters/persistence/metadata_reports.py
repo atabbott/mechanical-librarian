@@ -26,7 +26,6 @@ from mechanical_librarian.adapters.persistence.binding import (
     _LinuxDirectoryChain,
     _PortableDatabaseAuthority,
     _reject_database_sidecars,
-    _unlink_created,
     _validate_connection_binding,
     _validate_delete_mode_header,
 )
@@ -43,6 +42,7 @@ from mechanical_librarian.adapters.persistence.cover_taste_judge import (
 from mechanical_librarian.adapters.persistence.crash_recovery import (
     recover_private_bindings,
 )
+from mechanical_librarian.adapters.persistence.database_creation import create_database
 from mechanical_librarian.adapters.persistence.decisions import (
     SQLiteDecisionRepository,
 )
@@ -157,7 +157,6 @@ from mechanical_librarian.adapters.persistence.reviewer_access import (
     ReviewerAccessStoreError,
 )
 from mechanical_librarian.adapters.persistence.schema import (
-    _create_schema,
     _provider_recovery_outbox_id,
     _register_casefold,
     _validate_existing_read_only,
@@ -357,8 +356,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             current_cover_authority=lambda: self._current_cover_authority,
             taste_switching=lambda: self.cover_taste_switching(),
             revoke_automatic=lambda decision_id, changed_at: (
-                self._revoke_field_effect_authority_in_transaction(
-                    decision_id, changed_at, required=False
+                self._field_effects._withdraw_automatic_cover_in_transaction(
+                    decision_id, changed_at
                 )
             ),
             # The cover check carries an unwritten cover through the decision
@@ -1093,6 +1092,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     def field_effect_revision(self) -> tuple[int, int]:
         return self._field_effect_activity.field_effect_revision()
+
+    def field_effect_waiting_stamp(self) -> str | None:
+        return self._field_effect_activity.field_effect_waiting_stamp()
 
     def pending_field_effect_plan_entries(
         self, per_group: int | None, limit: int, library_order: tuple[str, ...]
@@ -2922,9 +2924,12 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._metadata_policy.metadata_policy_resolution_for_preview(library)
 
     def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
+        self,
+        libraries: tuple[str, ...],
+        limit: int,
+        drafts: tuple[ResolvedMetadataPolicy, ...] = (),
     ) -> PolicyPreviewCapture:
-        return self._metadata_policy.capture_policy_preview(libraries, limit)
+        return self._metadata_policy.capture_policy_preview(libraries, limit, drafts)
 
     def metadata_policy_preview_baseline(
         self, libraries: tuple[str, ...]
@@ -3769,10 +3774,13 @@ class SQLiteShadowPreviewRepository:
         return value
 
     def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
+        self,
+        libraries: tuple[str, ...],
+        limit: int,
+        drafts: tuple[ResolvedMetadataPolicy, ...] = (),
     ) -> PolicyPreviewCapture:
         self._require_current()
-        value = self._reader.capture_policy_preview(libraries, limit)
+        value = self._reader.capture_policy_preview(libraries, limit, drafts)
         self._require_current()
         return value
 
@@ -3948,16 +3956,20 @@ def open_repository(
         recover_stale_bindings and authority is not None
     ):
         raise MetadataReportError("database recovery authority is invalid")
-    created = False
     descriptor = -1
-    created_identity: tuple[int, int] | None = None
     connection: sqlite3.Connection | None = None
     binding: _LinuxDatabaseBinding | None = None
     portable_authority: _PortableDatabaseAuthority | None = None
     owns_authority = False
-    schema_validated = False
     try:
         flags = _database_open_flags()
+        if (
+            create
+            and authority is None
+            and expected_identity is None
+            and not os.path.lexists(path)
+        ):
+            create_database(path)
         if os.path.lexists(path):
             descriptor, information = open_existing_database(
                 path, flags, expected_identity
@@ -3980,18 +3992,15 @@ def open_repository(
                     else None,
                 )
                 descriptor = -1
-                schema_validated = binding.borrows_schema_validation()
-                if not schema_validated:
+                if not binding.borrows_schema_validation():
                     _validate_existing_read_only(
                         binding.alias_path, binding.descriptor, activity_documents
                     )
-                    schema_validated = True
                 binding.require_current()
             elif authority is None:
                 _reject_database_sidecars(path)
                 _validate_existing_read_only(path, descriptor, activity_documents)
                 _reject_database_sidecars(path)
-                schema_validated = True
             else:
                 # A dependent of a live root: it borrows that root's inode
                 # identity and schema admission, and the rollback journal it
@@ -4009,22 +4018,10 @@ def open_repository(
                     raise MetadataReportError("database authority changed")
                 portable_authority = authority
                 _reject_database_sidecars(path, allow_rollback_journal=True)
-                schema_validated = authority.borrows_schema_validation()
-                if not schema_validated:
+                if not authority.borrows_schema_validation():
                     _validate_existing_read_only(path, descriptor)
-                    schema_validated = True
         elif expected_identity is not None:
             raise MetadataReportError("database authority changed")
-        elif create:
-            descriptor = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
-            information = os.fstat(descriptor)
-            if not stat.S_ISREG(information.st_mode):
-                raise MetadataReportError("database path is invalid")
-            created = True
-            created_identity = (information.st_dev, information.st_ino)
-            if sys.platform.startswith("linux"):
-                binding = _LinuxDatabaseBinding.create(path, descriptor, authority)
-                descriptor = -1
         else:
             raise MetadataReportError("database is unavailable")
         database_path = binding.alias_path if binding is not None else path
@@ -4046,14 +4043,10 @@ def open_repository(
             binding.require_current()
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA journal_mode=DELETE")
-        connection.execute("PRAGMA synchronous=FULL")
+        connection.execute("PRAGMA synchronous=EXTRA")
         connection.execute("PRAGMA busy_timeout=5000")
         if request_cache:
             connection.execute(f"PRAGMA cache_size=-{_REQUEST_PAGE_CACHE_KIB}")
-        if created:
-            _create_schema(connection)
-        if not schema_validated:
-            _validate_schema(connection)
         if binding is not None:
             binding.mark_schema_validated()
         if binding is None and portable_authority is None:
@@ -4090,8 +4083,6 @@ def open_repository(
                 binding.close()
             except MetadataReportError:
                 pass
-        if created and created_identity is not None:
-            _unlink_created(path, created_identity)
         if not isinstance(error, (OSError, sqlite3.Error)):
             raise
         raise MetadataReportError("database is unavailable or incompatible") from error

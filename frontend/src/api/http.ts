@@ -149,6 +149,17 @@ export const settingsTextValid = (value: string, minimum: number, maximum: numbe
 export const settingsEndpointValid = (value: string) =>
   settingsTextValid(value, settingsVocabulary.endpoint.minimum, settingsVocabulary.endpoint.maximum)
 
+const endpointShape = new RegExp(settingsVocabulary.endpoint.pattern)
+
+// Whether an address says how and where to reach a library (#2576). Save asks
+// it too and decides: this refuses nothing that Save accepts.
+export const settingsEndpointNamesHost = (value: string) => {
+  const parts = endpointShape.exec(value)
+  if (parts === null) return false
+  const port = parts[1]
+  return !port || (Number(port) > 0 && Number(port) <= settingsVocabulary.endpoint.maximum_port)
+}
+
 const openLibraryEmail = new RegExp(settingsVocabulary.open_library_email.pattern)
 
 export const settingsOpenLibraryEmailValid = (value: string) =>

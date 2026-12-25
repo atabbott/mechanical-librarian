@@ -60,6 +60,7 @@ from mechanical_librarian.application.operation_admission import (
     WorkClass,
 )
 from mechanical_librarian.application.operations import (
+    WRITES_FAILING_INCIDENT,
     OperationalStatus,
     StageTimer,
     SupportExporter,
@@ -2254,7 +2255,14 @@ class ReviewApplication:
 
         with self._accepted_read():
             if self._activity_projection is not None:
-                return project(self._activity_projection)
+                # The projection runs no passes; the worker knows (#2711).
+                return {
+                    **project(self._activity_projection),
+                    "writes_failing": isinstance(
+                        self._field_application, ContinuousGuardedApplication
+                    )
+                    and self._field_application.writes_failing,
+                }
             return project(self._continuous_application())
 
     def activity_permission_readiness(self) -> dict[str, object]:
@@ -2346,8 +2354,12 @@ class ReviewApplication:
     def _shows_hold(self, review_case_id: str, destination: str) -> bool:
         try:
             fields = self._cases.run(review_case_id)["fields"]
-        except ReviewWebError:
-            # A case that cannot be read shows nothing, so it releases nothing.
+        except ReviewWebError as error:
+            # A store that cannot be read is that failure, not a refused
+            # resume (#2579). A case that is gone shows nothing, so it
+            # releases nothing.
+            if error.code == "unavailable":
+                raise
             return False
         return any(
             isinstance(field, dict)
@@ -3017,7 +3029,13 @@ def compose_review_application(
             timings=operational_timings,
             support=operational_support,
             runtime_incidents=lambda: (
-                () if preparation is None else preparation.recovery_incidents
+                (() if preparation is None else preparation.recovery_incidents)
+                + (
+                    (WRITES_FAILING_INCIDENT,)
+                    if isinstance(field_application, ContinuousGuardedApplication)
+                    and field_application.writes_failing
+                    else ()
+                )
             ),
             provider_incidents=lambda: (
                 ()

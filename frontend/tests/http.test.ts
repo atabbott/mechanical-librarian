@@ -8595,9 +8595,9 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
       'a suggested switch',
       closeLinkSwitchCapture,
       'replace',
-      ['excluded', 'recommended', 'excluded'],
+      ['excluded', 'excluded', 'recommended'],
     ],
-    ['a healthy kept cover', closeLinkKeptCapture, 'keep', ['excluded', 'acceptable', 'excluded']],
+    ['a healthy kept cover', closeLinkKeptCapture, 'keep', ['acceptable', 'excluded', 'excluded']],
   ] as const)('opens the book with %s left to the owner', async (_name, wire, outcome, states) => {
     const detail = await new ReviewApiClient({
       csrf: new PageCsrfTokenStore(undefined),
@@ -8607,7 +8607,14 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
     expect(cover?.automaticDecision).toBeNull()
     expect(cover?.decisionActions).toEqual(['keep_current', 'accept'])
     expect(cover?.coverConsideration?.stage?.outcome).toBe(outcome)
-    expect(cover?.coverConsideration?.candidates.map(({ state }) => state)).toEqual(states)
+    // Candidates are listed by an id that moves with the report version, so
+    // the states are compared as a set and the order against the wire's own.
+    const candidates = cover?.coverConsideration?.candidates ?? []
+    expect(candidates.map(({ state }) => state).sort()).toEqual(states)
+    const wireCover = wire.body.fields.find((field) => field.destination === 'cover')
+    expect(candidates.map(({ artifactId }) => artifactId)).toEqual(
+      wireCover?.cover_consideration?.candidates.map(({ artifact_id }) => artifact_id),
+    )
     expect(
       cover?.coverConsideration?.candidates.filter(({ manualEligible }) => manualEligible),
     ).toHaveLength(2)

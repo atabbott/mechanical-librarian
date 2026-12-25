@@ -49,6 +49,7 @@ from mechanical_librarian.application.provider_recovery_evidence import (
     provider_recovery_jobs,
     provider_statuses,
     record_provider_recovery_observations,
+    settled_recovery_evidence,
 )
 from mechanical_librarian.application.provider_recovery_runner import (
     ScopedProviderRecoveryRunner,
@@ -76,12 +77,14 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFacts,
 )
 from mechanical_librarian.domain.proposal_set import (
+    POPULATED_VALUE_MEETS_FLOOR_REASON,
     ProposalOutcome,
     ProposalSet,
     evaluate_report,
 )
 from mechanical_librarian.domain.provider_recovery import (
     ProviderRecovery,
+    RecoveryAttemptEvidence,
 )
 from tests.support.proposal_evidence import (
     _claim,
@@ -146,7 +149,7 @@ def _lane(identity: str, status: ProviderStatus) -> object:
     return SimpleNamespace(identity=identity, status=status)
 
 
-def _proposal(reason: str, *, report_id: str = "report-1") -> ProposalSet:
+def _proposal(*reasons: str, report_id: str = "report-1") -> ProposalSet:
     """Make the smallest exact-type projection needed by this classifier test."""
     proposal = object.__new__(ProposalSet)
     object.__setattr__(proposal, "report_id", report_id)
@@ -156,7 +159,7 @@ def _proposal(reason: str, *, report_id: str = "report-1") -> ProposalSet:
         (
             SimpleNamespace(
                 outcome=ProposalOutcome.UNRESOLVED_CHOICE,
-                reasons=(reason,),
+                reasons=reasons,
                 alternatives=(
                     SimpleNamespace(evidence_references=("provider_" + "a" * 64,)),
                 ),
@@ -261,11 +264,22 @@ _RECOGNISED_FAILURES = _recognised_failures()
         ),
         (
             _report(SimpleNamespace(candidates=("candidate",), lanes=())),
+            _proposal("competing_evidence", POPULATED_VALUE_MEETS_FLOOR_REASON),
+            ("settleable_disagreement", 2),
+        ),
+        (
+            _report(SimpleNamespace(candidates=("candidate",), lanes=())),
             None,
             ("blanket_scan", 3),
         ),
     ),
-    ids=("corroboration", "zero-evidence", "disagreement", "fallback"),
+    ids=(
+        "corroboration",
+        "zero-evidence",
+        "disagreement",
+        "populated-disagreement",
+        "fallback",
+    ),
 )
 def test_provider_budget_dispatch_reason_has_closed_value_order(
     report: MetadataReport, proposal: ProposalSet | None, expected: tuple[str, int]
@@ -567,6 +581,24 @@ def test_every_recognised_failure_shape_keeps_its_classification(
     error: Exception, classification: tuple[str, int | None]
 ) -> None:
     assert classification == classify_provider_recovery_failure(error)
+
+
+@pytest.mark.parametrize(
+    ("retained", "outcome"),
+    (
+        ("terminal_failure", "rate_limited"),
+        ("terminal_response", "terminal_response"),
+    ),
+)
+def test_a_failed_attempt_records_its_failure_unless_the_source_answered(
+    retained: str, outcome: str
+) -> None:
+    error = ProviderRetrySharedFailure(
+        "rate_limited", evidence=RecoveryAttemptEvidence(retained, 2, "observed")
+    )
+    assert settled_recovery_evidence(error, "rate_limited") == (
+        RecoveryAttemptEvidence(outcome, 2, "observed")
+    )
 
 
 def test_target_hold_outranks_the_currentness_it_inherits() -> None:

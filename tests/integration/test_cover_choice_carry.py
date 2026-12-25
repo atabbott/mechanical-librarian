@@ -56,7 +56,6 @@ from mechanical_librarian.application.field_effects import GuardedFieldApplicati
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_covers import cover_page
 from mechanical_librarian.application.review_web import (
-    BrowseReviewLibrary,
     InspectCurrentReviewCase,
 )
 from mechanical_librarian.bootstrap import composition
@@ -81,7 +80,10 @@ from mechanical_librarian.domain.owner_link import OwnerLinkTarget
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.integration.test_cover_rules_activation import (
+    _attention,
+    _pending,
     _Prepared,
+    _read_again,
     _reprepare,
     _selections,
     _service,
@@ -99,7 +101,11 @@ from tests.support.cover_producers import _preview
 from tests.support.cover_reviewer_results import _observer_result
 from tests.support.field_effects import CAPABILITY, Clock
 from tests.support.ledger_partition import copied_store, rewrite
-from tests.support.owner_field_record import assert_record_recomputes, request_resume
+from tests.support.owner_field_record import (
+    assert_record_recomputes,
+    request_resume,
+    resume,
+)
 from tests.support.owner_links import OTHER_LINK, WORK_LINK, read_under, set_link
 from tests.support.prepared_library import current_proposal
 from tests.unit.test_review_attention_facts import _derived, _facts
@@ -225,28 +231,6 @@ def _with_new_current_cover(
     )
 
 
-def _read_again(
-    root: Path,
-    repository: SQLiteMetadataReportRepository,
-    report: MetadataReport,
-    replaces: MetadataReport | None = None,
-) -> tuple[_Prepared, Any]:
-    """Read the work again as the first scan after the run does, or as a
-    later scan over the report it `replaces`: publish its report, propose,
-    admit a new case and compare its cover."""
-    repository.publish(
-        report, lambda: True, None if replaces is None else replaces.report_id
-    )
-    proposal = current_proposal(repository, report)
-    repository.publish_proposal(proposal)
-    admitted = json.loads(repository.admit_review_case(proposal))
-    assert "review_case_id" in admitted, admitted
-    later = _Prepared(root, repository, report, admitted["review_case_id"], proposal)
-    service = _service(later)
-    _reprepare(service, later)
-    return later, service
-
-
 @contextmanager
 def _upgraded(
     tmp_path: Path,
@@ -331,22 +315,6 @@ def _outcomes(repository: SQLiteMetadataReportRepository) -> list[tuple[Any, ...
         "SELECT answer_id,review_case_id,destination,outcome,carried_decision_id "
         "FROM carry_outcomes"
     ).fetchall()
-
-
-def _pending(repository: SQLiteMetadataReportRepository) -> list[str]:
-    return [
-        json.loads(document)["decision_id"]
-        for document in repository.pending_field_effect_decision_documents(100)
-    ]
-
-
-def _attention(repository: SQLiteMetadataReportRepository) -> list[dict[str, Any]]:
-    return cast(
-        "list[dict[str, Any]]",
-        BrowseReviewLibrary(repository).attention(search=None, limit=50, cursor=None)[
-            "items"
-        ],
-    )
 
 
 def _cover_field(upgraded: _Upgraded) -> dict[str, Any]:
@@ -1420,6 +1388,59 @@ def test_a_cover_compared_again_after_a_reviewer_change_keeps_the_choice(
             (carried_again,),
         ).fetchone()
         assert _write(prepared, HumanDecision.from_json(document)).state == "verified"
+
+
+def test_a_carried_cover_starts_from_the_cover_its_case_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's first cover is written and Resume hands the cover back,
+    then the owner chooses another on the same case. When a reviewer change
+    compares the case again, the carried choice follows the first write, as
+    the choice did, so its own write replaces the cover that one left."""
+    monkeypatch.setattr(
+        cover_qualification_policy,
+        "MEASURED_REPLACEMENT_QUALIFICATION_SHA256",
+        SYNTHETIC_MEASURED_RECORD,
+    )
+    with _cover_prepared(
+        tmp_path, duplicate_size=(1200, 1800), candidate_size=(250, 375), link=None
+    ) as prepared:
+        _service(prepared)
+        repository = prepared.repository
+        first, larger = _choose(prepared, "larger_copy")
+        _write(prepared, first)
+        assert resume(repository, prepared.review_case_id, "cover", 45)
+        second, chosen = _choose(
+            prepared, at=60, key="synthetic-owner-carried-cover-0002"
+        )
+        assert second.follows == first.decision_id
+
+        review = _pipeline_configuration().review
+        assert review is not None
+        _reprepare(
+            composition._compose_cover_considerations(
+                repository,
+                prepared.root / "artifacts",
+                review,
+                _test_reviewer_access(
+                    repository, _observer_result, "synthetic/cover-reviewer-1"
+                ),
+            ),
+            prepared,
+        )
+        ((answer, _, _, outcome, carried_id),) = _outcomes(repository)
+        assert (answer, outcome) == (second.decision_id, "carried")
+        (document,) = repository._connection.execute(
+            "SELECT document FROM human_decisions WHERE decision_id=?", (carried_id,)
+        ).fetchone()
+        carried = HumanDecision.from_json(document)
+        assert carried.follows == first.decision_id
+        written = _write(prepared, carried).plan
+        assert (written.pre_value, written.desired_value) == (
+            larger["artifact_id"],
+            chosen["artifact_id"],
+        )
+        assert_record_recomputes(repository._connection)
 
 
 def test_a_larger_copy_chosen_on_the_case_is_asked_again_there(

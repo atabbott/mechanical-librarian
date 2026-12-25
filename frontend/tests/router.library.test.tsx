@@ -30,6 +30,7 @@ import type {
   DecisionCommand,
   FieldCause,
   LibrarySearch,
+  LibraryProgressView,
   LibraryView,
   LibraryWorkView,
   PreparationView,
@@ -12327,6 +12328,53 @@ describe('Library route', () => {
     await waitFor(() => expect(libraryReads()).toBe(2))
   })
 
+  // The names of other finished works fill the bounded memory first (#2758).
+  const crowd = (updates: ReturnType<typeof createLiveStream>, count: number) => {
+    for (let index = 0; index < count; index += 1)
+      updates.announce({
+        sequence: 100 + index,
+        subject: `case-other-${String(index)}`,
+        topic: 'library',
+      })
+  }
+  it.each([50, 200])(
+    'follows the open work to its successor after %d other works finished',
+    async (others) => {
+      const { http, router, updates } = renderLaterPageProviderRetry()
+      http.getCaseSuccessor = vi.fn(async () => 'case-2')
+
+      expect(await screen.findByRole('heading', { level: 2, name: 'A Book' })).toBeVisible()
+      await act(async () => {
+        crowd(updates, others)
+        updates.announce({ sequence: 900, subject: 'case-2', topic: 'library' })
+      })
+
+      expect(await screen.findByRole('heading', { level: 2, name: 'Recovered work' })).toBeVisible()
+      expect(router.state.location.search.preview).toBe('case-2')
+      // The server names the successor, so none of the others is read.
+      expect(http.getCaseSuccessor).toHaveBeenCalledTimes(1)
+      expect(
+        vi.mocked(http.getCaseDetail).mock.calls.filter(([id]) => id.startsWith('case-other-')),
+      ).toEqual([])
+    },
+  )
+
+  it('tries the names it kept when the server cannot name the successor', async () => {
+    const { http, router, updates } = renderLaterPageProviderRetry()
+    http.getCaseSuccessor = vi.fn(async () => {
+      throw new ApiError(503, 'unavailable')
+    })
+
+    expect(await screen.findByRole('heading', { level: 2, name: 'A Book' })).toBeVisible()
+    await act(async () => {
+      updates.announce({ sequence: 99, subject: 'case-2', topic: 'library' })
+      crowd(updates, 60)
+    })
+
+    expect(await screen.findByRole('heading', { level: 2, name: 'Recovered work' })).toBeVisible()
+    expect(router.state.location.search.preview).toBe('case-2')
+  })
+
   it('keeps a later-page provider-retry selection when no coalesced candidate has its target', async () => {
     const { http, libraryReads, router, updates } = renderLaterPageProviderRetry()
 
@@ -19524,6 +19572,43 @@ describe('Library progress in the finished run box', () => {
     await waitFor(() => expect(line).toHaveTextContent('2 of 3 works settled · 1 needs you'))
     expect(http.getLibraryProgress).toHaveBeenCalledTimes(2)
     await waitFor(() => expect(line).toHaveFocus())
+  })
+
+  it('keeps Try again and its focus while the page reads the counts again (#2330)', async () => {
+    const http = createHttp()
+    http.getPreparation = vi.fn(async () => finished('completed_with_failures'))
+    let answer: ((view: LibraryProgressView) => void) | undefined
+    http.getLibraryProgress = vi
+      .fn<ReviewHttp['getLibraryProgress']>()
+      .mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            answer = resolve
+          }),
+      )
+    const { queryClient } = renderRoute('/library?lens=all', http)
+    await waitFor(() =>
+      expect(progressLine()).toHaveTextContent('Library counts could not be loaded. Try again'),
+    )
+    const line = progressLine()
+    if (!line) throw new Error('no progress line')
+    const retry = within(line).getByRole('button', { name: 'Try again' })
+    retry.focus()
+    void queryClient.invalidateQueries({ queryKey: ['library', 'progress'] })
+    await waitFor(() => expect(answer).toBeDefined())
+    await new Promise((settled) => setTimeout(settled, 20))
+    expect(retry).toHaveFocus()
+    expect(line).toHaveTextContent('Library counts could not be loaded. Try again')
+    act(() => {
+      answer?.({
+        totals: { all: 3, attention: 1, clear: 2, notMatched: 0, failed: 0, flagged: 0, new: 0 },
+        libraries: [],
+        fields: [],
+      })
+    })
+    await waitFor(() => expect(line).toHaveTextContent('2 of 3 works settled · 1 needs you'))
+    expect(line).toHaveFocus()
   })
 
   it('leaves the line out on an earlier build, where the page offers Reload', async () => {

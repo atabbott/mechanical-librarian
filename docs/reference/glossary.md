@@ -76,6 +76,7 @@ title or authors field, and author ordinal. Only an admission-enabled
 production is valid:
 
 - `local_audiobook_unabridged`
+- `provider_audiobook_unabridged` (an audiobook's iTunes listing only)
 - `provider_associated_series_suffix`
 - `author_prefix_then_underscores`
 - `latin_combining_marks`

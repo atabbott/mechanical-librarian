@@ -2881,8 +2881,9 @@ class ProviderCoverDescriptor:
     redirects: CoverRedirects = CoverRedirects.NONE
     user_agent: str | None = None
     terminal_state: CoverSourceState | None = None
-    # The adapter's order among its own listed-edition covers (#1380), which
-    # the cover observer reads after the designation. Process-local: it is
+    # The adapter's order among its own covers of one designation: Hardcover's
+    # listed editions (#1380) and an audiobook's iTunes listings (#2640). The
+    # cover observer reads it after the designation. Process-local: it is
     # never persisted.
     order: int = 0
 
@@ -4162,7 +4163,14 @@ def qualify_provider_observation(
             (selected,)
             if lookup.title_basis is not None
             else set_admission.candidates
-            if (is_audio and observation.authority != "itunes_search")
+            # An ebook keeps one iTunes listing. An audiobook keeps each that
+            # matches, for its cover (#2640).
+            if (
+                is_audio
+                and (
+                    observation.authority != "itunes_search" or lookup.audio is not None
+                )
+            )
             or (
                 lookup.audio is not None
                 and all(

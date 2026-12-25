@@ -5,7 +5,7 @@ from typing import Any, Callable
 import httpx
 import pytest
 
-from mechanical_librarian._version import __version__
+from mechanical_librarian._version import SOURCE_USER_AGENT, __version__
 from mechanical_librarian.adapters.providers.inventaire_metadata import (
     INVENTAIRE_ENTITIES_URL,
     INVENTAIRE_SEARCH_URL,
@@ -41,6 +41,7 @@ from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkDispatchRung,
     WorkTitleTransformationFamily,
+    narrowing_work_query,
     work_query_ladder,
 )
 from mechanical_librarian.infrastructure.security.credentials import inventaire_client
@@ -84,13 +85,14 @@ def _provider(
     *,
     maximum_bytes: int = 65_536,
     clock: Callable[[], float] | None = None,
+    pacer: InventairePacer | None = None,
 ) -> InventaireMetadataProvider:
     active_clock = (lambda: 10.0) if clock is None else clock
     return InventaireMetadataProvider(
         "inventaire",
         inventaire_client(5, transport=handler),
         maximum_bytes,
-        pacer=InventairePacer(0.001, clock=active_clock, sleep=lambda _: None),
+        pacer=pacer or InventairePacer(0.001, clock=active_clock, sleep=lambda _: None),
         clock=active_clock,
         wall_clock=lambda: 1_700_000_000.0,
         sleep=lambda _: None,
@@ -334,6 +336,7 @@ def test_work_search_hydrates_discovery_identity_before_mapping(
         assert descriptor.provenance.edition_identity is None
         assert descriptor.provenance.work_identity == "inventaire-work-wd-Q100"
         assert descriptor.redirects is CoverRedirects.NONE
+        assert descriptor.user_agent == SOURCE_USER_AGENT
     from dataclasses import replace
 
     from mechanical_librarian.domain.metadata_report import (
@@ -524,7 +527,7 @@ def test_hostile_cover_path_rejects_the_candidate_projection(image) -> None:
                 200,
                 json={
                     "entities": {
-                        "isbn:9780306406157": {
+                        "inv:edition-one": {
                             "uri": "inv:edition-one",
                             "image": image,
                             "labels": {"en": "Example Book"},
@@ -1299,6 +1302,9 @@ def test_identifier_candidate_without_work_identity_preserves_work_search() -> N
         "/api/entities/by-uris",
         "/api/search",
     ]
+    # An edition that names no work states no relation to one.
+    assert observation.candidates[0].work_identity == "unresolved"
+    assert observation.candidates[0].evidence == ()
     assert observation.request_accounting.logical_requests == 2
     assert observation.request_accounting.initial_dispatches == 2
 
@@ -1885,3 +1891,406 @@ def test_an_inventaire_ebook_lane_records_every_search_it_sent() -> None:
     )
     assert work_ladder_diagnostics(2, 0) == lane.diagnostics
     assert observation == reloaded(plan, observation)
+
+
+ISBN_URI = "isbn:9780306406157"
+EDITION = "inv:edition-one"
+
+
+def _named(uri: str, label: str, **claims: list[str]) -> dict[str, Any]:
+    """One entity with an English label; `P50` stands for the claim `wdt:P50`."""
+    return {
+        "uri": uri,
+        "labels": {"en": label},
+        "claims": {f"wdt:{key}": value for key, value in claims.items()},
+    }
+
+
+def _catalogue(
+    *entities: dict[str, Any],
+    results: object = (),
+    requests: list[httpx.Request] | None = None,
+) -> Callable[[httpx.Request], httpx.Response]:
+    """Answer every search with `results` and every read from `entities`."""
+    held = {entity["uri"]: entity for entity in entities}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if requests is not None:
+            requests.append(request)
+        if request.url.path == "/api/search":
+            return httpx.Response(200, json={"results": results})
+        uris = request.url.params.get_list("uris")
+        redirects = {ISBN_URI: EDITION} if uris == [ISBN_URI] else {}
+        return httpx.Response(
+            200,
+            json={
+                "entities": {
+                    key: held[key] for key in (redirects.get(uri, uri) for uri in uris)
+                },
+                "redirects": redirects,
+            },
+        )
+
+    return respond
+
+
+def _work_row(uri: str) -> dict[str, str]:
+    return {"type": "works", "uri": uri}
+
+
+def _example_lookup(
+    title: str = "Example Book", authors: tuple[str, ...] = ("Ada Example",)
+) -> MetadataLookup:
+    return MetadataLookup(ProviderQueryKind.WORK, (), title=title, authors=authors)
+
+
+def test_a_work_named_by_its_label_and_eight_authors_is_matched() -> None:
+    """Eight is the most values one claim, and one labels read, may hold."""
+    authors = tuple(f"Author {name}" for name in "ABCDEFGH")
+    uris = [f"wd:Q{number}" for number in range(41, 49)]
+    requests: list[httpx.Request] = []
+    lookup = _example_lookup(authors=authors)
+
+    observation = (
+        _provider(
+            httpx.MockTransport(
+                _catalogue(
+                    _named("wd:Q100", "Example Book", P50=uris),
+                    *(_named(*pair) for pair in zip(uris, authors, strict=True)),
+                    results=[_work_row("wd:Q100")],
+                    requests=requests,
+                )
+            )
+        )
+        .observe(lookup)
+        .observation
+    )
+
+    qualified = qualify_provider_observation(observation, lookup)
+    assert qualified.status is ProviderStatus.CANDIDATES
+    claims = qualified.candidates[0].claims
+    assert [c.value for c in claims if c.kind is ClaimKind.TITLE] == ["Example Book"]
+    assert tuple(c.value for c in claims if c.kind is ClaimKind.CREATOR) == authors
+    # The search and both reads ask for the English names compared here.
+    assert ["en"] * 3 == [request.url.params.get("lang") for request in requests]
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected", "rejected"),
+    (
+        (
+            {
+                "wd:Q1860": {"labels": {"en": "English"}},
+                "wd:Q200": _named("wd:Q200", "Example Press"),
+            },
+            {(ClaimKind.PUBLISHER, "Example Press")},
+            1,
+        ),
+        ({"wd:Q200": _named("wd:Q1860", "Example Press")}, set(), 2),
+        ([], set(), 1),
+        (
+            {f"wd:Q{n}": _named(f"wd:Q{n}", "Name") for n in (*range(193, 201), 1860)},
+            set(),
+            1,
+        ),
+    ),
+    ids=("one_unidentified", "one_misidentified", "not_an_object", "nine_entities"),
+)
+def test_an_unusable_label_answer_costs_only_the_names_it_could_not_give(
+    answer: object, expected: set[tuple[ClaimKind, str]], rejected: int
+) -> None:
+    """A label is read only from the entity that was asked for, by its own URI."""
+    catalogue = _catalogue(
+        _named(
+            EDITION,
+            "Example Book",
+            P212=["9780306406157"],
+            P1476=["Example Book"],
+            P407=["wd:Q1860"],
+            P123=["wd:Q200"],
+        )
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get_list("attributes") == ["labels"]:
+            return httpx.Response(200, json={"entities": answer, "redirects": {}})
+        return catalogue(request)
+
+    observation = _provider(httpx.MockTransport(respond)).observe(_lookup()).observation
+
+    assert observation.status is ProviderStatus.CANDIDATES
+    claims = observation.candidates[0].claims
+    assert (ClaimKind.TITLE, "Example Book") in {(c.kind, c.value) for c in claims}
+    assert expected == {
+        (claim.kind, claim.value)
+        for claim in claims
+        if claim.kind in {ClaimKind.LANGUAGE, ClaimKind.PUBLISHER}
+    }
+    assert [rejected] == [value.count for value in observation.diagnostics]
+
+
+def test_a_failed_labels_read_does_not_stop_the_next_one() -> None:
+    authors = [f"wd:Q{number}" for number in range(41, 49)]
+    catalogue = _catalogue(
+        _named("wd:Q100", "Example Book", P50=authors, P179=["wd:Q301"]),
+        _named("wd:Q301", "Example World"),
+        results=[_work_row("wd:Q100")],
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get_list("uris") == authors:
+            return httpx.Response(404, json={"status": 404})
+        return catalogue(request)
+
+    observation = (
+        _provider(httpx.MockTransport(respond)).observe(_example_lookup()).observation
+    )
+
+    assert ["Example World"] == [
+        claim.value
+        for claim in observation.candidates[0].claims
+        if claim.kind is ClaimKind.SERIES
+    ]
+
+
+@pytest.mark.parametrize(
+    "row",
+    ({"type": "editions", "uri": "wd:Q1"}, {"type": "works", "uri": "Q1"}),
+    ids=("another_type", "no_entity_uri"),
+)
+def test_a_search_row_that_names_no_work_is_counted_once_and_passed_over(
+    row: dict[str, str],
+) -> None:
+    observation = (
+        _provider(
+            httpx.MockTransport(
+                _catalogue(
+                    _named("wd:Q100", "Example Book", P50=["wd:Q42"]),
+                    _named("wd:Q42", "Ada Example"),
+                    results=[row, _work_row("wd:Q100")],
+                )
+            )
+        )
+        .observe(_example_lookup())
+        .observation
+    )
+
+    assert [value.identity for value in observation.candidates] == [
+        "inventaire-work-wd-Q100"
+    ]
+    assert [1] == [value.count for value in observation.diagnostics]
+
+
+@pytest.mark.parametrize(
+    "results",
+    ({}, [_work_row(f"wd:Q{number}") for number in range(1, 5)]),
+    ids=("not_a_list", "more_rows_than_asked"),
+)
+def test_an_unreadable_search_answer_is_malformed_never_no_match(
+    results: object,
+) -> None:
+    observation = (
+        _provider(httpx.MockTransport(_catalogue(results=results)))
+        .observe(_example_lookup())
+        .observation
+    )
+
+    assert observation.status is ProviderStatus.MALFORMED
+
+
+@pytest.mark.parametrize(
+    "failure",
+    (
+        httpx.Response(500),
+        httpx.Response(502),
+        httpx.Response(504),
+        httpx.Response(429, headers={"retry-after": "60"}),
+    ),
+    ids=("500", "502", "504", "429_within_a_minute"),
+)
+def test_a_server_error_or_a_short_wait_is_asked_again(failure: httpx.Response) -> None:
+    answers = [
+        failure,
+        httpx.Response(
+            200, json={"entities": {}, "redirects": {}, "notFound": [ISBN_URI]}
+        ),
+    ]
+
+    result = _provider(httpx.MockTransport(lambda _: answers.pop(0))).observe(_lookup())
+
+    assert result.observation.status is ProviderStatus.NO_MATCH
+    assert result.evidence.attempt_records is not None
+    assert [
+        (f"http_{failure.status_code}", "retry"),
+        ("none", "response_received"),
+    ] == [
+        (record.category, record.outcome) for record in result.evidence.attempt_records
+    ]
+
+
+@pytest.mark.parametrize(
+    "url",
+    ("https://attacker.invalid/cover.jpg", "@attacker.invalid/cover.jpg", None),
+    ids=("another_origin", "credentials_form", "null"),
+)
+def test_an_edition_cover_outside_the_image_path_refuses_the_answer(
+    url: str | None,
+) -> None:
+    edition = _named(
+        EDITION, "Example Book", P212=["9780306406157"], P629=["wd:Q100"]
+    ) | {"image": {"url": url}}
+
+    result = _provider(
+        httpx.MockTransport(_catalogue(edition, _named("wd:Q100", "Example Book")))
+    ).observe(_lookup())
+
+    assert result.observation.status is ProviderStatus.MALFORMED
+    assert result.cover_descriptors == ()
+    # The refused answer still names the ISBN claim it was asked with.
+    assert result.observation.input_references == (_isbn().reference,)
+
+
+@pytest.mark.parametrize("stated", ("0-8044-2957-X", "080442957x"))
+def test_an_isbn_10_ending_in_x_is_kept(stated: str) -> None:
+    claim = LocalClaim.create(
+        kind=ClaimKind.ISBN,
+        observed="9780804429573",
+        canonical="9780804429573",
+        excerpt="ISBN 9780804429573",
+        applicability="ebook",
+        basis="opening_matter",
+        checksum="valid_isbn_13",
+        applicability_basis="ebook",
+        scope=ClaimScope.EDITION,
+    )
+    edition = _named(EDITION, "Example Book", P957=[stated])
+
+    observation = (
+        _provider(
+            httpx.MockTransport(
+                lambda _: httpx.Response(
+                    200,
+                    json={
+                        "entities": {EDITION: edition},
+                        "redirects": {"isbn:9780804429573": EDITION},
+                    },
+                )
+            )
+        )
+        .observe(
+            MetadataLookup(
+                ProviderQueryKind.ISBN, (claim,), matched_family="9780804429573"
+            )
+        )
+        .observation
+    )
+
+    assert observation.status is ProviderStatus.CANDIDATES
+    assert ["080442957X"] == [
+        value.value
+        for value in observation.candidates[0].claims
+        if value.kind is ClaimKind.ISBN
+    ]
+
+
+def test_an_isbn_answer_names_only_the_claims_it_was_asked_with() -> None:
+    other = LocalClaim.create(
+        kind=ClaimKind.ISBN,
+        observed="9780141439518",
+        canonical="9780141439518",
+        excerpt="ISBN 9780141439518",
+        applicability="ebook",
+        basis="opening_matter",
+        checksum="valid_isbn_13",
+        applicability_basis="ebook",
+        scope=ClaimScope.EDITION,
+    )
+    lookup = MetadataLookup(
+        ProviderQueryKind.ISBN, (_isbn(), other), matched_family="9780306406157"
+    )
+    edition = _named(EDITION, "Example Book", P212=["9780306406157"])
+
+    observation = (
+        _provider(httpx.MockTransport(_catalogue(edition))).observe(lookup).observation
+    )
+
+    assert observation.status is ProviderStatus.CANDIDATES
+    assert observation.input_references == (_isbn().reference,)
+
+
+def test_a_title_of_decoration_alone_is_never_searched() -> None:
+    requests: list[httpx.Request] = []
+
+    observation = (
+        _provider(httpx.MockTransport(_catalogue(requests=requests)))
+        .observe(_example_lookup("[retail]"))
+        .observation
+    )
+
+    assert observation.status is ProviderStatus.INSUFFICIENT_INPUT
+    assert requests == []
+
+
+def _three_example_works() -> tuple[dict[str, Any], ...]:
+    return (
+        *(_named(f"wd:Q{n}", "Example Book", P50=["wd:Q42"]) for n in (1, 2, 3)),
+        _named("wd:Q42", SERIES_TITLED_AUTHOR),
+    )
+
+
+@pytest.mark.parametrize("sent", (0, 1, 2, 3))
+def test_no_request_starts_once_the_deadline_has_passed(sent: int) -> None:
+    """Undisturbed, this plan sends a search, a works read, a labels read and,
+    with three works answering, one narrowed search, a second apart."""
+    now = [10.0]
+    requests: list[httpx.Request] = []
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    _provider(
+        httpx.MockTransport(
+            _catalogue(
+                *_three_example_works(),
+                results=[_work_row(f"wd:Q{number}") for number in (1, 2, 3)],
+                requests=requests,
+            )
+        ),
+        clock=lambda: now[0],
+        pacer=InventairePacer(1.0, clock=lambda: now[0], sleep=sleep),
+    ).observe(series_titled_ebook_plan("Example Book"), deadline=10.0 + sent)
+
+    assert len(requests) == sent
+
+
+def test_a_narrowed_search_records_the_query_that_found_the_work() -> None:
+    searches: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/search":
+            searches.append(request)
+        rows = (1, 2, 3) if len(searches) == 1 else (2,)
+        return _catalogue(
+            *_three_example_works(),
+            results=[_work_row(f"wd:Q{number}") for number in rows],
+        )(request)
+
+    observation = (
+        _provider(httpx.MockTransport(respond))
+        .observe(series_titled_ebook_plan("Example Book"))
+        .observation
+    )
+
+    (lane,) = observation.lanes
+    assert lane.status is ProviderStatus.CANDIDATES
+    first, *_ = work_query_ladder("Example Book", (SERIES_TITLED_AUTHOR,))
+    assert lane.dispatch_lineage == WorkDispatchLineage.from_query(
+        narrowing_work_query(first)
+    )
+
+
+def test_a_work_that_states_no_author_holds_an_absent_author() -> None:
+    candidate = _work_candidate("inventaire", _named("wd:Q100", "Example Book"), (), {})
+
+    (author,) = (c for c in candidate.claims if c.kind is ClaimKind.CREATOR)
+    assert (author.role, author.state) == ("author", FieldState.ABSENT)

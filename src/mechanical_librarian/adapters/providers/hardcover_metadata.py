@@ -40,6 +40,7 @@ from mechanical_librarian.adapters.providers.sdk import (
 )
 from mechanical_librarian.adapters.providers.visible_text import (
     StatedMembers,
+    claim_text,
     stated_description,
     trimmed_text,
 )
@@ -84,7 +85,6 @@ from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
     SPELLING_MARKS,
     EvidenceValueError,
-    validate_projection_text,
     validate_role_projection,
     without_spelling_marks,
 )
@@ -3540,9 +3540,7 @@ def _field(
         ):
             # The guard above admits only exact `Decimal` and `int` values.
             return FieldState.VALID, _position(cast("Decimal | int", value))
-        text = validate_projection_text(
-            trimmed_text(value), "provider claim value", maximum
-        )
+        text = claim_text(kind, value, maximum)
         if kind is ClaimKind.ISBN:
             text = _isbn(text, len(text.replace("-", "").replace(" ", "")))
         if kind is ClaimKind.ASIN:
@@ -3759,6 +3757,9 @@ def _isbn(value: str, length: int) -> str:
     if (
         length not in {10, 13}
         or len(text) != length
+        # `isdigit` also takes full-width and Arabic digits, which the claim
+        # refuses together with the whole answer (#2717).
+        or not text.isascii()
         or any(
             not character.isdigit()
             and not (length == 10 and character == "X" and index == 9)
