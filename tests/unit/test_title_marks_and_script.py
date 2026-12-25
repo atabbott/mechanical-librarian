@@ -13,6 +13,7 @@ import pytest
 
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.domain.proposal_set import (
+    mark_stripped_letters,
     mark_stripped_member,
     script_changed_title,
 )
@@ -95,6 +96,23 @@ def test_undecomposed_letters_carry_a_mark(
 
 
 @pytest.mark.parametrize(
+    "current,candidate,stripped",
+    (
+        ("L'Étranger", "L’Etranger", True),
+        ("L'Étranger", "L’Étranger", False),
+        ("L'Etranger", "L’Étranger", False),
+        ("Seán O'Casey", "Sean O’Casey", True),
+        ("Ça–Va", "Ca - Va", True),
+        ("Die Räuber", "Die Rauber (Roman)", False),
+    ),
+)
+def test_punctuation_and_spacing_never_hide_a_dropped_mark(
+    current: str, candidate: str, stripped: bool
+) -> None:
+    assert mark_stripped_letters(current, candidate) is stripped
+
+
+@pytest.mark.parametrize(
     "current,candidate,changed",
     (
         ("Чайка", "Chaika", True),
@@ -138,7 +156,15 @@ def test_a_title_in_none_of_the_current_scripts_changes_script(
             "manual",
             "candidate_strips_marks",
         ),
+        (
+            "authors",
+            ["Seán O'Casey"],
+            ["Sean O’Casey"],
+            "manual",
+            "candidate_strips_marks",
+        ),
         ("title", "Die Räuber", "Die Rauber", "manual", "candidate_strips_marks"),
+        ("title", "L'Étranger", "L’Etranger", "manual", "candidate_strips_marks"),
         ("title", "Чайка", "Chaika", "manual", "candidate_changes_script"),
         (
             "title",
@@ -152,7 +178,9 @@ def test_a_title_in_none_of_the_current_scripts_changes_script(
         "sharp_s",
         "sharp_s_family_name_first",
         "stroked_l",
+        "apostrophe_and_marks",
         "title_marks",
+        "title_apostrophe_and_marks",
         "title_script",
         "title_adds_marks",
     ),

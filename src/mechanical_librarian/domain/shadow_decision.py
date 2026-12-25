@@ -23,7 +23,7 @@ from mechanical_librarian.domain.proposal_set import (
     DECORATION_TIDY_TITLE_REASONS,
     EVIDENCE_LED_TITLE_REASON,
     PROVIDER_CONSENSUS_TITLE_REASONS,
-    mark_stripped_member,
+    mark_stripped_letters,
     script_changed_title,
 )
 from mechanical_librarian.domain.shadow_review import ShadowReviewPacket
@@ -797,7 +797,7 @@ def _degraded_candidate_reason(
             type(member) is str
             and type(incumbent) is str
             and any(
-                mark_stripped_member(spelling, member)
+                mark_stripped_letters(spelling, member)
                 for spelling in _incumbent_orders(incumbent)
             )
             for member in value
@@ -815,7 +815,7 @@ def _degraded_candidate_reason(
     # A title that drops the current title's accents, or is written in none
     # of its scripts, is never automatic either (#2555).
     if destination == "title" and type(value) is str and type(current) is str:
-        if mark_stripped_member(current, value):
+        if mark_stripped_letters(current, value):
             return "candidate_strips_marks"
         if script_changed_title(current, value):
             return "candidate_changes_script"
