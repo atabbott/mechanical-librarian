@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, replace
 
 from mechanical_librarian.adapters.providers.visible_text import stated_description
@@ -630,7 +631,7 @@ def _clean(value: object) -> str | None:
         value = str(value)
     if type(value) is not str:
         return None
-    text = " ".join(value.split())
+    text = " ".join(unicodedata.normalize("NFC", value).split())
     return text or None
 
 

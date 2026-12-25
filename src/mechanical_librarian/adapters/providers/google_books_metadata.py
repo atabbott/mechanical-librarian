@@ -941,7 +941,7 @@ def _optional_string_list(
                 schema_rejections(1)
             continue
         members.add(item, text)
-    return tuple(members.values)
+    return members.values
 
 
 def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:

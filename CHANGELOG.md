@@ -1089,6 +1089,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Tooling: a read-only workbench script says whether a copied install has
+  finished its work and whether anything waits for you. It also counts, per
+  library and medium, the questions asked per 100 books, the automatic
+  decisions by what they did, the abstentions, the extraction failures and how
+  each provider's lookups ended. Rebuild checks saves it as
+  `settled-library-report.json` (#2340).
 - Import identifiers in Settings, Libraries now works when the workspace is
   opened over plain HTTP at a network address. There, in every browser,
   Preview always ended with "This page couldn't be shown. Try again." The
@@ -1985,10 +1991,32 @@ brackets are GitHub issues.
 - A Settings save overtaken by one from another tab is now refused as out of
   date, as any other stale save is, and your edits stay on the page. In one
   order it was reported as a server fault and the edits were lost (#2628).
+- **Derived regeneration required.** Automatic no longer writes an audiobook's
+  title back and forth when two sources state it differently and one agrees
+  with the library. The title is your choice instead (#2634). A source that
+  states the current title in other letter case no longer suspends automatic
+  titles for every book: the title is kept, and an audiobook's is no longer
+  asked about when that is the only difference. A title that no automatic
+  rule covers is your choice, and no longer suspends them either (#2635).
+- **Derived regeneration required.** Automatic decides the same for a value
+  whether its accents are stored as separate characters or its spaces are
+  doubled or non-breaking, in the library, in the file or at a source. Before,
+  such a difference alone could offer a longer title, reorder an author's name,
+  miss a series, or write a title, author or genre that is otherwise left to
+  you. A source that repeats a name is counted the same in whatever order it
+  lists them (#2670).
+- One audiobook record no longer counts as two sources that agree on the
+  narrators when the same source is connected twice. The narrators stay your
+  choice, as with one connection (#2697).
 - Writes to Audiobookshelf no longer stop until a restart when one pass of the
   write worker meets an error it did not expect, such as another task holding
   the database. The next pass tries again; a change sent while its record could
   not be saved is read back from Audiobookshelf, never sent twice (#2623).
+- A change sent to Audiobookshelf whose answer was lost is no longer dropped
+  when you activate a policy or leave Automatic before Audiobookshelf can be
+  reached again. It is read back once Audiobookshelf answers, recorded as
+  written when it landed, and never sent again, so you are not asked the same
+  question about a value Audiobookshelf already holds (#2566).
 - On a large library, Library no longer recounts every prepared change each
   time it is opened. The check for write permission that it waits for reads
   only the counts it states, and opening Library no longer discards the count

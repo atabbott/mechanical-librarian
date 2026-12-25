@@ -1389,6 +1389,14 @@ _KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
             None,
         ),
         (
+            "series",
+            "series",
+            "add_qualified",
+            [{"name": "Cycle d'E\u0301te\u0301", "sequence": "2"}],
+            [{"name": "Cycle d'Été", "sequence": "2"}, _KEPT_SERIES],
+            "series:add_qualified:audiobook_series_add",
+        ),
+        (
             "isbn",
             "isbn_form",
             "prefer_isbn13",
@@ -1478,6 +1486,7 @@ _KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
         "tags-replace-drops-a-member",
         "genres-add-drops-a-member",
         "series-add-drops-a-member",
+        "series-add-beside-separate-accents",
         "isbn-same-book",
         "isbn-another-book",
         "explicit-boolean",
@@ -2642,6 +2651,9 @@ _SERIES_STRIP: dict[str, Any] = {
             "Saltmarsh Chronicles, Book 1",
         ),
         ("Saltmarsh_ Rising Tide", "Saltmarsh", ("Saltmarsh Chronicles",), None),
+        # The library may hold a spaced dash as no-break or doubled spaces (#2670).
+        ("Saltmarsh\u00a0-\u00a0Book 1", "Saltmarsh", (), "Book 1"),
+        ("01  -  Saltmarsh", "Saltmarsh", (), "01"),
         ("Salt_marsh: Book 1", "Salt_marsh", (), "Book 1"),
         # A format character shows nothing, so it neither hides the title it
         # sits in nor stops the comparison early (#2515).
