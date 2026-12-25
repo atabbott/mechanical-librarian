@@ -3165,6 +3165,8 @@ class _ActivityResponse(_ClosedModel):
     schema_version: ContinuousFieldActivitySchemaVersion
     suspensions: list[_ActivitySuspension]
     waiting: _ActivityWaitingReasons
+    # Passes have failed unexpectedly for 30 minutes (#2711).
+    writes_failing: bool
 
 
 class _PreparationStage(_ClosedModel):

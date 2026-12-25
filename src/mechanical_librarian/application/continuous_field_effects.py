@@ -17,6 +17,7 @@ from mechanical_librarian.application.field_effects import (
     CapabilityObserver,
     GuardedApplicationError,
     GuardedFieldApplication,
+    TargetServiceUnavailable,
 )
 from mechanical_librarian.application.operation_admission import (
     AdmissionClosedError,
@@ -83,9 +84,10 @@ from mechanical_librarian.domain.validation import prefixed_hex_identity
 # v5: an automatic choice an owner hold keeps unwritten reads `held` (ADR-0085).
 # v6: the record's answer asked again says why in its note (#2039).
 # v7: a lapsed consent's reason is never `destinations_changed` (#2184).
-ContinuousFieldActivitySchemaVersion = Literal["continuous-field-activity-v7"]
+# v8: whether writes have failed for 30 minutes (#2711).
+ContinuousFieldActivitySchemaVersion = Literal["continuous-field-activity-v8"]
 CONTINUOUS_FIELD_ACTIVITY_SCHEMA: Final[ContinuousFieldActivitySchemaVersion] = (
-    "continuous-field-activity-v7"
+    "continuous-field-activity-v8"
 )
 
 
@@ -98,6 +100,9 @@ _PAGE = 100
 _PAGE_SECONDS = 30
 _UNSOLICITED_WALK_SECONDS = 600
 _EVENT_INTEGER_CAP = 1_000_000
+# Passes that fail with an error the worker does not expect, and none
+# completing, for this long mean writes are failing (#2711, ADR-0114).
+_WRITES_FAILING_SECONDS: Final = 1800
 _REVIEW_CASE_ID = prefixed_hex_identity("review_case_")
 _WalkCause = Literal[
     "start", "wake", "connection", "cleanup", "resume", "notice", "revision"
@@ -149,6 +154,24 @@ def _pass_failed_event(error: str) -> None:
         )
     except Exception:
         pass
+
+
+def _unexpected(error: BaseException | None) -> str | None:
+    """Name the error a failed pass did not expect, or None when it expected it.
+
+    Walks the error and its causes: the first type the worker does not
+    classify is unexpected, such as the database error a store failure wraps.
+    An Audiobookshelf outage never is, however it is wrapped (#2711).
+    """
+    while error is not None:
+        if isinstance(error, TargetServiceUnavailable):
+            return None
+        if not isinstance(
+            error, (FieldEffectError, GuardedApplicationError, ValueError)
+        ):
+            return type(error).__name__
+        error = error.__cause__
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -428,6 +451,7 @@ class ContinuousGuardedApplication:
             [Callable[[], dict[str, object]]], dict[str, object]
         ]
         | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         if (
             (activity_only and (applications or capabilities))
@@ -470,6 +494,13 @@ class ContinuousGuardedApplication:
         self._dormant_start = False
         self._last_library: str | None = None
         self._last_failure: str | None = None
+        # Only the worker thread writes these, or a start before it runs.
+        # Readers on other threads read the one bool, which needs no lock
+        # (#2711); when the unexpected failures began stays the worker's own.
+        self._monotonic = monotonic
+        self._failing_since: float | None = None
+        self._writes_failing = False
+        self._pass_progressed = False
         self._failed_decision: tuple[str, str] | None = None
         self._schedule_cursor: tuple[int, str] | None = None
         self._schedule_generation = 0
@@ -533,8 +564,15 @@ class ContinuousGuardedApplication:
         for application in self._applications.values():
             application.attach_timing(timing)
 
+    @property
+    def writes_failing(self) -> bool:
+        """Whether passes have failed unexpectedly for 30 minutes (#2711)."""
+        return self._writes_failing
+
     def start(self) -> tuple[int, int, int]:
         self._stop.clear()
+        self._failing_since = None
+        self._writes_failing = False
         self._admission.set()
         for application in self._applications.values():
             application.resume_admission()
@@ -551,6 +589,8 @@ class ContinuousGuardedApplication:
         if self._thread is not None:
             raise GuardedApplicationError("configuration")
         self._stop.clear()
+        self._failing_since = None
+        self._writes_failing = False
         self._admission.clear()
         self._dormant_start = True
         for application in self._applications.values():
@@ -1250,6 +1290,37 @@ class ContinuousGuardedApplication:
             self._last_failure = code
             self._announce("activity", None)
 
+    def _count_pass(self, unexpected: bool, *, completed: bool = False) -> None:
+        """Time a run of passes that fail unexpectedly. An expected failure
+        ends a run not yet reported. A completed pass clears a report, and so
+        does a failed pass that applied or settled a write first: the store
+        worked, so a failure after it starts a new run."""
+        if self._pass_progressed:
+            self._pass_progressed = False
+            self._failing_since = None
+            if self._writes_failing:
+                self._writes_failing = False
+                self._announce("activity", None)
+        if completed:
+            self._failing_since = None
+            if self._writes_failing:
+                self._writes_failing = False
+                self._announce("activity", None)
+            return
+        if not unexpected:
+            if not self._writes_failing:
+                self._failing_since = None
+            return
+        now = self._monotonic()
+        if self._failing_since is None:
+            self._failing_since = now
+        elif (
+            not self._writes_failing
+            and now - self._failing_since >= _WRITES_FAILING_SECONDS
+        ):
+            self._writes_failing = True
+            self._announce("activity", None)
+
     def _clear_decision_failure(self, decision_id: str) -> None:
         if (
             self._failed_decision is not None
@@ -1826,6 +1897,7 @@ class ContinuousGuardedApplication:
                 raise
             return True
         self._last_library = library
+        self._pass_progressed = True
         return True
 
     def classify_request(self, work_class: WorkClass) -> AbstractContextManager[None]:
@@ -2377,6 +2449,7 @@ class ContinuousGuardedApplication:
             "waiting": waiting,
             "example": None,
             "last_failure": self._last_failure,
+            "writes_failing": self._writes_failing,
             "ledger": {
                 "event_type": event_type,
                 "page": int(cast(int, page_projection["page"])),
@@ -2780,6 +2853,7 @@ class ContinuousGuardedApplication:
             while not self._stop.is_set():
                 self._wake.wait(self._polling_seconds)
                 self._wake.clear()
+                self._pass_progressed = False
                 # A recovery that fails still lets the pass run: one write it
                 # cannot settle must not hold back every other (#2623).
                 recovery_failure: Exception | None = None
@@ -2801,6 +2875,13 @@ class ContinuousGuardedApplication:
                 except (FieldEffectError, GuardedApplicationError, ValueError) as error:
                     self._set_last_failure(getattr(error, "code", "unavailable"))
                     recovery_owed = True
+                    # A store failure wraps the database error that caused
+                    # it, which is as unexpected as a raw one (#2711).
+                    unexpected = _unexpected(error)
+                    if unexpected is not None and unexpected != reported:
+                        reported = unexpected
+                        _pass_failed_event(reported)
+                    self._count_pass(unexpected is not None)
                 except Exception as error:
                     # Anything else, a busy or failing database included, is
                     # this pass's failure, not the worker's end: the next pass
@@ -2811,8 +2892,10 @@ class ContinuousGuardedApplication:
                     if type(error).__name__ != reported:
                         reported = type(error).__name__
                         _pass_failed_event(reported)
+                    self._count_pass(_unexpected(error) is not None)
                 else:
                     reported = None
+                    self._count_pass(False, completed=True)
                     # A completed poll recovers a transient worker/storage fault,
                     # not a rejected decision still pending behind the cursor.
                     self._set_last_failure(
@@ -2876,6 +2959,8 @@ class ContinuousGuardedApplication:
                         self.reconcile(plan_id)
                     except Exception as error:
                         failures.append(error)
+                    else:
+                        self._pass_progressed = True
             if not self._stop.is_set():
                 self._lift_expired_holds()
             if not self._stop.is_set():

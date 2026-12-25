@@ -2083,6 +2083,15 @@ brackets are GitHub issues.
   reached again. It is read back once Audiobookshelf answers, recorded as
   written when it landed, and never sent again, so you are not asked the same
   question about a value Audiobookshelf already holds (#2566).
+- Writes that keep failing are now reported. When the write worker's passes
+  have failed for 30 minutes with nothing written, on a fault that is not an
+  Audiobookshelf outage, such as a full or failing disk or a database another
+  process keeps locked, Activity says "Writes are failing" and `/health/owner`
+  answers `503 needs_owner`, so a monitor alerts you. Nothing is lost: the
+  worker tries again every few seconds and writes the waiting changes once the
+  fault clears. Its first successful pass ends the report, and so does a write
+  that lands. A restart also clears the report, so if the fault is still there
+  you are alerted again after another 30 minutes (#2711).
 - On a large library, Library no longer recounts every prepared change each
   time it is opened. The check for write permission that it waits for reads
   only the counts it states, and opening Library no longer discards the count
