@@ -136,6 +136,7 @@ from mechanical_librarian.adapters.persistence.transactions import (
 from mechanical_librarian.application.cover_packets import cover_source_reference
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.operation_admission import AdmissionClosedError
+from mechanical_librarian.application.operations import NEEDS_OWNER
 from mechanical_librarian.application.review_pipeline import (
     preparation_failure_reference,
 )
@@ -439,6 +440,21 @@ _WAITING_FAILURES_SQL: Final = (
 )
 _RETRYING_FAILURES_SQL: Final = (
     _FAILED_WORK_SQL + "IS NOT NULL ORDER BY updated_at DESC,work_id LIMIT 64"
+)
+# Each configured library whose latest check failed, with the reason its scan
+# keeps while it stands failed (#2688). A check asked for again has none until
+# it ends, and the check is claimed before any book's work.
+_FAILED_LIBRARY_CHECKS_SQL: Final = (
+    "SELECT scan.connection_name,scan.library_name,scan.discovery_failure "
+    "FROM review_preparation_scans scan WHERE scan.discovery_failure IS NOT NULL "
+    "AND scan.scan_id=(SELECT latest.scan_id FROM review_preparation_scans latest "
+    "WHERE latest.connection_name=scan.connection_name "
+    "AND latest.library_name=scan.library_name "
+    "ORDER BY latest.requested_at DESC,latest.scan_id DESC LIMIT 1) "
+    "AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+    "WHERE json_extract(configured.value,'$[0]')=scan.connection_name "
+    "AND json_extract(configured.value,'$[1]')=scan.library_name)) "
+    "ORDER BY scan.connection_name,scan.library_name LIMIT 128"
 )
 # Each write suspension's status signal (#2208): a refused permission waits
 # on the owner; a lost connection is observed again every pass, an
@@ -7232,6 +7248,22 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                         attempt=attempt,
                     )
                 )
+        # A library whose check failed. Every reason is checked again on a
+        # backoff, but some fail the same way until the owner acts (#2688).
+        for connection, library, code in self._connection.execute(
+            _FAILED_LIBRARY_CHECKS_SQL, (configured, configured)
+        ).fetchall():
+            signals.append(
+                _operational_signal(
+                    "owner_action_required"
+                    if ("owner_action_required", code) in NEEDS_OWNER
+                    else "automatic_recovery",
+                    code,
+                    "library",
+                    connection=connection,
+                    library=library,
+                )
+            )
         # A write that stopped trying, a description whose formatting can't be
         # written, or a stopped cover waits for the owner's Try again or a new
         # choice (#2245).

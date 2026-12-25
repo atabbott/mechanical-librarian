@@ -75,6 +75,14 @@ NEEDS_OWNER: Final = frozenset(
         # A write tried every round, or a description whose formatting can't
         # be written, waits for Try again or a new choice (#2245).
         ("owner_action_required", "write_stopped"),
+        # A library check that fails the same way until the owner acts: past
+        # the 10,000-book limit every check of every library fails and nothing
+        # new is prepared, a library is gone from Audiobookshelf, or an answer
+        # is over the response limit in Settings (#2688). A check that fails
+        # for another reason can succeed the next time it runs.
+        ("owner_action_required", "library_too_large"),
+        ("owner_action_required", "library_unavailable"),
+        ("owner_action_required", "response_too_large"),
     }
 )
 # The anonymous owner word is refreshed this often, and a word older than

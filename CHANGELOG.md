@@ -144,6 +144,11 @@ brackets are GitHub issues.
   private databases, a start now refuses one that is not a regular file owned
   by the container user, such as a symbolic link, instead of following it. See
   [backups](docs/operations/backups-and-recovery.md) (#2302).
+- A library whose scan fails until you act now makes `/health/owner` answer
+  `503 needs_owner` and shows in the status as owner action needed: the
+  libraries together pass 10,000 books, Audiobookshelf no longer has the
+  library, or an answer was over the Audiobookshelf response limit. Before,
+  both said all was well, although no new book was prepared (#2688).
 
 ## 0.39.0 — Owner trust (in progress)
 
