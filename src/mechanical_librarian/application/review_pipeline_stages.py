@@ -14,7 +14,7 @@ secrets, and builds the cover-consideration service; nothing here does.
 
 from __future__ import annotations
 
-import threading
+import queue
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol, cast
 
@@ -93,6 +93,8 @@ from mechanical_librarian.domain.review_case import (
 )
 
 if TYPE_CHECKING:
+    import threading
+
     from mechanical_librarian.application.catalogue import CatalogueEntry
     from mechanical_librarian.application.configuration import (
         ApplicationConfiguration,
@@ -215,9 +217,11 @@ class ReviewPipelineStages:
         # Items whose fresh read disagreed with their catalogue entry. A
         # track reorder changes no list row, so the rescan that follows reads
         # them again rather than handing back the same entry (#2373). Kept in
-        # memory: after a start nothing read earlier is reused anyway.
-        self._catalogue_reads_doubted: set[tuple[str, str, str]] = set()
-        self._catalogue_doubt_lock = threading.Lock()
+        # memory: after a start nothing read earlier is reused anyway. A queue,
+        # so a work's read adds to it without waiting on a lock.
+        self._catalogue_reads_doubted: queue.SimpleQueue[tuple[str, str, str]] = (
+            queue.SimpleQueue()
+        )
 
     def pipeline(
         self,
@@ -305,13 +309,7 @@ class ReviewPipelineStages:
                     self._catalogue_reads_valid_from = now
                 # Taken out before the read and put back only if it fails, so
                 # a doubt raised while the read runs is kept for the next one.
-                with self._catalogue_doubt_lock:
-                    doubted = {
-                        key
-                        for key in self._catalogue_reads_doubted
-                        if key[:2] == (connection, library)
-                    }
-                    self._catalogue_reads_doubted -= doubted
+                doubted = self._take_doubts(connection, library)
                 try:
                     service.refresh_library(
                         self._configuration,
@@ -319,11 +317,11 @@ class ReviewPipelineStages:
                         library,
                         now=now,
                         valid_from=self._catalogue_reads_valid_from,
-                        read_again=frozenset(key[2] for key in doubted),
+                        read_again=frozenset(doubted),
                     )
                 except BaseException:
-                    with self._catalogue_doubt_lock:
-                        self._catalogue_reads_doubted |= doubted
+                    for item in doubted:
+                        self._catalogue_reads_doubted.put((connection, library, item))
                     raise
                 snapshot = repository.snapshot(
                     batch_catalogue_fingerprint(self._configuration)
@@ -339,6 +337,23 @@ class ReviewPipelineStages:
                 raise ReviewPipelineError("catalogue_unavailable") from error
             finally:
                 repository.close()
+
+    def _take_doubts(self, connection: str, library: str) -> set[str]:
+        """Take the doubted items of one library out, leaving the others."""
+        taken: set[str] = set()
+        others: list[tuple[str, str, str]] = []
+        while True:
+            try:
+                key = self._catalogue_reads_doubted.get_nowait()
+            except queue.Empty:
+                break
+            if key[:2] == (connection, library):
+                taken.add(key[2])
+            else:
+                others.append(key)
+        for key in others:
+            self._catalogue_reads_doubted.put(key)
+        return taken
 
     def extract(
         self,
@@ -356,10 +371,9 @@ class ReviewPipelineStages:
             raise self._credential_failure(error, action) from error
         except (CurrentnessError, TargetNotFoundError) as error:
             if action.item_id is not None:
-                with self._catalogue_doubt_lock:
-                    self._catalogue_reads_doubted.add(
-                        (action.connection, action.library, action.item_id)
-                    )
+                self._catalogue_reads_doubted.put(
+                    (action.connection, action.library, action.item_id)
+                )
             raise ReviewPipelineError("stale") from error
         except ReportStorageError as error:
             # A briefly busy application database retries the work later; any
