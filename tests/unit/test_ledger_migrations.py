@@ -1331,6 +1331,32 @@ def test_an_unknown_v6_shape_refuses_the_whole_run(tmp_path: Path) -> None:
     assert (outcome.kind, lines) == ("failed", [cli.FAILED])
 
 
+@pytest.mark.parametrize(
+    ("version", "statement"),
+    [
+        (
+            1,
+            "UPDATE reviewer_access SET document=replace(document,"
+            "'\"cover_metadata\":null','\"cover_metadata\":-1')",
+        ),
+        (6, "UPDATE reviewer_access SET revision=revision+1"),
+        (7, "DELETE FROM reviewer_access"),
+    ],
+    ids=["v1_metadata_not_an_object", "v6_revision_disagrees", "v7_key_without_a_row"],
+)
+def test_reviewer_access_the_open_refuses_stops_the_whole_run(
+    tmp_path: Path, version: int, statement: str
+) -> None:
+    """Admission's dry run ends in "the open's content validation", and the
+    open reads reviewer access: a row it refuses stops the run with nothing
+    changed at every format, as an unknown v6 shape does, so the command
+    never says it regenerated a database the server then refuses."""
+    path = _copy(tmp_path / "data", _fixture(version))
+    assert rewrite(path, statement) == 1
+    _, lines, outcome = _refuses_unchanged(path)
+    assert (outcome.kind, lines) == ("failed", [cli.FAILED])
+
+
 def test_a_step_that_leaves_the_v6_label_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

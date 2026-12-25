@@ -80,6 +80,10 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
 from mechanical_librarian.adapters.persistence.retained_covers import (
     retained_covers_in_use,
 )
+from mechanical_librarian.adapters.persistence.reviewer_access import (
+    ReviewerAccessStore,
+    ReviewerAccessStoreError,
+)
 from mechanical_librarian.adapters.persistence.schema import (
     DERIVED_VERSION,
     LEDGER_FORMAT_VERSION,
@@ -185,6 +189,23 @@ def _full(error: BaseException | None) -> bool:
             return error.sqlite_errorcode & 0xFF == sqlite3.SQLITE_FULL
         error = error.__cause__ or error.__context__
     return False
+
+
+def _schema_cookie(connection: sqlite3.Connection) -> int:
+    (cookie,) = connection.execute("PRAGMA schema_version").fetchone()
+    return int(cookie)
+
+
+def _saved(connection: sqlite3.Connection, began: int) -> bool:
+    """The failed transaction's change is in the database: its schema
+    cookie, read outside any transaction, is not the one it began with.
+    False when the database cannot be read."""
+    if connection.in_transaction:
+        return False
+    try:
+        return _schema_cookie(connection) != began
+    except sqlite3.Error:
+        return False
 
 
 def _space(parent: int, database: int) -> tuple[int, int]:
@@ -353,8 +374,9 @@ def _validate_ledger_content(
     private copy: the ledger's objects at its own format, every ledger row
     copied before its triggers exist, then, with foreign keys enforced, the
     pending migrations and this build's derived objects and seed rows, and
-    the open's content validation, offline. The copy is rolled back and
-    removed; the database is never written."""
+    the open's content validation, offline, with its read of reviewer
+    access. The copy is rolled back and removed; the database is never
+    written."""
     version = _ledger_format(connection)
     build = build_partition()
     objects = ledger_objects_at(version, LEDGER_FORMAT_VERSION, build.ledger_objects)
@@ -384,6 +406,11 @@ def _validate_ledger_content(
             migrate_ledger(scratch, version, LEDGER_FORMAT_VERSION)
             _recreate_derived(scratch, build)
             _validate_schema_contents(scratch, offline=True)
+            # The open reads reviewer access after its content validation.
+            try:
+                ReviewerAccessStore(scratch).snapshot()
+            except ReviewerAccessStoreError as error:
+                raise MetadataReportError(_STOPPED) from error
             scratch.execute("ROLLBACK")
         finally:
             scratch.close()
@@ -792,12 +819,17 @@ class SQLiteRegenerationSession:
         self._backup_sha256: str | None = None
         # The retained copy's name while earlier copies are kept beside it.
         self._kept_beside: str | None = None
+        # A `COMMIT` that failed after the change was saved.
+        self._unfinished = False
 
     def close(self) -> None:
         try:
             self._connection.close()
         finally:
             self._binding.close()
+        if self._unfinished:
+            # The change is saved; the error came after it (`_exclusive`).
+            raise MetadataReportError("the saved run's commit did not finish")
 
     def _named_failures(self) -> AbstractContextManager[None]:
         return _named_failures(
@@ -1167,19 +1199,50 @@ class SQLiteRegenerationSession:
     def _exclusive(self, work: Callable[[], _Result]) -> _Result:
         """Run `work` in one `BEGIN EXCLUSIVE` transaction after the verified
         backup; any failure rolls it back, and a full volume is the
-        free-space refusal."""
+        free-space refusal.
+
+        A `COMMIT` can fail after it wrote the database, when deleting the
+        journal failed. The run then reads the database again, which rolls
+        a journal left behind back, so what it reports is what the file
+        keeps. Every run's transaction changes the schema, so a schema
+        cookie that differs from the one the transaction began with means
+        the change is saved: the run goes on as saved and `close` reports
+        that it could not finish closing. If that read fails too, the
+        rollback it started may be part done: `close` keeps the journal and
+        the next run rolls it back before anything else."""
         if self._backup_sha256 is None:
             raise MetadataReportError("regeneration has no verified backup")
         connection = self._connection
+        # The finished work and the cookie it began with, once it reaches
+        # `COMMIT`.
+        committing: tuple[_Result, int] | None = None
         with self._named_failures():
             try:
                 connection.execute("PRAGMA secure_delete=FAST")
                 connection.execute("BEGIN EXCLUSIVE")
+                began = _schema_cookie(connection)
                 result = work()
+                committing = (result, began)
                 connection.execute("COMMIT")
             except Exception as error:
-                if connection.in_transaction:
-                    connection.execute("ROLLBACK")
+                unrolled: sqlite3.Error | None = None
+                try:
+                    if connection.in_transaction:
+                        connection.execute("ROLLBACK")
+                except sqlite3.Error as rollback:
+                    unrolled = rollback
+                # Read after the rollback, so the cookie is the one the
+                # file keeps.
+                if committing is not None and _saved(connection, committing[1]):
+                    self._unfinished = True
+                    return committing[0]
+                if committing is not None or unrolled is not None:
+                    # A journal still here after a failed commit or rollback
+                    # belongs to a rollback that did not finish: `close` keeps
+                    # it for the next run to roll back (`recover_private_bindings`).
+                    self._binding.keep_journal = True
+                if unrolled is not None:
+                    raise unrolled from error
                 if _full(error):
                     # Rolled back; the retained copy is kept (step 5).
                     raise _no_space(
