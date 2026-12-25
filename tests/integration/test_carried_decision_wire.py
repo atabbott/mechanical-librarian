@@ -1,7 +1,7 @@
 """A carried decision on the owner's wire (ADR-0108; #2040 packet 6).
 
 The question check carries an answer to a later case of the same book, and
-the case's detail (`review-case-detail-v20`) and history
+the case's detail (`review-case-detail-v21`) and history
 (`review-case-history-v11`) read it through the real endpoints: the carried
 row is the field's owner decision, `settled` where it plans nothing, and its
 audit event is `human_decision_carried`. Until C3 words it, it reads as an

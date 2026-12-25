@@ -325,8 +325,11 @@ Preparation reads every configured library from the start, reusing stored
 provider and reviewer answers, and a preparation pause you set stays. The first read of
 each work keeps your answer on a field when it asks the same question, and
 asks again when the choices or the value in Audiobookshelf changed. A cover
-you chose that is not yet written is kept when the work's new covers include
-the same picture, and asked again otherwise. For a
+you chose that is not yet written is asked again unless the work's new covers
+include the same picture and Audiobookshelf still has the cover you chose it
+over. It is also asked again where the picture's match is contradicted, or is
+not confirmed and you did not accept that when choosing, or where a write of
+it stopped for you. For a
 description you chose from the adviser, the choices are the descriptions its
 sources offer and your cleanup choices. One chosen before 0.40.0 is
 asked again. Activity keeps your rows, every write and every "no change
@@ -466,7 +469,7 @@ it. One of another schema at any mode but `0600` is never moved and reads as
 | Refused | What to do |
 | --- | --- |
 | Session database (`/data/private/review-sessions.sqlite`) | Follow [Session database refused](backups-and-recovery.md#session-database-refused). |
-| Incomplete first-run setup state | Start setup again on an empty `/data` volume. |
+| Incomplete first-run setup state, or an application database an earlier build left half made when its first start was stopped | Start setup again on an empty `/data` volume. |
 | Configuration document | Replace it with the current version (`config-v14` or `review-bootstrap-v2`). No conversion is provided. |
 | Catalogue (`/data/catalogue.sqlite3`) or provider-recovery database (`/data/private/provider-recovery.sqlite`) | Damaged, unreadable, or not the runtime user's own file: stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. |
 | Provider-response database (`/data/private/provider-responses.sqlite`) | Damaged, or not the runtime user's own file. It never stops startup: while refused, every provider request goes live and a `provider_response_store` line says `unavailable`. To use it again, stop the container, move the file aside with any `-journal`, `-wal` or `-shm` file beside it, and restart. A fresh store is created and providers are asked again. |

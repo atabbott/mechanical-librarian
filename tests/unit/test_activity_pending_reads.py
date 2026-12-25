@@ -733,7 +733,8 @@ def test_no_kept_read_reads_the_visit_or_a_clock(
     # None of these reads a clock or state the application holds in memory.
     pure = {
         *("coalesce", "count", "glob", "length", "max", "row_number", "sum"),
-        *("json_array_length", "json_each", "json_extract", "json_type"),
+        *("json_array", "json_array_length", "json_each", "json_extract"),
+        "json_type",
         "json_valid",
     }
 

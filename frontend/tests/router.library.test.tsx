@@ -14392,7 +14392,7 @@ describe('Library route', () => {
       configured_libraries: ['fiction', 'history', 'research'].map((name) => ({
         connection: 'primary',
         library: name,
-        prepared: { automatic: 1, human: 0, total: 1 },
+        prepared: { automatic: 1, human: 0, total: 1, stale_manifest: 0 },
       })),
       // Research shelf is held for an unexpected write: it cannot be given
       // permission, so it is never said to need it (#1286 X12).
@@ -14464,7 +14464,7 @@ describe('Library route', () => {
         {
           connection: 'primary',
           library: 'fiction',
-          prepared: { automatic: 4, human: 6, total: 10 },
+          prepared: { automatic: 4, human: 6, total: 10, stale_manifest: 0 },
         },
       ],
       capabilities: [
@@ -18819,24 +18819,62 @@ describe('a focused field decision (#1519)', () => {
     expect(screen.queryByRole('complementary', { name: 'Notice' })).toBeNull()
   })
 
-  it('keeps a subtitle condition beside its own reason', async () => {
-    // Negative control: the subtitle reason and notice are different
-    // conditions in different words, and the server names neither as stated.
+  it('keeps a subtitle condition beside a reason that does not state it', async () => {
+    // Negative control: a reason the server names no condition for leaves the
+    // subtitle notice in its box (#1818).
+    const reason = 'No value was chosen for you, and no more specific reason is known.'
     open(
       focused({
         destination: 'subtitle',
         notices: ['subtitle_segment_provider_dissent'],
-        automaticWithheldReason: 'The sources disagree with splitting the title this way.',
+        automaticWithheldReason: reason,
         automaticWithheldCondition: null,
       }),
     )
-    expect(
-      await screen.findByText('The sources disagree with splitting the title this way.'),
-    ).toBeVisible()
+    expect(await screen.findByText(reason)).toBeVisible()
     expect(screen.getByRole('complementary', { name: 'Notice' })).toHaveTextContent(
       'Another source gives a different subtitle. Choose the subtitle yourself',
     )
   })
+
+  // A subtitle field Automatic held back for a reason that is also its
+  // comparison condition states that fact once, under its question, paused
+  // or not (#1818).
+  it.each(
+    [
+      {
+        code: 'subtitle_segment_provider_dissent' as const,
+        reason: 'The sources disagree with splitting the title this way.',
+        notice: 'Another source gives a different subtitle',
+      },
+      {
+        code: 'subtitle_segment_decorated_consensus' as const,
+        reason: 'The sources do not support splitting this text into a subtitle.',
+        notice: 'The part after the colon reads as part of the title',
+      },
+    ].flatMap((value) => [
+      { ...value, paused: false },
+      { ...value, paused: true },
+    ]),
+  )(
+    'states a held-back subtitle fact once for $code, paused $paused',
+    async ({ code, reason, notice, paused }) => {
+      const shown = paused ? `Changes made for you are paused for this field. ${reason}` : reason
+      open(
+        focused({
+          destination: 'subtitle',
+          notices: [code],
+          automaticWithheldReason: shown,
+          automaticWithheldCondition: code,
+        }),
+      )
+      const lines = await headerLines('Which subtitle should this work use?')
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toHaveTextContent(shown)
+      expect(screen.queryByRole('complementary', { name: 'Notice' })).toBeNull()
+      expect(screen.queryByText(new RegExp(notice, 'u'))).toBeNull()
+    },
+  )
 
   it('does not repeat a paused reason as a comparison condition', async () => {
     const reason =
