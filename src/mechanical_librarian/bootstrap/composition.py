@@ -343,8 +343,11 @@ from mechanical_librarian.interfaces.web.runtime_dispatch import (
 )
 from mechanical_librarian.interfaces.web.setup import create_setup_app
 from mechanical_librarian.interfaces.web.upgrade_waiting import (
+    FinishUpdate,
+    ResetPending,
     Waiting,
     create_upgrade_waiting_app,
+    finish_update,
 )
 
 if TYPE_CHECKING:
@@ -2885,26 +2888,40 @@ def _review_listener(
 
 
 def serve_upgrade_waiting(
-    config_path: Path, host: str, port: int, reason: Waiting
-) -> None:
+    config_path: Path, host: str, port: int, reason: Waiting | ResetPending
+) -> str | None:
     """Serve the upgrade waiting page on the server's listener, TLS identity
-    and limits; it composes no store, client or worker."""
+    and limits; it composes no store, client or worker. A reset's page
+    returns the digest the owner confirmed once it has stopped (#2156)."""
     _, _, listener, identity = _review_listener(config_path)
     with identity as tls:
+        page = (
+            finish_update(
+                reason,
+                Path(listener.owner_password_hash_file)
+                if isinstance(listener, ReviewWebConfiguration)
+                else None,
+                lambda: dispatcher.request_shutdown(),
+            )
+            if isinstance(reason, ResetPending)
+            else reason
+        )
         application = create_upgrade_waiting_app(
-            reason,
+            page,
             canonical_origin=listener.canonical_origin,
             trusted_proxy_ips=tuple(sorted(listener.trusted_proxy_ips)),
             require_forwarding=listener.canonical_origin.startswith("https://")
             and listener.tls_certificate_file is None,
         )
+        dispatcher = MutableRuntimeDispatcher(RuntimeGeneration(application))
         _serve_runtime_dispatcher(
-            MutableRuntimeDispatcher(RuntimeGeneration(application)),
+            dispatcher,
             host,
             port,
             None if tls is None else tls.certificate_file,
             None if tls is None else tls.private_key_file,
         )
+    return page.confirmed if isinstance(page, FinishUpdate) else None
 
 
 def run_review_server(
