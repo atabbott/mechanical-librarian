@@ -199,15 +199,18 @@ def _mark_class() -> str:
 
 
 _MARKS = _mark_class()
+_UNMARKED = re.compile(f"[{_MARKS}]+")
+_LEADING_EDGE = re.compile(rf"^[\-_{_MARKS}]+")
 _WORDS = re.compile(r"\S+")
 _RUNS = re.compile(rf"[\w.\-{_MARKS}]+")
 # What may follow a host in a web address: a path, port, query or fragment.
 _ADDRESS_TAILS = frozenset("/:?#")
 # The characters of an email address's local part besides letters, digits and
-# marks (RFC 5322 atext and dots).
-_LOCAL_PART = frozenset("!#$%&'*+/=?^_`{|}~.-")
+# marks: RFC 5322 atext and dots, and the quotes, escapes and comments a local
+# part may also hold.
+_LOCAL_PART = frozenset("!#$%&'*+/=?^_`{|}~.-\"\\()")
 # What quotes or emphasises an email address in text, not part of it.
-_QUOTING = "'*`{|~"
+_QUOTING = "'*`{|~\"("
 # Where a source's web address ends when markup or text in another script
 # runs straight on from it: a source may be HTML (`book</p>`) or have no
 # space before the next word (`book\u3078`).
@@ -257,8 +260,9 @@ def _shown(text: str) -> str:
     """`text` as an address in it reads: NFKC, casefolded, with every full
     stop a browser takes for a dot read as one and every invisible character
     left out, so none can split an address the text still shows. A combining
-    mark stays as part of the letter it follows; one that follows no letter
-    belongs to no name, so it cannot hide one either."""
+    mark stays as part of the name it is in; one that begins a name, at a
+    word's start or after a dot or other punctuation, belongs to no letter and
+    is read as nothing, so it cannot hide the name either."""
     folded = unicodedata.normalize("NFKC", text).translate(_LABEL_DOTS).casefold()
     shown: list[str] = []
     in_letter = False
@@ -270,7 +274,7 @@ def _shown(text: str) -> str:
                 shown.append(character)
             continue
         shown.append(character)
-        in_letter = character.isalpha()
+        in_letter = character.isalnum() or character in "-_"
     return "".join(shown)
 
 
@@ -310,8 +314,12 @@ def _hosts(run: str) -> tuple[list[str], bool]:
 
     def close() -> None:
         nonlocal starts, chain
+        # A mark on a digit does not stop four numbers reading as an IP
+        # address; the host keeps it, so no source's address is that host.
+        numbers = [_UNMARKED.sub("", label) for label in chain]
         if len(chain) == 4 and all(
-            label.isdigit() and len(label) <= 3 and int(label) <= 255 for label in chain
+            number.isdigit() and len(number) <= 3 and int(number) <= 255
+            for number in numbers
         ):
             host = ".".join(chain)
         else:
@@ -326,7 +334,8 @@ def _hosts(run: str) -> tuple[list[str], bool]:
         chain = []
 
     for at, label in enumerate(run.split(".")):
-        trimmed = label.strip("-_")
+        # A mark after a leading hyphen or underscore begins the name.
+        trimmed = _LEADING_EDGE.sub("", label, count=1).rstrip("-_")
         if not _LABEL.fullmatch(trimmed):
             close()
             continue
@@ -336,7 +345,7 @@ def _hosts(run: str) -> tuple[list[str], bool]:
             # A name after a hyphen or underscore does not start the run.
             chain_at = -1 if leading else at
         chain.append(trimmed)
-        if trimmed != label.lstrip("-_"):
+        if label.endswith(("-", "_")):
             close()
     close()
     return found, starts

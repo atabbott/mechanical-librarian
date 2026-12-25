@@ -438,6 +438,40 @@ def test_a_source_address_beside_markup_or_other_text_is_sourced(source: str) ->
     assert adds_unsourced_address("More at example.com/other.", (source,)) is True
 
 
+@pytest.mark.parametrize(
+    ("text", "adds"),
+    [
+        ("Shop web2book.com or my-books.com.", False),
+        ("Shop web2\u0301book.com.", True),
+        ("Shop my-\u0301books.com.", True),
+        ("Shop -\u0301evil.com or a.-\u0301evil.com.", True),
+        ("Write to j1\u0301@gmail.com.", True),
+        ('Write to "jane@gmail.com" or (jane@gmail.com).', False),
+        ('Write to "evil"@gmail.com.', True),
+        ("Write to evil(x)@gmail.com.", True),
+        ("Write to evil\\@gmail.com.", True),
+    ],
+    ids=[
+        "source_hosts",
+        "mark_after_a_digit",
+        "mark_after_a_hyphen",
+        "mark_after_a_leading_hyphen",
+        "mark_after_a_digit_in_a_local_part",
+        "source_email_quoted_or_in_brackets",
+        "quoted_local_part",
+        "local_part_with_a_comment",
+        "local_part_with_an_escape",
+    ],
+)
+def test_a_mark_or_quote_inside_a_name_makes_another_name(
+    text: str, adds: bool
+) -> None:
+    """#2771 review round 6: a mark after a digit or hyphen is part of the
+    name, and a mailbox is read whole through its quotes and comments."""
+    sources = ("Shop web2book.com, my-books.com. Write to jane@gmail.com.",)
+    assert adds_unsourced_address(text, sources) is adds
+
+
 def test_no_sources_hold_nothing() -> None:
     assert adds_unsourced_address("A story.", ()) is False
     assert adds_unsourced_address("A story at example.com.", ()) is True
