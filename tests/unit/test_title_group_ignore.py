@@ -90,7 +90,7 @@ def test_an_ignored_series_is_kept_for_the_title_decision_alone(
     assert not any(
         selection["destination"] == "series"
         for combination in owner.bibliographic_combinations
-        for selection in combination["selections"]  # type: ignore[union-attr]
+        for selection in combination["selections"]
     )
     decision = ShadowReviewPacket.create(
         case, proposal, ignored.report, include_policy_ignored=True
@@ -116,7 +116,7 @@ def test_an_ignored_series_is_kept_for_the_title_decision_alone(
     (offered,) = (
         value for value in decision.proposals if value["destination"] == "series"
     )
-    assert {value["candidate_id"] for value in offered["candidates"]} == {  # type: ignore[union-attr]
+    assert {value["candidate_id"] for value in offered["candidates"]} == {
         value.alternative_id for value in asked[TargetDestination.SERIES].alternatives
     }
 
@@ -209,5 +209,6 @@ def test_an_automatic_title_beside_an_ignored_series_projects(
         ]
     assert proposal.policy_withheld
     assert titles
+    assert outcome is not None
     for decision in titles:
         _automatic_decision_value(decision, case, stored, proposal, outcome)
