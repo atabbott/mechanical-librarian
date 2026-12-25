@@ -1975,6 +1975,9 @@ brackets are GitHub issues.
   miss a series, or write a title, author or genre that is otherwise left to
   you. A source that repeats a name is counted the same in whatever order it
   lists them (#2670).
+- One audiobook record no longer counts as two sources that agree on the
+  narrators when the same source is connected twice. The narrators stay your
+  choice, as with one connection (#2697).
 - Writes to Audiobookshelf no longer stop until a restart when one pass of the
   write worker meets an error it did not expect, such as another task holding
   the database. The next pass tries again; a change sent while its record could

@@ -3352,13 +3352,18 @@ def _plausible_narrator_candidates(
 def narrator_candidate_set_agrees(
     report: MetadataReport, evidence_references: tuple[str, ...]
 ) -> bool:
-    """Recompute complete cast agreement over every plausible retained product."""
-    plausible = tuple(
-        candidate
+    """Recompute complete cast agreement over every plausible retained product.
+
+    One product a source answers through two connections is one product (#2697).
+    """
+    products = tuple(
+        (provider.authority, candidate)
         for provider in field_evidence_providers(report)
         for candidate in _plausible_narrator_candidates(report, provider)
     )
-    if len(plausible) < 2 or not all(
+    plausible = tuple(candidate for _authority, candidate in products)
+    distinct = {(authority, candidate.identity) for authority, candidate in products}
+    if len(distinct) < 2 or not all(
         provider_candidate_supports_complete_narrators(candidate, evidence_references)
         for candidate in plausible
     ):
