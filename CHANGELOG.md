@@ -537,6 +537,12 @@ brackets are GitHub issues.
 
 ## 0.35.0 — Library health findings (in progress)
 
+- **Derived regeneration required.** Library has a fourth view, Names. For
+  each library it lists the authors, and separately the narrators, stored
+  under more than one form of a name: forms that differ only in capital
+  letters, spacing, quotation marks, dashes or a "Family, Given" order. Each
+  form lists its works. Nothing is merged or changed, and initials, accents
+  and other spellings are not grouped (#1522).
 - An audiobook's Media health, in Recorded evidence and on its case, names
   each metadata file beside the audio that was not fully used, and says why
   (#1795).
@@ -1045,6 +1051,48 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Text boxes on the sign-in and setup pages have the darker edge the
+  workspace's text boxes already have, so their outline is clear in both
+  themes. Hint text in search boxes and fields, such as "Search works...", is
+  darker in light and lighter in dark, where it was hard to read. A work's
+  More menu now stays on screen: with large text on a phone, and on a work
+  that has no Find this book, it ran off the left edge and History could not
+  be read (#2353).
+- The stylesheet follows the design page again in four places. The text boxes
+  for your own value, Find this book, Settings and the Activity page number
+  stand on the same bright ground as the search boxes. An open dropdown list
+  and the Attention drawer cast the standard soft shadow, which in the dark
+  theme replaces a pale glow. A cover's key number and the dot beside the
+  preparation summary no longer cast a shadow of their own (#2431).
+- An EPUB that fails the same way on every scan no longer ends as "internal
+  failure", which tells the owner to scan again. One whose compressed
+  opening document is corrupt is read without evidence from that document
+  ("no applicable evidence"), and one whose archive has a file name holding
+  a control or text-direction character is refused as a malformed package
+  ("parser refused"). Folder entries are not affected (#2439).
+- **Derived regeneration required.** Four kinds of book content are handled
+  instead of ending the book as "internal failure" or "unknown": a
+  contributor keeps every role, up to all ten, joined with "+" and shown on
+  the report page; a series position
+  thousands of digits long is reported as oversized and withheld; text that
+  looks like the product's own withheld-text marker is withheld like other
+  unsafe text, in the opening and back pages; and a package identifier
+  in non-ASCII digits, such as fullwidth or superscript ones, is never read
+  as a valid ISBN, with a labelled one kept as an invalid ISBN (#2439).
+- Policy and Settings use plainer names. Sixteen Policy options are renamed,
+  for example `Main series` and `Keep names as written`, and Activity shows
+  the same names. You check an API key and test a model. Messages say
+  `Restart Mechanical Librarian`, and when Automatic stops itself, that is a
+  hold you release (#2426).
+- Activity says what it does in plainer words. Writes are on or off, and you
+  give write permission. A change is written, not applied, and ends `Written
+  and checked`. The list is headed `Events`, a write plan has steps, and what
+  is waiting reads `On hold` (#2425).
+- Library and the review screens now use one set of words. A work that waits
+  on you reads `Needs you`, and one with nothing left reads `Settled`. You
+  make a choice, not a decision. A work is an entry in your library, and a
+  book is the published book it is matched to. Messages spell out `cannot`
+  and `could not` (#2424).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).
@@ -1127,6 +1175,12 @@ brackets are GitHub issues.
   sources disagree. Choose the value yourself" says it once. A current value
   that no source confirms now gives its reason: "No source confirms the
   current value, so changing it is left to you." (#2321).
+- Pressing Tab just after typing a Library search now keeps focus on the
+  control you moved to. Library used to move focus to its header when the
+  search was applied, about 150 ms later, so your next key went there
+  instead. The same holds after Clear search, in Library or the Attention
+  queue, and after closing Attention with its toggle. Opening Attention
+  still moves focus to the queue's heading (#2287).
 - Resuming preparation now reads every work whose book link changed while
   preparation was paused: a work you linked, a link you changed or withdrew,
   and links from an imported identifiers file. Such a work waited, with no
@@ -1200,6 +1254,17 @@ brackets are GitHub issues.
   up one of several works whose retries had come due at the same time. In
   each case it now starts normally and preparation carries on. An install
   that already stops this way is not repaired by this build (#2444).
+- The app no longer reports its database as unavailable or incompatible at
+  its next start after the host clock is set back during preparation, a
+  rescan or Scan now in the second a book's failure is recorded, saving Book
+  matching around a failed book, or a book going stale while Scan now waits.
+  Installs stopped by the same-second case or an ended run's unfinished book
+  now open; others are not repaired (#2479-#2482, #2434).
+- Saving Book matching while a library is being prepared is no longer refused
+  with the error "review preparation persistence failed" after one of the
+  library's books failed and a later scan in the same run no longer found
+  that book because it had been removed from the library. The save was lost
+  before and is now kept. The app still started normally afterwards (#2505).
 - Scan now pressed while some of a library's books are being prepared again,
   for example after Resume, is no longer silently dropped when that library
   was scanned three times in an earlier run. The app also no longer reports
@@ -1207,6 +1272,13 @@ brackets are GitHub issues.
   now on a finished library with a failed book while another library is
   still being prepared, or after a library's preparation finishes or is
   queued again by Resume in the same second as its previous finish (#2417).
+- Three more cases no longer leave Mechanical Librarian stopping at every
+  start with `first boot state is unavailable`, which also kept you from
+  opening Settings. Each needed Mechanical Librarian to stop running while
+  preparation was still running. One was activating or retrying a policy.
+  Another was a source's retry bringing back a new search result. The
+  third was a Preview mode result for a work that had changed since. In
+  each case it now starts normally and preparation carries on (#2445).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
@@ -1589,6 +1661,9 @@ brackets are GitHub issues.
   everything they loaded. On amd64 a start fell from about 4.7 s to 1.8 s, a
   health check from 1.3 s to 0.4 s and an ebook reader's start from 0.8 s to
   0.2 s. The image is about 53 MB larger (#2324).
+- Removing a library added during a pause, once the rest of the run has
+  finished, no longer leaves the app reporting its database as unavailable or
+  incompatible at the next start. Preparation shows the run finished (#2502).
 - A scheduled scan that comes due while the database is busy with another
   task, such as opening the Activity page on a library with a very long
   history right after the app starts, is tried again a moment later.
@@ -1598,6 +1673,9 @@ brackets are GitHub issues.
   again for each field left unchanged. Every check still runs, and a damaged
   database is refused as before. On a synthetic library of 10,000 works the
   server was live in about 155 seconds instead of about 220 (#2368).
+- Preparation no longer stops until a restart if another task holds the
+  database just as it starts. It tries again about a second later to recover
+  interrupted work and take in libraries added during a pause (#2466).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

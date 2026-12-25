@@ -686,7 +686,7 @@ def test_a_substituted_choosable_field_gives_no_live_withheld_reason(
     """Why Automatic withheld the live value is untrue beside a level value the
     owner can choose, so the substituted field gives none; every field the
     level does not substitute, and the live case, keep theirs (#1355)."""
-    withheld = "No recorded automatic evaluation is available for this field."
+    withheld = "Automatic has no record for this field."
     store = level_store(tmp_path / "level", live_description=False)
     try:
         fields = _with_automatic_description(store)

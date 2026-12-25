@@ -9,7 +9,8 @@ documentation ranges.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+import re
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -313,3 +314,54 @@ def test_sign_in_paints_the_saved_theme_first_and_uses_the_workspace_inter(
         font = client.get(f"/assets/review-app/{next(iter(_FONTS))}")
         assert font.status_code == 200
         assert font.headers["content-type"] == "font/woff2"
+
+
+def _relative_luminance(colour: Sequence[float]) -> float:
+    def linear(channel: float) -> float:
+        value = channel / 255
+        return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (linear(channel) for channel in colour)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast(one: Sequence[float], other: Sequence[float]) -> float:
+    lighter, darker = sorted(
+        (_relative_luminance(one), _relative_luminance(other)), reverse=True
+    )
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def test_sign_in_text_boxes_are_edged_with_the_field_line() -> None:
+    """A text box's edge holds 3:1 on the box and on the sheet around it, in
+    both themes (#2353, DESIGN.md Field Line, WCAG 1.4.11). The strong line alone is
+    a divider and falls short."""
+    rules = {
+        selector.strip(): body
+        for selector, body in re.findall(r"([^{}@]+)\{([^{}]*)\}", LOGIN_CSS)
+    }
+    edge = re.search(r"border:1px solid ([^;]+);", rules["input"])
+    assert edge is not None
+    mix = re.fullmatch(
+        r"color-mix\(in srgb,var\((--[\w-]+)\) (\d+)%,var\((--[\w-]+)\)\)", edge[1]
+    )
+    assert mix is not None, edge[1]
+    assert (mix[1], mix[2], mix[3]) == ("--line-strong", "64", "--ink")
+    for selector in (":root", ':root[data-theme="dark"]', ":root:not([data-theme])"):
+        tokens = {
+            name: tuple(
+                int(digits * (6 // len(value)), 16)
+                for digits in re.findall("." * (len(value) // 3), value)
+            )
+            for name, value in re.findall(
+                r"(--[\w-]+):#([\da-f]{6}|[\da-f]{3})(?![\da-f])", rules[selector]
+            )
+        }
+        share = int(mix[2]) / 100
+        line = tuple(
+            a * share + b * (1 - share)
+            for a, b in zip(tokens[mix[1]], tokens[mix[3]], strict=True)
+        )
+        for ground in ("--field", "--surface"):
+            assert _contrast(line, tokens[ground]) >= 3, (selector, ground)
+            assert _contrast(tokens["--line-strong"], tokens[ground]) < 3

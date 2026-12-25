@@ -4,7 +4,7 @@
       {
         "asked_again": null,
         "authors": ["Mick Herron"],
-        "classification_reason": "This field needs your review.",
+        "classification_reason": "This field needs your choice.",
         "destination": "genres",
         "detail_url": "/review/review_case_fe3ff94243a4e669fe4b9faa8a10c62920cd164023d4e9d99d9edea55948b631?field=genres",
         "item": "item-1",
@@ -20,7 +20,7 @@
       {
         "asked_again": null,
         "authors": ["Mick Herron"],
-        "classification_reason": "This field needs your review.",
+        "classification_reason": "This field needs your choice.",
         "destination": "isbn",
         "detail_url": "/review/review_case_fe3ff94243a4e669fe4b9faa8a10c62920cd164023d4e9d99d9edea55948b631?field=isbn",
         "item": "item-1",
@@ -40,7 +40,7 @@
       {
         "asked_again": null,
         "authors": ["Mick Herron"],
-        "classification_reason": "This field needs your review.",
+        "classification_reason": "This field needs your choice.",
         "destination": "series",
         "detail_url": "/review/review_case_fe3ff94243a4e669fe4b9faa8a10c62920cd164023d4e9d99d9edea55948b631?field=series",
         "item": "item-1",

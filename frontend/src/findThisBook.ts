@@ -470,3 +470,10 @@ export const refusalFor = (
         : { at: action, text: uncertainLinkCopy }
   }
 }
+
+// How far along a work's open More list must move to lie between `from` and
+// `to`: nothing where it already does, and its start wins where it cannot.
+export function menuShift(left: number, right: number, from: number, to: number): number {
+  if (left < from) return from - left
+  return Math.min(to - right, 0)
+}

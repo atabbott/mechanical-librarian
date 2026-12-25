@@ -46,9 +46,9 @@ ReviewFieldClassificationCause = Literal[
     "asked_again",
 ]
 _CAUSE_GUIDANCE: dict[ReviewFieldCause, str] = {
-    "unsupported": "Your library service cannot change this field.",
+    "unsupported": "Audiobookshelf cannot change this field.",
     "automatic_safety_suspended": (
-        "Automatic is paused, so this field is waiting for you."
+        "Automatic is paused, so this field needs your choice."
     ),
     "external_field_failure": (
         "This field is waiting for the library to accept changes to it again."
@@ -63,8 +63,8 @@ _CAUSE_GUIDANCE: dict[ReviewFieldCause, str] = {
 
 # #1310's sentence for a value only one uncorroborated source proposes.
 _SINGLE_SOURCE_REASON = (
-    "Only one source suggests this, and nothing else confirms it, so it isn't "
-    "used and no review is needed. You can still choose it."
+    "Only one source suggests this, and nothing else confirms it, so it is not "
+    "used and there is nothing to decide. You can still choose it."
 )
 # Why a field an offer rule names does not ask (#2252), one sentence each. A
 # one-source subtitle that only restates the series is stored as
@@ -192,7 +192,7 @@ def classify_review_field(
                 if override_available and changeable
                 else "You decided this field."
                 if override_available
-                else "Your decision is being applied and cannot be changed yet."
+                else "Your choice is being written and cannot be changed yet."
             ),
             "human_decided",
             False,
@@ -217,7 +217,7 @@ def classify_review_field(
         # the field's `asked_again` document.
         return ReviewFieldClassification(
             "needs_attention",
-            "This field needs your review.",
+            "This field needs your choice.",
             "asked_again",
             True,
             True,
@@ -256,7 +256,7 @@ def classify_review_field(
     if attention_candidate:
         return ReviewFieldClassification(
             "needs_attention",
-            "This field needs your review.",
+            "This field needs your choice.",
             "review_needed",
             True,
             True,
@@ -268,27 +268,28 @@ def classify_review_field(
         return ReviewFieldClassification(
             "owner_choosable",
             (
-                "Every source repeats your current description, so no review is "
-                "needed. You can still keep it or choose the adviser's text."
+                "Every source repeats your current description, so there is nothing "
+                "to decide. You can still keep it or choose the adviser's text."
                 if repeated_description
                 else "The proposed values only shorten or extend the current one, so "
-                "no review is needed. You can still keep the current value or "
-                "choose a proposed one."
+                "there is nothing to decide. You can still keep the current value "
+                "or choose a proposed one."
                 if immaterial_alternatives
-                else "Your current cover is kept, so no review is needed. You can "
-                "still choose another cover."
+                else "Your current cover is kept, so there is nothing to decide. You "
+                "can still choose another cover."
                 if kept_cover
                 else "Your setting only fills empty fields, so the current value is "
-                "kept and no review is needed. You can still choose a proposed one."
+                "kept and there is nothing to decide. You can still choose a proposed "
+                "one."
                 if kept_by_fill_policy
                 else "Tags are off in your settings, so your tags are left as they are "
-                "and no review is needed. You can still choose proposed tags."
+                "and there is nothing to decide. You can still choose proposed tags."
                 if kept_by_tags_off
                 else _SINGLE_SOURCE_REASON
                 if single_source
                 else OFFER_RULE_REASONS[offer_rule]
                 if offer_rule is not None
-                else "No review is needed. You can still keep the current value or "
+                else "Nothing to decide. You can still keep the current value or "
                 "choose a proposed one."
             ),
             "owner_choosable",
@@ -335,7 +336,7 @@ def _automatic_classification(
                 if override_available and changeable
                 else "Automatic decided this field."
                 if override_available
-                else "Automatic\u2019s change is being applied and cannot be changed yet."
+                else "Automatic\u2019s change is being written and cannot be changed yet."
             ),
             "automatic_decided",
             False,
@@ -363,7 +364,7 @@ def _unchanged_classification(
     if held_in_preview and differing:
         return ReviewFieldClassification(
             "unsupported",
-            "Your earlier decision still holds this field, so turning on "
+            "Your earlier choice still holds this field, so turning on "
             "Automatic leaves it as it is.",
             "held_in_preview",
             False,

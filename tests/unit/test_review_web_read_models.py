@@ -2693,7 +2693,7 @@ def test_provider_comparison_notices_never_create_a_permanent_case_banner(
     unaffected = InspectCurrentReviewCase(web.repository).run(web.case.review_case_id)
     assert [] == unaffected["comparison_notices"]
     assert "Google Books" == provider_label("google_books")
-    assert "Provider (name unavailable)" == provider_label(None)
+    assert "Unnamed source" == provider_label(None)
     for spoofed_name in (
         "google-books-private-instance",
         "open-library-owner-home",
@@ -3002,7 +3002,7 @@ def test_attention_reads_the_automatic_outcome_and_cause_columns(
 
     The reader consumed the last two positionally behind `len(row)`
     guards, so a store that stopped at four columns produced a plain
-    "needs your review" queue with no failure anywhere (#703).
+    "needs your choice" queue with no failure anywhere (#703).
     """
     report = _bibliographic_report(
         current_title="Mistborn Secret History",
@@ -3028,11 +3028,12 @@ def test_attention_reads_the_automatic_outcome_and_cause_columns(
         item["destination"]: item["classification_reason"]
         for item in response.json()["items"]
     }
-    assert reasons["title"] == "Automatic is paused, so this field is waiting for you."
+    assert reasons["title"] == "Automatic is paused, so this field needs your choice."
+    # An abstention and a row with neither column read the same sentence, so
+    # only the title row proves the reader read a column rather than a
+    # constant the double always emits.
     assert reasons["series"] == "This field needs your choice."
-    # The third row carries neither column, so the two above prove the
-    # reader read them rather than a constant the double always emits.
-    assert reasons["subtitle"] == "This field needs your review."
+    assert reasons["subtitle"] == "This field needs your choice."
 
 
 def test_retained_policy_attention_fact_reaches_detail_and_attention(web):
@@ -4927,9 +4928,7 @@ def test_unrecorded_synopsis_does_not_reconstruct_a_refusal(mode):
         detail = InspectCurrentReviewCase(repository).run(case.review_case_id)
     field = next(f for f in detail["fields"] if f["destination"] == "description")
     assert field["automatic_withheld_reason"] == (
-        "No recorded automatic evaluation is available for this field."
-        if mode == "automatic"
-        else None
+        "Automatic has no record for this field." if mode == "automatic" else None
     )
 
 
@@ -4965,7 +4964,7 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
             {"current": _EMPTY, "proposed_values": _ONE},
             False,
             (
-                "Another source gave a value that isn\u2019t offered here. "
+                "Another source gave a value that is not offered here. "
                 "Choose whether to use this one.",
                 "competing_evidence",
             ),
@@ -5041,7 +5040,7 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
             None,
             {"current": _EMPTY, "proposed_values": _TWO},
             False,
-            ("No recorded automatic evaluation is available for this field.", None),
+            ("Automatic has no record for this field.", None),
         ),
         # Disagreement is stated only where a source offered another value: a
         # series whose every source value matches the current one, unresolved
@@ -5344,7 +5343,11 @@ def test_attention_consecutive_documents_keep_row_specific_classification():
     parse.assert_called_once_with(case.to_json(), report.to_json())
     assert page["items"] == expected
     assert [item["work_attention_count"] for item in expected] == [2, 3, 4]
-    assert len({item["classification_reason"] for item in expected}) == 3
+    assert [item["classification_reason"] for item in expected] == [
+        "This field needs your choice.",
+        "This field needs your choice.",
+        "Automatic is paused, so this field needs your choice.",
+    ]
     assert page["total"] == 4 and page["next_cursor"] is None
 
 
@@ -6371,3 +6374,127 @@ def test_library_reads_answer_503_once_admission_closes(
         "error": {"code": "unavailable"},
         "schema_version": "review-error-v1",
     }
+
+
+_EVERY_FIXED_ROLE = "+".join(
+    (
+        "author",
+        "editor",
+        "translator",
+        "illustrator",
+        "foreword",
+        "designer",
+        "photographer",
+        "cartographer",
+        "adapter",
+        "other",
+    )
+)
+
+
+def test_a_report_shows_a_contributor_with_every_fixed_role(
+    web: ReviewWebContext[_CloseRecordingRepository],
+) -> None:
+    """A contributor keeps all their roles, joined with `+`: every fixed
+    role at once is 94 characters, past the free-text role bound, and the
+    report detail still shows it."""
+    role = _EVERY_FIXED_ROLE
+    report = MetadataReport.create(
+        target=TargetFacts(
+            "primary", "ebooks", "item-8", default_target_fields("Many hats")
+        ),
+        file=FileFacts(0, "c" * 64, "d" * 64),
+        local_claims=(
+            LocalClaim.create(
+                kind=ClaimKind.CONTRIBUTOR,
+                observed="Many Hats",
+                canonical="Many Hats",
+                excerpt="Many Hats",
+                applicability="not_applicable",
+                basis="package_metadata",
+                checksum="not_applicable",
+                applicability_basis="not_applicable",
+                role=role,
+                occurrence=1,
+            ),
+        ),
+        local_reasons=("package_contributor",),
+        providers=(),
+    )
+    web.repository.browse_without_cases.append(report)
+    web.login()
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-8"
+    )
+    assert response.status_code == 200, response.text
+    assert [entry["role"] for entry in response.json()["evidence"]] == [role]
+
+
+def test_a_report_shows_a_provider_contributor_with_every_fixed_role(
+    web: ReviewWebContext[_CloseRecordingRepository],
+) -> None:
+    """A provider's contributor keeps the same joined roles on the report."""
+    from dataclasses import replace
+
+    from mechanical_librarian.domain.metadata_report import (
+        _provider_reference_data,
+        stable_reference,
+    )
+    from tests.support.audiobook_reports import admitted_audiobook_report
+
+    role = _EVERY_FIXED_ROLE
+    base = admitted_audiobook_report(library="ebooks", item="item-9")
+    provider = base.providers[0]
+    candidate = provider.candidates[0]
+    order = max(claim.raw_order for claim in candidate.claims) + 1
+    stated = ProviderClaim(
+        stable_reference(
+            "provider",
+            _provider_reference_data(
+                provider.provider,
+                candidate.identity,
+                ClaimKind.CONTRIBUTOR,
+                "Many Hats",
+                FieldState.VALID,
+                ClaimScope.WORK,
+                "not_applicable",
+                role,
+                order,
+                None,
+                None,
+                None,
+                None,
+            ),
+        ),
+        ClaimKind.CONTRIBUTOR,
+        "Many Hats",
+        FieldState.VALID,
+        ClaimScope.WORK,
+        "not_applicable",
+        role=role,
+        raw_order=order,
+    )
+    report = MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=(
+            replace(
+                provider,
+                candidates=(
+                    replace(candidate, claims=(*candidate.claims, stated)),
+                    *provider.candidates[1:],
+                ),
+            ),
+            *base.providers[1:],
+        ),
+        audio=base.audio,
+    )
+    web.repository.browse_without_cases.append(report)
+    web.login()
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-9"
+    )
+    assert response.status_code == 200, response.text
+    assert role in [entry["role"] for entry in response.json()["provider_evidence"]]
