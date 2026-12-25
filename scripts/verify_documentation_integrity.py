@@ -73,7 +73,7 @@ WORD_BUDGET = 6000
 # "Over limits is fine"). Automation policy 6,600 since bundle 22, when the
 # documentation corrections (#2524) merged with bundle 21's changes took it
 # 25 words over, under the same word; 6,700 since the policy settings
-# corrections (#2721, #2723, #2725, #2729) stated four rules the page lacked.
+# corrections (#2721, #2723, #2725) stated rules the page lacked.
 WORD_BUDGETS = {
     Path("docs") / "product" / "review-experience.md": 6500,
     Path("docs") / "architecture" / "security.md": 6500,

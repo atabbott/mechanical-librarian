@@ -441,7 +441,12 @@ class SQLiteReviewCaseRepository(ConnectionScoped):
                 "AND record.item_id=? AND record.source='human' "
                 "AND record.carry_eligible=1 AND record.pin_fingerprint IS NULL "
                 "AND record.outcome IN ('accept','owner_entered') "
-                f"AND NOT {answer_written_sql('record.answer_id')}",
+                f"AND NOT {answer_written_sql('record.answer_id')} "
+                # Once a check asked the field again or refused the carry,
+                # nothing waits to be written.
+                "AND NOT EXISTS (SELECT 1 FROM carry_outcomes outcome "
+                "WHERE outcome.answer_id=record.answer_id AND outcome.outcome IN "
+                "('asked_again','question_changed','target_changed','invalid'))",
                 lineage,
             )
         )

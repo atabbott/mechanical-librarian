@@ -152,16 +152,13 @@ brackets are GitHub issues.
   after you set the field to Ignore, as long as Audiobookshelf still holds the
   value you saw; it used to read as decided and never be written. A book with
   nothing else to decide keeps its case while such a choice waits (#2721).
-- **Derived regeneration required.** A subtitle the title is not split for
-  follows the Subtitle setting alone: Ask me and Ignore there now hold whatever
-  Title and subtitle is set to. Splitting a title into title and subtitle still
-  needs both set to Automatic (#2729).
 - Three Policy options are renamed for what they do on audiobooks: "Keep names
   as written" is now "Ask me about narrators", "Year only" is "Ask me about
   audiobook dates" and "Keep the current layout" is "Ask me before splitting a
   title". Saved policies and books are unchanged (#2723).
-- The automation policy page now says that an audiobook description cut off
-  with "…", or holding only a placeholder, counts as empty for a fill, and that
+- The automation policy page now says that an audiobook description holding
+  only a placeholder, or cut off with "…" where the new text completes it,
+  counts as empty for a fill, and that
   a library's policy override comes only from a configuration file (#2725).
 
 ## 0.39.0 — Owner trust (in progress)

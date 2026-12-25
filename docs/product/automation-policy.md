@@ -121,6 +121,8 @@ Automatic decisions are recorded and written only in Automatic. Preview records
 what policy would do without deciding or writing, so you can start there.
 Turning on Automatic reprocesses the works already prepared, decides each from
 what Preview showed, then writes those decisions under your write permission.
+An automatic decision recorded before you left Automatic decides nothing
+afterwards, so it keeps no field out of Attention.
 
 Automatic stops when something fails. While automatic decisions are paused or
 suspended, work that would be automatic waits in Attention. If recording
@@ -156,8 +158,9 @@ proposed value stays available to you whether or not it is automatic.
 
 ### Options and defaults by media
 
-"Fill" needs a field known to be empty; an audiobook description cut off with
-"…", or holding only a placeholder, counts as empty. "Preserve" records no
+"Fill" needs a field known to be empty; an audiobook description holding only
+a placeholder, or cut off with "…" where the new text completes it, counts as
+empty. "Preserve" records no
 change. Each
 operation still needs its own evidence and an up-to-date library value. An
 audiobook "none" never takes the ebook entry.
@@ -372,8 +375,7 @@ the [segment rule](../operations/proposal-set.md#subtitles). A source never
 confirms itself. For an empty subtitle, `A Novel` and `Stories` are generic
 marketing and never become a proposal, even when the book's own package states
 them. When Subtitle is Automatic, the fill decides the subtitle unless an
-automatic title and subtitle split already covers it. A subtitle without a split
-follows the Subtitle setting alone, whatever Title and subtitle is set to.
+automatic title and subtitle split already covers it.
 
 Audiobook subtitles may fill an empty value, or replace a subtitle that is only
 an award, bestseller or adaptation announcement with descriptive text. On

@@ -50,6 +50,7 @@ from mechanical_librarian.domain.question_check import (
     check_question,
 )
 from mechanical_librarian.domain.review_case import (
+    LEVEL_COMBINATION_DESTINATIONS,
     ReviewCase,
     ReviewCaseValueError,
     current_offer,
@@ -350,11 +351,7 @@ def _check_answer(
             answer,
             question,
             actionable,
-            ignored=any(
-                proposal.get("destination") == destination
-                and policy_ignored_proposal(proposal)
-                for proposal in offer
-            ),
+            ignored=_ignored(connection, offer, item, destination),
         )
         outcome = step.outcome
         if outcome is None or outcome == existing:
@@ -411,6 +408,43 @@ def _check_answer(
         # nothing of this field kept; the retry checks it again (contract T6).
         connection.execute("ROLLBACK TO question_check")
         connection.execute("RELEASE question_check")
+
+
+# Whether the book's record holds a value answer, not yet written and still
+# carry-eligible, for field `?` of the work `?`, `?`, `?`.
+_SIBLING_WAITS_SQL = (
+    "SELECT 1 FROM owner_field_answers record WHERE record.connection_name=? "
+    "AND record.library_name=? AND record.item_id=? AND record.destination=? "
+    "AND record.carry_eligible=1 AND record.pin_fingerprint IS NULL "
+    "AND record.outcome IN ('accept','owner_entered') "
+    f"AND NOT {answer_written_sql('record.answer_id')}"
+)
+
+
+def _ignored(
+    connection: sqlite3.Connection,
+    offer: tuple[dict[str, object], ...],
+    item: tuple[str, str, str],
+    destination: str,
+) -> bool:
+    """Whether ``destination`` is withheld only because it is on Ignore, so a
+    choice there not yet written is written all the same (#2721). Title,
+    subtitle and series share one question: where a member still offered
+    has its own unwritten choice, that choice is asked again, so the ignored
+    member is not written alone either."""
+    by_destination = {proposal.get("destination"): proposal for proposal in offer}
+    proposal = by_destination.get(destination)
+    if proposal is None or not policy_ignored_proposal(proposal):
+        return False
+    if destination not in LEVEL_COMBINATION_DESTINATIONS:
+        return True
+    return not any(
+        sibling != destination
+        and sibling in by_destination
+        and not policy_ignored_proposal(by_destination[sibling])
+        and connection.execute(_SIBLING_WAITS_SQL, (*item, sibling)).fetchone()
+        for sibling in LEVEL_COMBINATION_DESTINATIONS
+    )
 
 
 class _Transient(Exception):

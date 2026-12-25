@@ -1547,6 +1547,7 @@ class HumanDecision:
         elif (
             self.carried_from is not None
             and self.outcome in VALUE_OUTCOMES
+            and self.destination not in _UNBOUND_OFFER_DESTINATIONS
             and policy_ignored_proposal(proposal)
         ):
             # A waiting choice carried onto a field now on Ignore (#2721).
