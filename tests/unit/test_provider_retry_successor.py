@@ -2791,6 +2791,92 @@ def test_real_publication_failure_retains_accounting_without_success_or_new_repo
     repository.close()
 
 
+@pytest.mark.parametrize("moved", ("look", "package", "report"))
+def test_a_source_that_moves_during_the_publish_ends_the_retry_stale(
+    retry: _Retry, tmp_path: Path, moved: str
+) -> None:
+    """The store's own refusals of a moved source are stale answers (#2316).
+
+    The store's look finds the source moved, or another lane prepares the
+    work again between that look and the transaction that checks it again.
+    """
+    path = tmp_path / "reports.sqlite"
+    owner = open_repository(path)
+    owner.publish(retry.report, lambda: True)
+    rival = MetadataReport.create(
+        target=retry.report.target,
+        file=retry.report.file,
+        local_claims=retry.report.local_claims[:1],
+        local_reasons=retry.report.local_reasons,
+        providers=(),
+    )
+
+    def prepare_again() -> None:
+        owner.publish(
+            rival,
+            lambda: True,
+            retry.report.report_id,
+            # A publication that stages later work leaves the package alone.
+            None if moved == "package" else lambda *_args: None,
+        )
+
+    def opened() -> ReportRepository:
+        repository = open_repository(path, create=False, authority=owner.authority)
+        publish = repository.publish
+
+        def raced(
+            report: MetadataReport,
+            currentness: Callable[[], bool],
+            *rest: Any,
+            **kw: Any,
+        ) -> str:
+            def look() -> bool:
+                assert currentness()
+                if moved == "look":
+                    return False
+                prepare_again()
+                return True
+
+            return publish(report, look, *rest, **kw)
+
+        repository.publish = raced  # type: ignore[method-assign]
+        return cast(ReportRepository, repository)
+
+    provider = _Provider(
+        provider_observation(
+            "catalogue",
+            (ProviderLaneResult(retry.failed, ProviderStatus.NO_MATCH),),
+            authority="open_library",
+        )
+    )
+    service = GenerateProviderRetrySuccessor(
+        target=_Target(retry.snapshot),
+        inspector=_Inspector(),
+        repository_factory=opened,
+        provider_resolver=lambda *_args: ConfiguredProviderRetry(
+            ProviderBinding("catalogue", True, lambda: provider, "open_library"),
+            "open_library",
+            2,
+        ),
+        mount=MediaMountConfiguration("books", "/container", "/service", True),
+        limits=ReportLimits(),
+        after_publication=lambda *_args: None,
+    )
+    with pytest.raises(CurrentnessError) as raised:
+        service.run(
+            retry.report.report_id,
+            (retry.failed.identity,),
+            provider_name="catalogue",
+            adapter="open_library",
+            generation=2,
+        )
+    assert _classify_provider_recovery_failure(raised.value) == ("stale", None)
+    assert len(provider.plans) == 1
+    current = owner.current("primary", "ebooks", "item", retry.report.file.identity)
+    assert current == (retry.report if moved == "look" else rival).to_json()
+    owner.close()
+
+
 def _alternative_lanes() -> tuple[
     MetadataDiscoveryPlan, MetadataDiscoveryLane, MetadataDiscoveryLane
 ]:

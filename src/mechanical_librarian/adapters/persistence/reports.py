@@ -45,6 +45,7 @@ from mechanical_librarian.adapters.persistence.transactions import (
 )
 from mechanical_librarian.application.catalogue import TargetConnectionError
 from mechanical_librarian.application.metadata_report import (
+    CurrentnessError,
     MetadataReportError,
     ReportNotFoundError,
     ReportRepository,
@@ -142,7 +143,7 @@ class SQLiteReportRepository(ConnectionScoped):
             if self._binding is not None:
                 self._binding.require_current()
             if currentness() is not True:
-                raise MetadataReportError("target or media changed")
+                raise CurrentnessError("target or media changed")
             with (
                 nullcontext(False) if publication_guard is None else publication_guard()
             ):
@@ -159,7 +160,7 @@ class SQLiteReportRepository(ConnectionScoped):
                         )
                         != expected_package
                     ):
-                        raise MetadataReportError("current review package changed")
+                        raise CurrentnessError("current review package changed")
                     current = self._connection.execute(
                         "SELECT r.report_id,r.connection_name,r.library_name,r.item_id,r.file_identity,r.content_digest,r.schema_version,r.document_digest,r.document FROM current_metadata_reports c JOIN metadata_reports r ON r.report_id=c.report_id WHERE c.connection_name=? AND c.library_name=? AND c.item_id=? AND c.file_identity=?",
                         values[1:5],
@@ -180,9 +181,9 @@ class SQLiteReportRepository(ConnectionScoped):
                             persisted.report_id != report.report_id
                             and persisted.report_id != expected_current
                         ):
-                            raise MetadataReportError("current report changed")
+                            raise CurrentnessError("current report changed")
                     elif expected_current is not None:
-                        raise MetadataReportError("current report changed")
+                        raise CurrentnessError("current report changed")
                     existing = self._connection.execute(
                         "SELECT connection_name,library_name,item_id,file_identity,content_digest,schema_version,document_digest,document FROM metadata_reports WHERE report_id=?",
                         (report.report_id,),
