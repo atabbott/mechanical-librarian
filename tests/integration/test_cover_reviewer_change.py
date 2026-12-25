@@ -1558,7 +1558,7 @@ def test_a_policy_retry_while_a_run_prepares_keeps_the_store(
         # The run is still open, and the activation's works failed.
         assert connection.execute(
             "SELECT state FROM review_preparation_presentation WHERE row_id='run'"
-        ).fetchone() not in {("completed",), ("completed_with_failures",)}
+        ).fetchone() in {("starting",), ("running",), ("blocked",)}
         (transition_id,) = connection.execute(
             "SELECT transition_id FROM metadata_policy_transitions "
             "ORDER BY generation DESC LIMIT 1"
