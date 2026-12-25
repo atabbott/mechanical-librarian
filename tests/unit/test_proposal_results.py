@@ -30,8 +30,8 @@ from mechanical_librarian.domain.proposal_set import (
     ProposalValue,
     ProposalValueError,
     ProposalValueKind,
-    _ignored_policy_targets,
     evaluate_report,
+    ignored_policy_targets,
 )
 from tests.support.proposal_evidence import (
     _claim,
@@ -39,6 +39,8 @@ from tests.support.proposal_evidence import (
     _provider,
     _report,
     _result,
+    _target_work_candidate,
+    _target_work_report,
 )
 
 
@@ -65,8 +67,19 @@ def test_shared_title_subtitle_destination_requires_every_owner_to_ignore(
 
     destinations = {**dict(MetadataPolicyProfile.builtin().destinations), **overrides}
     assert ignored == (
-        TargetDestination.SUBTITLE in _ignored_policy_targets(destinations)
+        TargetDestination.SUBTITLE in ignored_policy_targets(destinations)
     )
+
+
+def test_an_unknown_destination_option_is_refused() -> None:
+    from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
+
+    destinations = {
+        **dict(MetadataPolicyProfile.builtin().destinations),
+        "subtitle": "never",
+    }
+    with pytest.raises(ProposalValueError):
+        ignored_policy_targets(destinations)
 
 
 def test_exact_sixteen_results_are_deterministic_and_round_trip() -> None:
@@ -156,6 +169,33 @@ def test_prior_policy_document_is_rejected_and_current_replay_is_exact() -> None
 
     assert current == ProposalSet.from_json(current.to_json())
     assert current == evaluate_report(_report())
+
+
+def test_ignored_linked_destinations_retain_their_dependencies() -> None:
+    from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
+
+    destinations = {
+        **dict(MetadataPolicyProfile.builtin().destinations),
+        "title_layout": "ignore",
+        "subtitle": "ignore",
+        "series": "ignore",
+    }
+    linked = {
+        result.destination: (result.reasons, result.dependencies)
+        for result in evaluate_report(
+            _report(), policy_destinations=destinations
+        ).results
+        if result.dependencies
+    }
+    ignored = ("policy_ignored",)
+    assert linked == {
+        TargetDestination.TITLE: (
+            ignored,
+            (TargetDestination.SUBTITLE, TargetDestination.SERIES),
+        ),
+        TargetDestination.SUBTITLE: (ignored, (TargetDestination.TITLE,)),
+        TargetDestination.SERIES: (ignored, (TargetDestination.TITLE,)),
+    }
 
 
 def test_linked_destinations_retain_fixed_dependencies() -> None:
@@ -808,3 +848,51 @@ def test_actual_predecessor_producer_is_rejected(version, source_sha):
         ProposalSet.from_json(document)
     current = evaluate_report(_report())
     assert ProposalSet.from_json(current.to_json()) == current
+
+
+@pytest.mark.parametrize(
+    "current",
+    (
+        "\U0001f469\u200d\U0001f4bb",
+        "soft\u00adhyphen",
+        "a\u2060b",
+        "a\ufeffb",
+        "C\u200b:\\x",
+    ),
+    ids=(
+        "zero_width_joiner",
+        "soft_hyphen",
+        "word_joiner",
+        "byte_order_mark",
+        "broken_pattern",
+    ),
+)
+def test_a_current_tag_or_genre_with_format_characters_gets_a_proposal(
+    current: str,
+) -> None:
+    """The item's report is still evaluated, and the source's values are
+    offered against the current ones (#2359)."""
+    report = _target_work_report(
+        (
+            (
+                "catalogue",
+                "hardcover",
+                (_target_work_candidate("catalogue", "edition-1", "work-1"),),
+                True,
+            ),
+        ),
+        target_tags=(current,),
+        target_genres=(current,),
+    )
+    proposal = evaluate_report(report)
+    offered = {
+        destination: [
+            alternative.value.value
+            for alternative in _result(proposal, destination).alternatives
+        ]
+        for destination in (TargetDestination.TAGS, TargetDestination.GENRES)
+    }
+    assert offered == {
+        TargetDestination.TAGS: [("Espionage",)],
+        TargetDestination.GENRES: [("Mystery",)],
+    }

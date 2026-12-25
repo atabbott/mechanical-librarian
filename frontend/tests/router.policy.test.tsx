@@ -113,9 +113,9 @@ describe('Policy route', () => {
     }
     renderRoute('/policy?section=curation', http)
 
-    expect(await screen.findByRole('heading', { name: "Policy couldn't be loaded" })).toBeVisible()
+    expect(await screen.findByRole('heading', { name: 'Policy could not be loaded' })).toBeVisible()
     expect(screen.getByRole('alert')).toHaveTextContent(
-      "The server sent an answer this page couldn't read. Try again.",
+      'The server sent an answer this page could not read. Try again.',
     )
     expect(screen.queryByText(/Review API request failed/u)).toBeNull()
     expect(screen.queryByText(/workspace could not be loaded/u)).toBeNull()
@@ -132,23 +132,21 @@ describe('Policy route', () => {
 
   it('explains empty-series filling, fill and explicit add/replace representations and provider numbering limits', async () => {
     renderRoute('/policy?section=publication')
-    const series = await screen.findByRole('region', { name: 'Series memberships' })
+    const series = await screen.findByRole('region', { name: 'Series' })
     expect(
-      within(series).getByText(
-        'Fill an empty Series, add supported memberships, or replace the current list.',
-      ),
+      within(series).getByText('Fill an empty Series, add to it, or replace the current list.'),
     ).toBeVisible()
     await userEvent.setup().click(within(series).getByText('What this changes'))
     expect(within(series).getByText(/One source can be enough for a series/u)).toBeVisible()
-    expect(within(series).getByText(/is not checked for each book/u)).toBeVisible()
-    expect(within(series).getByText('Primary narrative:')).toBeVisible()
-    expect(within(series).getByText('First source membership:')).toBeVisible()
-    expect(within(series).getByText('All supported memberships:')).toBeVisible()
-    expect(within(series).getByText('Add supported memberships:')).toBeVisible()
-    expect(within(series).getByText('Replace with supported memberships:')).toBeVisible()
+    expect(within(series).getByText(/is not checked for each work/u)).toBeVisible()
+    expect(within(series).getByText('Main series:')).toBeVisible()
+    expect(within(series).getByText('First series a source gives:')).toBeVisible()
+    expect(within(series).getByText('Every series:')).toBeVisible()
+    expect(within(series).getByText('Add series:')).toBeVisible()
+    expect(within(series).getByText('Replace with the sources’ series:')).toBeVisible()
     expect(within(series).getByText(/with only the first\. /u)).toBeVisible()
     // An option line names its option in plain text, not as a bold key (#1765).
-    expect(within(series).queryByText('Primary narrative:', { selector: 'strong' })).toBeNull()
+    expect(within(series).queryByText('Main series:', { selector: 'strong' })).toBeNull()
   })
 
   it('normalizes Policy deep links to the four protected semantic chapters', () => {
@@ -394,7 +392,7 @@ describe('Policy route', () => {
       const { policyCommand } = await run('validate', new ApiError(503, 'persistence'))
 
       expect(
-        await screen.findByText("The draft couldn't be validated. Nothing was saved. Try again."),
+        await screen.findByText('The draft could not be validated. Nothing was saved. Try again.'),
       ).toBeVisible()
       expect(policyCommand.mock.calls.map(([path]) => path)).toEqual(['validate'])
     })
@@ -440,7 +438,7 @@ describe('Policy route', () => {
     it('to validation says nothing was saved', async () => {
       const { policyCommand } = await run('validate')
       expect(
-        await screen.findByText("The draft couldn't be validated. Nothing was saved. Try again."),
+        await screen.findByText('The draft could not be validated. Nothing was saved. Try again.'),
       ).toBeVisible()
       expect(screen.queryByText(/No answer came back/u)).toBeNull()
       expect(policyCommand.mock.calls.map(([path]) => path)).toEqual(['validate'])
@@ -463,7 +461,7 @@ describe('Policy route', () => {
       const { policyCommand, previewPolicy } = await run('preview')
       expect(
         await screen.findByText(
-          "The preview didn't load. Nothing was changed. Choose Validate and preview to try again.",
+          'The preview did not load. Nothing was changed. Choose Validate and preview to try again.',
         ),
       ).toBeVisible()
       expect(screen.queryByText(/No answer came back/u)).toBeNull()
@@ -474,10 +472,10 @@ describe('Policy route', () => {
     // An answer that is not JSON at all is that phase's failure too, not an
     // uncertain write (#1731).
     it.each([
-      ['validate', "The draft couldn't be validated. Nothing was saved. Try again."],
+      ['validate', 'The draft could not be validated. Nothing was saved. Try again.'],
       [
         'preview',
-        "The preview didn't load. Nothing was changed. Choose Validate and preview to try again.",
+        'The preview did not load. Nothing was changed. Choose Validate and preview to try again.',
       ],
     ] as const)("that is not JSON, to %s, shows that phase's copy", async (failing, copy) => {
       await run(failing, 'text')
@@ -490,13 +488,13 @@ describe('Policy route', () => {
     it.each([
       [
         'validate',
-        "The draft couldn't be validated. Nothing was saved. Try again.",
+        'The draft could not be validated. Nothing was saved. Try again.',
         ['validate'],
         0,
       ],
       [
         'preview',
-        "The preview didn't load. Nothing was changed. Choose Validate and preview to try again.",
+        'The preview did not load. Nothing was changed. Choose Validate and preview to try again.',
         ['validate', 'drafts'],
         1,
       ],
@@ -562,7 +560,7 @@ describe('Policy route', () => {
 
     expect(
       await screen.findByText(
-        "The preview didn't load. Nothing was changed. Choose Validate and preview to try again.",
+        'The preview did not load. Nothing was changed. Choose Validate and preview to try again.',
       ),
     ).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Review activation' })).toBeNull()
@@ -620,6 +618,12 @@ describe('Policy route', () => {
     })
     const user = userEvent.setup()
     const asin = await screen.findByRole('region', { name: 'ASIN' })
+    // A confirmed recording ASIN is offered without asking, Ask me included (#2252).
+    expect(
+      within(asin).getByText(
+        'Use the ASIN of the audiobook recording, or of a confirmed ebook edition. An audiobook ASIN that a source confirms is kept without asking, even when this field is set to Ask me.',
+      ),
+    ).toBeVisible()
     expect(within(asin).getByRole('button', { name: 'Automatic' })).toBeEnabled()
     expect(within(asin).queryByText('Automatic not offered')).toBeNull()
     // The card says what Automatic does on each kind of book; the setting
@@ -1052,16 +1056,16 @@ describe('Policy route', () => {
     const helpLines = within(description).getAllByRole('listitem')
     expect(helpLines).toHaveLength(3)
     expect(helpLines[0]).toHaveTextContent(
-      'Fill empty with safe plain text: Fills an empty Description and keeps existing text. Makes no change when the source text is unsafe or incomplete, or the sources disagree about the work.',
+      'Fill empty with plain text: Fills an empty Description and keeps existing text. Makes no change when the source text is unsafe or incomplete, or the sources disagree about the work.',
     )
     expect(helpLines[1]).toHaveTextContent(
-      'Visible Google text: Fills an empty Description only. Makes no change without Google Books text, and never uses Hardcover instead.',
+      'Google Books text: Fills an empty Description only. Makes no change without Google Books text, and never uses Hardcover instead.',
     )
     expect(helpLines[2]).toHaveTextContent(
-      'Fill empty or replace safe text: For audiobooks, fills an empty Description or replaces a placeholder, such as a lone chapter number or "No synopsis". Other text is kept. For ebooks, fills or replaces it with source text. Makes no change when the text is unsafe or incomplete, or the sources disagree. The placeholder rule does not judge how well a description is written.',
+      'Fill empty or replace a placeholder: For audiobooks, fills an empty Description or replaces a placeholder, such as a lone chapter number or "No synopsis". Other text is kept. For ebooks, fills or replaces it with source text. Makes no change when the text is unsafe or incomplete, or the sources disagree. The placeholder rule does not judge how well a description is written.',
     )
     await user.click(within(description).getByRole('combobox', { name: 'Description option' }))
-    await user.click(screen.getByRole('option', { name: 'Visible Google text' }))
+    await user.click(screen.getByRole('option', { name: 'Google Books text' }))
     expect(
       await screen.findByText(
         'Description changed from Automatic to Ask me, because Automatic is not offered for this option.',
@@ -1265,7 +1269,7 @@ describe('Policy route', () => {
     expect(within(group).getByText('Filled')).toBeVisible()
     expect(within(group).getByText('1 work')).toBeVisible()
     const row = within(group).getByRole('listitem')
-    expect(within(row).getByText('Recording book').tagName).toBe('STRONG')
+    expect(within(row).getByText('Recording book').closest('strong')).not.toBeNull()
     expect(within(row).getByText('Audiobook')).toBeVisible()
     // Under Ask me nothing is written: the value is left to the owner.
     expect(rowValues(row)).toEqual({
@@ -2265,7 +2269,7 @@ describe('Policy route', () => {
     )
     // Focus goes to the success message, not to the body the button left.
     expect(document.querySelector('.cm-policy-finish-message')).toHaveFocus()
-    expect(document.querySelector('.policy-status')).toHaveTextContent(/^Policy state updated\.$/u)
+    expect(document.querySelector('.policy-status')).toHaveTextContent(/^Updated\.$/u)
     expect(screen.queryByText(/needed checking|checked against/u)).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Continue editing' }))
     expect(screen.getByText('Draft matches the active policy')).toBeVisible()
@@ -2337,6 +2341,10 @@ describe('Policy route', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  const noAnswer =
+    'No answer came back. Check whether the policy was activated before activating it again.'
+  const notActivated = 'The policy was not activated. Try again.'
+
   it.each([
     // An answer the client could not decode (#1692, #1729).
     [
@@ -2347,12 +2355,21 @@ describe('Policy route', () => {
         at: '/transition',
         reason: 'required',
       }),
+      noAnswer,
+      notActivated,
     ],
-    ['gateway timeout', new ApiError(504, 'gateway_timeout')],
-    ['post-response build mismatch', new BuildMismatchError()],
+    ['gateway timeout', new ApiError(504, 'gateway_timeout'), noAnswer, notActivated],
+    ['post-response build mismatch', new BuildMismatchError(), noAnswer, notActivated],
+    // The policy is gone, so nothing was changed (#2579).
+    [
+      'a policy that does not exist',
+      new ApiError(404, 'policy_draft_is_not_found'),
+      notActivated,
+      noAnswer,
+    ],
   ])(
-    'treats a potentially committed activation with %s as uncertain',
-    async (_name, activationError) => {
+    'says what a failed activation left, after %s',
+    async (_name, activationError, shown, unsaid) => {
       const user = userEvent.setup()
       const policyCommand = vi.fn(async (path: string): Promise<unknown> => {
         if (path === 'drafts') return { policy_id: 'policy-draft' }
@@ -2379,12 +2396,8 @@ describe('Policy route', () => {
       await user.click(await screen.findByRole('button', { name: 'Review activation' }))
       await user.click(screen.getByRole('button', { name: 'Activate policy' }))
 
-      expect(
-        await screen.findByText(
-          'No answer came back. Check whether the policy was activated before activating it again.',
-        ),
-      ).toBeVisible()
-      expect(screen.queryByText('The policy was not activated. Try again.')).toBeNull()
+      expect(await screen.findByText(shown)).toBeVisible()
+      expect(screen.queryByText(unsaid)).toBeNull()
     },
   )
 
@@ -2482,6 +2495,26 @@ describe('Policy route', () => {
   })
 })
 
+it('says a policy change is still running when Preview mode is refused for it', async () => {
+  const user = userEvent.setup()
+  const http: ReviewHttp = {
+    ...createHttp(),
+    policyCommand: vi.fn(async () => {
+      throw new ApiError(409, 'policy_transition_is_processing')
+    }),
+  }
+  renderRoute('/policy', http)
+
+  await user.click(await screen.findByText('Automatic is off'))
+  await user.click(screen.getByRole('button', { name: 'Enter Preview mode' }))
+
+  const [status] = await screen.findAllByText(
+    'The previous policy update is still running. Try again once it finishes.',
+  )
+  expect(status).toBeVisible()
+  expect(screen.queryByText(/Nothing was changed|No answer came back/u)).toBeNull()
+})
+
 it('saves description preferences independently next to Cover guidance and keeps automatic off by default', async () => {
   const http = createHttp()
   const initial = view()
@@ -2522,7 +2555,7 @@ it('saves description preferences independently next to Cover guidance and keeps
   await userEvent.setup().click(choice('Remove marketing material', 'Off'))
   expect(within(region).getByText('Changed')).toBeVisible()
   expect(within(region).getByRole('status')).toHaveTextContent(
-    'Unsaved. Activating the policy does not save them.',
+    'Unsaved. Activating the policy does not save these.',
   )
   const save = within(region).getByRole('button', { name: 'Save description preferences' })
   await userEvent.setup().click(save)
@@ -2570,9 +2603,7 @@ it('saves current cover settings with their own button (#1363)', async () => {
       'A cover with a fault gets a suggested replacement. Other covers are kept.',
     ),
   ).toBeVisible()
-  expect(within(region).getByRole('status')).toHaveTextContent(
-    'Saved with their own button, not with the policy.',
-  )
+  expect(within(region).getByRole('status')).toBeEmptyDOMElement()
   const user = userEvent.setup()
   // Each line is true while no release can replace a cover automatically.
   await user.click(within(protection).getByRole('button', { name: 'When another is preferred' }))
@@ -2595,7 +2626,7 @@ it('saves current cover settings with their own button (#1363)', async () => {
     ),
   ).toBeVisible()
   expect(within(region).getByRole('status')).toHaveTextContent(
-    'Unsaved. These save with their own button, not with the policy.',
+    'Unsaved. Activating the policy does not save these.',
   )
   await user.click(within(region).getByRole('button', { name: 'Save cover settings' }))
   await waitFor(() =>
@@ -2727,7 +2758,7 @@ it('shows file-managed current cover settings read-only (#1363)', async () => {
   const region = await screen.findByRole('region', { name: 'Current covers' })
   // The section is drawn while its settings read is still loading.
   expect(
-    await within(region).findByText('These settings are managed by deployment configuration.'),
+    await within(region).findByText('These settings are set in /data/config.json.'),
   ).toBeVisible()
   for (const button of within(region).getAllByRole('button', { pressed: false }))
     expect(button).toBeDisabled()
@@ -2933,9 +2964,7 @@ it('shows locked description cleanup preferences without enabling edits', async 
   const marketing = await screen.findByRole('group', { name: 'Remove marketing material' })
   for (const button of within(marketing).getAllByRole('button')) expect(button).toBeDisabled()
   expect(screen.getByRole('button', { name: 'Save description preferences' })).toBeDisabled()
-  expect(
-    screen.getByText('These preferences are set in the deployment configuration.'),
-  ).toBeVisible()
+  expect(screen.getByText('These preferences are set in /data/config.json.')).toBeVisible()
 })
 
 it('focuses the description preferences heading from its direct setup link', async () => {
@@ -2995,7 +3024,7 @@ it('keeps explicit off until the owner chooses its representation and review mod
   expect(within(flag).queryByText(/until you choose a setting/u)).toBeNull()
   expect(within(flag).getByRole('button', { name: 'Automatic' })).toBeDisabled()
   await user.click(within(flag).getByRole('combobox', { name: 'Explicit-content flag option' }))
-  await user.click(screen.getByRole('option', { name: 'Set from adult-product evidence' }))
+  await user.click(screen.getByRole('option', { name: 'Set from an adult-product source' }))
   // The chosen option is offered, so no note remains.
   expect(flag.querySelector('.cm-policy-control-heading small')).toBeNull()
   expect(within(flag).queryByText('Automatic not offered')).toBeNull()
@@ -3055,7 +3084,7 @@ it('says once that Automatic is not offered for an option the active policy hold
 
 it.each([
   ['identity', ['Title and subtitle', 'Authors and narrators', 'Language', 'Subtitle']],
-  ['publication', ['Publication date and year', 'Publisher', 'ISBN', 'Series memberships']],
+  ['publication', ['Publication date and year', 'Publisher', 'ISBN', 'Series']],
   ['curation', ['Genres', 'Tags', 'Description', 'Cover', 'ASIN']],
 ] as const)(
   'keeps existing empty-profile destinations on Ask me in %s',
@@ -3118,32 +3147,32 @@ it('explains title re-evaluation, retains retry, and restores focus after recove
   renderRoute('/policy', http)
   await screen.findByRole('heading', { name: 'Library policy' })
   const summary = screen
-    .getByText(/^(?:Preview mode|Automatic|Human review) active$/u)
+    .getByText(/^(?:Preview mode is on|Automatic is (?:on|off))$/u)
     .closest('summary')
   if (!summary) throw new Error('Safety summary missing')
   // The summary names the active mode alone, with no separate "Mode" caption.
-  expect(summary).toHaveTextContent(/^(?:Preview mode|Automatic|Human review) active$/u)
+  expect(summary).toHaveTextContent(/^(?:Preview mode is on|Automatic is (?:on|off))$/u)
   await user.click(summary)
   expect(
     screen.getByText(
-      /^Automatic decides Title and subtitle again once this suspension, the pause and any global suspension are all cleared\. It uses what the sources already said for prepared works\. Recovering writes nothing to your library\. Other suspensions stay in place\.$/u,
+      /^Automatic decides Title and subtitle again once this hold, the pause and any hold on all of Automatic are released\. It uses what the sources already said, and releasing a hold writes nothing\.$/u,
     ),
   ).toBeVisible()
-  await user.click(screen.getByRole('button', { name: /Recover .*title.* suspension/iu }))
+  await user.click(screen.getByRole('button', { name: /Release the hold on .*title/iu }))
   expect(
     await screen.findByText(
       'No answer came back. Check whether the policy changed before trying again.',
     ),
   ).toBeVisible()
-  expect(screen.getByRole('button', { name: /Recover .*title.* suspension/iu })).toBeEnabled()
+  expect(screen.getByRole('button', { name: /Release the hold on .*title/iu })).toBeEnabled()
   fail = false
-  await user.click(screen.getByRole('button', { name: /Recover .*title.* suspension/iu }))
+  await user.click(screen.getByRole('button', { name: /Release the hold on .*title/iu }))
   await waitFor(() =>
-    expect(screen.queryByRole('button', { name: /Recover .*title.* suspension/iu })).toBeNull(),
+    expect(screen.queryByRole('button', { name: /Release the hold on .*title/iu })).toBeNull(),
   )
   expect(summary).toHaveFocus()
-  expect(screen.getByRole('button', { name: /Recover .*publisher.* suspension/iu })).toBeVisible()
-  expect(screen.getByRole('button', { name: 'Resume automatic decisions' })).toBeVisible()
+  expect(screen.getByRole('button', { name: /Release the hold on .*publisher/iu })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Resume Automatic' })).toBeVisible()
 })
 
 it.each(['a server failure', 'an undecodable answer (#1692)'])(
@@ -3170,18 +3199,18 @@ it.each(['a server failure', 'an undecodable answer (#1692)'])(
     renderRoute('/policy', http)
     await screen.findByRole('heading', { name: 'Library policy' })
     const summary = screen
-      .getByText(/^(?:Preview mode|Automatic|Human review) active$/u)
+      .getByText(/^(?:Preview mode is on|Automatic is (?:on|off))$/u)
       .closest('summary')
     if (!summary) throw new Error('Safety summary missing')
     await user.click(summary)
-    await user.click(screen.getByRole('button', { name: 'Pause automatic decisions' }))
+    await user.click(screen.getByRole('button', { name: 'Pause Automatic' }))
 
     expect(
       await screen.findByText(
         'No answer came back. Check whether the policy changed before trying again.',
       ),
     ).toBeVisible()
-    expect(await screen.findByRole('button', { name: 'Resume automatic decisions' })).toBeVisible()
+    expect(await screen.findByRole('button', { name: 'Resume Automatic' })).toBeVisible()
     expect(screen.queryByText(/Nothing was changed/u)).toBeNull()
     expect(command).toHaveBeenCalledOnce()
   },
@@ -3204,7 +3233,7 @@ it('keeps a refused Automatic confirmation as nothing changed', async () => {
   renderRoute('/policy', http)
   await screen.findByRole('heading', { name: 'Library policy' })
   const summary = screen
-    .getByText(/^(?:Preview mode|Automatic|Human review) active$/u)
+    .getByText(/^(?:Preview mode is on|Automatic is (?:on|off))$/u)
     .closest('summary')
   if (!summary) throw new Error('Safety summary missing')
   await user.click(summary)
@@ -3227,13 +3256,13 @@ it('names a provider-consensus title suspension by its destination (#1286)', asy
   renderRoute('/policy', http)
   await screen.findByRole('heading', { name: 'Library policy' })
   const summary = screen
-    .getByText(/^(?:Preview mode|Automatic|Human review) active$/u)
+    .getByText(/^(?:Preview mode is on|Automatic is (?:on|off))$/u)
     .closest('summary')
   if (!summary) throw new Error('Safety summary missing')
   await user.click(summary)
-  expect(screen.getByRole('button', { name: 'Recover Title suspension' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Release the hold on Title' })).toBeVisible()
   expect(
-    screen.getByRole('button', { name: 'Recover Another policy field suspension' }),
+    screen.getByRole('button', { name: 'Release the hold on Another policy field' }),
   ).toBeVisible()
 })
 
@@ -3325,7 +3354,7 @@ it.each([
       }),
     )
     const summary = screen
-      .getByText(/^(?:Preview mode|Automatic|Human review) active$/u)
+      .getByText(/^(?:Preview mode is on|Automatic is (?:on|off))$/u)
       .closest('summary')
     if (!summary) throw new Error('Safety summary missing')
     await user.click(summary)
@@ -3333,22 +3362,22 @@ it.each([
       screen.getByRole('button', {
         name:
           release === 'pause'
-            ? 'Resume automatic decisions'
+            ? 'Resume Automatic'
             : release === 'global'
-              ? /Recover global suspension/iu
-              : /Recover .*title.* suspension/iu,
+              ? /Release the hold on Automatic/iu
+              : /Release the hold on .*title/iu,
       }),
     )
-    await screen.findByText(
-      release === 'pause' ? /^Policy state updated\.$/u : /Suspension recovered/u,
-    )
+    await screen.findByText(release === 'pause' ? /^Updated\.$/u : /Hold released/u)
     await user.click(screen.getByRole('link', { name: 'Library' }))
     await user.click(
       await screen.findByRole('button', {
         name: /^Preparing libraries\s*(This run|Reconnecting)/u,
       }),
     )
-    expect(await screen.findByText('Title recovery requested')).toBeVisible()
+    expect(
+      await screen.findByText('Started when the hold on Title and subtitle was released'),
+    ).toBeVisible()
     expect(queryClient.getQueryData(['review-preparation'])).toMatchObject({
       presentation: { state: 'running', total: 1, passage: { ready: 1 } },
     })
@@ -3482,7 +3511,7 @@ it('keeps the draft after a real stale envelope and binds explicit repreview to 
 
 it.each([
   [true, 'Write permission stays on for Ebooks & Audiobooks: Collected Editions.'],
-  [false, 'No library has write permission, and activating grants none.'],
+  [false, 'No library has write permission, and activating gives none.'],
 ])(
   'names the libraries that keep write permission at the Activate step (consented: %s, #1370)',
   async (consented, copy) => {
@@ -3805,7 +3834,7 @@ describe('Policy keyboard focus (#1288)', () => {
       '/api/v1/metadata-policy/transitions/policy%2Ftransition%3F2/acknowledge',
     ])
     // Both answers decode as the transition, so neither write is uncertain.
-    expect(await screen.findByText('Policy state updated.')).toBeVisible()
+    expect(await screen.findByText('Updated.')).toBeVisible()
     expect(screen.queryByText(/No answer came back/u)).toBeNull()
   })
 

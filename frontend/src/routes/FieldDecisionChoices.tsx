@@ -9,6 +9,7 @@ import {
 import { descriptionAdviceStatus } from '../descriptionAdviceStatus'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { useId, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 
 import { BuildMismatchError } from '../api/http'
 import type { ChoiceContextView, EvidenceView } from '../api/http'
@@ -33,7 +34,9 @@ import { PinButton } from './FieldDecisionPin'
 const limitationText = (limitation: string) => {
   const label = materialReasonLabel(limitation)
   if (label !== undefined) return `${label}.`
-  return /^[a-z0-9_]+$/u.test(limitation) ? 'Another comparison condition applies.' : limitation
+  return /^[a-z0-9_]+$/u.test(limitation)
+    ? 'Another limit applies, and no more detail can be shown.'
+    : limitation
 }
 // A source record offered for the book's title and author, not a confirmed
 // match, says so beside its name (#1355). The library's own value never does.
@@ -49,10 +52,12 @@ const sourceBasis = (
 export const ObservationValue = ({ text, description }: { text: string; description: boolean }) =>
   description ? (
     <FormattedDescription value={text} cut={wasCut(text, 161, 161)}>
-      <p>{text}</p>
+      <p dir="auto">{text}</p>
     </FormattedDescription>
   ) : (
-    <p>{text}</p>
+    <p>
+      <bdi>{text}</bdi>
+    </p>
   )
 // A description observation, which the server writes as `Description: ` and
 // the value, shows its formatting under that name; any other is a line of text.
@@ -63,7 +68,17 @@ function EvidenceObservation({ text }: { text: string }) {
     () => (value === null ? null : readFormatting(value, wasCut(value, 161, 161))),
     [value],
   )
-  if (!nodes) return <p>{text}</p>
+  if (!nodes) {
+    // The server writes `Title: ` and the value, so only the value takes its
+    // own direction.
+    const start = text.indexOf(': ') + 2
+    return (
+      <p>
+        {start > 1 ? text.slice(0, start) : null}
+        <bdi>{start > 1 ? text.slice(start) : text}</bdi>
+      </p>
+    )
+  }
   return (
     <>
       <p>{prefix.trimEnd()}</p>
@@ -144,7 +159,7 @@ export function DescriptionText({ value, plain = false }: { value: string; plain
       {nodes ? (
         <FormattedDescription nodes={nodes} limit={limit} />
       ) : (
-        <p>{limit === undefined ? value : `${value.slice(0, limit)}…`}</p>
+        <p dir="auto">{limit === undefined ? value : `${value.slice(0, limit)}…`}</p>
       )}
       {long ? (
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
@@ -297,6 +312,7 @@ export function MetadataChoice({
   plainText = false,
   label,
   longDescription,
+  note,
   onChoose,
   pin,
   pinned = false,
@@ -325,6 +341,8 @@ export function MetadataChoice({
   plainText?: boolean
   label: string
   longDescription: boolean
+  // What choosing this value also does, said on the card (#1300).
+  note?: ReactNode
   onChoose: () => void
   // The pin at the card's foot, where the field offers one (#1346).
   pin?: PinControl | undefined
@@ -384,6 +402,7 @@ export function MetadataChoice({
     eyebrow: `${valueId}-eyebrow`,
     badge: `${valueId}-badge`,
     rationale: `${valueId}-rationale`,
+    note: `${valueId}-note`,
     recommendation: `${valueId}-recommendation`,
   }
   const describedBy =
@@ -391,6 +410,7 @@ export function MetadataChoice({
       eyebrow ? describedIds.eyebrow : null,
       badge ? describedIds.badge : null,
       rationale ? describedIds.rationale : null,
+      note ? describedIds.note : null,
       recommendation ? describedIds.recommendation : null,
     ]
       .filter((id) => id !== null)
@@ -457,13 +477,18 @@ export function MetadataChoice({
           {/* Keeps the first line clear of the key badge (styles.css). */}
           <i className="review-key-space" />
           <wbr className="review-key-break" />
-          {longDescription
-            ? beforeChange
-              ? 'Choose the description before your change'
-              : `Choose ${kind} description`
-            : value}
+          {longDescription ? (
+            beforeChange ? (
+              'Choose the description before your change'
+            ) : (
+              `Choose ${kind} description`
+            )
+          ) : (
+            <bdi>{value}</bdi>
+          )}
         </strong>
         {rationale ? <span id={describedIds.rationale}>{rationale}</span> : null}
+        {note ? <span id={describedIds.note}>{note}</span> : null}
         {recommendation ? (
           <span id={describedIds.recommendation} className="choice-recommendation">
             {recommendation}
@@ -478,7 +503,10 @@ export function MetadataChoice({
               className="choice-evidence-toggle"
               aria-controls={evidenceId}
               aria-expanded={expanded}
-              aria-label={evidenceLabel}
+              // The open control reads "Hide evidence", so its name says so too.
+              aria-label={
+                expanded ? evidenceLabel.replace(/^Evidence/u, 'Hide evidence') : evidenceLabel
+              }
               onClick={toggle}
             >
               {expanded ? 'Hide evidence' : 'Evidence'}

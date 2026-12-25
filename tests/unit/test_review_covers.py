@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import json
 import os
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast, get_args
+from typing import Any, Literal, cast, get_args
 
 import pytest
 from argon2 import PasswordHasher
@@ -26,19 +27,29 @@ from mechanical_librarian.application.cover_consideration import (
     CoverConsiderationService,
 )
 from mechanical_librarian.application.cover_policy import CoverPolicy
+from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_covers import (
     COVER_PAGE_SIZE,
+    COVER_VIEWS,
     REVIEW_COVER_CALIBRATION_SCHEMA,
     REVIEW_COVERS_SCHEMA,
     CalibrationRow,
     CoverRow,
+    CoverView,
+    _cover_binding,
     cover_calibration,
     cover_page,
     replaced_cover_preview,
     select_calibration,
 )
-from mechanical_librarian.application.review_web import ReviewWebError
+from mechanical_librarian.application.review_web import (
+    ReviewWebError,
+    _cursor_binding,
+)
 from mechanical_librarian.domain import field_effect
+from mechanical_librarian.domain.cover_automatic_decision import (
+    SCHEMA_VERSION as COVER_AUTOMATIC_DECISION_SCHEMA,
+)
 from mechanical_librarian.domain.cover_evidence import (
     CoverArtifact,
     CoverDesignation,
@@ -95,9 +106,12 @@ def _page(
     cursor: Any,
     cover: str | None = None,
     query: str | None = None,
+    show: str | None = None,
 ) -> dict[str, Any]:
     """``cover_page``'s document, typed for the assertions below."""
-    return cast(dict[str, Any], cover_page(store, view, cursor, cover, query=query))
+    return cast(
+        dict[str, Any], cover_page(store, view, cursor, cover, query=query, show=show)
+    )
 
 
 # A calibration library's base report offers up to three more candidates,
@@ -334,9 +348,14 @@ def _switch(
     original: str | None,
     sequence: int | None = None,
     desired: str | None = None,
+    reason: str | None = None,
 ) -> str:
-    """Record a verified automatic cover write, and its listed binding if any."""
-    plan_id = "effect_plan_" + plan * 64
+    """Record a verified automatic cover write, and its listed binding if any.
+
+    With ``reason``, its automatic decision is recorded too, naming that
+    reason, as a measured switch's does (#2383)."""
+    digits = (plan * 64)[:64]
+    plan_id = "effect_plan_" + digits
     connection = library.repository._connection
     connection.execute(
         "INSERT INTO field_effects(plan_id,decision_id,connection_name,library_name,"
@@ -344,7 +363,7 @@ def _switch(
         "VALUES(?,?,?,?,?,'cover','verified',0,?,?)",
         (
             plan_id,
-            "automatic_decision_" + plan * 64,
+            "automatic_decision_" + digits,
             "primary",
             "ebooks",
             item,
@@ -367,7 +386,7 @@ def _switch(
             "VALUES(?,?,?,?,?,?,1,?)",
             (
                 plan_id,
-                "automatic_decision_" + plan * 64,
+                "automatic_decision_" + digits,
                 "primary",
                 "ebooks",
                 item,
@@ -378,6 +397,37 @@ def _switch(
         connection.execute(
             "INSERT INTO retained_cover_listings(plan_id,sequence) VALUES(?,?)",
             (plan_id, sequence),
+        )
+    if reason is not None:
+        (consideration,) = connection.execute(
+            "SELECT consideration_id FROM current_cover_considerations "
+            "WHERE review_case_id=?",
+            (library.cases[item],),
+        ).fetchone()
+        connection.execute(
+            "INSERT INTO automatic_cover_selections(selection_id,connection_name,"
+            "library_name,item_id,decision_id,consideration_id,"
+            "supersedes_selection_id,occurred_at,document) "
+            "VALUES(?,'primary','ebooks',?,?,?,NULL,?,?)",
+            (
+                "cover_selection_" + digits,
+                item,
+                "automatic_decision_" + digits,
+                consideration,
+                at,
+                json.dumps(
+                    {
+                        "decision_document": json.dumps(
+                            {
+                                "schema_version": COVER_AUTOMATIC_DECISION_SCHEMA,
+                                "reason": reason,
+                                "taste_version": None,
+                                "verdict_id": None,
+                            }
+                        )
+                    }
+                ),
+            ),
         )
     connection.commit()
     return plan_id
@@ -419,7 +469,7 @@ def test_an_unreadable_current_cover_with_a_candidate_is_suggested(
     ) as library:
         decide = _page(library.repository, "decide", None)
         kept = _page(library.repository, "kept", None)
-        # A suggestion is To decide, never Library's Needs attention (#1363, S9).
+        # A suggestion is To decide, never Library's Needs you (#1363, S9).
         assert (
             library.repository.read_review_library(
                 None, 25, 0, "needs_attention"
@@ -725,6 +775,257 @@ def test_switched_reads_back_newest_first_and_counts_the_works_before(
     assert back.before == 0
 
 
+def test_switched_counts_the_works_before_every_page_of_replaced_covers(
+    tmp_path: Path,
+) -> None:
+    """Every page of replaced covers and fills knows how many come before it,
+    read forward, read back and past the end (#2493)."""
+    items = tuple(f"item-{index}" for index in range(1, 9))
+    with _library(tmp_path, items) as library:
+        original = _abs_digest(library.report)
+        # Item 8 stays kept, so a count that is not the tab's own shows. Items
+        # 3 to 5 were verified in one second: their listing sequence orders
+        # them, and the fill, which has none, comes last.
+        for index, at, sequence in (
+            (1, 100, 1),
+            (2, 200, 2),
+            (3, 300, None),
+            (4, 300, 3),
+            (5, 300, 4),
+            (6, 400, 5),
+            (7, 500, 6),
+        ):
+            _switch(
+                library,
+                f"item-{index}",
+                plan=str(index),
+                at=at,
+                original=None if sequence is None else original,
+                sequence=sequence,
+            )
+        named = {case: item for item, case in library.cases.items()}
+        store = library.repository
+
+        def read(**anchor: Any) -> tuple[list[str], int, int]:
+            page = store.read_review_covers(
+                "switched", 2, anchor.pop("after", None), **anchor
+            )
+            return (
+                [named[row.review_case_id] for row in page.rows],
+                page.before,
+                page.matched,
+            )
+
+        keys = [row.key for row in store.read_review_covers("switched", 25, None).rows]
+        assert read() == (["item-7", "item-6"], 0, 7)
+        assert read(after=keys[1]) == (["item-5", "item-4"], 2, 7)
+        assert read(after=keys[3]) == (["item-3", "item-2"], 4, 7)
+        assert read(after=keys[5]) == (["item-1"], 6, 7)
+        assert read(after=keys[6]) == ([], 7, 7)
+        assert read(before=keys[6]) == (["item-3", "item-2"], 4, 7)
+        assert read(before=keys[4]) == (["item-5", "item-4"], 2, 7)
+        assert read(before=keys[1]) == (["item-7"], 0, 7)
+        assert read(before=keys[0]) == ([], 0, 7)
+
+
+@pytest.mark.parametrize("view", COVER_VIEWS)
+def test_one_read_builds_the_works_once(tmp_path: Path, view: CoverView) -> None:
+    """The page, the tab counts and Show's options share one pass over the
+    current works, whose cost grows with the library (#2493)."""
+    with _library(tmp_path, ("item-1", "item-2")) as library:
+        _switch(library, "item-1", plan="1", at=100, original=None)
+        connection = library.repository._connection
+        statements: list[str] = []
+        connection.set_trace_callback(statements.append)
+        try:
+            library.repository.read_review_covers(view, 1, None)
+        finally:
+            connection.set_trace_callback(None)
+        reads = [text for text in statements if "current_review_packages" in text]
+        plan = [
+            detail
+            for statement in reads
+            for *_, detail in connection.execute("EXPLAIN QUERY PLAN " + statement)
+        ]
+        # Each place a statement reads a table from opens it again, whatever
+        # alias it gives the table.
+        stored = {
+            root: (table, name)
+            for root, table, name in connection.execute(
+                "SELECT rootpage,tbl_name,name FROM sqlite_schema WHERE rootpage>0"
+            )
+        }
+        opened = [
+            stored.get(root, ("", ""))
+            for statement in reads
+            for _, code, _, root, *_ in connection.execute("EXPLAIN " + statement)
+            if code == "OpenRead"
+        ]
+    works = [name for table, name in opened if table == "current_review_packages"]
+    assert works == ["current_review_packages"]
+    assert opened.count(("cover_taste_verdicts",) * 2) == 1
+    # Of all the stored writes, only the covers' rows are read.
+    assert [detail for detail in plan if detail.startswith("SCAN effect")] == [
+        "SCAN effect USING INDEX field_effects_target"
+    ]
+
+
+def test_a_damaged_write_or_report_off_the_page_still_refuses_switched(
+    tmp_path: Path,
+) -> None:
+    """Reading less never hides damage: a cover write of a work no longer
+    listed, or the report of a switch on another page, refuses the read."""
+    with _library(tmp_path, ("item-1", "item-2")) as library:
+        for index in (1, 2):
+            _switch(
+                library,
+                f"item-{index}",
+                plan=str(index),
+                at=100 * index,
+                original=str(index) * 64,
+                sequence=index,
+                reason="below_floor" if index == 2 else "wrong_shape",
+            )
+        store = library.repository
+        connection = store._connection
+        assert len(store.read_review_covers("switched", 1, None).rows) == 1
+
+        # The older switch's report, which only Show's options read.
+        connection.execute("DROP TRIGGER metadata_reports_no_update")
+        damage = "UPDATE metadata_reports SET document=? WHERE item_id='item-1'"
+        connection.execute(damage, ("{damaged",))
+        with pytest.raises(MetadataReportError):
+            store.read_review_covers("switched", 1, None)
+        connection.execute(damage, (library.report.to_json(),))
+        assert len(store.read_review_covers("switched", 1, None).rows) == 1
+
+        # The write's own index reads its document, so it is dropped first.
+        connection.execute("DROP INDEX field_effects_companion_decision")
+        connection.execute(
+            "UPDATE field_effects SET work_id='gone',document='{damaged' "
+            "WHERE work_id='item-1'"
+        )
+        for view in COVER_VIEWS:
+            with pytest.raises(MetadataReportError):
+                store.read_review_covers(view, 1, None)
+
+
+def test_show_keeps_the_switches_of_one_reason_over_every_page(
+    tmp_path: Path,
+) -> None:
+    """Switched's Show reads on the server (#2383): it filters the whole tab,
+    pages through what it keeps and names its options over the whole tab."""
+    size = COVER_PAGE_SIZE["switched"]
+    items = tuple(f"item-{index}" for index in range(1, size + 8))
+    # The oldest switch is the one Shape switch, past the first page; two
+    # sharpened and two fills; the rest under the size floor.
+    reasons = {"item-1": "wrong_shape", "item-2": None, "item-3": None}
+    reasons |= {"item-4": "sharper_copy", "item-5": "sharper_copy"}
+    with _library(tmp_path, items) as library:
+        original = _abs_digest(library.report)
+        for index, item in enumerate(items, start=1):
+            reason = reasons.get(item, "below_floor")
+            _switch(
+                library,
+                item,
+                plan=f"{index:02x}",
+                at=100 * index,
+                original=None if reason is None else original,
+                sequence=None if reason is None else index,
+                reason=reason,
+            )
+        store = library.repository
+        whole = _page(store, "switched", None)
+        assert len(whole["items"]) == size
+        assert whole["counts"]["switched"] == len(items)
+        # The Shape switch is not on the first page, and Show still lists it.
+        assert all(
+            item["switched"]["reason"] != "wrong_shape" for item in whole["items"]
+        )
+        options = {
+            "reasons": [
+                {"media_kind": "epub", "reason": "below_floor"},
+                {"media_kind": "epub", "reason": "sharper_copy"},
+                {"media_kind": "epub", "reason": "wrong_shape"},
+            ],
+            "versions": [],
+        }
+        assert whole["show_options"] == options
+        first = _page(store, "switched", None, show="below_floor")
+        below_floor = len(items) - 5
+        assert len(first["items"]) == size
+        assert (first["page"], first["previous_cursor"]) == (1, None)
+        # The tab counts stay the whole tab's, and the options too.
+        assert first["counts"]["switched"] == len(items)
+        assert first["show_options"] == options
+        second = _page(store, "switched", first["next_cursor"], show="below_floor")
+        assert (second["page"], second["next_cursor"]) == (2, None)
+        assert len(second["items"]) == below_floor - size
+        kept = first["items"] + second["items"]
+        assert {item["switched"]["reason"] for item in kept} == {"below_floor"}
+        assert [item["switched"]["at"] for item in kept] == sorted(
+            (item["switched"]["at"] for item in kept), reverse=True
+        )
+        back = _page(store, "switched", second["previous_cursor"], show="below_floor")
+        assert back["items"] == first["items"]
+        sharper = _page(store, "switched", None, show="sharper_copy")
+        assert [item["review_case_id"] for item in sharper["items"]] == [
+            library.cases["item-5"],
+            library.cases["item-4"],
+        ]
+        assert sharper["next_cursor"] is None
+        # A fill records no reason and no taste profile: no Show keeps it.
+        assert _page(store, "switched", None, show="taste-1")["items"] == []
+        # A cursor is bound to its Show, and a cursor with none keeps its
+        # binding from before Show read on the server.
+        for cursor, show in (
+            (first["next_cursor"], "sharper_copy"),
+            (first["next_cursor"], None),
+            (whole["next_cursor"], "below_floor"),
+        ):
+            with pytest.raises(ReviewWebError) as refused:
+                _page(store, "switched", cursor, show=show)
+            assert refused.value.code == "request"
+        assert _page(store, "switched", whole["next_cursor"])["page"] == 2
+        assert _cover_binding("switched", "x", None) == _cursor_binding(
+            "covers", "switched", "x"
+        )
+        # Show's options belong to Switched pages only.
+        assert _page(store, "all", None)["show_options"] is None
+        linked = _page(store, "switched", None, library.cases["item-1"])
+        assert linked["show_options"] is None
+
+
+@pytest.mark.parametrize(
+    ("view", "show", "cover"),
+    (
+        ("all", "below_floor", False),
+        ("decide", "taste-1", False),
+        ("switched", "below_floor", True),
+        ("switched", "taste-0", False),
+        ("switched", "taste-01", False),
+        ("switched", "taste-1234567890", False),
+        ("switched", "taste-", False),
+        ("switched", "Below_floor", False),
+        ("switched", "x" * 65, False),
+        ("switched", "", False),
+    ),
+)
+def test_show_is_refused_outside_switched_or_unknown(
+    tmp_path: Path, view: str, show: str, cover: bool
+) -> None:
+    with _library(tmp_path) as library:
+        linked = library.cases["item-1"] if cover else None
+        with pytest.raises(ReviewWebError) as refused:
+            _page(library.repository, view, None, linked, show=show)
+        assert refused.value.code == "request"
+        # The largest version Show names reads, with nothing to keep.
+        assert (
+            _page(library.repository, "switched", None, show="taste-999999999")["items"]
+            == []
+        )
+
+
 def test_all_holds_fifty_covers_a_page(tmp_path: Path) -> None:
     items = tuple(f"item-{index}" for index in range(1, 31))
     with _library(tmp_path, items) as library:
@@ -791,6 +1092,35 @@ def test_a_search_finds_a_title_or_author_however_its_spacing_reads(
             library.cases["item-1"]
         ]
         assert _page(library.repository, "all", None, query="Lost Maps")["items"] == []
+
+
+@pytest.mark.parametrize("stored_form", ["NFC", "NFD"])
+@pytest.mark.parametrize("typed_form", ["NFC", "NFD"])
+def test_a_search_finds_a_title_or_author_in_either_unicode_form(
+    tmp_path: Path,
+    stored_form: Literal["NFC", "NFD"],
+    typed_form: Literal["NFC", "NFD"],
+) -> None:
+    """#2556: the same letters are found whether or not their marks are joined."""
+    works = {
+        "item-1": _Work(authors=(unicodedata.normalize(stored_form, "Jörg Müller"),)),
+        "item-2": _Work(authors=("Mara Venn",)),
+    }
+    with _library(
+        tmp_path,
+        tuple(works),
+        title=unicodedata.normalize(stored_form, "Die Räuber"),
+        works=works,
+    ) as library:
+
+        def found(typed: str) -> set[object]:
+            query = unicodedata.normalize(typed_form, typed)
+            page = _page(library.repository, "all", None, query=query)
+            return {item["review_case_id"] for item in page["items"]}
+
+        assert found("räuber") == set(library.cases.values())
+        assert found("müller") == {library.cases["item-1"]}
+        assert found("rauber") == set()
 
 
 def test_a_linked_book_is_read_on_its_own_wherever_it_falls(tmp_path: Path) -> None:
@@ -918,6 +1248,13 @@ def test_the_covers_route_is_private_bounded_and_serves_previews_only(
             assert client.get("/api/v1/covers?view=everything").status_code == 422
             assert client.get("/api/v1/covers?cursor=bogus").status_code == 400
             assert client.get("/api/v1/covers?q=" + "x" * 129).status_code == 422
+            # Show reads under Switched only, and names a version or a reason.
+            assert body["show_options"] == {"reasons": [], "versions": []}
+            shown = client.get("/api/v1/covers?view=switched&show=below_floor")
+            assert (shown.status_code, shown.json()["items"]) == (200, [])
+            for refused in ("view=kept&show=below_floor", "view=switched&show=bogus"):
+                assert client.get("/api/v1/covers?" + refused).status_code == 400
+            assert client.get("/api/v1/covers?show=" + "x" * 65).status_code == 422
             searched = client.get("/api/v1/covers?view=all&q=nothing+here").json()
             assert (searched["items"], searched["query"]) == ([], "nothing here")
             assert searched["counts"]["all"] == 2

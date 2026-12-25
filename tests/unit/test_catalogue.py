@@ -1095,3 +1095,50 @@ def test_another_catalogue_with_a_hot_journal_is_refused_unchanged(
     assert {
         name: (path.parent / name).read_bytes() for name in os.listdir(path.parent)
     } == before
+
+
+def test_a_catalogue_damaged_after_start_is_refused_when_attached(
+    tmp_path: Path,
+) -> None:
+    """One damaged bit in the schema's own text, on the first attachment and
+    after an earlier one admitted the file: SQLite's complaint quotes bytes
+    that are not UTF-8, and the attachment refuses it as a catalogue that is
+    unavailable, leaving nothing attached."""
+    from mechanical_librarian.adapters.persistence.catalogue import (
+        CatalogueReadAdmission,
+    )
+
+    tmp_path.chmod(0o700)
+    path = tmp_path / "catalogue.sqlite3"
+    open_catalogue(path, create=True).close()
+    reader = sqlite3.connect(path)
+    reader.execute("PRAGMA journal_mode=DELETE")
+    (statement,) = reader.execute(
+        "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid DESC"
+    ).fetchone()
+    reader.close()
+    connection = sqlite3.connect("file::memory:", uri=True, isolation_level=None)
+    admitted = CatalogueReadAdmission(path, "a" * 64)
+    with admitted.attach(connection):
+        assert admitted.active
+    # Damaged in place, so the admitted file keeps its identity; every copy,
+    # so the page SQLite reads is damaged whichever it is.
+    with path.open("r+b") as file:
+        content = bytearray(file.read())
+        start = content.find(statement.encode())
+        while start >= 0:
+            content[start + len("CREATE ") + 1] ^= 0x80
+            start = content.find(statement.encode(), start + 1)
+        file.seek(0)
+        file.write(content)
+    fresh = CatalogueReadAdmission(path, "a" * 64)
+
+    for admission in (admitted, fresh):
+        with pytest.raises(CatalogueError, match="unavailable"):
+            with admission.attach(connection):
+                pytest.fail("damaged catalogue attached")
+        assert connection.execute("PRAGMA database_list").fetchall() == [
+            (0, "main", "")
+        ]
+        admission.close()
+    connection.close()

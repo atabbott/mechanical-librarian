@@ -180,6 +180,7 @@ class ReviewPipelineStages:
         discovery_lock: threading.Lock,
         clock: Callable[[], int],
         google_burst_remaining: Callable[[], int | None] | None = None,
+        retry_after_remaining: Callable[[str, str], int | None] | None = None,
         admit_description: Callable[[ReviewPipelineRepository, PipelineAction], None]
         | None = None,
         prepare_description: DescriptionPreparation | None = None,
@@ -188,6 +189,7 @@ class ReviewPipelineStages:
         cover_observation_ready: Callable[[], int | None] | None = None,
     ) -> None:
         self._google_burst_remaining = google_burst_remaining
+        self._retry_after_remaining = retry_after_remaining
         self._cover_observation_ready = cover_observation_ready
         self._prepare_description = prepare_description
         self._admit_description = admit_description
@@ -377,6 +379,7 @@ class ReviewPipelineStages:
             generation=self._configuration.provider_recovery_generation,
             now=self._clock(),
             google_burst_remaining=self._google_burst_remaining,
+            retry_after_remaining=self._retry_after_remaining,
         )
 
     def _require_eligible_entry(self, action: PipelineAction) -> None:

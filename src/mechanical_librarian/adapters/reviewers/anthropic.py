@@ -74,7 +74,7 @@ class AnthropicReviewer(LabReviewer):
             kind = block.get("type") if type(block) is dict else None
             if kind == "text" and type(block.get("text")) is str:
                 texts.append(block["text"])
-            elif kind not in _IGNORED_BLOCKS:
+            elif type(kind) is not str or kind not in _IGNORED_BLOCKS:
                 return None
         return texts[0] if len(texts) == 1 else None
 

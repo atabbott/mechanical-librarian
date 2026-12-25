@@ -328,6 +328,10 @@ class SQLiteCatalogueRepository:
                 self._chain.close()
             if isinstance(error, sqlite3.Error):
                 raise _storage_failure(error) from error
+            if isinstance(error, UnicodeError):
+                # SQLite's complaint about a damaged schema quotes it, and the
+                # quoted bytes need not be UTF-8.
+                raise CatalogueError("catalogue database is unavailable") from error
             raise
         finally:
             if descriptor >= 0:
@@ -406,7 +410,7 @@ class SQLiteCatalogueRepository:
                     "INSERT INTO catalogue_schema VALUES (?)", (CATALOGUE_SCHEMA,)
                 )
                 self._connection.execute("COMMIT")
-            except Exception:
+            except BaseException:
                 self._connection.execute("ROLLBACK")
                 raise
             return
@@ -480,7 +484,7 @@ class SQLiteCatalogueRepository:
             self._require_bound_name(self._identity)
             self._connection.execute("COMMIT")
             return generation
-        except Exception:
+        except BaseException:
             self._connection.execute("ROLLBACK")
             raise
 
@@ -516,7 +520,7 @@ class SQLiteCatalogueRepository:
             entries = self.inspect(fingerprint)
             self._connection.execute("COMMIT")
             return CatalogueSnapshot(row[0], row[1], entries)
-        except Exception:
+        except BaseException:
             if self._connection.in_transaction:
                 self._connection.execute("ROLLBACK")
             raise
@@ -541,7 +545,7 @@ class SQLiteCatalogueRepository:
             if len(entries) != 1:
                 return None
             return _entry(entries[0])
-        except Exception:
+        except BaseException:
             if self._connection.in_transaction:
                 self._connection.execute("ROLLBACK")
             raise
@@ -566,7 +570,7 @@ class SQLiteCatalogueRepository:
                     (current[0], *key),
                 ).fetchall()
                 self._connection.execute("COMMIT")
-            except Exception:
+            except BaseException:
                 if self._connection.in_transaction:
                     self._connection.execute("ROLLBACK")
                 raise
@@ -661,24 +665,29 @@ class CatalogueReadAdmission:
                 raise CatalogueError("catalogue database is unsafe")
             _require_bound_name(self._path, self._chain, self._identity or information)
             uri = f"file:{quote(str(self._path))}?mode=ro"
-            if self._identity is None:
-                validation = sqlite3.connect(
-                    uri, uri=True, isolation_level=None, timeout=0
-                )
-                try:
-                    validation.execute("BEGIN")
-                    _validate_schema(validation, read_only=True)
-                    self._schema_version = validation.execute(
-                        "PRAGMA schema_version"
-                    ).fetchone()[0]
-                finally:
-                    validation.close()
-                _require_bound_name(self._path, self._chain, information)
-                self._identity = information
-                self._descriptor, descriptor = descriptor, -1
-            connection.execute("ATTACH DATABASE ? AS retained_catalogue", (uri,))
-            attached = True
-            self._require_current(connection)
+            try:
+                if self._identity is None:
+                    validation = sqlite3.connect(
+                        uri, uri=True, isolation_level=None, timeout=0
+                    )
+                    try:
+                        validation.execute("BEGIN")
+                        _validate_schema(validation, read_only=True)
+                        self._schema_version = validation.execute(
+                            "PRAGMA schema_version"
+                        ).fetchone()[0]
+                    finally:
+                        validation.close()
+                    _require_bound_name(self._path, self._chain, information)
+                    self._identity = information
+                    self._descriptor, descriptor = descriptor, -1
+                connection.execute("ATTACH DATABASE ? AS retained_catalogue", (uri,))
+                attached = True
+                self._require_current(connection)
+            except UnicodeError as error:
+                # SQLite's complaint about a damaged schema quotes it, and the
+                # quoted bytes need not be UTF-8.
+                raise CatalogueError("catalogue database is unavailable") from error
             self.active = True
             try:
                 yield

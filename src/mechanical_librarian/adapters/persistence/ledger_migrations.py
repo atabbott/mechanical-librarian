@@ -23,6 +23,17 @@ format's envelope (`CONSENT_ENVELOPES`) to this build's, a rewritten
 resolution included, and adds each destination this build adds. At an
 unbound generation 1, whose resolution is this build's code, every consent
 current for a resolved library carries (#2184).
+
+A step may also reset what a change cannot keep (#2156): it names the source
+format's tables it empties (`resets`, each child before its parent) and the
+words the owner reads for them (`reset_words`). The runner empties them at
+the step's own place in the chain, before the step runs, and the checks of
+what the chain keeps skip exactly those tables. No reset ever names the
+ledger's own record, what every reset keeps (`RESET_KEPT`), consent or the
+policy resolutions its carry reads, the write holds and their back-off steps,
+or write history, and around each reset step the kept tables' rows stay exactly as
+they were. A run only resets once the owner confirmed it. This build's chain
+resets nothing.
 """
 
 from __future__ import annotations
@@ -34,6 +45,10 @@ from dataclasses import dataclass
 
 from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.application.metadata_report import MetadataReportError
+from mechanical_librarian.domain.upgrade_notice import (
+    RESET_WORD_CHARACTERS_MAX,
+    RESET_WORDS_MAX,
+)
 
 LedgerObject = tuple[str, str, str, str | None]  # type, name, owning table, sql
 
@@ -50,6 +65,35 @@ _AUTHORITY = (
     ("field_effect_authorities", "decision_id"),
     ("field_effect_consents", "consent_id"),
 )
+# What every reset keeps, row for row: the owner's settings and source keys,
+# reviewer access and its keys, the owner password (a secret of the settings)
+# and the owner's half of preparation control (#2156).
+RESET_KEPT = (
+    "owner_settings",
+    "owner_setting_secrets",
+    "reviewer_access",
+    "reviewer_access_secrets",
+    "review_preparation_owner_control",
+)
+# What no reset names: the ledger's own record, what every reset keeps,
+# consent, which no upgrade asks for again (#2184), the policy resolutions
+# its carry reads, the write holds and their back-off steps, which ADR-0039
+# keeps across upgrades, and write history, a durable audit record
+# (AGENTS.md, "Product contract"). Every table that references
+# `field_effects` is write history too, found at the source format.
+_NEVER_RESET = frozenset(
+    {
+        "ledger_meta",
+        *RESET_KEPT,
+        "field_effect_consents",
+        "metadata_policy_resolutions",
+        "field_effect_suspensions",
+        "field_effect_hold_steps",
+        "field_effect_authorities",
+        "field_effect_no_changes",
+        "field_effects",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +106,10 @@ class LedgerMigration:
     replaced: tuple[LedgerObject, ...] = ()
     # The (type, name) of each target-format object it creates or alters.
     created: frozenset[tuple[str, str]] = frozenset()
+    # The source format's tables it empties before it runs, each child before
+    # its parent, and what the owner reads it resets, one line each (#2156).
+    resets: tuple[str, ...] = ()
+    reset_words: tuple[str, ...] = ()
 
 
 # --- Format 1 -> 2: reviewer-access-v7 (ADR-0109 s7, #2097) -------------------
@@ -257,12 +305,40 @@ def _consent_bases_admit_upgrades(_connection: sqlite3.Connection) -> None:
     """Change nothing; format 7 only admits the two upgrade bases."""
 
 
-# --- Format 7 -> 8: scans run every 5 minutes by default (#2373) -----------
+# --- Format 7 -> 8: values changed in Audiobookshelf (ADR-0085 Amendment 7) --
+# The table, its index and triggers, and an index on the no-change rows,
+# frozen as format 8 creates them. It
+# starts empty: the next reading of each book notices a field the library
+# changed since the product last left it.
+V8_OWNER_LIBRARY_EDITS_SQL = "CREATE TABLE owner_library_edits (edit_id TEXT PRIMARY KEY NOT NULL CHECK(edit_id GLOB 'library_edit_[0-9a-f]*' AND length(edit_id)=77), connection_name TEXT NOT NULL, library_name TEXT NOT NULL, item_id TEXT NOT NULL, destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 64 AND destination<>'cover'), ordinal INTEGER NOT NULL UNIQUE CHECK(typeof(ordinal)='integer' AND ordinal>0), basis_kind TEXT NOT NULL CHECK(basis_kind IN ('write','no_change')), basis_id TEXT NOT NULL CHECK(length(basis_id) BETWEEN 1 AND 128), basis_version TEXT NOT NULL CHECK(length(basis_version)=64 AND basis_version NOT GLOB '*[^0-9a-f]*'), observed_version TEXT NOT NULL CHECK(length(observed_version)=64 AND observed_version NOT GLOB '*[^0-9a-f]*'), observed_value_document TEXT NOT NULL CHECK(typeof(observed_value_document)='text' AND json_valid(observed_value_document) AND length(CAST(observed_value_document AS BLOB)) BETWEEN 2 AND 1048576), review_case_id TEXT NOT NULL CHECK(review_case_id GLOB 'review_case_[0-9a-f]*' AND length(review_case_id)=76), recorded_at INTEGER NOT NULL CHECK(typeof(recorded_at)='integer' AND recorded_at>=0), CHECK(basis_version<>observed_version)) WITHOUT ROWID"
+V8_OWNER_LIBRARY_EDITS_KEY_INDEX_SQL = "CREATE INDEX owner_library_edits_key ON owner_library_edits(connection_name,library_name,item_id,destination,ordinal)"
+V8_FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL = "CREATE INDEX field_effect_no_changes_key ON field_effect_no_changes(connection_name,library_name,work_id,destination,occurred_at DESC,decision_id DESC)"
+V8_OWNER_LIBRARY_EDIT_TRIGGERS = {
+    f"owner_library_edits_no_{operation}": (
+        f"CREATE TRIGGER owner_library_edits_no_{operation} BEFORE "
+        f"{operation.upper()} ON owner_library_edits BEGIN SELECT "
+        "RAISE(ABORT, 'owner library edits are append-only'); END"
+    )
+    for operation in ("update", "delete")
+}
+
+
+def _create_owner_library_edits(connection: sqlite3.Connection) -> None:
+    """Create the empty table, its index and triggers, and the index the
+    basis lookup reads the latest no-change row by; no row is written."""
+    connection.execute(V8_OWNER_LIBRARY_EDITS_SQL)
+    connection.execute(V8_OWNER_LIBRARY_EDITS_KEY_INDEX_SQL)
+    connection.execute(V8_FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL)
+    for statement in V8_OWNER_LIBRARY_EDIT_TRIGGERS.values():
+        connection.execute(statement)
+
+
+# --- Format 8 -> 9: scans run every 5 minutes by default (#2373) -----------
 # The owner settings document's schema names the polling interval's default,
 # 300 seconds where it was 900. A stored document names its interval
 # explicitly, so no row and no object changes: a saved 900 stays 900.
 def _settings_default_polls_sooner(_connection: sqlite3.Connection) -> None:
-    """Change nothing; format 8 only names a shorter default interval."""
+    """Change nothing; format 9 only names a shorter default interval."""
 
 
 # Each format's consent envelope inputs, frozen as that format's build had
@@ -299,6 +375,7 @@ CONSENT_ENVELOPES: dict[int, tuple[str, tuple[str, ...]]] = {
     6: _V1_CONSENT_ENVELOPE,
     7: _V1_CONSENT_ENVELOPE,
     8: _V1_CONSENT_ENVELOPE,
+    9: _V1_CONSENT_ENVELOPE,
 }
 
 
@@ -366,7 +443,19 @@ LEDGER_MIGRATIONS: tuple[LedgerMigration, ...] = (
         created=frozenset({("table", "field_effect_hold_steps")}),
     ),
     LedgerMigration(6, _consent_bases_admit_upgrades),
-    LedgerMigration(7, _settings_default_polls_sooner),
+    LedgerMigration(
+        7,
+        _create_owner_library_edits,
+        created=frozenset(
+            {
+                ("table", "owner_library_edits"),
+                ("index", "owner_library_edits_key"),
+                ("index", "field_effect_no_changes_key"),
+                *(("trigger", name) for name in V8_OWNER_LIBRARY_EDIT_TRIGGERS),
+            }
+        ),
+    ),
+    LedgerMigration(8, _settings_default_polls_sooner),
 )
 
 
@@ -407,21 +496,27 @@ def ledger_objects_at(
     return tuple(objects)
 
 
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
 def _columns(connection: sqlite3.Connection, table: str) -> list[str]:
     return [
-        '"' + str(row[1]).replace('"', '""') + '"'
+        _quoted(str(row[1]))
         for row in connection.execute(f"PRAGMA table_info({table})")
     ]
 
 
 def _preserved(
-    connection: sqlite3.Connection, columns: dict[str, list[str]]
+    connection: sqlite3.Connection,
+    columns: dict[str, list[str]],
+    preserved: tuple[tuple[str, str], ...],
 ) -> list[list[tuple[object, ...]]]:
     return [
         connection.execute(
             f"SELECT {','.join(columns[table])} FROM {table} ORDER BY {order}"
         ).fetchall()
-        for table, order in _PRESERVED
+        for table, order in preserved
     ]
 
 
@@ -432,23 +527,119 @@ def _currentness(connection: sqlite3.Connection) -> list[dict[object, object]]:
     ]
 
 
+def _tables(connection: sqlite3.Connection) -> list[str]:
+    return [
+        name
+        for (name,) in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name NOT GLOB 'sqlite_*' ORDER BY name"
+        )
+    ]
+
+
+def _write_history(connection: sqlite3.Connection) -> set[str]:
+    """`field_effects` and every table whose foreign keys reach it."""
+    tables = _tables(connection)
+    parents = {
+        table: {
+            row[2]
+            for row in connection.execute(f"PRAGMA foreign_key_list({_quoted(table)})")
+        }
+        for table in tables
+    }
+    found = {"field_effects"}
+    while more := {table for table in tables if parents[table] & found} - found:
+        found |= more
+    return found
+
+
+def _require_resettable(connection: sqlite3.Connection, step: LedgerMigration) -> None:
+    """The step's reset names tables of its source format, each once, with
+    the words the owner reads, none blank or over its length, and never
+    one no reset may name."""
+    named = set(step.resets)
+    if (
+        not step.resets
+        or not step.reset_words
+        or not all(
+            type(word) is str
+            and word.strip()
+            and len(word) <= RESET_WORD_CHARACTERS_MAX
+            for word in step.reset_words
+        )
+        or len(named) != len(step.resets)
+        or not named <= set(_tables(connection))
+        or named & (_NEVER_RESET | _write_history(connection))
+    ):
+        raise MetadataReportError(_INCOMPATIBLE)
+
+
+def _kept_rows(connection: sqlite3.Connection) -> list[list[tuple[object, ...]]]:
+    return [
+        sorted(connection.execute(f"SELECT * FROM {table}").fetchall(), key=repr)
+        for table in RESET_KEPT
+    ]
+
+
+def _reset(connection: sqlite3.Connection, tables: tuple[str, ...]) -> None:
+    """Empty `tables` in the declared order. Their triggers are dropped
+    first and created again from their stored SQL, which admission checked
+    is this format's own, so a table that refuses a delete is emptied too."""
+    triggers = connection.execute(
+        "SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name IN "
+        f"({','.join('?' * len(tables))}) ORDER BY rowid",
+        tables,
+    ).fetchall()
+    for name, _ in triggers:
+        connection.execute(f"DROP TRIGGER {_quoted(name)}")
+    for table in tables:
+        connection.execute(f"DELETE FROM {_quoted(table)}")
+    for _, sql in triggers:
+        connection.execute(sql)
+
+
+def _emptied(connection: sqlite3.Connection, tables: tuple[str, ...]) -> bool:
+    """Each named table is empty or gone after its step."""
+    present = set(_tables(connection))
+    return all(
+        connection.execute(f"SELECT 1 FROM {_quoted(table)} LIMIT 1").fetchone() is None
+        for table in tables
+        if table in present
+    )
+
+
 def migrate_ledger(connection: sqlite3.Connection, version: int, current: int) -> None:
     """Run each step from `version` to `current` in the caller's transaction,
     naming each step's target format in `ledger_meta` after it runs; refuse
-    when the chain does not reach `version` or changed what it must keep."""
+    when the chain does not reach `version` or changed what it must keep.
+
+    A step that resets empties its tables first; the kept tables' rows must
+    be exactly as they were once it ran, and the chain's own checks skip
+    only the tables some step empties."""
     if version == current:
         return
     steps = steps_from(version, current)
     if steps is None:
         raise MetadataReportError(_INCOMPATIBLE)
-    columns = {table: _columns(connection, table) for table, _ in _PRESERVED}
-    kept = _preserved(connection, columns)
+    # The page and the notice list every word the chain names.
+    if sum(len(step.reset_words) for step in steps) > RESET_WORDS_MAX:
+        raise MetadataReportError(_INCOMPATIBLE)
+    # No reset names an authority table (`_NEVER_RESET`), so only the
+    # preserved tables' check skips what some step resets.
+    reset = {table for step in steps for table in step.resets}
+    preserved = tuple(entry for entry in _PRESERVED if entry[0] not in reset)
+    columns = {table: _columns(connection, table) for table, _ in preserved}
+    kept = _preserved(connection, columns, preserved)
     authority = _currentness(connection)
     for step in steps:
         if connection.execute(
             "SELECT ledger_format_version FROM ledger_meta WHERE singleton=1"
         ).fetchone() != (step.source,):
             raise MetadataReportError(_INCOMPATIBLE)
+        if step.resets or step.reset_words:
+            _require_resettable(connection, step)
+            unchanged = _kept_rows(connection)
+            _reset(connection, step.resets)
         try:
             step.migrate(connection)
         except (sqlite3.Error, MetadataReportError):
@@ -457,12 +648,16 @@ def migrate_ledger(connection: sqlite3.Connection, version: int, current: int) -
             # A step's own failure is the run's one value-free refusal, on
             # admission's dry run as in the transaction, never internal text.
             raise MetadataReportError(_INCOMPATIBLE) from error
+        if step.resets and (
+            not _emptied(connection, step.resets) or _kept_rows(connection) != unchanged
+        ):
+            raise MetadataReportError(_INCOMPATIBLE)
         connection.execute(
             "UPDATE ledger_meta SET ledger_format_version=? WHERE singleton=1",
             (step.source + 1,),
         )
     after = _currentness(connection)
-    if _preserved(connection, columns) != kept or any(
+    if _preserved(connection, columns, preserved) != kept or any(
         then.keys() != now.keys() or any(now[key] and not then[key] for key in now)
         for then, now in zip(authority, after, strict=True)
     ):
@@ -472,6 +667,7 @@ def migrate_ledger(connection: sqlite3.Connection, version: int, current: int) -
 __all__ = [
     "CONSENT_ENVELOPES",
     "LEDGER_MIGRATIONS",
+    "RESET_KEPT",
     "V2_REVIEWER_ACCESS_SECRETS_SQL",
     "V2_REVIEWER_ACCESS_SQL",
     "V3_AUTHORED_DESCRIPTION_QUESTIONS_SQL",

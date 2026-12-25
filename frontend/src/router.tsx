@@ -46,6 +46,7 @@ import type {
   PreviewPostureView,
 } from './api/http'
 import { recoverableLazy } from './chunkRecovery'
+import { coverFaultCodes } from './labels'
 import { BackgroundActivity } from './components/BackgroundActivity'
 import { DoorIcon, IconButton } from './components/MastheadIcons'
 import { ThemeControl } from './components/ThemeControl'
@@ -78,6 +79,7 @@ import {
 const LibraryPage = recoverableLazy(() => import('./routes/LibraryPage'))
 const CoversView = recoverableLazy(() => import('./routes/CoversView'))
 const DuplicatesView = recoverableLazy(() => import('./routes/DuplicatesView'))
+const NamesView = recoverableLazy(() => import('./routes/NamesView'))
 const DetailPage = recoverableLazy(() => import('./routes/DetailPage'))
 const PolicyPage = recoverableLazy(() => import('./routes/PolicyPage'))
 const ActivityPage = recoverableLazy(() => import('./routes/ActivityPage'))
@@ -116,6 +118,8 @@ const coverTab = (value: unknown) =>
   value === 'picks'
     ? value
     : 'decide'
+const nameToken = (value: unknown) =>
+  typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? value : undefined
 export const normalizeLibrarySearch = (search: Record<string, unknown>): LibrarySearch => {
   const lens = libraryLens(search.lens)
   // The Covers view keeps its own tab, open book, search and page; Works
@@ -135,6 +139,25 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
       ...(Number.isSafeInteger(page) && page > 1 && page <= 1_000_000 ? { page } : {}),
     }
   }
+  // Names keeps the role when it is narrators, the library's name, the open
+  // group and form by their tokens, and the groups page; never a name's text.
+  if (search.view === 'names') {
+    const library = bounded(search.library)
+    const cursor = bounded(search.cursor)
+    const group = nameToken(search.group)
+    const form = nameToken(search.form)
+    const page = Number(search.page)
+    return {
+      lens,
+      view: 'names',
+      ...(search.role === 'narrators' ? { role: 'narrators' } : {}),
+      ...(library ? { library } : {}),
+      ...(group ? { group } : {}),
+      ...(group && form ? { form } : {}),
+      ...(cursor ? { cursor } : {}),
+      ...(cursor && Number.isSafeInteger(page) && page > 1 && page <= 1_000_000 ? { page } : {}),
+    }
+  }
   if (search.view === 'covers') {
     const cover = bounded(search.cover)
     const q = bounded(search.q)
@@ -144,13 +167,26 @@ export const normalizeLibrarySearch = (search: Record<string, unknown>): Library
       typeof search.cursor === 'string' && search.cursor.length > 0 && search.cursor.length <= 6144
         ? search.cursor
         : undefined
+    const tab = coverTab(search.tab)
+    // Switched's Show, as the server reads it: a taste profile version or a
+    // measured rule's reason (#2383). Anything else is All.
+    const show =
+      tab === 'switched' &&
+      typeof search.show === 'string' &&
+      (/^taste-[1-9][0-9]{0,8}$/u.test(search.show) ||
+        (coverFaultCodes as readonly string[]).includes(search.show))
+        ? search.show
+        : undefined
     return {
       lens,
       view: 'covers',
-      tab: coverTab(search.tab),
+      tab,
       ...(cover ? { cover } : {}),
       ...(q ? { q } : {}),
       ...(cursor ? { cursor } : {}),
+      // Always named, so a raw `show` the route drops cannot survive the
+      // router's merge of the raw search under this one.
+      show,
     }
   }
   const q = bounded(search.q)
@@ -354,7 +390,7 @@ export const preparationQuery = (
 
 const routeTitle = (path: string) =>
   path.startsWith('/review/')
-    ? 'Review case'
+    ? 'Review'
     : path === '/library'
       ? 'Library'
       : path === '/policy'
@@ -494,7 +530,7 @@ export const ConnectionNotice = ({
         ? 'Library connection recovered'
         : 'Library connection failed'
   const copy = data?.recovery_required
-    ? 'Restart the Mechanical Librarian service to resume preparation. Prepared works can still be reviewed.'
+    ? 'Restart Mechanical Librarian to resume preparation. Prepared works can still be reviewed.'
     : condition.state === 'checking'
       ? 'Preparation is paused until the check finishes.'
       : condition.state === 'recovered'
@@ -1034,16 +1070,22 @@ const indexRoute = createRoute({
   path: '/',
   component: () => <Navigate to="/library" search={{ lens: 'all' }} replace />,
 })
-// Library shows Works, Covers or Duplicates; each view owns its own reads
-// (#1633, #1342). The visit spans them all, so time spent on covers keeps it
-// going (#1351).
+// Library shows Works, Covers, Duplicates or Names; each view owns its own
+// reads (#1633, #1342, #1522). The visit spans them all, so time spent on
+// covers keeps it going (#1351).
 const LibraryRouteComponent = () => {
   const { http } = rootRoute.useRouteContext()
   const showListing = useLibraryVisit(http)
   const view = libraryRoute.useSearch().view
-  return view === 'covers' || view === 'duplicates' ? (
+  return view !== undefined ? (
     <Suspense fallback={<RoutePending title="Library" />}>
-      {view === 'covers' ? <CoversView /> : <DuplicatesView />}
+      {view === 'covers' ? (
+        <CoversView />
+      ) : view === 'duplicates' ? (
+        <DuplicatesView />
+      ) : (
+        <NamesView />
+      )}
     </Suspense>
   ) : (
     <LibraryWorksRoute showListing={showListing} />
@@ -1095,10 +1137,10 @@ const DiagnosticRouteComponent = () => {
   const backSearch = normalizeLibrarySearch({ ...search, preview: reviewCaseId })
   const problem =
     detail.error instanceof ApiError && detail.error.code === 'not_found'
-      ? 'This work has no review case.'
+      ? 'This work has nothing to review.'
       : detail.error instanceof ApiError && detail.error.code === 'stale'
-        ? 'This review case is out of date. Go back to the work to open the current one.'
-        : 'Reload the page. If it still fails, restart the Mechanical Librarian service.'
+        ? 'This review is out of date. Go back to the work to open the current one.'
+        : 'Reload the page. If it still fails, restart Mechanical Librarian.'
   return (
     <div className="diagnostic-route" aria-busy={detail.isPlaceholderData || undefined}>
       <Link className="diagnostic-back-to-work" to="/library" search={backSearch}>
@@ -1106,18 +1148,18 @@ const DiagnosticRouteComponent = () => {
       </Link>
       {detail.isPending ? (
         <section aria-busy="true" className="diagnostic-state" data-route-focus tabIndex={-1}>
-          <h1>Loading the review case…</h1>
+          <h1>Loading the review…</h1>
         </section>
       ) : detail.isError ? (
         <section className="diagnostic-state diagnostic-failure" data-route-focus tabIndex={-1}>
-          <h1>The review case could not be opened</h1>
+          <h1>The review could not be opened</h1>
           <p role="alert">{problem}</p>
         </section>
       ) : (
         <Suspense
           fallback={
             <section aria-busy="true" className="diagnostic-state" data-route-focus tabIndex={-1}>
-              <h1>Loading the review case…</h1>
+              <h1>Loading the review…</h1>
             </section>
           }
         >
@@ -1133,7 +1175,12 @@ export const libraryRoute = createRoute({
   validateSearch: normalizeLibrarySearch,
   // Each route component preloads its page chunk on intent through the lazy wrapper.
   component: Object.assign(LibraryRouteComponent, {
-    preload: () => (LibraryPage.preload?.(), CoversView.preload?.(), DuplicatesView.preload?.()),
+    preload: () => (
+      LibraryPage.preload?.(),
+      CoversView.preload?.(),
+      DuplicatesView.preload?.(),
+      NamesView.preload?.()
+    ),
   }),
 })
 export const detailRoute = createRoute({

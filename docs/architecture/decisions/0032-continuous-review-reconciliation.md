@@ -69,13 +69,34 @@ discovery, authenticates to its final exact progress projection, distinguishes
 transient recovery from credential correction, stays below the bounded memory
 ceiling, and writes no target or media file.
 
+## Amendment: works keep the order they were found in (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "Claims prefer a different library, age backlog work, and reserve
+every fourth claim for recently changed work". Only the first part still
+holds. The limit of two actions at once is unchanged.
+
+Today a queued scan is claimed before any work. Then the next library by name
+after the last one served is taken, among those with work ready to claim,
+going back to the first at the end. Within that library the ready work with
+the lowest position is claimed. A scan gives a work its position when it
+queues it, and the work keeps it from stage to stage. Neither the time a work
+has waited nor a recent change moves it forward.
+
+This has been so since #840 (2026-08-23). The record changes because issue
+#826 found that ordering by the time of the last stage held back the first
+finished works until most of a library had been read. No owner decision was
+found on record before 2026-12-24.
+
 ## Amendment: a scan reads only the items whose list row changed (#2373)
 
 Status: accepted (accepted by the owner on 2026-12-24) (#2373)
 
 Each scan read Audiobookshelf's item list and then every item's detail again,
-1 + ceil(N/100) + N requests whether or not anything changed: 1,011 requests
-for 1,000 books. The detail is what the catalogue entry, and so the source
+1 + floor(N/100) + 1 + N requests whether or not anything changed, since the
+list ends only at a page that isn't full (#2621): 1,012 requests for 1,000
+books. The detail is what the catalogue entry, and so the source
 fingerprint, is built from.
 
 Measured on Audiobookshelf 2.39.0 and 3.0.1 with the same results, an item's
@@ -102,4 +123,4 @@ The catalogue keeps each entry's row digest and read time, outside the source
 fingerprint and outside an entry's equality, so the move to `catalogue-v6`
 prepares no work again and needs no clean rebuild
 ([ADR-0013](0013-pre-release-clean-schema.md)). An unchanged library of 1,000
-books costs 11 requests a scan instead of 1,011.
+books costs 12 requests a scan instead of 1,012.

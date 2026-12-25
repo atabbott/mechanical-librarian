@@ -131,6 +131,7 @@ from mechanical_librarian.adapters.providers.response_reuse import (
     provider_response_reuse,
     retaining_provider,
 )
+from mechanical_librarian.adapters.providers.retry_safety import pacer_retry_after
 from mechanical_librarian.adapters.retained_covers import (
     ContentAddressedOriginals,
     RetainedCoverStore,
@@ -155,6 +156,7 @@ from mechanical_librarian.application.catalogue import (
 )
 from mechanical_librarian.application.configuration import (
     ConfigurationError,
+    ConfigurationFileRequired,
     MediaMountConfiguration,
     ProviderConnectionConfiguration,
     ReviewWebConfiguration,
@@ -240,7 +242,6 @@ from mechanical_librarian.application.provider_retry_successor import (
     resolve_configured_retry,
 )
 from mechanical_librarian.application.review_application import (
-    ReviewApplication,
     compose_review_application,
     provider_throttling_view,
 )
@@ -323,7 +324,7 @@ from mechanical_librarian.infrastructure.security.review_tls import (
 )
 from mechanical_librarian.infrastructure.settings_authority import (
     ReviewBootstrap,
-    load_review_bootstrap,
+    resolve_review_bootstrap,
     store_runtime_configuration,
 )
 from mechanical_librarian.infrastructure.setup_claim_token import (
@@ -343,8 +344,11 @@ from mechanical_librarian.interfaces.web.runtime_dispatch import (
 )
 from mechanical_librarian.interfaces.web.setup import create_setup_app
 from mechanical_librarian.interfaces.web.upgrade_waiting import (
+    FinishUpdate,
+    ResetPending,
     Waiting,
     create_upgrade_waiting_app,
+    finish_update,
 )
 
 if TYPE_CHECKING:
@@ -404,7 +408,9 @@ class _StoreRuntimeActivation:
         self._lock = threading.RLock()
         # The candidate's recovery cutover, held until its authority commits.
         self._cutover: Callable[[], None] | None = None
-        self.activity_facts = ActivityFactStore()
+        self.activity_facts = ActivityFactStore(
+            _private_root(database_path) / "activity-facts.sqlite"
+        )
         # What validation, Activity, case reads and the worker parsed, kept by
         # exact text so a document parses once across cutovers (#1231, #2115).
         self.activity_documents = (
@@ -430,6 +436,10 @@ class _StoreRuntimeActivation:
 
     def defer_cutover(self, cutover: Callable[[], None]) -> None:
         self._cutover = cutover
+
+    def close(self) -> None:
+        # What outlives generations closes once every generation has closed.
+        self.activity_facts.close()
 
     def prepare(
         self, document: object, revision: int, secrets: object
@@ -842,6 +852,7 @@ def open_field_effect_activity_readers(
     facts: ActivityFactStore | None = None,
     documents: ActivityDocuments | None = None,
     admitted: threading.Event | None = None,
+    own_facts: bool = False,
 ) -> tuple[
     ContinuousGuardedApplication,
     ContinuousGuardedApplication,
@@ -849,17 +860,20 @@ def open_field_effect_activity_readers(
     Callable[[], None],
 ]:
     """Own the three independent readers as one generation resource, including failure."""
+    # Given ``own_facts``, the generation also owns ``facts``, closed last.
     # Readiness holds this from its fresh check to its snapshot, and the
     # history reader's background steps wait outside it (#1231).
     window = threading.Lock()
     held = ActivityDocuments() if documents is None else documents
     with ExitStack() as activation:
+        if own_facts and facts is not None:
+            activation.callback(facts.close)
         history, close_history = open_field_effect_activity_projection(
             configuration,
             database_path,
             authority,
             provider_recovery,
-            facts if facts is not None else ActivityFactStore(),
+            facts,
             window,
             held,
             admitted,
@@ -1485,6 +1499,7 @@ def _provider_recovery_wiring(
             if pacers.google_books is not None
             else None
         ),
+        retry_after_remaining=pacer_retry_after(pacers),
     )
 
     def retry_observers(
@@ -1518,10 +1533,11 @@ def _provider_recovery_wiring(
         observers=retry_observers,
         provider_resolver=retry_resolver,
         pipeline=lambda: pipeline_holder.get("pipeline"),
-        enqueue=lambda jobs, enqueued_at, outcomes: runner_holder["runner"].enqueue(
-            jobs, enqueued_at=enqueued_at, outcomes=outcomes
-        ),
+        enqueue=lambda jobs, enqueued_at, outcomes, holds: runner_holder[
+            "runner"
+        ].enqueue(jobs, enqueued_at=enqueued_at, outcomes=outcomes, retry_after=holds),
         clock=lambda: int(time.time()),
+        retry_after_remaining=pacer_retry_after(pacers),
     )
 
     recovery_cancel = threading.Event()
@@ -1769,6 +1785,7 @@ def create_review_pipeline(
                 if pacers.google_books is not None
                 else None
             ),
+            retry_after_remaining=pacer_retry_after(pacers),
             drain_outbox=drain_outbox,
             discovery_lock=discovery_lock,
             clock=lambda: int(time.time()),
@@ -2365,236 +2382,285 @@ def compose_store_runtime_generation(
         review = configuration.review
         if review is None:
             raise ConfigurationError("review configuration is unavailable")
-        from mechanical_librarian.adapters.operational_evidence import (
-            LocalTimingStore,
-            SupportBundle,
+        first_boot = first_boot or repository.has_first_boot_preparation()
+        owner_password = (
+            StoreOwnerPassword(settings_store)
+            if activation is None
+            else activation.owner_password
         )
-        from mechanical_librarian.application.operations import (
-            StageTimer,
-            support_preparation_incidents,
-        )
-
-        timing_store = LocalTimingStore(
-            private_root / "stage-timings.json",
-            enabled=review.diagnostic_timings_enabled,
-        )
-        timing = StageTimer(timing_store)
-        reviewer_access = _compose_reviewer_access(repository, review)
-        first_boot = first_boot or _store_first_preparation(
-            "store",
-            tuple(settings_view.document.pending_restart),
-            repository.has_first_boot_preparation(),
-        )
-        pacers = _provider_pacers(configuration.providers)
-        provider_recovery = SQLiteProviderRecoveryStore.open(
-            private_root / "provider-recovery.sqlite"
-        )
-        # Find this book's previews keep their downloads too (#2151).
-        cover_downloads = open_cover_download_store(
-            private_root / "cover-downloads.sqlite"
-        )
-        if cover_downloads is not None:
-            releases.callback(cover_downloads.close)
-        preparation = create_review_pipeline(
-            configuration,
-            database_path,
-            catalogue_path,
-            artifact_store_path,
-            reviewer_access,
-            repository.authority,
-            timing,
-            private_root,
-            provider_recovery,
-            credentials=credentials,
-            first_boot=first_boot,
-            admission=repository.operation_admission,
-            defer_cutover=(
-                None
-                if activation is None or authority_snapshot is None
-                else activation.defer_cutover
-            ),
-            pacers=pacers,
-        )
-        releases.callback(preparation.stop)
-        field_application = (
-            compose_continuous_guarded_application(
+        owner_password.seed(encoded_verifier)
+        return (
+            _compose_review_generation(
                 configuration,
+                review,
                 repository,
-                database_path,
-                artifact_store_path,
-                preparation,
+                session_store,
+                (database_path, catalogue_path, artifact_store_path),
                 private_root,
-                provider_recovery,
+                releases,
                 credentials=credentials,
-            )
-            if configuration.libraries
-            else None
-        )
-        activity_projection = None
-        permission_projection = None
-        export_projection = None
-        close_activity_projection = None
-        activity_admitted = threading.Event()
-        support_bundle = SupportBundle(
-            (
-                (
-                    "runtime",
-                    lambda: {
-                        "deployment": "single_container",
-                        "schema_state": "exact_current",
-                        "timing_records": len(timing_store.list()),
-                    },
-                ),
-                (
-                    "operational_incidents",
-                    lambda: support_preparation_incidents(
-                        repository.operational_snapshot(),
-                        preparation.recovery_incidents,
-                    ),
-                ),
-                (
-                    "browse_failures",
-                    lambda: {
-                        "exception_classes": repository.browse_unavailable_exception_classes()
-                    },
-                ),
-            )
-        )
-        cover_considerations = _compose_cover_considerations(
-            repository,
-            artifact_store_path,
-            review,
-            reviewer_access,
-            provider_recovery,
-            None if activation is None else activation.cover_currentness,
-            retained_root=private_root / "retained-covers",
-        )
-        try:
-            if field_application is not None:
-                (
-                    activity_projection,
-                    permission_projection,
-                    export_projection,
-                    close_activity_projection,
-                ) = open_field_effect_activity_readers(
-                    configuration,
-                    database_path,
-                    repository.authority,
-                    provider_recovery,
-                    activation.activity_facts if activation is not None else None,
-                    activation.activity_documents if activation is not None else None,
-                    admitted=activity_admitted,
-                )
-            owner_password = (
-                StoreOwnerPassword(settings_store)
-                if activation is None
-                else activation.owner_password
-            )
-            owner_password.seed(encoded_verifier)
-            review_application = compose_review_application(
-                state_owner=repository,
-                session_store=session_store,
-                case_store=repository,
-                decision_store=repository,
-                library_store=repository,
-                browse_observation=repository,
-                admission=repository.operation_admission,
-                operation_lock=repository.operation_lock,
-                policy_store=repository,
-                verify_password=owner_password.verify,
-                session_digest=owner_password.session_digest,
-                client_digest=owner_password.client_digest,
-                owner_password_change=owner_password,
-                clock=lambda: int(time.time()),
-                session_lifetime_seconds=review.session_lifetime_seconds,
-                graceful_shutdown_seconds=review.graceful_shutdown_seconds,
-                restore_point_lapse=True,
-                close_state_owner=True,
-                preparation=preparation,
-                policy_libraries=tuple(
-                    (
-                        library.name,
-                        cast("dict[str, object] | None", library.policy_override),
-                    )
-                    for library in configuration.libraries
-                ),
-                operational_timings=timing_store,
-                operational_support=support_bundle,
-                operational_timer=timing,
-                field_application=field_application,
-                activity_projection=activity_projection,
-                permission_projection=permission_projection,
-                export_projection=export_projection,
-                close_activity_projection=close_activity_projection,
-                admit_activity_projection=activity_admitted.set,
-                cover_considerations=cover_considerations,
                 settings=OwnerSettingsOperations(settings_store),
-                reviewer_access=reviewer_access,
-                cover_taste=_compose_cover_taste(
-                    repository.cover_taste_store,
-                    artifact_store_path,
-                    review,
-                    reviewer_access,
+                password=(
+                    owner_password.verify,
+                    owner_password.session_digest,
+                    owner_password.client_digest,
                 ),
-                align_book_matching=partial(
-                    repository.align_book_matching, review.work_identity.value
-                ),
-                settings_activation=None if activation is None else activation.activate,
+                password_change=owner_password,
+                retry="available",
                 first_boot=first_boot,
                 acknowledge_first_boot=repository.acknowledge_first_boot_preparation,
-                validated_documents=(
-                    None if activation is None else activation.validated_documents
+                activation=activation,
+                activity_documents=None
+                if activation is None
+                else activation.activity_documents,
+                defer_cutover=(
+                    None
+                    if activation is None or authority_snapshot is None
+                    else activation.defer_cutover
                 ),
-                provider_throttling=_provider_throttling_reader(
-                    provider_recovery, configuration, credentials, "available"
-                ),
-                provider_recovery=provider_recovery,
-                provider_recovery_rows=provider_recovery.throttling_snapshot,
-                owner_search=_compose_owner_search(
-                    configuration,
-                    repository,
-                    credentials,
-                    pacers,
-                    provider_recovery,
-                    "available",
-                    None if activation is None else activation.owner_search_limits,
-                    cover_downloads,
-                ),
-                mount_paths={m.name: m.service_path for m in configuration.mounts},
-            )
-            review_app = create_review_app(review_application, review)
-        except BaseException:
-            if close_activity_projection is not None:
-                close_activity_projection()
-            raise
-
-        def close_generation() -> None:
-            try:
-                review_application.stop()
-            finally:
-                session_store.close()
-                if cover_downloads is not None:
-                    cover_downloads.close()
-
-        def admit_generation() -> None:
-            review_application.admit()
-
-        return (
-            RuntimeGeneration(
-                review_app,
-                start_dormant=review_application.start_dormant,
-                stop_admission=review_application.stop_admission,
-                resume_admission=review_application.resume_admission,
-                admit=admit_generation,
-                begin_drain=review_application.begin_drain,
-                close=close_generation,
-                shutdown_seconds=review.graceful_shutdown_seconds,
             ),
             review,
         )
     except Exception:
         releases.close()
         raise
+
+
+def _compose_review_generation(
+    configuration: ApplicationConfiguration,
+    review: ReviewWebConfiguration,
+    repository: SQLiteMetadataReportRepository,
+    session_store: SQLiteReviewSessionRepository,
+    paths: tuple[Path, Path, Path],
+    private_root: Path,
+    releases: ExitStack,
+    *,
+    credentials: dict[str, str],
+    settings: OwnerSettingsOperations,
+    password: tuple[Callable[[str], bool], Callable[[str], str], Callable[[str], str]],
+    password_change: StoreOwnerPassword | None,
+    retry: Literal["available", "managed_by_file"],
+    first_boot: bool,
+    acknowledge_first_boot: Callable[[], None] | None,
+    activation: _StoreRuntimeActivation | None,
+    activity_documents: ActivityDocuments | None,
+    defer_cutover: Callable[[Callable[[], None]], None] | None,
+) -> RuntimeGeneration:
+    """One generation's pipeline, writes, readers and review application over
+    an open repository, for the store and for the configuration file alike."""
+    database_path, catalogue_path, artifact_store_path = paths
+    from mechanical_librarian.adapters.operational_evidence import (
+        LocalTimingStore,
+        SupportBundle,
+    )
+    from mechanical_librarian.application.operations import (
+        StageTimer,
+        support_preparation_incidents,
+    )
+
+    timing_store = LocalTimingStore(
+        private_root / "stage-timings.json",
+        enabled=review.diagnostic_timings_enabled,
+    )
+    timing = StageTimer(timing_store)
+    reviewer_access = _compose_reviewer_access(repository, review)
+    pacers = _provider_pacers(configuration.providers)
+    provider_recovery = SQLiteProviderRecoveryStore.open(
+        private_root / "provider-recovery.sqlite"
+    )
+    # Find this book's previews keep their downloads too (#2151).
+    cover_downloads = open_cover_download_store(private_root / "cover-downloads.sqlite")
+    if cover_downloads is not None:
+        releases.callback(cover_downloads.close)
+    preparation = create_review_pipeline(
+        configuration,
+        database_path,
+        catalogue_path,
+        artifact_store_path,
+        reviewer_access,
+        repository.authority,
+        timing,
+        private_root,
+        provider_recovery,
+        credentials=credentials,
+        first_boot=first_boot,
+        admission=repository.operation_admission,
+        defer_cutover=defer_cutover,
+        pacers=pacers,
+    )
+    releases.callback(preparation.stop)
+    field_application = (
+        compose_continuous_guarded_application(
+            configuration,
+            repository,
+            database_path,
+            artifact_store_path,
+            preparation,
+            private_root,
+            provider_recovery,
+            credentials=credentials,
+        )
+        if configuration.libraries
+        else None
+    )
+    activity_projection = None
+    permission_projection = None
+    export_projection = None
+    close_activity_projection = None
+    activity_admitted = threading.Event()
+    support_bundle = SupportBundle(
+        (
+            (
+                "runtime",
+                lambda: {
+                    "deployment": "single_container",
+                    "schema_state": "exact_current",
+                    "timing_records": len(timing_store.list()),
+                },
+            ),
+            (
+                "operational_incidents",
+                lambda: support_preparation_incidents(
+                    repository.operational_snapshot(),
+                    preparation.recovery_incidents,
+                ),
+            ),
+            (
+                "browse_failures",
+                lambda: {
+                    "exception_classes": repository.browse_unavailable_exception_classes()
+                },
+            ),
+        )
+    )
+    cover_considerations = _compose_cover_considerations(
+        repository,
+        artifact_store_path,
+        review,
+        reviewer_access,
+        provider_recovery,
+        None if activation is None else activation.cover_currentness,
+        retained_root=private_root / "retained-covers",
+    )
+    try:
+        if field_application is not None:
+            (
+                activity_projection,
+                permission_projection,
+                export_projection,
+                close_activity_projection,
+            ) = open_field_effect_activity_readers(
+                configuration,
+                database_path,
+                repository.authority,
+                provider_recovery,
+                facts=ActivityFactStore(private_root / "activity-facts.sqlite")
+                if activation is None
+                else activation.activity_facts,
+                documents=activity_documents,
+                admitted=activity_admitted,
+                own_facts=activation is None,
+            )
+        review_application = compose_review_application(
+            state_owner=repository,
+            session_store=session_store,
+            case_store=repository,
+            decision_store=repository,
+            library_store=repository,
+            browse_observation=repository,
+            admission=repository.operation_admission,
+            operation_lock=repository.operation_lock,
+            policy_store=repository,
+            verify_password=password[0],
+            session_digest=password[1],
+            client_digest=password[2],
+            owner_password_change=password_change,
+            clock=lambda: int(time.time()),
+            session_lifetime_seconds=review.session_lifetime_seconds,
+            graceful_shutdown_seconds=review.graceful_shutdown_seconds,
+            restore_point_lapse=True,
+            close_state_owner=True,
+            preparation=preparation,
+            policy_libraries=tuple(
+                (
+                    library.name,
+                    cast("dict[str, object] | None", library.policy_override),
+                )
+                for library in configuration.libraries
+            ),
+            operational_timings=timing_store,
+            operational_support=support_bundle,
+            operational_timer=timing,
+            field_application=field_application,
+            activity_projection=activity_projection,
+            permission_projection=permission_projection,
+            export_projection=export_projection,
+            close_activity_projection=close_activity_projection,
+            admit_activity_projection=activity_admitted.set,
+            cover_considerations=cover_considerations,
+            settings=settings,
+            reviewer_access=reviewer_access,
+            cover_taste=_compose_cover_taste(
+                repository.cover_taste_store,
+                artifact_store_path,
+                review,
+                reviewer_access,
+            ),
+            align_book_matching=partial(
+                repository.align_book_matching,
+                review.work_identity.value,
+                libraries=tuple(
+                    (library.connection, library.name)
+                    for library in configuration.libraries
+                ),
+            ),
+            settings_activation=None if activation is None else activation.activate,
+            first_boot=first_boot,
+            acknowledge_first_boot=acknowledge_first_boot,
+            validated_documents=(
+                None if activation is None else activation.validated_documents
+            ),
+            provider_throttling=_provider_throttling_reader(
+                provider_recovery, configuration, credentials, retry
+            ),
+            provider_recovery=provider_recovery,
+            provider_recovery_rows=provider_recovery.throttling_snapshot,
+            owner_search=_compose_owner_search(
+                configuration,
+                repository,
+                credentials,
+                pacers,
+                provider_recovery,
+                retry,
+                None if activation is None else activation.owner_search_limits,
+                cover_downloads,
+            ),
+            mount_paths={m.name: m.service_path for m in configuration.mounts},
+        )
+        review_app = create_review_app(review_application, review)
+    except BaseException:
+        if close_activity_projection is not None:
+            close_activity_projection()
+        raise
+
+    def close_generation() -> None:
+        try:
+            review_application.stop()
+        finally:
+            session_store.close()
+            if cover_downloads is not None:
+                cover_downloads.close()
+
+    return RuntimeGeneration(
+        review_app,
+        start_dormant=review_application.start_dormant,
+        stop_admission=review_application.stop_admission,
+        resume_admission=review_application.resume_admission,
+        admit=review_application.admit,
+        begin_drain=review_application.begin_drain,
+        close=close_generation,
+        shutdown_seconds=review.graceful_shutdown_seconds,
+    )
 
 
 def _compose_setup_runtime_generation(
@@ -2815,9 +2881,9 @@ def _review_listener(
     ReviewWebConfiguration | ReviewBootstrap,
     AbstractContextManager[ReviewTLSIdentity | None],
 ]:
-    """The configuration file, or else the store-mode bootstrap, with the
-    listener's settings and TLS identity, shared by the server and the
-    upgrade waiting page."""
+    """The configuration file, or else the store-mode bootstrap from its file
+    or the container's variables, with the listener's settings and TLS
+    identity, shared by the server and the upgrade waiting page."""
     bootstrap = None
     try:
         configuration = load_configuration_file(config_path)
@@ -2826,7 +2892,7 @@ def _review_listener(
         listener: ReviewWebConfiguration | ReviewBootstrap = configuration.review
     except FileNotFoundError:
         configuration = None
-        bootstrap = load_review_bootstrap(Path("/run/secrets/review-bootstrap.json"))
+        bootstrap = resolve_review_bootstrap(os.environ)
         listener = bootstrap
     certificate, key = listener.tls_certificate_file, listener.tls_private_key_file
     identity = (
@@ -2838,26 +2904,40 @@ def _review_listener(
 
 
 def serve_upgrade_waiting(
-    config_path: Path, host: str, port: int, reason: Waiting
-) -> None:
+    config_path: Path, host: str, port: int, reason: Waiting | ResetPending
+) -> str | None:
     """Serve the upgrade waiting page on the server's listener, TLS identity
-    and limits; it composes no store, client or worker."""
+    and limits; it composes no store, client or worker. A reset's page
+    returns the digest the owner confirmed once it has stopped (#2156)."""
     _, _, listener, identity = _review_listener(config_path)
     with identity as tls:
+        page = (
+            finish_update(
+                reason,
+                Path(listener.owner_password_hash_file)
+                if isinstance(listener, ReviewWebConfiguration)
+                else None,
+                lambda: dispatcher.request_shutdown(),
+            )
+            if isinstance(reason, ResetPending)
+            else reason
+        )
         application = create_upgrade_waiting_app(
-            reason,
+            page,
             canonical_origin=listener.canonical_origin,
             trusted_proxy_ips=tuple(sorted(listener.trusted_proxy_ips)),
             require_forwarding=listener.canonical_origin.startswith("https://")
             and listener.tls_certificate_file is None,
         )
+        dispatcher = MutableRuntimeDispatcher(RuntimeGeneration(application))
         _serve_runtime_dispatcher(
-            MutableRuntimeDispatcher(RuntimeGeneration(application)),
+            dispatcher,
             host,
             port,
             None if tls is None else tls.certificate_file,
             None if tls is None else tls.private_key_file,
         )
+    return page.confirmed if isinstance(page, FinishUpdate) else None
 
 
 def run_review_server(
@@ -2942,6 +3022,8 @@ def run_review_server(
                     runtime.close()
                     raise
             finally:
+                if activation is not None:
+                    activation.close()
                 if setup_session_store is not None:
                     setup_session_store.close()
                 control.close()
@@ -2961,13 +3043,11 @@ def run_review_server(
             activity_documents=documents,
             request_cache=True,
         )
+        releases = ExitStack()
+        releases.callback(repository.close)
         try:
             session_store = _open_review_session_store(database_path)
-        except Exception:
-            repository.close()
-            raise
-        active_review_application: ReviewApplication | None = None
-        try:
+            releases.callback(session_store.close)
             assert configuration is not None and configuration.review is not None
             review = configuration.review
             repository.bind_library_catalogue(
@@ -2979,210 +3059,35 @@ def run_review_server(
                 {item.name for item in configuration.providers},
             )
             projection = file_settings_projection(configuration, credentials)
-            settings = OwnerSettingsOperations(
-                FileOwnerSettingsRepository.of(projection, repository.matching_check)
-            )
-            password_binding = load_owner_password_binding(
-                Path(review.owner_password_hash_file)
-            )
-            assert configuration is not None and review is not None
-            from mechanical_librarian.adapters.operational_evidence import (
-                LocalTimingStore,
-                SupportBundle,
-            )
-
-            timing_store = LocalTimingStore(
-                private_root / "stage-timings.json",
-                enabled=review.diagnostic_timings_enabled,
-            )
-            from mechanical_librarian.application.operations import (
-                StageTimer,
-                support_preparation_incidents,
-            )
-
-            timing = StageTimer(timing_store)
-            provider_recovery = SQLiteProviderRecoveryStore.open(
-                private_root / "provider-recovery.sqlite"
-            )
-            # Find this book's previews keep their downloads too (#2151).
-            cover_downloads = open_cover_download_store(
-                private_root / "cover-downloads.sqlite"
-            )
-            reviewer_access = _compose_reviewer_access(repository, review)
-            first_boot = _store_first_preparation(
-                "file",
-                (),
-                repository.has_first_boot_preparation(),
-            )
-            pacers = _provider_pacers(configuration.providers)
-            preparation = create_review_pipeline(
+            runtime = _compose_review_generation(
                 configuration,
-                database_path,
-                catalogue_path,
-                artifact_store_path,
-                reviewer_access,
-                repository.authority,
-                timing,
-                private_root,
-                provider_recovery,
-                credentials=credentials,
-                first_boot=first_boot,
-                admission=repository.operation_admission,
-                pacers=pacers,
-            )
-            field_application = (
-                compose_continuous_guarded_application(
-                    configuration,
-                    repository,
-                    database_path,
-                    artifact_store_path,
-                    preparation,
-                    private_root,
-                    provider_recovery,
-                    credentials=credentials,
-                )
-                if getattr(configuration, "libraries", ())
-                else None
-            )
-            activity_projection = None
-            permission_projection = None
-            export_projection = None
-            close_activity_projection = None
-            activity_admitted = threading.Event()
-            support_bundle = SupportBundle(
-                (
-                    (
-                        "runtime",
-                        lambda: {
-                            "deployment": "single_container",
-                            "schema_state": "exact_current",
-                            "timing_records": len(timing_store.list()),
-                        },
-                    ),
-                    (
-                        "operational_incidents",
-                        lambda: support_preparation_incidents(
-                            repository.operational_snapshot(),
-                            preparation.recovery_incidents,
-                        ),
-                    ),
-                    (
-                        "browse_failures",
-                        lambda: {
-                            "exception_classes": repository.browse_unavailable_exception_classes()
-                        },
-                    ),
-                )
-            )
-            cover_considerations = _compose_cover_considerations(
-                repository,
-                artifact_store_path,
                 review,
-                reviewer_access,
-                provider_recovery,
-                retained_root=private_root / "retained-covers",
-            )
-            try:
-                if field_application is not None:
-                    (
-                        activity_projection,
-                        permission_projection,
-                        export_projection,
-                        close_activity_projection,
-                    ) = open_field_effect_activity_readers(
-                        configuration,
-                        database_path,
-                        repository.authority,
-                        provider_recovery,
-                        documents=documents,
-                        admitted=activity_admitted,
+                repository,
+                session_store,
+                (database_path, catalogue_path, artifact_store_path),
+                private_root,
+                releases,
+                credentials=credentials,
+                settings=OwnerSettingsOperations(
+                    FileOwnerSettingsRepository.of(
+                        projection, repository.matching_check
                     )
-                review_application = compose_review_application(
-                    state_owner=repository,
-                    session_store=session_store,
-                    case_store=repository,
-                    decision_store=repository,
-                    library_store=repository,
-                    browse_observation=repository,
-                    admission=repository.operation_admission,
-                    operation_lock=repository.operation_lock,
-                    policy_store=repository,
-                    verify_password=password_binding[0],
-                    session_digest=password_binding[1],
-                    client_digest=password_binding[2],
-                    clock=lambda: int(time.time()),
-                    session_lifetime_seconds=review.session_lifetime_seconds,
-                    graceful_shutdown_seconds=review.graceful_shutdown_seconds,
-                    restore_point_lapse=True,
-                    close_state_owner=True,
-                    preparation=preparation,
-                    policy_libraries=tuple(
-                        (library.name, library.policy_override)
-                        for library in getattr(configuration, "libraries", ())
-                    ),
-                    operational_timings=timing_store,
-                    operational_support=support_bundle,
-                    operational_timer=timing,
-                    field_application=field_application,
-                    activity_projection=activity_projection,
-                    permission_projection=permission_projection,
-                    export_projection=export_projection,
-                    close_activity_projection=close_activity_projection,
-                    admit_activity_projection=activity_admitted.set,
-                    cover_considerations=cover_considerations,
-                    settings=settings,
-                    reviewer_access=reviewer_access,
-                    cover_taste=_compose_cover_taste(
-                        repository.cover_taste_store,
-                        artifact_store_path,
-                        review,
-                        reviewer_access,
-                    ),
-                    first_boot=first_boot,
-                    provider_throttling=_provider_throttling_reader(
-                        provider_recovery, configuration, credentials, "managed_by_file"
-                    ),
-                    provider_recovery=provider_recovery,
-                    provider_recovery_rows=provider_recovery.throttling_snapshot,
-                    owner_search=_compose_owner_search(
-                        configuration,
-                        repository,
-                        credentials,
-                        pacers,
-                        provider_recovery,
-                        "managed_by_file",
-                        downloads=cover_downloads,
-                    ),
-                    mount_paths={m.name: m.service_path for m in configuration.mounts},
-                    align_book_matching=partial(
-                        repository.align_book_matching, review.work_identity.value
-                    ),
-                )
-                active_review_application = review_application
-                app = create_review_app(review_application, review)
-            except BaseException:
-                if close_activity_projection is not None:
-                    close_activity_projection()
-                raise
-
-            def close_generation() -> None:
-                try:
-                    review_application.stop()
-                finally:
-                    session_store.close()
-                    if cover_downloads is not None:
-                        cover_downloads.close()
-
-            runtime = RuntimeGeneration(
-                app,
-                start_dormant=review_application.start_dormant,
-                stop_admission=review_application.stop_admission,
-                resume_admission=review_application.resume_admission,
-                admit=review_application.admit,
-                begin_drain=review_application.begin_drain,
-                close=close_generation,
-                shutdown_seconds=review.graceful_shutdown_seconds,
+                ),
+                password=load_owner_password_binding(
+                    Path(review.owner_password_hash_file)
+                ),
+                password_change=None,
+                retry="managed_by_file",
+                first_boot=False,
+                acknowledge_first_boot=None,
+                activation=None,
+                activity_documents=documents,
+                defer_cutover=None,
             )
+        except Exception:
+            releases.close()
+            raise
+        try:
             dispatcher = MutableRuntimeDispatcher(runtime)
             dispatcher.start()
             uvicorn.run(
@@ -3219,28 +3124,11 @@ def run_review_server(
                 ),
             )
         except Exception as error:
-            if active_review_application is None:
-                session_store.close()
-                repository.close()
-            else:
-                try:
-                    active_review_application.stop()
-                except Exception as shutdown_error:
-                    error.add_note(f"further shutdown failure: {shutdown_error!r}")
-                else:
-                    session_store.close()
+            try:
+                runtime.close()
+            except Exception as shutdown_error:
+                error.add_note(f"further shutdown failure: {shutdown_error!r}")
             raise
-
-
-def _store_first_preparation(
-    authority: str,
-    pending_restart: tuple[str, ...],
-    marked_preparation: bool,
-) -> bool:
-    """Keep the setup-started presentation across normal-process restarts."""
-    return authority == "store" and (
-        "setup_complete" in pending_restart or marked_preparation
-    )
 
 
 def _bind_description_authority(
@@ -3467,6 +3355,18 @@ class _OfflineSessionStore:
         raise self._unavailable()
 
 
+def _file_mode_configuration(config_path: Path) -> ApplicationConfiguration:
+    """The configuration file a by-hand command reads its settings from.
+
+    These commands have no path for settings saved in the app, so a missing
+    file is named for what it is (#2386); any other failure is unchanged.
+    """
+    try:
+        return load_configuration_file(config_path)
+    except FileNotFoundError:
+        raise ConfigurationFileRequired(config_path) from None
+
+
 def run_cover_review(
     config_path: Path,
     database_path: Path,
@@ -3479,7 +3379,7 @@ def run_cover_review(
     confirm_unverified_match: bool = False,
 ) -> dict[str, object]:
     """Project or record one cover outcome through the installed application seams."""
-    configuration = load_configuration_file(config_path)
+    configuration = _file_mode_configuration(config_path)
     if configuration.review is None:
         raise ConfigurationError("review configuration is unavailable")
     repository = open_repository(database_path, create=False)
@@ -3576,7 +3476,7 @@ def run_review_activity(
     database_path: Path,
 ) -> dict[str, object]:
     """Read installed guarded application and recovery history through CLI."""
-    configuration = load_configuration_file(config_path)
+    configuration = _file_mode_configuration(config_path)
     if configuration.review is None:
         raise ConfigurationError("review configuration is unavailable")
     repository = open_repository(database_path, create=False)
@@ -3584,7 +3484,12 @@ def run_review_activity(
     try:
         recovery_path = database_path.parent / "private" / "provider-recovery.sqlite"
         if recovery_path.is_file():
-            provider_recovery = SQLiteProviderRecoveryStore.open(recovery_path)
+            # Read-only: this command composes no recovery-writer authority
+            # (ADR-0050), and a read-write open would make the store's
+            # tables in a file that holds none (#2380).
+            provider_recovery = SQLiteProviderRecoveryStore.open(
+                recovery_path, read_only=True
+            )
             projection = compose_field_effect_activity_projection(
                 configuration, repository, provider_recovery
             )
@@ -3606,7 +3511,7 @@ def run_provider_recovery_once(
     artifact_store_path: Path,
 ) -> None:
     """Run the same one-claim recovery path used by the preparation supervisor."""
-    configuration = load_configuration_file(config_path)
+    configuration = _file_mode_configuration(config_path)
     if configuration.review is None:
         raise ConfigurationError("review configuration is unavailable")
     private_root = _private_root(database_path)
@@ -3636,7 +3541,7 @@ def run_policy_preview(
 ) -> dict[str, object]:
     """Compose the existing read-only policy notebook for one CLI preview."""
 
-    configuration = load_configuration_file(config_path)
+    configuration = _file_mode_configuration(config_path)
     repository = open_shadow_preview_repository(database_path)
     try:
         # ``SQLiteShadowPreviewRepository`` implements the read-only policy

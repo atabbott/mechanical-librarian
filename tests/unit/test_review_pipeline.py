@@ -105,6 +105,7 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPreparationSupervisor,
     TargetConnectionCondition,
     audio_inspection_failure_code,
+    inspection_failure_code,
     pipeline_scan_id,
 )
 from mechanical_librarian.application.review_pipeline_stages import ReviewPipelineStages
@@ -8393,6 +8394,32 @@ def test_a_failed_discovery_fails_the_open_resumes_on_its_scan(
     repository.close()
 
 
+@pytest.mark.parametrize(
+    ("resume", "state"),
+    ((True, "queued"), (False, "completed_with_failures")),
+    ids=("open_resume", "no_resume"),
+)
+def test_a_failed_discovery_asked_for_again_runs_again_for_an_open_resume(
+    application_path: Path, resume: bool, state: str
+) -> None:
+    """A scan asked for again while its library was being read runs again when
+    that reading fails, as long as a Resume on it is still open (ADR-0108):
+    the Resume waits for the new run instead of failing with this one."""
+    repository = open_repository(application_path)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 10)
+    discovery = repository.claim_review_pipeline_action(11)
+    assert discovery is not None
+    if resume:
+        _open_resume_on(repository, discovery.scan_id)
+    repository.request_review_scan("primary", "fiction", "lib-1", _PRODUCER, 12)
+    repository.fail_review_pipeline_action(discovery, "failed", False, 13)
+    progress = repository.review_pipeline_progress("primary", "fiction")
+    assert progress is not None
+    assert progress.state == state
+    assert _failed_resumes(repository) == []
+    repository.close()
+
+
 @pytest.mark.parametrize("ending", ("failed", "stale", "requeued"))
 def test_a_scan_settled_with_failures_fails_the_open_resumes_on_it(
     application_path: Path, ending: str
@@ -10565,6 +10592,9 @@ class _ConcurrentRepository:
         self.lock = threading.Lock()
         self.completed: list[str] = []
 
+    def take_extraction_ended(self) -> bool:
+        return False
+
     def request_review_scan(self, *args):  # pragma: no cover - not used here
         raise AssertionError
 
@@ -12686,7 +12716,7 @@ def test_shutdown_deadline_retains_active_worker_and_durable_claim() -> None:
         (AudioInspectionOutcome.MALFORMED, "parser_refused"),
         (AudioInspectionOutcome.PROBE_FAILURE, "parser_refused"),
         (AudioInspectionOutcome.RESOURCE_LIMIT, "parser_refused"),
-        (AudioInspectionOutcome.TIMEOUT, "parser_refused"),
+        (AudioInspectionOutcome.TIMEOUT, "internal_failure"),
         (AudioInspectionOutcome.CANCELLATION, "parser_refused"),
         (AudioInspectionOutcome.INVALID_CONFIGURATION, "internal_failure"),
         (AudioInspectionOutcome.CHILD_FAILURE, "internal_failure"),
@@ -12702,6 +12732,12 @@ def test_every_audio_inspection_outcome_reaches_the_owner_with_a_name(
     three different things to an owner, and each has to say which it was.
     """
     assert audio_inspection_failure_code(outcome) == code
+
+
+def test_an_epub_that_ran_out_of_time_is_not_called_too_complex() -> None:
+    """As for an audiobook: a busy machine is not the file's doing (#2573)."""
+    code = inspection_failure_code(EpubInspectionOutcome.TIMEOUT)
+    assert code == "internal_failure"
 
 
 def test_the_audio_outcome_vocabulary_is_exactly_what_the_mapping_answers() -> None:
@@ -14725,8 +14761,9 @@ def test_lane_one_announces_a_library_notice_each_time_the_work_says_it_changed(
 
 
 def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None:
-    """#1372 PR 4 (J6): each lane 1 wake runs the taste build's wake, then at
-    most one judgement when no build ran, and preparation still advances."""
+    """#1372 PR 4 (J6): each lane 1 wake withdraws stale switches, runs the
+    taste build's wake, admits switches, then at most one judgement when no
+    earlier step ran, and preparation still advances (#2382)."""
     from mechanical_librarian.application.cover_taste_judge import (
         CoverTasteBackground,
     )
@@ -14741,6 +14778,14 @@ def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None
             calls.append(f"{self.name}@{now}")
             return self.ran
 
+        def retire(self, now: int) -> bool:
+            calls.append(f"{self.name}.retire@{now}")
+            return self.ran
+
+        def admit(self, now: int) -> bool:
+            calls.append(f"{self.name}.admit@{now}")
+            return self.ran
+
     background = CoverTasteBackground(
         _Lane("build", False),
         _Lane("judge", True),
@@ -14750,7 +14795,16 @@ def test_lane_one_runs_the_build_then_one_judgement_and_still_prepares() -> None
         _ScheduledPipeline(), clock=lambda: 41, background_wake=background.wake
     )
     assert _lane_run(supervisor, 1, 3) == 3
-    assert calls == ["build@41", "switch@41", "judge@41"] * 3
+    assert (
+        calls
+        == [
+            "switch.retire@41",
+            "build@41",
+            "switch.admit@41",
+            "judge@41",
+        ]
+        * 3
+    )
 
 
 def test_lane_one_contains_a_background_failure_and_continues() -> None:
@@ -14942,7 +14996,7 @@ def test_unread_items_become_named_works_that_could_not_finish(
         "Oversized work": "item_oversized",
     }
     assert (rows["Missing work"]["reason"], rows["Missing work"]["recovery"]) == (
-        "Audiobookshelf has no audio or ebook file for this book.",
+        "Audiobookshelf has no audio or ebook file for this work.",
         "Add its file in Audiobookshelf, then scan this library again.",
     )
 

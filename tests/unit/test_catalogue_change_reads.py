@@ -176,10 +176,12 @@ def test_second_scan_of_an_unchanged_library_reads_only_the_list(
 ) -> None:
     service = FakeAudiobookshelf(1_000)
     first = _scan(service, repository, START)
-    assert len(service.requests) == 1 + 10 + 1_000
+    # The libraries list, ten full list pages and the short page that ends
+    # the list (#2621), then every item's detail.
+    assert len(service.requests) == 1 + 11 + 1_000
     second = _scan(service, repository, START + 300)
-    # The libraries list and ten list pages; no item's detail.
-    assert len(service.requests) == 11
+    # The libraries list and the eleven list pages; no item's detail.
+    assert len(service.requests) == 12
     assert service.detail_requests() == []
     assert second == first
     assert {entry.read_at for entry in second.values()} == {START}

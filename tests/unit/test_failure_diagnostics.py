@@ -12,12 +12,14 @@ from mechanical_librarian.application.failure_diagnostics import (
     FailureStage,
     emit_cover_download_fault,
     emit_reviewer_answer_fault,
+    emit_upgrade_waiting,
     provider_attempt_diagnostics,
     provider_result_diagnostics,
 )
 from mechanical_librarian.application.provider_evidence import (
     ProviderOperationalEvidence,
 )
+from mechanical_librarian.application.regenerate_derived import Waiting
 from mechanical_librarian.domain.metadata_report import (
     _PROVIDER_DIAGNOSTIC_STAGES,
     ClaimKind,
@@ -74,6 +76,7 @@ _PROVIDER_SIGNALS: dict[str, tuple[str, str | None]] = {
     "provider.graphql_errors": ("provider_declared_error", None),
     "provider.http": ("http_503", None),
     "provider.quota": ("http_429", None),
+    "provider.store_throttle": ("http_403_throttled", None),
     "provider.no_match": ("none", "no_match"),
     "provider.response_malformed": ("response_malformed", None),
     "provider.response_oversized": ("response_oversized", None),
@@ -103,6 +106,11 @@ _EXPECTED_PROVIDER_MAPPINGS: dict[
         FailureStage.RESPONSE,
     ),
     "provider.quota": (
+        FailureCategory.QUOTA_RATE_LIMIT,
+        FailureComponent.PROVIDER,
+        FailureStage.RESPONSE,
+    ),
+    "provider.store_throttle": (
         FailureCategory.QUOTA_RATE_LIMIT,
         FailureComponent.PROVIDER,
         FailureStage.RESPONSE,
@@ -808,6 +816,41 @@ def test_an_unbounded_duration_names_no_milliseconds_and_keeps_the_event(
     assert (None, 86_400_000) == (event["elapsed_ms"], event["deadline_ms"])
 
 
+def test_a_throttled_403_is_a_throttle_event_that_keeps_its_status() -> None:
+    """An iTunes 403 is a throttle (#2300); its event still says 403."""
+    from mechanical_librarian.application.failure_diagnostics import (
+        provider_dispatch_events,
+    )
+    from mechanical_librarian.application.provider_evidence import (
+        ProviderAttemptRecord,
+    )
+
+    (event,) = provider_dispatch_events(
+        adapter="itunes_search",
+        provider="store",
+        item_ref="item-" + "0" * 16,
+        phase="discovery",
+        lanes=(),
+        observation=None,
+        evidence=ProviderOperationalEvidence(
+            attempt_records=(
+                ProviderAttemptRecord(
+                    "store", 1, "http_403_throttled", 1.0, 0.1, "retry"
+                ),
+            )
+        ),
+        audio=False,
+        elapsed_seconds=1.0,
+        deadline_seconds=20.0,
+        deadline_kind="provider_share",
+    )
+    assert ("provider_throttled", "quota_rate_limit", 403) == (
+        event["event"],
+        event["outcome_class"],
+        event["http_status"],
+    )
+
+
 def test_retained_refused_answers_leave_failure_diagnostics_unchanged() -> None:
     """Diagnostics carry counts only (#1355): a kept refused answer adds none."""
     plain = _no_match_observation(0, 3)
@@ -903,3 +946,24 @@ def test_a_cover_download_fault_outside_its_vocabulary_names_nothing(
         "level": "warning",
         "store_fault": None,
     }
+
+
+@pytest.mark.parametrize(
+    "reason", list(Waiting), ids=[reason.value for reason in Waiting]
+)
+def test_every_waiting_reason_is_in_the_upgrade_waiting_vocabulary(
+    reason: Waiting, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each reason a start waits for, a pending reset included (#2156), is
+    logged by its own word."""
+    emit_upgrade_waiting(reason.value)
+    (line,) = capsys.readouterr().err.splitlines()
+    assert json.loads(line) == {"event": "upgrade_waiting", "reason": reason.value}
+
+
+def test_an_upgrade_waiting_reason_outside_its_vocabulary_names_nothing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    emit_upgrade_waiting("/data/application.sqlite3")
+    (line,) = capsys.readouterr().err.splitlines()
+    assert json.loads(line) == {"event": "upgrade_waiting", "reason": None}

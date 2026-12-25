@@ -7,7 +7,7 @@
 - Amends: none
 - Supersedes: none
 - Superseded by: none
-- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer)
+- Amended by: #2245 (writes that stopped; accepted 2026-12-16, the owner's own answer), #2711 (writes that keep failing; accepted 2026-12-25, the owner's own answer)
 
 ## Context
 
@@ -58,6 +58,7 @@ the product sends nothing.
      for no more tries, a description whose formatting can't be written, or a
      cover whose write failed, waits for Try again in Activity or for the
      field to be chosen again (#2245);
+   - the write worker's passes have failed for 30 minutes with nothing written on an error the worker does not expect, never an Audiobookshelf outage or retry, in practice a database or disk Mechanical Librarian can't use: the worker still tries every few seconds and the first pass that completes, or that applies or settles a write even if it then fails, clears it, but a fault that has lasted that long is treated as the owner's to fix. A pass that applies or settles a write before it fails starts the 30 minutes over from that failure. The report is held in memory, so a restart clears it and the 30 minutes start again if the fault is still there (#2711);
    - the upgrade waiting page, whatever its reason.
 
    Not counted: anything that retries by itself (outages, throttling,
@@ -67,6 +68,9 @@ the product sends nothing.
    owner, consent not given, fields held by the owner); and review work (books and fields waiting for
    the owner's decision, including a field asked again because its value
    changed). The signed-in status and the endpoint below use the same rule.
+   The write worker fault above is the one exception: it retries by itself,
+   but once it has lasted 30 minutes with nothing written it counts until a
+   pass completes or a write is applied or settled (#2711).
 
 2. **`GET /health/owner`.** Credential-free, exempt from the origin check
    like `/health/live` and `/health/ready`, not in the API schema. It
@@ -98,7 +102,7 @@ the product sends nothing.
    list cannot hide an owner stop. Since #2245 a write being tried again is
    `automatic_recovery`/`write_retry`, a stopped one is
    `owner_action_required`/`write_stopped`, and the `service_incompatibility`
-   kind is gone, since its cases are now tried again.
+   kind is gone, since its cases are now tried again. Since #2711 the status is operational-status-v5: writes that keep failing are owner_action_required/write_failing with the runtime scope.
 
 ## Consequences
 
@@ -163,3 +167,40 @@ would be `needs_owner` almost always and a monitor would be ignored.
 - An integration test on real stores: a book failed on a refused setting
   answers `needs_owner`, Scan now answers `ok`, and a book failed for a
   temporary reason answers `ok`.
+- `tests/unit/test_continuous_write_loop_failures.py`, `tests/unit/test_operations.py` and `tests/integration/test_owner_health.py` (#2711): 30 minutes of unexpected pass failures with nothing written, a database another connection keeps locked included, answer `needs_owner` and set Activity's `writes_failing`; the first completed pass clears both, and so does a write that lands in a pass that then fails; a failure after a pass that wrote starts a new run; a lock that clears sooner, an expected failure and an Audiobookshelf outage stay quiet.
+
+## Amendment: a refused source counts while a lookup waits (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "a metadata source whose key, permission or setting was refused,
+or whose lookups ended with books still waiting, waits for Retry now" in
+decision 1. A refused source counts only while at least one of its lookups
+waits on it, as the second half already says for lookups that ended. With none
+waiting it does not make the monitor report `needs_owner`.
+
+This has been so since the monitor was built (#2209, 2026-12-15). The record
+changes because the rule above it counts a condition only when it stops some
+unattended work, and a refused source with nothing waiting stops none. No
+owner decision was found on record before 2026-12-24.
+
+## Amendment note: decisions 1 and 5 edited in place for #2245 (2026-12-16)
+
+This note records history and changes nothing. #2266 added stopped writes to
+the reasons counted in decision 1 and "writes still being tried again" to those
+not counted. In decision 5 it changed `operational-status-v3` to
+`operational-status-v4` and added the sentence that begins "Since #2245". It
+also removed the deferred item that said a write that stopped for good "is not
+counted until what clears it is decided". The owner's acceptance of 2026-12-16
+is on the "Amended by" line above and in #2266.
+
+## Amendment note: decisions 1 and 5 edited in place for #2711 (2026-12-25)
+
+This note records history and changes nothing. #2743 added writes that keep
+failing to the reasons counted in decision 1, with the sentence that makes them
+the one exception among work that is tried again. In decision 5 it added the
+sentence that begins "Since #2711", which names `operational-status-v5`. The
+owner's acceptance of 2026-12-25 is on the "Amended by" line above and in
+#2711. A second review corrected the counting before merge: the 30 minutes
+count only passes that failed with no write landing, a write that lands ends a
+report, and a restart clears it.

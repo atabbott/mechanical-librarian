@@ -66,6 +66,8 @@ _SERIES = ("Saltmarsh Chronicles",)
         # the trailing noun first, then the article and the noun.
         ("A Saltmarsh Chronicles Novel, 4", _SERIES),
         ("Book 2 of the Saltmarsh Chronicles, Part 1", _SERIES),
+        ("A Saltmarsh Chronicles 4 Novel", _SERIES),
+        ("Saltmarsh Chronicles; 4", _SERIES),
         # A series whose own name ends in a frame word is matched before
         # that word could be removed as framing.
         ("Saltmarsh Story", ("Saltmarsh Story",)),

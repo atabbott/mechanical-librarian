@@ -244,7 +244,7 @@ def test_every_runtime_pin_is_looked_up_where_its_image_pin_is() -> None:
     "tool,manifest_pattern,docker_count",
     [
         ("node", r'^\s+node-version: "(\d+\.\d+\.\d+)"$', 1),
-        ("python", r'^\s+python-version: "(\d+\.\d+\.\d+)"$', 2),
+        ("python", r'^\s+python-version: "(\d+\.\d+\.\d+)"$', 3),
         ("uv", r'^\s+version: "(\d+\.\d+\.\d+)"$', 1),
     ],
 )
@@ -254,7 +254,7 @@ def test_native_managed_toolchain_declarations_agree(
     workflow = (ROOT / ".github/workflows/public-gate.yml").read_text()
     workflow_pins = re.findall(manifest_pattern, workflow, re.MULTILINE)
     # `container-lifecycle` installs Python and uv but builds no frontend.
-    assert len(workflow_pins) == {"node": 7, "python": 8, "uv": 8}[tool]
+    assert len(workflow_pins) == {"node": 8, "python": 9, "uv": 9}[tool]
     prefix = "ghcr.io/astral-sh/uv" if tool == "uv" else tool
     docker_pins = re.findall(
         re.escape(prefix) + r":(\d+\.\d+\.\d+)", (ROOT / "Dockerfile").read_text()
@@ -283,7 +283,8 @@ def test_uv_python_pin_is_the_image_python_minor_version() -> None:
         (ROOT / "Dockerfile").read_text(),
         re.MULTILINE,
     )
-    assert len(images) == 2
+    # The build, notices and final stages.
+    assert len(images) == 3
     assert set(images) == {pin.strip()}
     requires = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
         "requires-python"
@@ -369,7 +370,7 @@ def test_ffmpeg_release_tags_read_as_versions() -> None:
         assert found is not None and found["currentValue"] == version
 
 
-@pytest.mark.parametrize("index", range(7))
+@pytest.mark.parametrize("index", range(8))
 def test_workflow_npm_install_expands_the_actual_manifest_pin(index: int) -> None:
     commands = [
         line.strip().removeprefix("run: ")
@@ -378,7 +379,7 @@ def test_workflow_npm_install_expands_the_actual_manifest_pin(index: int) -> Non
         .splitlines()
         if "run: npm install --global" in line
     ]
-    assert len(commands) == 7
+    assert len(commands) == 8
     # Intercept only installation; the workflow's shell and Node expression run.
     result = subprocess.check_output(
         ["sh", "-eu", "-c", 'npm() { printf "%s\\n" "$@"; }; ' + commands[index]],

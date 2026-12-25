@@ -32,6 +32,7 @@ from mechanical_librarian.adapters.persistence.cover_downloads import (
     SQLiteCoverDownloadStore,
     open_cover_download_store,
 )
+from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.provider_recovery import (
     ProviderRecoveryStoreError,
     SQLiteProviderRecoveryStore,
@@ -71,6 +72,11 @@ DAY = 86400
 REFUSED = (CatalogueError, ProviderRecoveryStoreError, MetadataReportError, OSError)
 # The provider-response, reviewer-answer and cover-download stores (#2244).
 CACHES = [store for store in PATHS if store not in COPIED]
+# Each store's own refusal; every other store's is a `MetadataReportError`.
+_REFUSAL: dict[str, type[Exception]] = {
+    "catalogue": CatalogueError,
+    "provider_recovery": ProviderRecoveryStoreError,
+}
 
 
 def _open(store: str, path: Path) -> None:
@@ -147,6 +153,18 @@ def test_a_healthy_store_of_another_schema_is_set_aside_and_replaced(
     assert not path.exists()
     assert _events(capsys) == [{"event": "store_set_aside", "store": store}]
     _open(store, path)
+
+
+def test_a_catalogue_others_may_read_and_run_is_set_aside(tmp_path: Path) -> None:
+    """Its opener admits any mode but one others may write, so a volume that
+    shows every file as `0755` is upgraded as any other is."""
+    data = _volume(tmp_path)
+    _build(data, "catalogue", "exact").chmod(0o755)
+    _open("catalogue", data / PATHS["catalogue"])
+    (data / PATHS["catalogue"]).unlink()
+    _build(data, "catalogue", "earlier").chmod(0o755)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert os.listdir(data / "set-aside") == [f"catalogue-{STAMP}"]
 
 
 @pytest.mark.parametrize("store", list(PATHS))
@@ -229,6 +247,36 @@ def test_any_other_store_is_left_for_its_opener_unchanged(
     if spoil is not _foreign_owner:
         with pytest.raises(REFUSED):
             _open(store, path)
+
+
+@pytest.mark.parametrize("store", list(PATHS))
+def test_a_store_whose_schema_text_is_not_utf8_is_left_and_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str
+) -> None:
+    """One damaged bit in the schema's own text: SQLite can no longer read
+    the schema, and its complaint quotes bytes that are not UTF-8."""
+    data = _volume(tmp_path)
+    path = _build(data, store, "exact")
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA journal_mode=DELETE")
+    (statement,) = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid DESC"
+    ).fetchone()
+    connection.close()
+    content = bytearray(path.read_bytes())
+    content[content.index(statement.encode()) + len("CREATE ") + 1] ^= 0x80
+    path.write_bytes(bytes(content))
+    before = _snapshot(data)
+
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+    assert _events(capsys) == []
+    # Its opener refuses it as it refuses any damage it can read: a cache's
+    # refusal degrades the server to live requests, any other store's is the
+    # refusal Upgrades documents for it.
+    with pytest.raises(_REFUSAL.get(store, MetadataReportError)):
+        _open(store, path)
+    assert _snapshot(data) == before
 
 
 # A table of each store's file with a CHECK constraint: one row fails it, one
@@ -315,6 +363,58 @@ def test_a_private_store_not_in_rollback_journal_mode_is_left(
     connection.close()
     before = _snapshot(data)
     assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+
+
+def test_a_session_store_in_another_journal_mode_is_left_with_its_journal(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    path = _build(data, "review_sessions", "earlier")
+    connection = sqlite3.connect(path, isolation_level=None)
+    assert connection.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+    connection.close()
+    Path(f"{path}-journal").touch(mode=0o600)
+    before = _snapshot(data)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+
+
+@pytest.mark.parametrize("store", COPIED)
+def test_a_journaled_store_naming_a_table_that_is_not_utf8_is_left(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], store: str
+) -> None:
+    """SQLite reads the schema but Python cannot decode the name: the start
+    goes on, and the store and its journal stay for the opener."""
+    data = _volume(tmp_path)
+    path = _build(data, store, "earlier")
+    connection = sqlite3.connect(path, isolation_level=None)
+    connection.execute("PRAGMA journal_mode=DELETE")
+    connection.execute("CREATE TABLE marked_table(value TEXT)")
+    connection.close()
+    path.write_bytes(path.read_bytes().replace(b"marked_table", b"marked_tabl\xff"))
+    Path(f"{path}-journal").touch(mode=0o600)
+    before = _snapshot(data)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert _snapshot(data) == before
+    assert _events(capsys) == []
+
+
+def test_a_store_whose_journal_cannot_be_checked_is_left(tmp_path: Path) -> None:
+    """The file beside it may be a journal, so the store alone decides
+    nothing."""
+    data = _volume(tmp_path)
+    path = _build(data, "catalogue", "earlier")
+    before = _snapshot(data)
+    lstat = os.lstat
+
+    def fails(name: object, *arguments: object, **keywords: object) -> os.stat_result:
+        if str(name) == f"{path}-journal":
+            raise OSError(errno.EIO, "failed")
+        return lstat(name, *arguments, **keywords)  # type: ignore[arg-type]
+
+    with patch.object(store_set_aside.os, "lstat", side_effect=fails):
+        assert set_aside_stores(data, clock=lambda: NOW) is None
     assert _snapshot(data) == before
 
 
@@ -713,6 +813,8 @@ def test_a_held_volume_lock_shows_in_use_and_moves_nothing(
 ) -> None:
     data = _volume(tmp_path)
     _build(data, "catalogue", "earlier")
+    # A database another process may still be making.
+    _own_file(data / _UNFINISHED)
     before = _snapshot(data)
     holder = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -792,6 +894,33 @@ def test_a_move_that_fails_after_moving_a_file_shows_set_aside_unfinished(
     assert set_aside_stores(data, clock=lambda: NOW + 5) is None
     assert os.listdir(data / "set-aside") == [f"catalogue-{STAMP}"]
     assert sorted(os.listdir(data)) == ["private", "set-aside"]
+
+
+def test_a_move_that_fails_beside_an_unreadable_folder_shows_set_aside_unfinished(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Whether a file already moved cannot be read, so no store opens."""
+    data = _volume(tmp_path)
+    path = data / "catalogue.sqlite3"
+    _earlier_catalogue_in_wal(path)
+    rename = os.rename
+    renamed: list[object] = []
+
+    def second_fails(*arguments: object, **keywords: object) -> None:
+        if renamed:
+            raise OSError(errno.EIO, "failed")
+        renamed.append(arguments)
+        rename(*arguments, **keywords)  # type: ignore[arg-type]
+
+    with (
+        patch.object(store_set_aside.os, "rename", side_effect=second_fails),
+        patch.object(Path, "iterdir", side_effect=OSError(errno.EIO, "failed")),
+    ):
+        assert set_aside_stores(data, clock=lambda: NOW) is Waiting.SET_ASIDE_UNFINISHED
+    assert not path.exists()
+    assert _events(capsys) == [
+        {"event": "upgrade_waiting", "reason": "set_aside_unfinished"}
+    ]
 
 
 def test_an_unsynced_last_rename_shows_set_aside_unfinished(
@@ -878,6 +1007,28 @@ def _same(synced: list[os.stat_result], paths: list[Path]) -> bool:
         os.path.samestat(information, os.stat(path))
         for information, path in zip(synced, paths, strict=True)
     )
+
+
+def test_an_earlier_move_is_synced_on_a_volume_without_a_private_folder(
+    tmp_path: Path,
+) -> None:
+    """The volume itself is synced too, so the catalogue's move is durable
+    before a fresh one is made."""
+    data = _volume(tmp_path)
+    _build(data, "catalogue", "earlier")
+    (data / "private").rmdir()
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    synced: list[os.stat_result] = []
+    fsync = os.fsync
+
+    def recorded(descriptor: int) -> None:
+        synced.append(os.fstat(descriptor))
+        fsync(descriptor)
+
+    with patch.object(store_set_aside.os, "fsync", side_effect=recorded):
+        assert set_aside_stores(data, clock=lambda: NOW + 5) is None
+    final = data / "set-aside" / f"catalogue-{STAMP}"
+    assert _same(synced, [final, data / "set-aside", data])
 
 
 @pytest.mark.parametrize("failing", ["listdir", "open"])
@@ -1200,6 +1351,140 @@ def test_a_check_copy_left_by_the_catalogue_open_is_removed(tmp_path: Path) -> N
     assert (elsewhere / "file").read_bytes() == b"x"
 
 
+_UNFINISHED = f".metadata-report-creation-{'0a' * 16}.sqlite"
+
+
+def _own_file(path: Path) -> None:
+    path.write_bytes(b"x")
+    path.chmod(0o600)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        (_UNFINISHED,),
+        (f"{_UNFINISHED}-journal",),
+        (_UNFINISHED, f"{_UNFINISHED}-journal"),
+    ],
+    ids=["database", "journal", "both"],
+)
+def test_what_a_stopped_database_creation_left_is_removed(
+    tmp_path: Path, names: tuple[str, ...]
+) -> None:
+    data = _volume(tmp_path)
+    for name in names:
+        _own_file(data / name)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert os.listdir(data) == ["private"]
+
+
+def _group_readable(path: Path) -> None:
+    _own_file(path)
+    path.chmod(0o640)
+
+
+def _read_only(path: Path) -> None:
+    _own_file(path)
+    path.chmod(0o400)
+
+
+def _symbolic_link(path: Path) -> None:
+    _own_file(path.parent / "private" / "file")
+    path.symlink_to(path.parent / "private" / "file")
+
+
+def _two_links(path: Path) -> None:
+    _own_file(path)
+    os.link(path, path.parent / "private" / "file")
+
+
+def _folder(path: Path) -> None:
+    path.mkdir(mode=0o600)
+
+
+def _pipe(path: Path) -> None:
+    os.mkfifo(path, 0o600)
+
+
+@pytest.mark.parametrize(
+    ("name", "make"),
+    [
+        (_UNFINISHED, _group_readable),
+        (_UNFINISHED, _read_only),
+        (_UNFINISHED, _symbolic_link),
+        (_UNFINISHED, _two_links),
+        (_UNFINISHED, _folder),
+        (_UNFINISHED, _pipe),
+        (f"{_UNFINISHED}-journal", _group_readable),
+        (_UNFINISHED.replace("0a", "0A"), _own_file),
+        (_UNFINISHED.replace("0a0a", "0a", 1), _own_file),
+        (f"{_UNFINISHED}-wal", _own_file),
+        (f"{_UNFINISHED}\n", _own_file),
+        (f"x{_UNFINISHED}", _own_file),
+        (_UNFINISHED.replace("creation", "binding"), _own_file),
+        (_UNFINISHED.replace("creation", "recovery"), _own_file),
+        ("application.sqlite3", _own_file),
+    ],
+)
+def test_any_other_file_a_database_creation_did_not_leave_stays(
+    tmp_path: Path, name: str, make: Callable[[Path], None]
+) -> None:
+    data = _volume(tmp_path)
+    make(data / name)
+    before = (data / name).lstat()
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    after = (data / name).lstat()
+    assert (after.st_ino, after.st_mode) == (before.st_ino, before.st_mode)
+    assert sorted(os.listdir(data)) == sorted([name, "private"])
+
+
+def test_an_unfinished_database_of_another_user_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = _volume(tmp_path)
+    _own_file(data / _UNFINISHED)
+    monkeypatch.setattr(os, "geteuid", lambda: data.stat().st_uid + 1)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert (data / _UNFINISHED).exists()
+
+
+def test_clearing_an_unfinished_database_leaves_the_real_one_unchanged(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    path = data / "application.sqlite3"
+    open_repository(path).close()
+    before = (path.stat().st_ino, path.read_bytes())
+    _own_file(data / _UNFINISHED)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert (path.stat().st_ino, path.read_bytes()) == before
+    assert sorted(os.listdir(data)) == [path.name, "private"]
+
+
+def test_the_second_name_a_stopped_move_left_on_the_real_one_is_removed(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    path = data / "application.sqlite3"
+    open_repository(path).close()
+    before = (path.stat().st_ino, path.read_bytes())
+    os.link(path, data / _UNFINISHED)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert (path.stat().st_ino, path.read_bytes()) == before
+    assert sorted(os.listdir(data)) == [path.name, "private"]
+
+
+def test_a_second_name_of_another_file_stays_beside_the_real_one(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    path = data / "application.sqlite3"
+    open_repository(path).close()
+    _two_links(data / _UNFINISHED)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert sorted(os.listdir(data)) == sorted([_UNFINISHED, path.name, "private"])
+
+
 def test_the_journal_applied_copy_decides_not_the_live_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1380,6 +1665,34 @@ def test_an_interrupted_move_missing_a_recorded_file_waits(
     _earlier_catalogue_in_wal(path)
     _killed_after(data, 1)
     Path(f"{path}-wal").unlink()
+    before = _snapshot(data)
+
+    assert (
+        set_aside_stores(data, clock=lambda: NOW + 60) is Waiting.SET_ASIDE_UNFINISHED
+    )
+
+    assert _snapshot(data) == before
+    assert _events(capsys) == [
+        {"event": "upgrade_waiting", "reason": "set_aside_unfinished"}
+    ]
+
+
+@pytest.mark.parametrize("case", ["unreadable_record", "unrecorded_file"])
+def test_an_interrupted_move_its_record_does_not_account_for_waits(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    """A record cut short, or one that does not name a file in the partial
+    folder, cannot say what the move took: nothing changes, and the start
+    waits."""
+    data = _volume(tmp_path)
+    path = data / "catalogue.sqlite3"
+    _earlier_catalogue_in_wal(path)
+    _killed_after(data, 1)
+    partial = data / "set-aside" / f".catalogue-{STAMP}.partial"
+    if case == "unreadable_record":
+        (partial / ".origin").write_text("- 1")
+    else:
+        (partial / "catalogue.sqlite3-journal").touch(mode=0o600)
     before = _snapshot(data)
 
     assert (

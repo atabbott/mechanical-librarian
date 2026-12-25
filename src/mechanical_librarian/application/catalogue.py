@@ -54,7 +54,12 @@ _LIBRARY_ERROR_MESSAGES = {
 UNREAD_CODES = frozenset(("no_media", "unreadable", "oversized", "changed"))
 # The title a listed item is catalogued under when the service gives none
 # usable; it names no work, so no two such items are the same one (#1342).
-UNTITLED_CATALOGUE_TITLE = "Untitled item requiring attention"
+UNTITLED_CATALOGUE_TITLE = "Untitled work"
+# A row catalogued before the placeholder was reworded holds the former one
+# until its library's next completed scan replaces the row (#2424).
+UNTITLED_CATALOGUE_TITLES = frozenset(
+    (UNTITLED_CATALOGUE_TITLE, "Untitled item requiring attention")
+)
 # A scan reuses an entry whose list row is unchanged (#2373), but reads every
 # entry's detail again at least this often: Audiobookshelf can change what an
 # entry is built from with no change to its list row, as reordering its tracks
@@ -313,7 +318,7 @@ class RefreshCurrentCatalogue:
                     )
                 )
             return self._repository.publish(fingerprint, tuple(entries))
-        except Exception as error:
+        except BaseException as error:
             # Cleanup only. The refresh lock is held across the reader and the
             # publish, neither of which declares an error type, and any failure
             # whatsoever must release it or no later refresh can start. The
@@ -382,7 +387,7 @@ class RefreshCurrentCatalogue:
                     read_at=now,
                 )
             return self._repository.publish(fingerprint, retained + discovered)
-        except Exception as error:
+        except BaseException as error:
             # Same held refresh lock and the same cleanup-only contract as
             # ``refresh``: release it on every failure, note a release that
             # itself fails on the original, then re-raise unchanged.
@@ -432,6 +437,7 @@ class RefreshCurrentCatalogue:
 
 __all__ = [
     "UNTITLED_CATALOGUE_TITLE",
+    "UNTITLED_CATALOGUE_TITLES",
     "CatalogueBusyError",
     "CatalogueEntry",
     "CatalogueError",

@@ -439,7 +439,7 @@ describe('names entry', () => {
   it.each([
     [
       'owner_value_invalid',
-      'These names can’t be recorded. Enter up to 32 different names, one per line, with no links or file paths.',
+      'These names cannot be recorded. Enter up to 32 different names, one per line, with no links or file paths.',
     ],
     ['owner_value_unchanged', 'Those are already the current names.'],
     ['owner_value_required', 'Enter at least one author.'],
@@ -535,7 +535,7 @@ describe('a clear in History and the recorded outcome', () => {
 })
 
 describe('keeping an empty value on the case that wrote it', () => {
-  it('says a field that can’t be emptied stays as written', async () => {
+  it('says a field that cannot be emptied stays as written', async () => {
     const user = userEvent.setup()
     const isbn: Field = {
       ...base,
@@ -556,7 +556,7 @@ describe('keeping an empty value on the case that wrote it', () => {
     expect(sent(http)[0]).toMatchObject({ outcome: 'keep_current', destination: 'isbn' })
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent(
-        'The ISBN can’t be emptied. Choose a new value.',
+        'The ISBN cannot be emptied. Choose a new value.',
       ),
     )
   })
@@ -564,7 +564,7 @@ describe('keeping an empty value on the case that wrote it', () => {
 
 describe('a description this case wrote over formatting (#1424)', () => {
   const FORMATTED =
-    'The earlier description has a link or formatting Mechanical Librarian can’t write, so restore it in Audiobookshelf.'
+    'The earlier description has a link or formatting Mechanical Librarian cannot write, so restore it in Audiobookshelf.'
   const over = (rest: Partial<Field> = {}): Field => ({
     ...base,
     destination: 'description',
@@ -894,11 +894,11 @@ describe('the keep card on a field this case wrote (#1523)', () => {
       const heading = await screen.findByRole('heading', { name: 'ISBN' })
       const said = heading.parentElement?.querySelector('p')
       expect(said).toHaveTextContent(
-        'The ISBN was empty before your change, and it can’t be emptied.',
+        'The ISBN was empty before your change, and it cannot be emptied.',
       )
       expect(said).not.toHaveTextContent(/There was|this change/u)
       if (another)
-        expect(said).toHaveTextContent(/can’t be emptied\. You can choose another value\.$/u)
+        expect(said).toHaveTextContent(/cannot be emptied\. You can choose another value\.$/u)
       else expect(said).not.toHaveTextContent('You can choose another value.')
       expect(keepCardShown()).toBeNull()
     },
@@ -965,7 +965,7 @@ describe('the keep card on a field this case wrote (#1523)', () => {
     const http = owner(adviceWritten(`An earlier description. ${'It goes on. '.repeat(30)}`))
     renderRoute('/library?lens=all&preview=case-1&field=description', http)
     const advised = await screen.findByRole('radio', { name: /^Choose advised value:/u })
-    expect(advised).toHaveTextContent('Applied and verified')
+    expect(advised).toHaveTextContent('Written to your library and checked.')
     const card = screen.getByText('Before your change').closest('.current-choice-list')
     if (!(card instanceof HTMLElement)) throw new Error('the before-your-change card is required')
     expect(
@@ -985,7 +985,7 @@ describe('the keep card on a field this case wrote (#1523)', () => {
     await screen.findByRole('radio', { name: /^Choose advised value:/u })
     const heading = screen.getByRole('heading', { name: 'Description' })
     expect(heading.parentElement?.querySelector('p')).toHaveTextContent(
-      'The description was empty before your change, and it can’t be emptied.',
+      'The description was empty before your change, and it cannot be emptied.',
     )
     expect(keepCardShown()).toBeNull()
   })
@@ -1151,7 +1151,7 @@ describe('the keep card on a field this case wrote (#1523)', () => {
     )
     const heading = await screen.findByRole('heading', { name: 'Authors' })
     expect(heading.parentElement?.querySelector('p')).toHaveTextContent(
-      'The authors were empty before your change, and they can’t be emptied.',
+      'The authors were empty before your change, and they cannot be emptied.',
     )
   })
 })

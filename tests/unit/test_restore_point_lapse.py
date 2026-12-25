@@ -150,6 +150,16 @@ def test_the_first_check_runs_when_it_starts_and_it_stops_on_drain() -> None:
     assert calls == ["check"]
 
 
+def test_the_wait_for_the_day_never_keeps_a_stopping_process_alive() -> None:
+    restore = _lapse(lambda: False, _NOW + 3600)
+    restore.start()
+    try:
+        assert restore._thread is not None and restore._thread.daemon
+    finally:
+        restore.stop()
+    assert restore.join(10)
+
+
 def test_join_says_a_check_is_still_under_way() -> None:
     entered = threading.Event()
     release = threading.Event()

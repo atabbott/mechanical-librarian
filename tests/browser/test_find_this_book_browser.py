@@ -240,6 +240,7 @@ def _report(query: dict[str, list[str]], title: str) -> dict[str, Any]:
         "library": query["library"][0],
         "library_display_name": None,
         "media_health": [],
+        "sidecars_set_aside": [],
         "media_kind": "epub",
         "provider_evidence": [],
         "provider_evidence_truncated": False,
@@ -542,10 +543,19 @@ def test_a_case_work_and_a_not_matched_work_offer_find_this_book_and_could_not_f
         expect(_dialog(page)).to_have_count(0)
         expect(find).to_be_focused()
 
-        # A work that could not finish has no report, so no link to read.
-        asked: list[str] = []
-        page.on("request", lambda request: asked.append(request.url))
-        page.goto(_work_url(_COULD_NOT_FINISH))
+        # A work that could not finish offers no Find this book. Like any open
+        # work with no case it reads its own link in the background, to know
+        # when a case comes of it (#2219), and that read offers nothing either.
+        # It is awaited, so the page is checked after it, not before it lands.
+        with page.expect_response(
+            lambda r: (
+                urlsplit(r.url).path == "/api/v1/library/link"
+                and parse_qs(urlsplit(r.url).query)["item"]
+                == [_COULD_NOT_FINISH["item"]]
+            )
+        ) as followed:
+            page.goto(_work_url(_COULD_NOT_FINISH))
+        assert followed.value.request.headers["x-ml-work-class"] == "background"
         expect(
             page.get_by_role("heading", name="Catalogue-only work", exact=True)
         ).to_be_visible()
@@ -554,12 +564,6 @@ def test_a_case_work_and_a_not_matched_work_offer_find_this_book_and_could_not_f
         )
         expect(page.get_by_role("button", name="Find this book")).to_have_count(0)
         expect(_actions(page)).to_have_count(0)
-        assert not [
-            url
-            for url in asked
-            if urlsplit(url).path == "/api/v1/library/link"
-            and parse_qs(urlsplit(url).query)["item"] == [_COULD_NOT_FINISH["item"]]
-        ]
     finally:
         page.close()
 
@@ -899,6 +903,74 @@ def test_more_holds_history_and_answers_the_keyboard(browser: Browser) -> None:
         page.close()
 
 
+def _open_more(page: Page) -> dict[str, float]:
+    """Open More, check History can be read, and give the list's box."""
+    _actions(page).get_by_role("button", name="More for this work").click()
+    menu = page.locator(".work-more-list")
+    expect(menu.get_by_role("link", name="History", exact=True)).to_be_visible()
+    box = menu.bounding_box()
+    assert box is not None
+    page.keyboard.press("Escape")
+    return cast("dict[str, float]", box)
+
+
+@pytest.mark.parametrize("width", [320, 390, 430])
+def test_more_stays_on_screen_with_text_at_200_percent(
+    browser: Browser, width: int
+) -> None:
+    """The open menu lies wholly on a phone's screen at twice the text size,
+    wherever More sits in the wrapped row, and is the width it always was at
+    the usual size (#2353, WCAG 1.4.4 and 1.4.10)."""
+    served = _Served()
+    page = _page(browser, served, width=width, height=700)
+    try:
+        _open_case(page)
+        usual = _open_more(page)
+        assert usual["width"] == pytest.approx(192, abs=0.5), usual
+        assert usual["x"] >= 0 and usual["x"] + usual["width"] <= width, usual
+        set_root_text(page, "200%")
+        enlarged = _open_more(page)
+        assert enlarged["x"] >= 0, enlarged
+        assert enlarged["x"] + enlarged["width"] <= width, enlarged
+    finally:
+        page.close()
+
+
+# Whether the list's own left and right edges are what is painted: a box alone would
+# not show that an ancestor cuts the list off.
+_LIST_EDGES_PAINTED = """list => {
+  const box = list.getBoundingClientRect()
+  const at = (x, y) => list.contains(document.elementFromPoint(x, y))
+  const y = box.top + box.height / 2
+  return at(box.left + 0.5, y) && at(box.right - 0.5, y)
+}"""
+
+
+@pytest.mark.parametrize("width", [390, 800])
+def test_more_stays_on_screen_on_a_work_with_no_find_this_book(
+    browser: Browser, width: int
+) -> None:
+    """With no Find this book the row is Evidence and More, and More sits near
+    the left edge: its list still opens on screen and whole, also where the
+    workspace cuts off what lies outside it (#2353)."""
+    served = _Served(view=_view(offered=False))
+    page = _page(browser, served, width=width, height=700)
+    try:
+        _open_case(page)
+        expect(
+            _actions(page).get_by_role("button", name="Find this book")
+        ).to_have_count(0)
+        _actions(page).get_by_role("button", name="More for this work").click()
+        menu = page.locator(".work-more-list")
+        expect(menu.get_by_role("link", name="History", exact=True)).to_be_visible()
+        box = menu.bounding_box()
+        assert box is not None
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width, box
+        assert menu.evaluate(_LIST_EDGES_PAINTED), box
+    finally:
+        page.close()
+
+
 _UNDER_CHOICES_IN_VIEW = """notice => {
   const box = notice.getBoundingClientRect()
   return {
@@ -932,7 +1004,8 @@ def test_a_decision_refused_because_the_link_changed_says_so(
         }
         # One send, never repeated on its own.
         assert len(served.writes) == 1
-        expect(page.get_by_text("Your choice")).to_have_count(0)
+        # Case-sensitive: the field's reason says it "needs your choice".
+        expect(page.get_by_text(re.compile("Your choice"))).to_have_count(0)
         assert page.evaluate(_NO_SIDEWAYS_SCROLL)
     finally:
         page.close()

@@ -28,7 +28,11 @@
   while the server's own open still refuses them; its
   [kept-answers amendment](0108-ledger-and-derived-state.md#amendment-kept-answers-set-aside-on-start-2244)
   (#2244, accepted) adds the provider-response, reviewer-answer and
-  cover-download databases
+  cover-download databases;
+  [ADR-0103](0103-keep-the-library-visit-on-the-server.md),
+  [ADR-0104](0104-owner-identity-links.md) and
+  [ADR-0105](0105-going-back-after-a-write.md) (each accepted 2026-12-07: one
+  more clean rebuild)
 
 ## Context
 
@@ -763,5 +767,5 @@ source fingerprint, so no work is prepared again. A `catalogue-v5` database is
 refused, and the container moves it aside as it starts; the next scan reads
 every item into a fresh one. The same issue moves the scan interval's default
 to 300 seconds, which the owner settings schema names, so the application
-database takes ledger format 8 through a step that changes no row: a saved
+database takes ledger format 9 through a step that changes no row: a saved
 interval is kept. Every report, proposal and decision version is unchanged.

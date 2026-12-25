@@ -13,9 +13,13 @@ from mechanical_librarian.application.review_web import (
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
+    FieldState,
     LocalClaim,
     MetadataReport,
+    ProviderObservation,
     TargetDestination,
+    TargetField,
+    TargetFieldState,
 )
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
@@ -30,6 +34,7 @@ from mechanical_librarian.domain.provider_value_language import (
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.proposal_evidence import (
     _claim,
+    _fields,
     _provider,
     _report,
     consensus_local_title,
@@ -197,11 +202,12 @@ def test_an_open_library_edition_naming_the_work_language_too_is_kept():
     )
 
 
-def _language(value: str) -> LocalClaim:
+def _language(value: str, *, valid: bool = True) -> LocalClaim:
     return LocalClaim.create(
         kind=ClaimKind.LANGUAGE,
         observed=value,
-        canonical=value,
+        canonical=value if valid else None,
+        state=FieldState.VALID if valid else FieldState.UNSUPPORTED,
         excerpt=value,
         scope=ClaimScope.EDITION,
         basis="package_metadata",
@@ -209,6 +215,59 @@ def _language(value: str) -> LocalClaim:
         checksum="not_applicable",
         applicability_basis="not_applicable",
     )
+
+
+@pytest.mark.parametrize(
+    ("package", "target", "established"),
+    (
+        ((), None, {("fr", None)}),
+        ((), "en", {("en", None)}),
+        ((), "mul", set()),
+        ((_language("mul"),), None, set()),
+        ((_language("unreadable", valid=False),), "en", {("en", None)}),
+    ),
+    ids=(
+        "providers_agree",
+        "target_value",
+        "target_multiple",
+        "package_multiple",
+        "package_unreadable",
+    ),
+)
+def test_a_work_states_its_own_language_before_its_providers_do(
+    package, target, established
+):
+    # Two providers agree on French; the work's own word comes first, and a
+    # work in several languages has none for a value to contradict.
+    report = _report(
+        fields=_fields()
+        if target is None
+        else _fields(
+            language=TargetField(
+                TargetDestination.LANGUAGE, TargetFieldState.VALUE, target
+            )
+        ),
+        local_claims=package,
+        providers=tuple(
+            _provider(
+                name,
+                f"{name}-1",
+                (
+                    _claim(
+                        name,
+                        f"{name}-1",
+                        ClaimKind.LANGUAGE,
+                        "fre",
+                        scope=ClaimScope.EDITION,
+                    ),
+                ),
+                authority=name,
+            )
+            for name in ("hardcover", "open_library")
+        ),
+    )
+
+    assert established_work_languages(report) == established
 
 
 def _synopsis(language: str | None, local: str | None) -> ProposalResult:
@@ -293,6 +352,8 @@ def test_an_open_library_description_is_kept_without_a_contradiction(language, l
         ("1984", (), {("en", None)}, None),
         ("Example", ("mul",), {("en", None)}, None),
         ("Example", ("zxx",), {("en", None)}, None),
+        ("Пример", (), {("sr", "Latn")}, "value_script_contradicted"),
+        ("Example", ("fre",), set(), None),
     ),
     ids=(
         "cyrillic",
@@ -304,6 +365,8 @@ def test_an_open_library_description_is_kept_without_a_contradiction(language, l
         "no_letters",
         "edition_multiple",
         "edition_no_language",
+        "cyrillic_serbian_latin_work",
+        "french_unknown_work",
     ),
 )
 def test_closed_reasons(value, stated, established, reason):
@@ -537,7 +600,7 @@ def test_a_lone_candidate_for_an_empty_field_names_the_unoffered_dissent(
     }
 
     assert expected is _lone_candidate_for_empty(field)
-    assert "isn\u2019t offered" in _UNOFFERED_DISSENT_TEXT
+    assert "is not offered" in _UNOFFERED_DISSENT_TEXT
 
 
 def test_a_left_out_title_keeps_its_title_and_series_duplication_veto():
@@ -590,6 +653,15 @@ def test_a_left_out_title_keeps_its_title_and_series_duplication_veto():
         results[TargetDestination.SERIES].reasons,
     )
     assert "Пример" not in _offered(results[TargetDestination.TITLE])
+    # The title was left undecided with the series, so it is not read as one
+    # the evidence preserves.
+    assert (
+        ProposalOutcome.UNRESOLVED_CHOICE,
+        ("no_safe_bibliographic_combination",),
+    ) == (
+        results[TargetDestination.TITLE].outcome,
+        results[TargetDestination.TITLE].reasons,
+    )
 
 
 @pytest.mark.parametrize(
@@ -620,3 +692,223 @@ def test_a_work_in_no_one_language_leaves_nothing_out(package):
     )
 
     assert "Titre Exemple" in _offered(result)
+
+
+def _open_library(*claims: tuple[ClaimKind, str, ClaimScope]) -> ProviderObservation:
+    return _provider(
+        "open_library",
+        "open_library-1",
+        tuple(
+            _claim("open_library", "open_library-1", kind, value, scope=scope, order=i)
+            for i, (kind, value, scope) in enumerate(claims)
+        ),
+        authority="open_library",
+    )
+
+
+def _results(report: MetadataReport) -> dict[TargetDestination, ProposalResult]:
+    proposal = evaluate_report(MetadataReport.from_json(report.to_json()))
+    return {result.destination: result for result in proposal.results}
+
+
+@pytest.mark.parametrize(
+    ("current", "expected"),
+    (
+        (None, (ProposalOutcome.INELIGIBLE, ("no_supported_evidence",))),
+        (
+            "An English synopsis.",
+            (ProposalOutcome.DEFER, ("no_positive_preservation_evidence",)),
+        ),
+    ),
+    ids=("empty_field", "current_value"),
+)
+def test_a_description_left_out_alone_reads_as_no_evidence(current, expected):
+    description = TargetField(
+        TargetDestination.DESCRIPTION,
+        TargetFieldState.MISSING if current is None else TargetFieldState.VALUE,
+        current,
+    )
+    result = _results(
+        _report(
+            fields=_fields("Synthetic Voyage", description=description),
+            local_claims=(consensus_local_title("Synthetic Voyage"), _language("en")),
+            providers=(
+                _open_library(
+                    (
+                        ClaimKind.DESCRIPTION,
+                        "Un voyage révèle une ville.",
+                        ClaimScope.WORK,
+                    ),
+                    (ClaimKind.LANGUAGE, "fre", ClaimScope.EDITION),
+                ),
+            ),
+        )
+    )[TargetDestination.DESCRIPTION]
+
+    assert expected == (result.outcome, result.reasons)
+    assert () == result.alternatives
+
+
+def test_a_title_left_out_alone_leaves_the_current_title_undecided():
+    result = _results(
+        _report(
+            title="Voyage",
+            local_claims=(_language("en"),),
+            providers=(_open_library((ClaimKind.TITLE, "Пример", ClaimScope.WORK)),),
+        )
+    )[TargetDestination.TITLE]
+
+    assert (ProposalOutcome.DEFER, ("no_positive_preservation_evidence",), ()) == (
+        result.outcome,
+        result.reasons,
+        result.alternatives,
+    )
+
+
+_LEFT_OUT_TITLE_WITH_SERIES = (
+    (ClaimKind.TITLE, "Пример", ClaimScope.WORK),
+    (ClaimKind.SERIES, "Harbour Saga", ClaimScope.WORK),
+    (ClaimKind.SERIES_SEQUENCE, "1", ClaimScope.WORK),
+)
+
+
+def test_a_series_only_a_left_out_title_came_with_asks_the_owner():
+    report = _report(
+        title="Voyage",
+        local_claims=(consensus_local_title("Voyage"), _language("en")),
+        providers=(_open_library(*_LEFT_OUT_TITLE_WITH_SERIES),),
+    )
+    proposal = evaluate_report(MetadataReport.from_json(report.to_json()))
+    results = {result.destination: result for result in proposal.results}
+    title = results[TargetDestination.TITLE]
+    series = results[TargetDestination.SERIES]
+
+    assert not proposal.bibliographic_combinations
+    assert (
+        ProposalOutcome.UNRESOLVED_CHOICE,
+        ("no_safe_bibliographic_combination",),
+        None,
+    ) == (series.outcome, series.reasons, series.selected_alternative_id)
+    # The kept title still depends on the fields it is combined with.
+    assert (
+        ProposalOutcome.KEEP,
+        (TargetDestination.SUBTITLE, TargetDestination.SERIES),
+    ) == (title.outcome, title.dependencies)
+
+
+def test_a_series_another_source_states_with_the_current_title_is_still_filled():
+    hardcover = _provider(
+        "hardcover",
+        "hardcover-1",
+        tuple(
+            _claim("hardcover", "hardcover-1", kind, value, scope=scope, order=order)
+            for order, (kind, value, scope) in enumerate(
+                (
+                    (ClaimKind.TITLE, "Voyage", ClaimScope.WORK),
+                    *_LEFT_OUT_TITLE_WITH_SERIES[1:],
+                )
+            )
+        ),
+        authority="hardcover",
+    )
+    report = _report(
+        title="Voyage",
+        local_claims=(consensus_local_title("Voyage"), _language("en")),
+        providers=(_open_library(*_LEFT_OUT_TITLE_WITH_SERIES), hardcover),
+    )
+    proposal = evaluate_report(MetadataReport.from_json(report.to_json()))
+    series = next(
+        value
+        for value in proposal.results
+        if value.destination is TargetDestination.SERIES
+    )
+
+    assert (ProposalOutcome.PROPOSE_CHANGE, ("unique_typed_candidate",)) == (
+        series.outcome,
+        series.reasons,
+    )
+    (combination,) = proposal.bibliographic_combinations
+    assert {
+        selection.destination: selection.alternative_id
+        for selection in combination.selections
+    } == {
+        TargetDestination.TITLE: None,
+        TargetDestination.SUBTITLE: None,
+        TargetDestination.SERIES: series.selected_alternative_id,
+    }
+
+
+def _english_item(
+    base: MetadataReport,
+    *,
+    local_title: str = _CURRENT,
+    providers: tuple[ProviderObservation, ...] = (),
+) -> MetadataReport:
+    """The report over an item whose library entry, not its file, says English."""
+    english = TargetField(TargetDestination.LANGUAGE, TargetFieldState.VALUE, "English")
+    return MetadataReport.create(
+        target=replace(
+            base.target,
+            fields=tuple(
+                english if field.destination is TargetDestination.LANGUAGE else field
+                for field in base.target.fields
+            ),
+        ),
+        file=base.file,
+        local_claims=tuple(
+            consensus_local_title(local_title)
+            if claim.kind is ClaimKind.TITLE
+            else claim
+            for claim in base.local_claims
+        ),
+        local_reasons=base.local_reasons,
+        providers=(*base.providers, *providers),
+    )
+
+
+def test_an_elected_title_stands_when_only_its_other_spelling_is_left_out():
+    result = _results(
+        _english_item(
+            isbn_title_report(current=_CURRENT, titles=("Example's Title",)),
+            providers=(
+                _open_library(
+                    (ClaimKind.TITLE, "Example’s Title", ClaimScope.WORK),
+                    (ClaimKind.LANGUAGE, "fre", ClaimScope.EDITION),
+                ),
+            ),
+        )
+    )[TargetDestination.TITLE]
+
+    assert {"Example's Title", _CURRENT} == _offered(result)
+    assert (
+        ProposalOutcome.PROPOSE_CHANGE,
+        ["Example's Title"],
+        (TargetDestination.SUBTITLE, TargetDestination.SERIES),
+    ) == (
+        result.outcome,
+        [
+            value.value.value
+            for value in result.alternatives
+            if value.alternative_id == result.selected_alternative_id
+        ],
+        result.dependencies,
+    )
+
+
+def test_an_elected_title_that_is_left_out_asks_about_what_remains():
+    result = _results(
+        _english_item(
+            isbn_title_report(
+                current=_CURRENT,
+                titles=(None, "Example Title"),
+                provider_languages=(None, "fre"),
+            ),
+            local_title="Example Title, Retail",
+        )
+    )[TargetDestination.TITLE]
+
+    assert (
+        ProposalOutcome.UNRESOLVED_CHOICE,
+        ("competing_evidence",),
+        {"Example Title, Retail"},
+    ) == (result.outcome, result.reasons, _offered(result))
