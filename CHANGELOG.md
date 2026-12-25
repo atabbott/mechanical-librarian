@@ -1052,6 +1052,12 @@ brackets are GitHub issues.
   More menu now stays on screen: with large text on a phone, and on a work
   that has no Find this book, it ran off the left edge and History could not
   be read (#2353).
+- The stylesheet follows the design page again in four places. The text boxes
+  for your own value, Find this book, Settings and the Activity page number
+  stand on the same bright ground as the search boxes. An open dropdown list
+  and the Attention drawer cast the standard soft shadow, which in the dark
+  theme replaces a pale glow. A cover's key number and the dot beside the
+  preparation summary no longer cast a shadow of their own (#2431).
 - An EPUB that fails the same way on every scan no longer ends as "internal
   failure", which tells the owner to scan again. One whose compressed
   opening document is corrupt is read without evidence from that document
@@ -1176,12 +1182,6 @@ brackets are GitHub issues.
   directory record that its end record does not ask for, and a member listed
   under two different names. Ordinary and ZIP64 archives read as before
   (#2403).
-- The stylesheet follows the design page again in four places. The text boxes
-  for your own value, Find this book, Settings and the Activity page number
-  stand on the same bright ground as the search boxes. An open dropdown list
-  and the Attention drawer cast the standard soft shadow, which in the dark
-  theme replaces a pale glow. A cover's key number and the dot beside the
-  preparation summary no longer cast a shadow of their own (#2431).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
