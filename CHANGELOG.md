@@ -21,6 +21,9 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- Setup sends a pasted AI key to OpenAI only when it is one of OpenAI's own
+  keys. Another service's `sk-` key is refused, with the same message as any
+  key Setup does not recognise, and is sent nowhere (#2777).
 - A new install needs only `compose.yaml`: the address, trusted proxies, TLS
   files and media folders are `ML_` variables there, read when
   `review-bootstrap.json` is not mounted. The file still works alone. The file
@@ -169,6 +172,20 @@ brackets are GitHub issues.
 - Entering Preview mode while an earlier policy change is still being applied
   now says that the update is still running and to try again once it finishes.
   It used to say that no answer came back, although nothing had changed (#2715).
+- A choice you made on a field and that is not yet written is still written
+  after you set the field to Ignore, as long as Audiobookshelf still holds the
+  value you saw; it used to read as decided and never be written. A title,
+  subtitle or series choice waits while another of the three is asked again.
+  A book with nothing else to decide keeps its case while such a choice waits
+  (#2721).
+- Three Policy options are renamed for what they do on audiobooks: "Keep names
+  as written" is now "Ask me about narrators", "Year only" is "Ask me about
+  audiobook dates" and "Keep the current layout" is "Ask me before splitting a
+  title". Saved policies and books are unchanged (#2723).
+- The automation policy page now says that an audiobook description holding
+  only a placeholder, or cut off with "…" where the new text completes it,
+  counts as empty for a fill, and that
+  a library's policy override comes only from a configuration file (#2725).
 - When Open Library or Google Books limits requests and names a time to come
   back, recovery now waits that long, up to a day, before it tries the source
   again, as it already does for every other source. The time was ignored, so
@@ -488,7 +505,7 @@ brackets are GitHub issues.
   book kept, the evidence for which sources get a direct lookup of a dropped
   match. The rebuild checks run it too (#1353).
 
-## 0.38.0 — Owner-directed matching (in progress)
+## 0.38.0 — Owner-directed matching
 
 - **Clean rebuild required.** Find this book, in a work's header in Library,
   searches one source by title and authors, ISBN or ASIN and links the work to
@@ -521,7 +538,7 @@ brackets are GitHub issues.
   checked only after an upgrade, so it was neither written nor asked again
   (#2240, #2176).
 
-## 0.37.0 — Provider economy (in progress)
+## 0.37.0 — Provider economy
 
 - Mechanical Librarian keeps each source's answers and reuses them when it asks
   the same question again, so preparing a book again sends far fewer requests.

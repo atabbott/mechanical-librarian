@@ -8048,7 +8048,11 @@ def test_setup_key_check_result_is_shown_beside_its_button_on_a_phone(
                 expect(
                     page.get_by_role("button", name="Keep current key")
                 ).to_be_visible()
-                second = "sk-proj-second" if outcome == "dropped" else "sk-ant-second"
+                second = (
+                    "sk-proj-T3Blbk" + "FJsecond"
+                    if outcome == "dropped"
+                    else "sk-ant-second"
+                )
                 key_field.fill(second)
                 # Enter checks the key, as Check key does, and the page stays.
                 key_field.press("Enter")

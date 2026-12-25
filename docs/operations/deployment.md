@@ -295,9 +295,10 @@ unclaimed, protect the container log as you would the volume. The design is in
    untick any source you do not want.
 6. **AI advice (optional).** Paste one key from Anthropic, OpenAI or
    OpenRouter. Setup tells the service by the key's prefix (`sk-ant-`,
-   `sk-or-`, then any other `sk-` for OpenAI), checks the key and points cover
-   review, description advice, the taste profile and suggestions at that
-   service: Claude Sonnet, GPT Luna, or on OpenRouter GPT-6 Luna with Claude
+   `sk-or-`, or for OpenAI an `sk-` key carrying OpenAI's own marker; any
+   other key is refused before it is sent anywhere), checks the key and
+   points cover review, description advice, the taste profile and
+   suggestions at that service: Claude Sonnet, GPT Luna, or on OpenRouter GPT-6 Luna with Claude
    Sonnet 5.5 for the taste profile. Advice preparation then starts for all
    four tasks after Start. Skip for now leaves all four off. See
    [optional reviewers](#optional-reviewers).

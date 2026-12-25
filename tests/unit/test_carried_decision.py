@@ -21,6 +21,7 @@ from mechanical_librarian.domain.human_decision import (
     case_question,
     decision_actions,
 )
+from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     TargetDestination,
@@ -39,7 +40,12 @@ from tests.support.proposal_evidence import (
 from tests.support.review_cases import _report as _plain_report
 
 
-def _case(target: str, *, providers: tuple[str, ...] = ("Plain Work", "Other Work")):
+def _case(
+    target: str,
+    *,
+    providers: tuple[str, ...] = ("Plain Work", "Other Work"),
+    ignore: str | None = None,
+):
     title = TargetField(TargetDestination.TITLE, TargetFieldState.VALUE, target)
     report = _report(
         title=target,
@@ -53,7 +59,15 @@ def _case(target: str, *, providers: tuple[str, ...] = ("Plain Work", "Other Wor
         ),
     )
     report = MetadataReport.from_json(report.to_json())
-    return ReviewCase.create(evaluate_report(report), report)
+    if ignore is None:
+        return ReviewCase.create(evaluate_report(report), report)
+    # The same report's case once the ``ignore`` category is on Ignore.
+    destinations = {
+        name: "unsupported" if name == "explicit" else "ask"
+        for name in OPTION_CATALOGUE
+    }
+    destinations[ignore] = "ignore"
+    return ReviewCase.create(evaluate_report(report, None, destinations), report)
 
 
 def _field(case: ReviewCase, destination: str) -> dict[str, object] | None:
@@ -206,6 +220,77 @@ def test_a_different_question_is_refused() -> None:
     with pytest.raises(HumanDecisionError, match="stale"):
         _carry(
             case, original, DecisionQuestion(asked.offer_part, "0" * 64), written=False
+        )
+
+
+def test_an_unwritten_choice_is_carried_onto_a_field_now_on_ignore() -> None:
+    """Ignore offers nothing, yet a choice not yet written is written: the
+    copy keeps its value and application in the ignored field (#2721)."""
+    case = _case("Current Title")
+    original = _answer(case, "accept", _PLAIN)
+    ignored = _case("Current Title", ignore="title_layout")
+    result = _proposal(ignored)["result"]
+    assert (result["outcome"], result["reasons"]) == ("ineligible", ["policy_ignored"])
+    expected = DecisionQuestion(_asked(case).offer_part, _asked(ignored).target_part)
+
+    carried = HumanDecision.carried(
+        ignored,
+        original,
+        offer=ignored.proposals,
+        expected=expected,
+        written=False,
+        episode=1,
+        occurred_at=2_000,
+    )
+
+    assert (carried.application, carried.outcome, carried.selected_value) == (
+        "apply",
+        "accept",
+        _PLAIN,
+    )
+    assert carried.proposal_id == _proposal(ignored)["proposal_id"]
+    assert HumanDecision.from_json(carried.to_json()) == carried
+    carried.validate_for(ignored)
+
+
+def test_only_a_waiting_choice_is_carried_onto_ignore_and_only_unchanged() -> None:
+    case = _case("Current Title")
+    ignored = _case("Current Title", ignore="title_layout")
+    asked = _asked(case)
+
+    def carry(original: HumanDecision, expected: DecisionQuestion, written: bool):
+        return HumanDecision.carried(
+            ignored,
+            original,
+            offer=ignored.proposals,
+            expected=expected,
+            written=written,
+            episode=1,
+            occurred_at=2_000,
+        )
+
+    choice = _answer(case, "accept", _PLAIN)
+    keep = _answer(case, "keep_current", None)
+    same = DecisionQuestion(asked.offer_part, _asked(ignored).target_part)
+    # A written value, and a keep, have nothing left to write on Ignore.
+    with pytest.raises(HumanDecisionError, match="stale"):
+        carry(choice, same, True)
+    with pytest.raises(HumanDecisionError, match="stale"):
+        carry(keep, same, False)
+    # The library value must still be the one the owner saw.
+    with pytest.raises(HumanDecisionError, match="stale"):
+        carry(choice, DecisionQuestion(asked.offer_part, "0" * 64), False)
+    # Another field's Ignore leaves the title's offer to compare.
+    other = _case("Current Title", ignore="publisher_preference")
+    with pytest.raises(HumanDecisionError, match="stale"):
+        HumanDecision.carried(
+            other,
+            choice,
+            offer=other.proposals,
+            expected=DecisionQuestion("0" * 64, _asked(other).target_part),
+            written=False,
+            episode=1,
+            occurred_at=2_000,
         )
 
 
