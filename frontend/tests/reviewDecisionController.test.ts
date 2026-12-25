@@ -686,6 +686,101 @@ describe('a pin after a value command', () => {
     expect(hook.result.current.alertFor('title')).toBe(true)
   })
 
+  // A server error may follow the commit. Once the choice's write has begun the
+  // field takes no choice, so nothing can be sent again (#2755).
+  const decided = (value: DecisionCommand, field: Field): Field => ({
+    ...field,
+    needsAttention: false,
+    editable: false,
+    humanDecision:
+      value.outcome === 'withdraw'
+        ? null
+        : {
+            actor: 'owner',
+            application: 'apply',
+            application_reason: null,
+            decision_id: `decision-${value.idempotencyKey}`,
+            destination: 'title',
+            occurred_at: 2,
+            outcome: value.outcome as 'accept',
+            proposal_id: value.proposalId,
+            review_case_id: 'case-1',
+            selected_value: value.selectedValue ?? null,
+            target_fingerprint: value.targetFingerprint,
+          },
+  })
+  it.each([
+    ['accept', 'Your choice is recorded.'],
+    ['keep_current', 'Your choice is recorded.'],
+    ['owner_entered', 'Your value is recorded.'],
+    ['withdraw', 'Withdrawn.'],
+  ] as const)(
+    'says %s is recorded when a server error follows it and its write began',
+    async (outcome, words) => {
+      const { http, state } = store(ordinary, (value) => {
+        state.field = decided(value, state.field)
+        return new ApiError(503, 'persistence')
+      })
+      const { hook } = await mount(http)
+      act(() => {
+        hook.result.current.submit({
+          ...command(outcome, 'value-key'),
+          ...(outcome === 'owner_entered'
+            ? { selectedValue: { kind: 'text', value: 'Typed title' } as const }
+            : {}),
+        })
+      })
+      await waitFor(() => expect(hook.result.current.statusFor('title')).toBe(words))
+      expect(hook.result.current.alertFor('title')).toBe(false)
+      expect(hook.result.current.canRetry).toBe(false)
+      // The page shows a failed command's line as a refusal.
+      expect(hook.result.current.failed).toBe(false)
+    },
+  )
+
+  it('names the pin that was not sent when a server error follows the choice', async () => {
+    const { http, record, state } = store(ordinary, (value) => {
+      state.field = decided(value, state.field)
+      return new ApiError(503, 'persistence')
+    })
+    const { hook } = await mount(http)
+    press(hook, 'accept')
+    await waitFor(() =>
+      expect(hook.result.current.statusFor('title')).toBe(
+        'Your choice is recorded, but the pin was not. Press the pin again.',
+      ),
+    )
+    expect(record).toHaveBeenCalledTimes(1)
+  })
+
+  it.each<[string, string, (field: Field) => Field]>([
+    [
+      'no choice',
+      'Your choice could not be confirmed.',
+      (field: Field) => ({ ...field, editable: false }),
+    ],
+    [
+      'another choice',
+      'This field was already decided. The page shows that choice.',
+      (field: Field) => decided(command('keep_current', 'other'), field),
+    ],
+  ])(
+    'offers no retry it cannot send when the field shows %s after a server error',
+    async (_, words, after) => {
+      const { http, state } = store(ordinary, () => {
+        state.field = after(state.field)
+        return new ApiError(503, 'persistence')
+      })
+      const { hook } = await mount(http)
+      act(() => {
+        hook.result.current.submit(command('accept', 'value-key'))
+      })
+      await waitFor(() => expect(hook.result.current.statusFor('title')).toBe(words))
+      expect(hook.result.current.alertFor('title')).toBe(true)
+      expect(hook.result.current.canRetry).toBe(false)
+    },
+  )
+
   it('says a withdrawal refused over a pin in the owner’s words', () => {
     expect(ownerRefusalCopy(new ApiError(409, 'pinned'), offered)).toBe(
       'This field is pinned. Unpin it to withdraw your choice.',
