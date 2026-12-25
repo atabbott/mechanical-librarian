@@ -222,7 +222,11 @@ class ContinuousFieldEffectRepository(Protocol):
     ) -> tuple[str, ...]: ...
     def field_effect_revision(self) -> tuple[int, int]: ...
     def pending_field_effect_plan_entries(
-        self, per_group: int | None, limit: int, library_order: tuple[str, ...]
+        self,
+        per_group: int | None,
+        limit: int,
+        library_order: tuple[str, ...],
+        configured: tuple[tuple[str, str], ...] | None = None,
     ) -> tuple[tuple[str, str, str, str, str, str], ...]: ...
     def field_effect_plan_documents(
         self, decision_ids: tuple[str, ...]
@@ -1920,11 +1924,14 @@ class ContinuousGuardedApplication:
             ()
             if not total
             else self._repository.pending_field_effect_plan_entries(
-                None, INLINE_ALL, library_order
+                None, INLINE_ALL, library_order, self._libraries
             )
             if total <= INLINE_ALL
             else self._repository.pending_field_effect_plan_entries(
-                EXAMPLES_PER_GROUP, EXAMPLES_PER_GROUP * len(order), library_order
+                EXAMPLES_PER_GROUP,
+                EXAMPLES_PER_GROUP * len(order),
+                library_order,
+                self._libraries,
             )
         )
         chosen: dict[tuple[str, str, str], list[str]] = {}
@@ -2042,19 +2049,20 @@ class ContinuousGuardedApplication:
                     int(cast(int, row["count"]))
                     for row in self._configured_prepared_counts()
                 ),
+                # The pairs are filtered before the row limit, so a removed
+                # connection's library of the same name takes none of it.
                 "entries": self._repository.pending_field_effect_plan_entries(
-                    None, FILE_ROWS, tuple(name for _, name in self._libraries)
+                    None,
+                    FILE_ROWS,
+                    tuple(name for _, name in self._libraries),
+                    self._libraries,
                 ),
             },
             cancelled,
         )
         made_at = self._clock()
-        entries = tuple(
-            entry
-            for entry in cast(
-                "tuple[tuple[str, str, str, str, str, str], ...]", listing["entries"]
-            )
-            if (entry[0], entry[1]) in self._libraries
+        entries = cast(
+            "tuple[tuple[str, str, str, str, str, str], ...]", listing["entries"]
         )
         encoder = PlanFileEncoder(format, library_labels)
         emit(encoder.head)

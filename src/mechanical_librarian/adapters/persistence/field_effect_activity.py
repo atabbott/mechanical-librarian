@@ -926,6 +926,15 @@ _PENDING_PREPARED_FROM_SQL = (
 )
 
 
+# The plan lists the (connection, library) pairs configured in Settings before
+# it groups or limits; a NULL keeps every library's (#2605).
+_PLAN_CONFIGURED_SQL = (
+    "AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+    "WHERE json_extract(configured.value,'$[0]')=lineage.connection_name "
+    "AND json_extract(configured.value,'$[1]')=lineage.library_name))"
+)
+
+
 # Entries each plan-read cache keeps. A plan file lists a work's rows together,
 # so this bounds memory at any plan size without losing reuse (#1336).
 _PLAN_REUSE = 256
@@ -3772,7 +3781,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
     @local_operation
     def pending_field_effect_plan_entries(
-        self, per_group: int | None, limit: int, library_order: tuple[str, ...]
+        self,
+        per_group: int | None,
+        limit: int,
+        library_order: tuple[str, ...],
+        configured: tuple[tuple[str, str], ...] | None = None,
     ) -> tuple[tuple[str, str, str, str, str, str], ...]:
         """Return prepared decisions as the counts statement groups them.
 
@@ -3782,6 +3795,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         choice before an automatic one. The relation and its filters are the
         counts statement's own, so a group lists exactly the decisions its
         count counts; ``per_group`` keeps the first of each group by decision id.
+        ``configured`` keeps the (connection, library) pairs configured in
+        Settings, before any group or limit is applied (#2605); None keeps
+        every library's.
         """
         if (
             (
@@ -3802,6 +3818,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             "lineage.library_name,pending.origin,pending.destination "
             "ORDER BY pending.decision_id) ordinal "
             + _PENDING_PREPARED_FROM_SQL
+            + _PLAN_CONFIGURED_SQL
             + ") SELECT connection_name,library_name,origin,destination,decision_id,"
             "item_id FROM ranked WHERE ordinal<=? ORDER BY "
             "coalesce((SELECT key FROM json_each(?) WHERE value=library_name),"
@@ -3809,7 +3826,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             "coalesce((SELECT key FROM json_each(?) WHERE value=destination),"
             "1000000),destination,origin DESC,decision_id LIMIT ?"
         )
+        configured_json = _configured_libraries(configured)
         parameters = (
+            configured_json,
+            configured_json,
             # Without ``per_group`` every group is whole; only ``limit`` bounds.
             1_000_000 if per_group is None else per_group,
             json.dumps(list(library_order)),
@@ -3824,7 +3844,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # Only a bounded inline plan is kept per stamp (#1223); a file's
             # rows are read once and never held.
             return (
-                self._pending_read(f"plan:{per_group}:{limit}:{parameters[1]}", read)
+                self._pending_read(
+                    f"plan:{per_group}:{limit}:{parameters[3]}:{configured_json}",
+                    read,
+                )
                 if limit <= 100
                 else read()
             )

@@ -295,7 +295,9 @@ class _PagedRepository:
     def field_effect_exhausted_waiting(self, now):
         return frozenset()
 
-    def pending_field_effect_plan_entries(self, per_group, limit, library_order):
+    def pending_field_effect_plan_entries(
+        self, per_group, limit, library_order, configured=None
+    ):
         def library_of(value) -> str:
             return "beta" if value.occurred_at == 101 else "alpha"
 
@@ -313,6 +315,8 @@ class _PagedRepository:
         entries = []
         for value in sorted(self.decisions, key=order):
             library = library_of(value)
+            if configured is not None and ("primary", library) not in configured:
+                continue
             group = (library, value.destination)
             listed[group] = listed.get(group, 0) + 1
             if per_group is None or listed[group] <= per_group:
@@ -625,7 +629,9 @@ def test_permission_readiness_bounds_the_rows_it_resolves() -> None:
                 for index in range(groups)
             )
 
-        def pending_field_effect_plan_entries(self, per_group, limit, library_order):
+        def pending_field_effect_plan_entries(
+            self, per_group, limit, library_order, configured=None
+        ):
             assert (per_group, limit) == (
                 EXAMPLES_PER_GROUP,
                 EXAMPLES_PER_GROUP * groups,
@@ -878,6 +884,35 @@ def test_write_plan_file_leaves_out_a_removed_librarys_changes() -> None:
         "Alpha books",
         "Alpha books",
     ]
+
+
+def test_both_plans_ask_the_store_for_the_configured_pairs_only() -> None:
+    """A removed connection can hold a library of a configured library's name.
+    The inline plan and the file pass the exact (connection, library) pairs,
+    so the store leaves those changes out before it groups or limits (#2605).
+    """
+
+    class Recording(_FileRepository):
+        def __init__(self, decisions) -> None:
+            super().__init__(decisions)
+            self.asked: list[object] = []
+
+        def pending_field_effect_plan_entries(
+            self, per_group, limit, library_order, configured=None
+        ):
+            self.asked.append(configured)
+            return super().pending_field_effect_plan_entries(
+                per_group, limit, library_order, configured
+            )
+
+    repository = Recording(_two_libraries(3))
+    service = _file_service(repository)
+    plan = service.activity_permission_readiness()["plan"]
+    _drain(service.activity_write_plan_file("json", lambda: False, {}))
+
+    pairs = (("primary", "alpha"), ("primary", "beta"))
+    assert repository.asked == [pairs, pairs]
+    assert plan["total"] == 3
 
 
 def test_write_plan_file_sends_nothing_inside_a_snapshot(
