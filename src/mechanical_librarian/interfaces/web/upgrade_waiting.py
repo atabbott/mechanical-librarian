@@ -112,6 +112,12 @@ COPY: dict[str, str] = {
         "Too many password attempts from this device. Wait five minutes, then "
         "try again."
     ),
+    # The page's limit over every device refused it, and this device is under
+    # its own (#2616).
+    "throttled_all": (
+        "Too many password attempts in the last five minutes. Wait five "
+        "minutes, then try again."
+    ),
     # A form from another process: its token is not this one's.
     "restarted": (
         "The container restarted after this page was shown, so nothing was "
@@ -248,15 +254,21 @@ class FinishUpdate:
         """Count one attempt, as sign-in does: refused past five from one
         client or a hundred in all within five minutes, and then not
         counted."""
+        return self.admission(client) is None
+
+    def admission(self, client: str) -> str | None:
+        """As `admit`, naming the refusal's line: `throttled` when this
+        client spent its own five, including when both limits are reached,
+        `throttled_all` when only the overall limit refused it (#2616)."""
         now = self._clock()
         while self._attempts and self._attempts[0][0] <= now - _WINDOW_SECONDS:
             self._attempts.popleft()
-        if len(self._attempts) >= _ALL_ATTEMPTS or (
-            sum(seen == client for _, seen in self._attempts) >= _CLIENT_ATTEMPTS
-        ):
-            return False
+        if sum(seen == client for _, seen in self._attempts) >= _CLIENT_ATTEMPTS:
+            return "throttled"
+        if len(self._attempts) >= _ALL_ATTEMPTS:
+            return "throttled_all"
         self._attempts.append((now, client))
-        return True
+        return None
 
     def confirm(self) -> None:
         self.confirmed = self.pending.digest
@@ -394,8 +406,9 @@ def _finish_route(
         password = form["password"]
         if not 1 <= len(password.encode()) <= _PASSWORD_BYTES:
             return page(400, "enter_password")
-        if not finish.admit(client_identity(request, trusted_proxy_ips)):
-            return page(429, "throttled")
+        refusal = finish.admission(client_identity(request, trusted_proxy_ips))
+        if refusal is not None:
+            return page(429, refusal)
         verifier = finish.verifier
         assert verifier is not None
         try:

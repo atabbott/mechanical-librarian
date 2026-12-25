@@ -324,7 +324,14 @@ const consentState = builder(
   'Activity',
   'activity.consent-state',
   get('/api/v1/activity/consent-state'),
-  projection('backup_ready', 'capabilities', 'configured_libraries', 'lapsed_consents', 'waiting'),
+  projection(
+    'backup_ready',
+    'capabilities',
+    'configured_libraries',
+    'lapsed_consents',
+    'paused',
+    'waiting',
+  ),
 )
 // The readiness check carries the write plan in place of Activity's example (#1336).
 const permissionReadiness = builder(

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from mechanical_librarian.adapters.persistence import regeneration
 from mechanical_librarian.application.field_effects import TargetEffectResult
 from mechanical_librarian.application.operations import (
@@ -76,3 +78,41 @@ def test_the_regeneration_report_counts_the_stopped_writes_activity_counts(
         f"Activity: {activity['owner_action_required']} stopped change needs you; "
         f"regenerate-derived report: Writes stopped for your decision: {len(reported)}"
     )
+
+
+def _title_causes(effects: _EffectEnvironment) -> set[tuple[object, object]]:
+    return {
+        (value["kind"], value["cause"])
+        for value in effects.repository.operational_snapshot()["signals"]
+        if value.get("field") == "title"
+    }
+
+
+@pytest.mark.parametrize("failure", ["restart_readback", "dependency", "not_applied"])
+def test_a_write_closed_for_good_is_not_planned_in_status(
+    effects: _EffectEnvironment, failure: str
+) -> None:
+    """A write that could not be confirmed after a restart, or closed on
+    another cause nothing retries, reads "Prepared change closed" in its ledger
+    row. Status leaves it out as closed history instead of listing it as
+    planned work (#2608)."""
+    operation = _plan(effects, suffix="d")
+    _current_case(effects, operation)
+    assert ("healthy_activity", "planned") in _title_causes(effects)
+    effects.repository.transition_field_effect(
+        operation.plan.plan_id, "planned", "stale", effects.clock(), failure
+    )
+    assert _title_causes(effects) == set()
+
+
+def test_a_write_stopped_on_a_connection_failure_stays_in_status(
+    effects: _EffectEnvironment,
+) -> None:
+    """A stop that is tried again by itself is not history: status keeps it
+    beside the closed stops it now leaves out (#2608)."""
+    operation = _plan(effects, suffix="e")
+    _current_case(effects, operation)
+    effects.repository.transition_field_effect(
+        operation.plan.plan_id, "planned", "stale", effects.clock(), "connection"
+    )
+    assert _title_causes(effects) == {("automatic_recovery", "in_progress")}

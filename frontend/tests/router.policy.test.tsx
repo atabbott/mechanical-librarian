@@ -3534,6 +3534,7 @@ it.each([
         { connection: 'home', library: 'a-very_long-library-name', prepared: null },
       ],
       lapsed_consents: [],
+      paused: false,
       waiting: {
         applying: 0,
         awaiting_permission: 0,
@@ -4349,4 +4350,56 @@ describe('Policy safety lines say what is true', () => {
       await screen.findByText('2 recent Preview results. None was decided or written.'),
     ).toBeInTheDocument()
   })
+
+  // While paused or held, recording leaves the work for you
+  // (decisions._record_automatic_outcomes): Automatic records nothing (#2614).
+  it.each([
+    [
+      'paused',
+      { paused: true, global_suspension: null, category_suspensions: {} },
+      'Automatic is paused',
+      'Automatic records no choices while it is paused. The fields it would decide need your choice.',
+    ],
+    [
+      'paused and held',
+      {
+        paused: true,
+        global_suspension: 'automatic_authority_failed',
+        category_suspensions: {},
+      },
+      'Automatic is paused',
+      'Automatic records no choices while it is paused. The fields it would decide need your choice.',
+    ],
+    [
+      'held',
+      {
+        paused: false,
+        global_suspension: 'automatic_authority_failed',
+        category_suspensions: {},
+      },
+      'Automatic is held',
+      'Automatic records no choices while it is held. The fields it would decide need your choice.',
+    ],
+    [
+      'neither paused nor held',
+      { paused: false, global_suspension: null, category_suspensions: {} },
+      'Automatic is on',
+      'Automatic records choices. Writing them needs your write permission.',
+    ],
+  ] as const)(
+    'says what Automatic records while %s (#2614)',
+    async (_state, safety, title, line) => {
+      renderRoute('/policy', {
+        ...createHttp(),
+        getPreviewPosture: automaticPosture,
+        getAutomaticSafety: vi.fn(async () => safety),
+      })
+      await screen.findByRole('heading', { name: 'Library policy' })
+      const summary = (await screen.findByText(title, { selector: 'strong' })).closest('summary')
+      if (!summary) throw new Error('Safety summary missing')
+      await userEvent.setup().click(summary)
+      expect(summary).toHaveTextContent(new RegExp(`^${title}$`, 'u'))
+      expect(await screen.findByText(line)).toBeVisible()
+    },
+  )
 })

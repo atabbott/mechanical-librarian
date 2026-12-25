@@ -52,7 +52,9 @@ is `write_permission`; an unavailable field, a lost connection and a held
 field are `write_field_unavailable`, `write_connection` and `write_hold`, which
 clear by themselves. A write that stopped and is tried again on the hold's
 backoff is `write_retry`; once it has stopped trying, or when it can't be
-retried, it is `write_stopped`, which needs you (#2245). Writes that have failed for 30 minutes with nothing written are `write_failing`, which needs you until a pass completes or a write lands. A source waiting for Retry now is `provider_recovery`.
+retried, it is `write_stopped`, which needs you (#2245). A write closed for any other
+cause, such as one that could not be confirmed after a restart, is history and
+is not listed (#2608). Writes that have failed for 30 minutes with nothing written are `write_failing`, which needs you until a pass completes or a write lands. A source waiting for Retry now is `provider_recovery`.
 Your Writes pause is `owner_pause`, your Automatic pause `automatic_pause` and
 your suspension `owner_suspension`; a suspension set because an automatic decision
 could not be recorded is `automatic_suspension`.

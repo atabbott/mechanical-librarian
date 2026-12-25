@@ -36,7 +36,7 @@ import sqlite3
 import stat
 import threading
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 from mechanical_librarian.adapters.persistence.binding import (
     _connect_bound,
@@ -193,7 +193,7 @@ class SQLiteReviewSessionRepository:
         window_seconds: int,
         client_maximum: int,
         global_maximum: int,
-    ) -> bool:
+    ) -> bool | Literal["overall_limit"]:
         with self._lock:
             try:
                 self._connection.execute("BEGIN IMMEDIATE")
@@ -211,9 +211,8 @@ class SQLiteReviewSessionRepository:
                 ).fetchone()
                 if counts is None:
                     raise MetadataReportError("review login is unavailable")
-                permitted: bool = (
-                    counts[0] < global_maximum and counts[1] < client_maximum
-                )
+                own: bool = counts[1] < client_maximum
+                permitted: bool = counts[0] < global_maximum and own
                 if permitted:
                     identity = hashlib.sha256(
                         f"review-login-attempt-v1:{now}:{secrets.token_hex(16)}".encode()
@@ -224,7 +223,9 @@ class SQLiteReviewSessionRepository:
                         (identity, client_digest, now),
                     )
                 self._connection.execute("COMMIT")
-                return permitted
+                # The limit over every client refused a client under its own
+                # (#2616).
+                return "overall_limit" if not permitted and own else permitted
             except sqlite3.Error as error:
                 self._rollback()
                 raise MetadataReportError("review login is unavailable") from error

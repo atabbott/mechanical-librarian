@@ -657,6 +657,11 @@ class PipelineProgress:
     discovery_failure: str | None = None
     """Why this library's last discovery stopped, while its scan stands
     failed; one of `DISCOVERY_FAILURE_CODES` (#2013)."""
+    waiting: int = 0
+    """Of `blocked`, the failed works that wait for the owner's Scan now or
+    Retry: a refused key or setting, with no automatic retry scheduled
+    (#2198). The rest are tried again by themselves (ADR-0114). Only the
+    status read sets it."""
 
 
 @dataclass(frozen=True, slots=True)

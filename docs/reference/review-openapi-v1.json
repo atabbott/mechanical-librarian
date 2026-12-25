@@ -2494,6 +2494,10 @@
             "title": "Lapsed Consents",
             "type": "array"
           },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          },
           "waiting": {
             "$ref": "#/components/schemas/_ActivityWaitingReasons"
           }
@@ -2503,6 +2507,7 @@
           "capabilities",
           "configured_libraries",
           "lapsed_consents",
+          "paused",
           "waiting"
         ],
         "title": "_ActivityConsentState",
@@ -15348,6 +15353,10 @@
             "title": "Corroboration Sources",
             "type": "array"
           },
+          "cover_choice_written": {
+            "title": "Cover Choice Written",
+            "type": "boolean"
+          },
           "cover_consideration": {
             "anyOf": [
               {
@@ -15672,6 +15681,7 @@
           "restore_unavailable",
           "pin",
           "change_written",
+          "cover_choice_written",
           "pin_control",
           "proposed_values",
           "proposed_formatted",

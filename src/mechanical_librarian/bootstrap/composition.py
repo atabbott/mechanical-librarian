@@ -3333,7 +3333,7 @@ class _OfflineSessionStore:
         window_seconds: int,
         client_maximum: int,
         global_maximum: int,
-    ) -> bool:
+    ) -> bool | Literal["overall_limit"]:
         raise self._unavailable()
 
     def create_review_session(

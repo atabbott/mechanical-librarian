@@ -680,6 +680,7 @@ def _field(
         "no_change_required": False,
         "restore_unavailable": False,
         "change_written": False,
+        "cover_choice_written": False,
         "uncertainty": [],
         # Absent members the lenient reader took as none.
         "cover_consideration": None,
@@ -3652,6 +3653,7 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                     "capabilities",
                     "configured_libraries",
                     "lapsed_consents",
+                    "paused",
                     "waiting",
                 )
             },

@@ -79,6 +79,10 @@ export const WriteReadyNotice = () => {
   // named as held (#1286).
   const offFor = writesOffSentence(data, holding, names.name)
   const preparing = Boolean(preparation?.active)
+  // Prepared changes ready to write wait for Resume writes while paused, and
+  // Activity offers Resume writes only beside a library holding permission,
+  // as its write card says (#2260).
+  const pausedReady = consent.state === 'enabled' && data.paused && holding.length > 0
   const inLibrary =
     works !== undefined
       ? `${String(works)} ${works === 1 ? 'work is' : 'works are'} in Library. `
@@ -92,7 +96,9 @@ export const WriteReadyNotice = () => {
         ? 'Turning writes on…'
         : consent.state === 'applying'
           ? 'Writing prepared changes.'
-          : `${inLibrary}Writes are on${enabledFor}.`
+          : pausedReady
+            ? `${inLibrary}Writes are paused.`
+            : `${inLibrary}Writes are on${enabledFor}.`
   const copy =
     consent.state === 'off'
       ? `${lapse}Nothing${held.length ? ' else' : ''} is written until you give permission.${preparing ? ' Preparation continues meanwhile.' : ''}`
@@ -102,7 +108,9 @@ export const WriteReadyNotice = () => {
           ? `${lapse}Writing ${String(consent.reasons.applying)} ${consent.reasons.applying === 1 ? 'change' : 'changes'}. ${String(consent.reasons.scheduled)} more ${consent.reasons.scheduled === 1 ? 'is' : 'are'} ready.`
           : consent.state === 'complete'
             ? lapse.trim()
-            : `${lapse}${String(consent.reasons.scheduled)} prepared ${consent.reasons.scheduled === 1 ? 'change is' : 'changes are'} ready to write.`
+            : pausedReady
+              ? `${lapse}${String(consent.reasons.scheduled)} prepared ${consent.reasons.scheduled === 1 ? 'change waits' : 'changes wait'} until you resume writes.`
+              : `${lapse}${String(consent.reasons.scheduled)} prepared ${consent.reasons.scheduled === 1 ? 'change is' : 'changes are'} ready to write.`
   return (
     <section
       className={`cm-library-handoff is-${consent.state}`}
@@ -125,7 +133,11 @@ export const WriteReadyNotice = () => {
           </Link>
         ) : (
           <Button variant="primary" type="button" disabled>
-            {consent.state === 'applying' ? 'Writing changes…' : 'Writes on'}
+            {consent.state === 'applying'
+              ? 'Writing changes…'
+              : pausedReady
+                ? 'Writes paused'
+                : 'Writes on'}
           </Button>
         )}
         <Link to="/activity" search={{ eventType: 'all', rangeDays: 30, page: 1, pageSize: 25 }}>

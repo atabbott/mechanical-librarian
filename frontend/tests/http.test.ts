@@ -4903,13 +4903,22 @@ describe('deferred Activity permission contract', () => {
     const lapsed_consents = [
       { connection: 'primary', library: 'Fiction', reason: 'policy_changed' },
     ]
-    const response = { backup_ready, capabilities, configured_libraries, lapsed_consents, waiting }
-    const history = await readActivity({ ...currentActivity, lapsed_consents, waiting })
+    const paused = true
+    const response = {
+      backup_ready,
+      capabilities,
+      configured_libraries,
+      lapsed_consents,
+      paused,
+      waiting,
+    }
+    const history = await readActivity({ ...currentActivity, lapsed_consents, paused, waiting })
     expect(await readActivityConsent(response)).toEqual({
       backup_ready: history.backup_ready,
       capabilities: history.capabilities,
       configured_libraries: history.configured_libraries,
       lapsed_consents: history.lapsed_consents,
+      paused: history.paused,
       waiting: history.waiting,
     })
     expect(history.lapsed_consents).toEqual(lapsed_consents)

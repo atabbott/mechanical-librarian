@@ -68,6 +68,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [
           {
             "kind": "list",
@@ -196,6 +197,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [
           {
             "kind": "text",
@@ -320,6 +322,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [],
         "proposed_formatted": [],
         "choice_contexts": [
@@ -421,6 +424,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [],
         "proposed_formatted": [],
         "choice_contexts": [
@@ -500,6 +504,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [],
         "proposed_formatted": [],
         "choice_contexts": [
@@ -601,6 +606,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [],
         "proposed_formatted": [],
         "choice_contexts": [
@@ -669,6 +675,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [],
         "proposed_formatted": [],
         "choice_contexts": [
@@ -737,6 +744,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [],
         "proposed_formatted": [],
         "choice_contexts": [
@@ -805,6 +813,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [],
         "proposed_formatted": [],
         "choice_contexts": [
@@ -873,6 +882,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [],
         "proposed_formatted": [],
         "choice_contexts": [
@@ -941,6 +951,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [],
         "proposed_formatted": [],
         "choice_contexts": [
@@ -1009,6 +1020,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [],
         "proposed_formatted": [],
         "choice_contexts": [
@@ -1077,6 +1089,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [],
         "proposed_formatted": [],
         "choice_contexts": [
@@ -1145,6 +1158,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [],
         "proposed_formatted": [],
         "choice_contexts": [
@@ -1213,6 +1227,7 @@
         "no_change_required": false,
         "restore_unavailable": false,
         "change_written": false,
+        "cover_choice_written": false,
         "proposed_values": [],
         "proposed_formatted": [],
         "choice_contexts": [

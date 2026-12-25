@@ -123,6 +123,7 @@ export const reviewField = (overrides: Overrides = {}) => ({
   restore_unavailable: false,
   pin: null,
   change_written: false,
+  cover_choice_written: false,
   pin_control: null,
   preservation_only: false,
   proposal_id: 'proposal-1',

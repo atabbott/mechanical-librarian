@@ -372,6 +372,11 @@ _WAITING_STAMP_SQL = (
 # revokes the authority, and a later report admits a new case (#1430). It
 # counts a write that stopped trying, or whose description formatting can't be
 # written, the same way (#2245).
+# Stops nothing plans again as they stand, so status reads them as history
+# (#2608). A consent stop released its decision, which a later grant plans
+# again (#2245).
+_CLOSED_FAILURES = ("consent", "dependency", "not_applied", "restart_readback")
+
 _OWNER_ACTION_FAILURES = (
     "target_changed",
     "third_value",
@@ -588,13 +593,16 @@ def _suspension_cause(reason: object) -> str:
 
 def _effect_signal(
     state: str, failure: str | None, destination: str
-) -> tuple[str, str]:
-    """A listed write's status kind and cause.
+) -> tuple[str, str] | None:
+    """A listed write's status kind and cause, or None for closed history.
 
     A write in flight is tested first, so a read-back still being checked is
     never taken for a stopped write. A write stopped on a retried failure is
     tried again by itself (#2245); one that stopped for the owner, a stopped
-    cover among them, is read on its own and never reaches here.
+    cover among them, is read on its own and never reaches here. Any other
+    stop, such as a write that could not be confirmed after a restart
+    (`restart_readback`), is closed: nothing plans it again, so status leaves
+    it out rather than call it planned work (#2608).
     """
     if state in {"claimed", "applying", "reconciling", "retryable"}:
         return "automatic_recovery", (
@@ -612,7 +620,7 @@ def _effect_signal(
         return "automatic_recovery", "write_retry"
     if failure in {"authority", "consent"}:
         return "field_suspended", "authority_unavailable"
-    return "healthy_activity", "planned"
+    return None
 
 
 def _configured_libraries(libraries: Iterable[tuple[str, str]] | None) -> str | None:
@@ -8098,16 +8106,19 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _FIELD_EFFECT_NOT_DEFERRED_SQL
                 + " AND (state!='stale' OR ("
                 + _STOPPED_WRITE_CURRENT_SQL
-                # A consent stop released its decision, which a later grant
-                # plans again: the stop is history (#2245).
-                + " AND json_extract(document,'$.failure')!='consent'"
+                # Left out here so that history never fills the read's limit.
+                + " AND json_extract(document,'$.failure') NOT IN "
+                + repr(_CLOSED_FAILURES)
                 + " AND NOT ("
                 + _STOPPED_FOR_OWNER_SQL
                 + "))) ORDER BY updated_at DESC,plan_id LIMIT 256"
             ).fetchall()
             for connection, library, work_id, destination, state, document in rows:
                 failure = FieldEffectOperation.from_json(document).failure
-                kind, cause = _effect_signal(state, failure, destination)
+                signal = _effect_signal(state, failure, destination)
+                if signal is None:
+                    continue
+                kind, cause = signal
                 library_scoped = (kind, cause) == ("backup_failure", "backup")
                 signals.append(
                     _operational_signal(

@@ -933,7 +933,9 @@ function CoverReviewStatus({
         <p className="reviewer-unavailable-detail">
           {field.editable
             ? 'You can change your choice until it is written.'
-            : 'Your choice is being written and cannot be changed yet.'}
+            : field.coverChoiceWritten
+              ? 'Your choice was written and checked. It cannot be changed here.'
+              : 'Your choice is being written and cannot be changed yet.'}
         </p>
       ) : field.automaticDecision ? (
         <p className="reviewer-unavailable-detail">
