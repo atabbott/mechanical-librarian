@@ -38,7 +38,7 @@ import time
 import traceback
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from tests.support.crash_service import (
@@ -434,7 +434,10 @@ def after_upgrade(made: Bench) -> Recording:
         # Another build's derived tables: the start copies the store to a
         # restore point and makes them again.
         connection.execute("UPDATE ledger_meta SET derived_version=derived_version+1")
-    return made.record("after_upgrade", owner, earlier.outcome)
+    # Activity's automatic decisions are made again with the derived tables, and
+    # only for fields that still need one.
+    expected = replace(earlier.outcome, repeated=frozenset())
+    return made.record("after_upgrade", owner, expected)
 
 
 RUNS: dict[str, Callable[[Bench], Recording]] = {
