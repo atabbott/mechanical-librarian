@@ -2934,3 +2934,104 @@ def test_each_recovery_resets_work_an_earlier_process_left_running(
     assert {state for (state,) in root._connection.execute(work)} == {"running"}
     pipeline.recover()
     assert {state for (state,) in root._connection.execute(work)} == {"queued"}
+
+
+@pytest.mark.parametrize("restart", ("start", "dormant"))
+def test_restart_after_a_stopped_pending_start_resets_work_left_running_since(
+    root: SQLiteMetadataReportRepository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    restart: str,
+) -> None:
+    """#2466: the reset a pending start skips on its retry belongs to that
+    start alone. A start whose question check met plain busy after its reset
+    committed is stopped while still pending; another process then claims the
+    work and dies. The same supervisor started again, plainly or dormant and
+    then admitted, recovers that work to queued before any claim.
+
+    Negative control: without clearing `_recovery_reset` when a new start
+    begins, the restart skips the reset, the first claim sees the work still
+    running, and this fails for both restart paths."""
+    import time
+
+    import mechanical_librarian.adapters.persistence.metadata_reports as reports
+    from mechanical_librarian.adapters.persistence import question_check_runner
+    from mechanical_librarian.adapters.persistence.transactions import (
+        TransactionScope,
+    )
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPreparationSupervisor,
+    )
+
+    path = tmp_path / "application.sqlite3"
+    work = "SELECT state FROM review_preparation_work"
+    # An earlier process claimed the work and stopped before settling it.
+    assert root.claim_review_pipeline_action(4) is not None
+    pipeline = _pipeline(root, path)
+    pipeline._observation_repository_factory = lambda: open_repository(
+        path, authority=root.authority, cross_thread=True
+    )
+    contend = True
+    attempts: list[str] = []
+
+    def owed(*_: object, **__: object) -> tuple[str, ...]:
+        # One case owes its question check while the first start contends.
+        return ("case-1",) if contend else ()
+
+    monkeypatch.setattr(question_check_runner, "retry_cases", owed)
+    monkeypatch.setattr(reports, "retry_cases", owed)
+    original_begin = TransactionScope.begin
+
+    def begin(scope: TransactionScope) -> None:
+        if contend and scope._savepoint.startswith("retry_question_check_"):
+            # Another connection holds the database: plain, released busy.
+            attempts.append("question_check")
+            error = sqlite3.OperationalError("database is locked")
+            error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise error
+        original_begin(scope)
+
+    original_claim = SQLiteMetadataReportRepository.claim_review_pipeline_action
+    claims: list[set[object]] = []
+
+    def claim(
+        repository: SQLiteMetadataReportRepository, _claimed_at: int
+    ) -> PipelineAction | None:
+        # What the work's state is when the supervisor first claims.
+        claims.append({state for (state,) in repository._connection.execute(work)})
+        return None
+
+    monkeypatch.setattr(TransactionScope, "begin", begin)
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "claim_review_pipeline_action", claim
+    )
+    supervisor = ReviewPreparationSupervisor(pipeline)
+    try:
+        supervisor.start()
+        deadline = time.monotonic() + 10
+        while not attempts:
+            assert time.monotonic() < deadline, "the question check never ran"
+            time.sleep(0.05)
+        # The reset committed and the start is pending on its question check.
+        assert {state for (state,) in root._connection.execute(work)} == {"queued"}
+        assert claims == []
+        supervisor.stop()
+        assert not pipeline.recovery_required
+        # Another process claims the work and dies before settling it.
+        contend = False
+        assert original_claim(root, 5) is not None
+        assert {state for (state,) in root._connection.execute(work)} == {"running"}
+        if restart == "dormant":
+            supervisor.start_dormant()
+            supervisor.admit()
+        else:
+            supervisor.start()
+        deadline = time.monotonic() + 10
+        while not claims:
+            assert time.monotonic() < deadline, "preparation never claimed"
+            assert not pipeline.recovery_required
+            time.sleep(0.05)
+        assert claims[0] == {"queued"}
+        assert not pipeline.recovery_required
+    finally:
+        supervisor.stop()
