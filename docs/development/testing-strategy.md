@@ -166,6 +166,20 @@ seconds; setup, build, probes and `required-installed` have 825.
 commands. The first failure or timeout stops the sequence, and evidence is
 issued only when every command succeeds.
 
+`test_crash_consistency.py` kills the real service, or cuts its power, at
+moments a fixed seed chooses from three recorded runs: a first setup, later
+changes and an upgrade. It then starts the service again and lets the owner
+finish. It needs Linux and a C compiler, and fails without the compiler. To
+look at other moments for longer, run it by hand:
+
+```bash
+uv run python -m tests.support.crash_consistency \
+  --run first_run --seconds 1800 --seed 7 --results /tmp/crashes
+```
+
+Each failing case is a line in the results directory with its moment, kind and
+seed, beside the data directory the crash left.
+
 The largest slow fixtures are synthetic, run through the installed wheel, and
 need Chromium installed and verified first. Their receipts hold timings (every
 sample and p50/p95/max), counts, budgets and RSS, never routes, identifiers,
