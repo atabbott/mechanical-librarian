@@ -170,6 +170,14 @@ brackets are GitHub issues.
   with its keyboard focus, while the page reads them again on its own. It
   disappeared until that read answered, in the finished run's box and in
   Activity's Library progress (#2330).
+- Five requests that named something gone, malformed or not ready no longer
+  answer 503, the status of a fault: acknowledging a replaced policy change
+  (409), activating a policy that does not exist (404), suspending a malformed
+  category (422), returning a field to Automatic with nothing held (409) and
+  write permission with nothing prepared (409) (#2579).
+- An API request whose body cannot be read now answers in the published error
+  form, and the published API lists every status an operation can answer before
+  its route is reached (#2580).
 
 ## 0.39.0 — Owner trust (in progress)
 
