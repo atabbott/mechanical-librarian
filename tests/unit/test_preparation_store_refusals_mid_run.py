@@ -480,9 +480,9 @@ _SCAN = "SELECT state FROM review_preparation_scans WHERE library_name='ebooks'"
 
 def test_book_matching_leaves_a_removed_library_alone(tmp_path: Path) -> None:
     """A Book matching change saved while a library is removed once reopened
-    that library's closed scan, which stayed open until the next start.
-    Adding the library back while paused before then was refused as a
-    conflict. The check now leaves libraries Settings no longer lists, and
+    that library's closed scan, which stayed open until preparation
+    recovered after the save. Adding the library back while paused before
+    then was refused as a conflict. The check now leaves libraries Settings no longer lists, and
     Resume checks the one added back (#2657)."""
 
     path = tmp_path / "application.sqlite3"
@@ -528,13 +528,13 @@ def test_aligning_book_matching_leaves_a_removed_library_alone(tmp_path: Path) -
     repository.close()
 
 
-def test_a_library_added_back_unpaused_is_checked_at_the_next_start(
+def test_a_library_added_back_unpaused_is_checked_when_the_save_takes_effect(
     tmp_path: Path,
 ) -> None:
-    """Added back while preparation runs, before the next start, the
-    library's addition was refused in the same way. It now waits for that
-    start, which enrolls it and checks its books against Book matching
-    (#2657)."""
+    """Added back while preparation runs, before preparation recovered after
+    the matching save, the library's addition was refused in the same way.
+    The generation the re-adding save starts now enrolls it and checks its
+    books against Book matching (#2657)."""
 
     path = tmp_path / "application.sqlite3"
     repository, store = _prepared_case(path)
@@ -549,7 +549,7 @@ def test_a_library_added_back_unpaused_is_checked_at_the_next_start(
     )
     work = "SELECT stage,state FROM review_preparation_work WHERE item_id='item-1'"
     assert repository._connection.execute(work).fetchone() == ("complete", "complete")
-    # The next start, as a generation admits it: align, recover, drain.
+    # The re-adding save's generation as it starts: align, recover, drain.
     repository.align_book_matching(
         "title_and_creator", 104, libraries=tuple(pair[:2] for pair in _BOTH)
     )

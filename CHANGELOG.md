@@ -1441,8 +1441,8 @@ brackets are GitHub issues.
 - Settings no longer refuses to save, saying the settings are unavailable,
   when a library is added back before the app has settled a Book matching
   change saved while that library was removed. Book matching's check now
-  leaves libraries Settings no longer lists; one added back is checked at
-  Resume, or at the next start if preparation was not paused. Nothing was
+  leaves libraries Settings no longer lists; one added back is checked when
+  that save takes effect, or at Resume if preparation is paused. Nothing was
   lost and the database still opened (#2657).
 - Scan now pressed while some of a library's books are being prepared again,
   for example after Resume, is no longer silently dropped when that library

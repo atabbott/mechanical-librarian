@@ -386,10 +386,10 @@ def request_matching_check(
     nothing (amendment 4). ``libraries``, the (connection, library) pairs
     Settings lists, leaves the works of any other library alone: checking a
     removed library's works reopens its closed scan, which stays open until
-    the next start recovers preparation, and the library's addition, if it
-    is added back before then, conflicts with it (#2657). A
-    library added back is checked when it is enrolled, at Resume or at the
-    next start.
+    preparation recovers in the generation that save starts, and the
+    library's addition, if it is added back before then, conflicts with it
+    (#2657). A library added back is checked when it is enrolled: when the
+    save that adds it takes effect, or at Resume while preparation is paused.
     """
     connection.execute(
         "UPDATE review_preparation_owner_control SET work_identity_level=? WHERE singleton=1",
