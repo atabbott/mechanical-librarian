@@ -817,7 +817,9 @@ def _open_private_cache(
         if _other_cache_schema(connection, expected):
             raise MetadataReportError(refused)
         return connection
-    except (MetadataReportError, OSError, sqlite3.Error) as error:
+    except (MetadataReportError, OSError, sqlite3.Error, UnicodeError) as error:
+        # UnicodeError: SQLite's complaint about a damaged schema quotes it,
+        # and the quoted bytes need not be UTF-8.
         if connection is not None:
             connection.close()
         if created is not None:

@@ -1473,6 +1473,43 @@ brackets are GitHub issues.
   you linked. Such a list is now left to you, with "Only the book you linked
   supports this value, so it is left to you." A list whose every tag another
   source gives, or the field already holds, is written as before (#2331).
+- The provider-response, reviewer-answer, cover-download, catalogue,
+  provider-recovery and session databases under `/data` no longer stop the
+  container start with a traceback when the text describing their own tables
+  is damaged into unreadable bytes. The first three are left unused for that
+  run, so requests are sent and covers downloaded again. The other three get
+  their usual refusal (#2411).
+- Damage to the text describing the application database's tables is now
+  refused the same way as records altered by hand or by another tool. Damage
+  that left the text readable used to get the start line saying the database
+  needs a clean rebuild. A clean rebuild discards the decisions, consents and
+  settings it holds, and the remedy for damage is to restore a backup (#2411).
+- Reading a kept original cover that is not in the cover store no longer
+  leaves a file open each time, which could stop a long-running server opening
+  files (#2411).
+- A named pipe where a cover file or kept original should be is now refused as
+  not a regular file, including one put in place of a kept original after it
+  was checked and before it is kept again. The read used to wait for ever
+  (#2411).
+- A withdrawn cover download is no longer served again after a later write to
+  the same address that left it in place, or after the same download is kept
+  again. It stays unused until it is removed or replaced by a download fetched
+  later (#2411).
+- Import identifiers no longer fails the whole preview on a row of thirteen
+  digits with a matching check digit that do not start 978 or 979, such as
+  `1234567890128`. That row alone is refused with "Needs an ISBN of 10 digits,
+  or 13 starting 978 or 979, with a matching check digit", and the other rows
+  preview (#2411).
+- In Import identifiers, an audiobook row of thirteen digits with a matching
+  check digit that do not start 978 or 979, such as `1234567890128`, now reads
+  "Needs an ASIN of 10 letters and digits" instead of "This is an ISBN, and an
+  audiobook needs an ASIN" (#2411).
+- `config.json` and `review-bootstrap.json` no longer accept the numbers `1`,
+  `1.0`, `0` or `0.0` where a field must be exactly `true` or exactly `false`,
+  such as a mount's `read_only` or a disabled source's `enabled`. They were
+  read as the boolean. A file that uses one is now refused at start with the
+  usual configuration refusal, so replace the number with `true` or `false`
+  (#2411).
 - The image now carries compiled Python. The running container cannot keep
   any, so until now the server at each start, the health check every 30
   seconds and the reader started for each ebook, audiobook and cover compiled

@@ -3684,7 +3684,19 @@ def _validate_ledger_meta(connection: sqlite3.Connection) -> None:
             "SELECT ledger_format_version,derived_version,derived_schema_digest "
             "FROM ledger_meta"
         ).fetchall()
-    except sqlite3.Error as error:
+    except (sqlite3.Error, UnicodeError) as error:
+        # The first read parses the schema, so damage to it surfaces here.
+        # Damage is not another build's database: it refuses as an altered
+        # ledger object does, never with the clean-rebuild line. SQLite's
+        # complaint quotes the damaged text, which need not be UTF-8.
+        code = getattr(error, "sqlite_errorcode", None)
+        if isinstance(error, UnicodeError) or (
+            type(code) is int
+            and code & 0xFF in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
+        ):
+            raise MetadataReportError(
+                "database is unavailable or incompatible"
+            ) from error
         raise LedgerRebuildRequired from error
     if len(rows) != 1:
         raise LedgerRebuildRequired
