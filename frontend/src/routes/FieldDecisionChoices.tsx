@@ -33,7 +33,9 @@ import { PinButton } from './FieldDecisionPin'
 const limitationText = (limitation: string) => {
   const label = materialReasonLabel(limitation)
   if (label !== undefined) return `${label}.`
-  return /^[a-z0-9_]+$/u.test(limitation) ? 'Another comparison condition applies.' : limitation
+  return /^[a-z0-9_]+$/u.test(limitation)
+    ? 'Another limit applies, and no more detail can be shown.'
+    : limitation
 }
 // A source record offered for the book's title and author, not a confirmed
 // match, says so beside its name (#1355). The library's own value never does.

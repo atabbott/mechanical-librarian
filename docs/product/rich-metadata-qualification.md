@@ -56,6 +56,14 @@ above:
   grants only `contributor_names:canonical:provider_consensus_display`.
 - The cover election qualification grants ebook
   `cover_order:fixed_source_order`.
+- An empty ebook ISBN chosen from the
+  [file's own statement](automation-policy.md#identifiers) has one record for
+  each of its two cases: the file with a source record, and the file's package
+  details with its copyright page. Neither record exists yet, so Automatic
+  writes neither fill. A field set to Automatic shows the ISBN and says why
+  it is left to you.
+  [Owner labels](../operations/owner-labels.md#file-stated-isbns) says how to
+  check a sample of the fills.
 
 No record grants an option or operation outside its own family and media. The
 two ebook records, the contributor-display record and the cover election

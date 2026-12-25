@@ -192,7 +192,9 @@ for refusal, failure, or revocation.
 - **Field Line** (`--field-line`): derived, not a new hue. It is 64% Strong
   Catalogue Line toward Inkwell (`#7f8581`), or Strong Night Line toward Night
   Ink (`#85918a`), and holds 3:1 on every surface. It is the border of every
-  text field, search box, and select.
+  text field, search box, and select, on sign-in and setup as in the workspace.
+  A field's hint text is Quiet Ink or Night Quiet Ink at full strength, never
+  the browser's own grey.
 - **After-Hours Paper** (`#0f1512`), **Deep Stacks** (`#151d19`), and **Raised
   Night Sheet** (`#1b2520`): dark-theme canvas and surface sequence.
 - **Night Ink** (`#edf2ee`) and **Night Quiet Ink** (`#a9b6b0`): dark-theme text.
@@ -498,8 +500,8 @@ A click anywhere on a choice chooses it, a long description's text included, exc
 controls and its open evidence. Dragging over the text only selects it.
 Keyboard focus is a 3px focus-colour outline drawn just inside the whole choice, and inside each field tab, so no edge cuts it off. Automatic,
 resolved, or stale fields must not present a false choice. A choice that is refused or not confirmed is
-said in Correction Red right under the choices, in Works and in Covers, with its Try the same decision again or Reload current
-case, and the page scrolls just far enough to show it. Field tabs name their status in words (Needs you,
+said in Correction Red right under the choices, in Works and in Covers, with its Try the same choice again or Reload this
+work, and the page scrolls just far enough to show it. Field tabs name their status in words (Needs you,
 Decided, Pinned, Automatic, Optional, No change; while a work waits on its book link, Finding options,
 Paused or No options yet), never by a glyph. A notice about the whole work, such as a
 provider comparison or a Book matching check, sits above the field tabs, 14px from

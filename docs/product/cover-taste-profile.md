@@ -41,7 +41,7 @@ you’re drawn to, What you avoid, How you trade them off, and When to keep or
 switch. Every heading is shown with Add rule, even one with no rules yet.
 Versions, beside the rules above 1024 pixels under Switching, lists the newest
 50 versions, newest first, the one in use marked "(in use)": a build reads
-"Built {date} from {n} decisions" and an edit "Edited {date}".
+"Built {date} from {n} choices" and an edit "Edited {date}".
 
 ## Picks
 

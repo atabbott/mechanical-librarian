@@ -10,7 +10,7 @@ import type { ReviewField } from '../fieldDecision'
 // Outside the Resume offer (for example in Preview) a failed Resume has no
 // control to ask again, so the field only says so (C2b-21).
 export const resumeFailedOutsideOffer =
-  'Resume automatic handling did not finish. The fresh checks ended with failures.'
+  'Resume automatic handling did not finish. The new check ended with failures.'
 
 export const ResumeFailedLine = () => <p role="status">{resumeFailedOutsideOffer}</p>
 
@@ -49,21 +49,21 @@ export const AutomaticHandlingPanel = ({
         <>
           <h4>Automatic handling is paused for this field</h4>
           <p>
-            Your value stays until fresh checks finish. Then Automatic can change this field again.
+            Your value stays until a new check finishes. Then Automatic can change this field again.
           </p>
           {automaticShown === 'success' ? (
             <p className="automatic-handling-result is-success" role="status">
-              Fresh checks requested.
+              New check requested.
             </p>
           ) : automaticShown === 'error' ? (
             <p className="automatic-handling-result is-error" role="alert">
-              Fresh checks could not be requested. Choose Resume after fresh checks to try again.
+              The new check could not be requested. Choose Resume after a new check to try again.
             </p>
           ) : automaticShown === 'uncertain' ? (
             // A warning, not an error: requesting again does no harm (#1755).
             <p className="automatic-handling-result is-uncertain" role="status">
               {automaticReload === 'not-requested'
-                ? "No answer came back. This work doesn't show fresh checks as requested. Request them again."
+                ? 'No answer came back. This work does not show a new check as requested. Request it again.'
                 : 'No answer came back. Reloading this work to check…'}
             </p>
           ) : automaticShown === 'refreshed' ? (
@@ -74,7 +74,7 @@ export const AutomaticHandlingPanel = ({
             // A reread can show the failure while the panel is
             // open, so it names the button shown here.
             <p className="automatic-handling-result is-error" role="status">
-              The fresh checks ended with failures. Choose Resume after fresh checks to request them
+              The new check ended with failures. Choose Resume after a new check to request it
               again.
             </p>
           ) : null}
@@ -98,7 +98,7 @@ export const AutomaticHandlingPanel = ({
                 })
               }}
             >
-              {returnAutomatic.isPending ? 'Requesting fresh checks…' : 'Resume after fresh checks'}
+              {returnAutomatic.isPending ? 'Requesting a new check…' : 'Resume after a new check'}
             </button>
           </div>
         </>
@@ -112,8 +112,8 @@ export const AutomaticHandlingPanel = ({
             // button, so the step is said once.
             <p className="automatic-handling-result is-error">
               {selected.humanDecision === null
-                ? 'The fresh checks ended with failures.'
-                : 'The fresh checks ended with failures. Choose Resume automatic handling to request them again.'}
+                ? 'The new check ended with failures.'
+                : 'The new check ended with failures. Choose Resume automatic handling to request it again.'}
             </p>
           ) : null}
           <button
@@ -126,7 +126,7 @@ export const AutomaticHandlingPanel = ({
                 : () => setAutomaticPanel(selectedAutomaticKey)
             }
           >
-            {automaticCompletedForSelected ? 'Fresh checks requested' : 'Resume automatic handling'}
+            {automaticCompletedForSelected ? 'New check requested' : 'Resume automatic handling'}
           </button>
         </>
       )}

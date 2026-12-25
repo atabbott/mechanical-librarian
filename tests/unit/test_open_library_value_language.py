@@ -537,7 +537,7 @@ def test_a_lone_candidate_for_an_empty_field_names_the_unoffered_dissent(
     }
 
     assert expected is _lone_candidate_for_empty(field)
-    assert "isn\u2019t offered" in _UNOFFERED_DISSENT_TEXT
+    assert "is not offered" in _UNOFFERED_DISSENT_TEXT
 
 
 def test_a_left_out_title_keeps_its_title_and_series_duplication_veto():

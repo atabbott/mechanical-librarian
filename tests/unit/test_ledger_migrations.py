@@ -134,6 +134,54 @@ def test_steps_from_names_each_exact_predecessor_step_or_none(
     assert (None if steps is None else tuple(s.source for s in steps)) == expected
 
 
+def test_an_earlier_formats_objects_keep_this_builds_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Worked back from this build's list, each object a step altered is
+    the earlier one in the same place, each it added is gone, and each it
+    dropped comes after the rest, so a table still comes before its
+    indexes when admission builds the earlier format."""
+    table = ("table", "works", "works", "CREATE TABLE works(id,title)")
+    index = (
+        "index",
+        "works_title",
+        "works",
+        "CREATE INDEX works_title ON works(title)",
+    )
+    added = ("table", "notes", "notes", "CREATE TABLE notes(id)")
+    trigger = (
+        "trigger",
+        "works_kept",
+        "works",
+        "CREATE TRIGGER works_kept BEFORE DELETE ON works BEGIN SELECT 1; END",
+    )
+    earlier_table = ("table", "works", "works", "CREATE TABLE works(id)")
+    earlier_index = (
+        "index",
+        "works_title",
+        "works",
+        "CREATE INDEX works_title ON works(id)",
+    )
+    dropped = ("index", "works_id", "works", "CREATE INDEX works_id ON works(id)")
+    monkeypatch.setattr(
+        ledger_migrations,
+        "LEDGER_MIGRATIONS",
+        (
+            LedgerMigration(
+                1,
+                lambda _connection: None,
+                replaced=(earlier_table, dropped, earlier_index),
+                created=frozenset(
+                    {("table", "works"), ("index", "works_title"), ("table", "notes")}
+                ),
+            ),
+        ),
+    )
+    assert ledger_migrations.ledger_objects_at(
+        1, 2, (table, index, added, trigger)
+    ) == (earlier_table, earlier_index, trigger, dropped)
+
+
 # --- Shared ------------------------------------------------------------------
 
 _INCOMPATIBLE = "database is unavailable or incompatible"
@@ -790,6 +838,35 @@ def test_an_upgrade_carries_every_consent_of_the_first_generation(
     assert opens(path)
 
 
+def test_a_bound_first_generation_carries_only_what_its_resolution_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A first generation that stores its resolution resolves from it, as a
+    later one does: consents granted before a resolution with other options
+    was bound do not hold for it, and the upgrade leaves them as they were
+    rather than carry them (#2184)."""
+    path = _fresh(tmp_path / "data")
+    _grant_at_the_first_generation(path, monkeypatch, lambda identity: identity)
+    repository = open_repository(path, create=False)
+    try:
+        profile = MetadataPolicyProfile.from_data(
+            json.loads(repository.active_metadata_policy())
+        )
+        _, document = _rewritten(
+            metadata_policy.resolve_policy(profile, "books").canonical_json
+        )
+        repository.bind_initial_metadata_policy_resolution(document)
+    finally:
+        repository.close()
+    rows = _consents(path)
+    from_the_earlier_format(monkeypatch)
+    assert _run(path)[2].kind == "regenerated"
+    assert _consents(path) == rows
+    assert consent_counts(path)[-1] == (0, 0)
+    assert _activity(path)["consented_destinations"] == []
+    assert opens(path)
+
+
 def test_an_inconsistent_resolution_rewrite_is_refused_by_the_dry_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1070,6 +1147,48 @@ def test_the_runner_refuses_a_ledger_that_does_not_name_the_steps_source(
     finally:
         connection.close()
     assert ran == []
+
+
+def _fails_with_its_own_text(_connection: sqlite3.Connection) -> None:
+    raise ValueError("a step's own detail")
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        lambda _connection, stored: ledger_migrations.ledger_objects_at(
+            stored - 1, stored + 1, schema.build_partition().ledger_objects
+        ),
+        lambda connection, stored: ledger_migrations.migrate_ledger(
+            connection, stored - 1, stored + 1
+        ),
+        lambda connection, stored: ledger_migrations.migrate_ledger(
+            connection, stored, stored + 1
+        ),
+    ],
+    ids=["objects_of_a_format_not_reached", "a_format_not_reached", "a_step_failed"],
+)
+def test_the_chain_refuses_with_its_one_value_free_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refused: Callable[[sqlite3.Connection, int], object],
+) -> None:
+    """A format the chain does not reach, for its objects or its run, and a
+    step's own failure each refuse with exactly the line every other
+    refusal of the chain carries, never the step's text."""
+    path = _fresh(tmp_path / "data")
+    stored = schema.LEDGER_FORMAT_VERSION
+    chain(
+        monkeypatch,
+        LedgerMigration(stored, _fails_with_its_own_text),
+        current=stored + 1,
+    )
+    connection = sqlite3.connect(path)
+    try:
+        with pytest.raises(MetadataReportError, match=f"^{_INCOMPATIBLE}$"):
+            refused(connection, stored)
+    finally:
+        connection.close()
 
 
 def test_invalidated_authority_stays_as_history_and_is_not_current(

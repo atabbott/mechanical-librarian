@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import stat
 import threading
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -152,6 +154,52 @@ def _append_attempt(
     )
 
 
+def _make_owner_only(path: Path) -> None:
+    """Create the database 0600, or take group and other access off an
+    existing regular file the runtime user owns; refuse any other file.
+
+    Like every other private store, so neither the database nor the journal
+    SQLite gives its mode is readable by anyone else, whatever the process
+    umask. Builds before #2302 created it with the umask's mode (0644).
+    """
+    flags = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        try:
+            descriptor = os.open(
+                path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | flags, 0o600
+            )
+        except FileExistsError:
+            pass
+        else:
+            # The umask can take owner bits off too; the new file gets 0600.
+            try:
+                os.fchmod(descriptor, 0o600)
+            finally:
+                os.close(descriptor)
+            return
+        # Non-blocking, so a FIFO in its place cannot hold the start.
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | flags)
+        try:
+            information = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(information.st_mode)
+                or information.st_uid != os.geteuid()
+            ):
+                # As the other private stores do: the runtime user's own
+                # regular file, or no store.
+                raise ProviderRecoveryStoreError(
+                    "provider recovery database is unavailable or incompatible"
+                )
+            if information.st_mode & 0o077:
+                os.fchmod(descriptor, stat.S_IMODE(information.st_mode) & 0o700)
+        finally:
+            os.close(descriptor)
+    except OSError as error:
+        raise ProviderRecoveryStoreError(
+            "provider recovery database is unavailable or incompatible"
+        ) from error
+
+
 class SQLiteProviderRecoveryStore:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
@@ -168,6 +216,8 @@ class SQLiteProviderRecoveryStore:
     def open(
         cls, path: Path, *, read_only: bool = False
     ) -> "SQLiteProviderRecoveryStore":
+        if not read_only:
+            _make_owner_only(path)
         connection = sqlite3.connect(
             f"{path.resolve().as_uri()}?mode=ro" if read_only else path,
             uri=read_only,

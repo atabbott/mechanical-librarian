@@ -174,9 +174,9 @@ _RESUME = BlockingItem(Reason.RESUME, (), "home", "Books", "item-2", "title")
 
 
 class _Session:
-    """An admitted database; `fail` names the step that raises `error`. A
-    run reads the store's libraries, inspects and regenerates, always with
-    the flag."""
+    """An admitted database; `fail` names the step that raises `error`, and
+    `unreleased` is what its release raises after it. A run reads the
+    store's libraries, inspects and regenerates, always with the flag."""
 
     def __init__(
         self,
@@ -188,6 +188,7 @@ class _Session:
         fail: str | None = None,
         error: BaseException | None = None,
         reset: ResetPending | None = None,
+        unreleased: BaseException | None = None,
     ) -> None:
         self.current = current
         self.free = free
@@ -196,6 +197,7 @@ class _Session:
         self.inspection = Inspection((_RESUME,), (), False, reset)
         self.fail = fail
         self.error = error
+        self.unreleased = unreleased
         self.calls: list[str] = []
 
     def _call(self, step: str) -> None:
@@ -237,6 +239,8 @@ class _Session:
 
     def close(self) -> None:
         self._call("close")
+        if self.unreleased is not None:
+            raise self.unreleased
 
 
 class _Store:
@@ -488,14 +492,21 @@ def test_a_failure_after_admission_waits(
     [
         _Session(current=True, fail="close", error=OSError("cleanup failed")),
         _Session(free=0, fail="close", error=OSError("cleanup failed")),
+        _Session(
+            plain_only=False,
+            fail="regenerate",
+            error=InsufficientSpace(1, 2, True),
+            unreleased=OSError("cleanup failed"),
+        ),
     ],
-    ids=["current_store", "no_space"],
+    ids=["current_store", "no_space", "regeneration_failed"],
 )
 def test_a_failed_close_with_nothing_saved_waits(
     capsys: pytest.CaptureFixture[str], session: _Session
 ) -> None:
     """Releasing the database can fail; when the start saved nothing, it
-    shows `stopped`, which is then true, rather than going on to the server."""
+    shows `stopped`, which is then true, rather than going on to the server,
+    also after a run that failed for its own reason."""
     assert _upgrade(_Store(session), grace_seconds=0) is Waiting.STOPPED
     assert session.calls[-1] == "close"
     assert _events(capsys)[-1] == _waiting("stopped")

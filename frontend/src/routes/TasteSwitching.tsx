@@ -126,7 +126,7 @@ export function SwitchingControl({
           </button>
         </div>
       ) : null}
-      {locked ? <p>These settings are managed by deployment configuration.</p> : null}
+      {locked ? <p>These settings are set in /data/config.json.</p> : null}
       <label className="taste-mode">
         <input
           type="radio"

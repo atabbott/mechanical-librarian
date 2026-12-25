@@ -304,7 +304,7 @@ def shoot_after(shots: Shots, themes: Sequence[str]) -> None:
             context = shots.context(viewport, theme)
             page = context.new_page()
             shots.open(page, ACTIVITY)
-            _scroll_to(page.get_by_role("heading", name="Ledger"), offset)
+            _scroll_to(page.get_by_role("heading", name="Events"), offset)
             folder = shots.output if viewport is DESKTOP else shots.scratch
             shots.save(page, folder / f"activity-{theme}.png")
             context.close()

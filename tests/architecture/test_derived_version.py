@@ -71,6 +71,13 @@ PINNED: dict[int, tuple[str, int]] = {
     # build's planned tag write is decided again (#2331).
     21: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2331),
     22: ("dceb9c8ea806424ecb538b02a91198e259bfb8fbc2c152cafb7ef014ea9d7c59", 2252),
+    23: ("a1e82018f0e875cd455d5c9a0ecd42ea80bd9b0e970992bb124622a0356d8a3d", 2439),
+    24: ("9733a4594eef173433d7a2cf17f8a610e4cf473a11b17fb272dd3b1c235a1cf9", 1522),
+    25: ("947ca3839c716fa0abf94aed8779de88fd1dc19421913903170ecb7b146b95c7", 2253),
+    26: ("0db0471013529006ae2cbabcd68253028c7094a37985a74f31187a0e4caeb042", 1878),
+    # A manual revision: an omnibus never takes one member volume's cover
+    # (#2385).
+    27: ("0db0471013529006ae2cbabcd68253028c7094a37985a74f31187a0e4caeb042", 2385),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

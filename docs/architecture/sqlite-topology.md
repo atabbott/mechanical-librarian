@@ -52,8 +52,9 @@ tables stay separate is recorded in
   with status 1 and needs a [clean
   rebuild](../operations/upgrades.md#clean-rebuild). The entry point also moves
   every other database of another schema to `/data/set-aside/`.
-- **Owner-only files.** The application, session, catalogue and kept-answer
-  databases are created `0600` and must be owned by the runtime user. The
+- **Owner-only files.** The application, session, provider-recovery, catalogue
+  and kept-answer databases are created `0600` and must be owned by the
+  runtime user. The
   application and catalogue databases refuse a parent directory other users
   can access. The session, provider-recovery and kept-answer databases live in
   `/data/private`, which must be a private directory.
@@ -97,6 +98,7 @@ The repository's connection has these Python SQL functions registered:
 
 - `ml_casefold` folds case and spacing for search and browse keys.
 - `ml_value_flags` applies the Looks wrong rules to one report.
+- `ml_name_form_key` and `ml_name_form_digest` key a name form.
 - `ml_pin_fingerprint` fingerprints a field's stored result, which a pin is
   compared with.
 - `ml_offer_rule` names the rule, if any, that offers a case's field without
@@ -105,8 +107,8 @@ The repository's connection has these Python SQL functions registered:
 - `ml_description_automatic_application` gives the Automatic description
   advice setting that stands until owner settings are saved.
 
-The report browse-fact trigger calls the first two, the attention refresh
-trigger the third and the case field-fact trigger the fourth, so a connection
+A report insert calls the first four, the attention refresh trigger the pin
+fingerprint and the case field-fact trigger the offer rule, so a connection
 without them cannot make those writes.
 
 ### Opening and file binding
@@ -144,7 +146,7 @@ Tables fall into six kinds. The kind decides the table's write rule.
 | Canonical immutable documents | Insert only; triggers refuse `UPDATE` and `DELETE` | `metadata_reports`, `metadata_report_cover_references`, `proposal_sets`, `level_proposal_sets`, `review_cases`, `review_case_level_offers`, `metadata_policy_drafts`, `description_advice_candidates`, `cover_taste_profile_versions`, `cover_taste_verdicts` |
 | Append-only audit and decisions | Insert only; triggers refuse `UPDATE` and `DELETE` | `review_case_transitions`, `human_decisions`, `human_decision_events`, `automatic_decisions`, `shadow_decision_outcomes`, `level_decision_notes`, `cover_considerations`, `cover_consideration_events`, `owner_cover_selections`, `automatic_cover_selections`, `owner_authored_descriptions`, `owner_authored_description_questions`, `automatic_description_decisions`, `field_effect_events`, `field_effect_no_changes`, `owner_field_events`, `owner_links`, `identifier_imports`, `identifier_import_events`, `retained_cover_bindings`, `retained_cover_listings`, `derived_regenerations`, `regeneration_set_aside`, `regeneration_notice_dismissals` |
 | Current pointers | Updated in the transaction that publishes or admits their target | `current_metadata_reports`, `current_metadata_report_lineages`, `current_review_case_lineages`, `current_review_packages`, `current_cover_considerations`, `owner_cover_pointers`, `automatic_cover_pointers`, `current_description_advice`, `current_description_decisions`, `review_case_episodes`, `review_case_level_reconciliation` |
-| Derived facts | Written by triggers in their source's statement; `review_case_field_facts` is also [re-derived](#derived-facts) | `review_case_field_facts`, `shadow_outcome_field_facts`, `metadata_report_browse_facts`, `metadata_report_browse_authors`, `metadata_report_value_flags`, `proposal_set_browse_facts`, `review_attention_facts` |
+| Derived facts | Written by triggers in their source's statement; `review_case_field_facts` is also [re-derived](#derived-facts) | `review_case_field_facts`, `shadow_outcome_field_facts`, `metadata_report_browse_facts`, `metadata_report_browse_authors`, `metadata_report_value_flags`, `metadata_report_name_forms`, `proposal_set_browse_facts`, `review_attention_facts` |
 | Operational and recovery state | Mutable state machines with their own restart rules, marks and counters | `review_preparation_scans`, `review_preparation_work`, `review_preparation_absences`, `review_preparation_connection_conditions`, `review_preparation_presentation`, `description_preparation_pending`, `description_advice_attempts`, `provider_recovery_outbox`, `metadata_policy_transitions`, `metadata_policy_transition_items`, `metadata_policy_resolutions`, `field_effects`, `field_effect_actions`, `field_effect_cleanups`, `review_preparation_control`, `carry_outcomes`, `cover_automatic_held`, `cover_taste_builds`, `cover_taste_judgements`, `retained_cover_removals`, `reviewer_requests`, `reviewer_task_requests` |
 | Controls, settings and credentials | Singletons or scoped rows changed only by their own command | `metadata_policy_state`, `review_preparation_owner_control`, `automatic_safety_state`, `field_effect_control`, `field_effect_suspensions`, `field_effect_hold_steps`, `field_effect_authorities`, `field_effect_consents`, `owner_field_answers`, `owner_answer_ordinal`, `browse_fact_identity`, `ledger_meta`, `library_visit`, `owner_settings`, `owner_setting_secrets`, `reviewer_access`, `reviewer_access_secrets` |
 
@@ -247,7 +249,9 @@ canonical documents, not a cache and not an alternate authority.
   report (folded title, format, provider-limited flag and provider match
   state), one row per distinct folded author, and one
   `metadata_report_value_flags` row per Looks wrong finding (destination and
-  rule) on the report's title, authors or narrators.
+  rule) on the report's title, authors or narrators, and one
+  `metadata_report_name_forms` row per author or narrator form held as a
+  value, with its key and token.
 - `proposal_sets_project_browse_facts` records each proposal's resolved
   policy id.
 - `review_attention_facts` holds one row per current package, report and field
@@ -258,11 +262,11 @@ canonical documents, not a cache and not an alternate authority.
   currentness check
   ([ADR-0084](decisions/0084-persisted-attention-facts.md)).
 
-`browse_fact_identity` records the Unicode version the facts were folded
-under and the Looks wrong rule list the flags were derived by. Its one row is
-derived: open refuses any other version of either as another build's derived
-partition and names `regenerate-derived`, whether a Python upgrade changed
-Unicode data or a build changed the rule list.
+`browse_fact_identity` records the Unicode version the facts and name keys
+were folded under and the Looks wrong rule list the flags were derived by.
+Its one row is derived: open refuses any other version of either as another
+build's derived partition and names `regenerate-derived`, whether a Python
+upgrade changed Unicode data or a build changed the rule list.
 
 Open compares every derived relation with its canonical documents. A partial
 write, manual edit or interrupted projection refuses the database rather than

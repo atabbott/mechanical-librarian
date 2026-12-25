@@ -122,9 +122,9 @@ refused.
 
 | Identifier | What it is |
 | --- | --- |
-| `metadata-report-v88` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
+| `metadata-report-v89` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
 | `proposal-set-v8` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
-| `fixed-conservative-v53` | The proposal policy |
+| `fixed-conservative-v55` | The proposal policy |
 | `closed-title-creator-publication-work-identity-v6` | The work-identity comparison |
 | `metadata-policy-profile-v3` | A library's metadata policy profile |
 | `review-case-v3` | A review case built from a proposal set ([Review cases](../operations/review-case.md)) |
@@ -187,7 +187,7 @@ discarded and written again, so it never needs a clean rebuild.
 The owner API is served under `/api/v1`, and each response names its version
 in `schema_version`. The main ones are `review-session-v1`,
 `review-library-v13`, `review-preparation-v3`, `review-case-detail-v20`,
-`review-case-evidence-v6`, `review-report-detail-v8`, `review-case-history-v11`,
+`review-case-evidence-v6`, `review-report-detail-v9`, `review-case-history-v11`,
 `review-attention-v2` and `continuous-field-activity-v7`. The generated
 [OpenAPI document](review-openapi-v1.json) pins each of them except
 `review-session-v1`, which the server sets.
