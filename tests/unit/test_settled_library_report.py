@@ -2788,15 +2788,20 @@ def test_automatic_decisions_count_the_latest_generation_by_effect(
         }
     }
     assert decisions["excluded_earlier_generations"] == 1
-    # Cold-start counts both generations of the one field (#1238 Q6).
+    # Cold-start counts the one field once too, and the copy an earlier policy
+    # recorded beside it (#2342).
     cold = cast("dict[str, object]", report["cold_start"])
     cold_libraries = {
         library["library"]: library
         for library in cast("list[dict[str, object]]", cold["libraries"])
     }
     assert cold_libraries["ebooks"]["automatic_decisions"] == [
-        {"destination": "title", "outcome": "candidate", "count": 2}
+        {"destination": "title", "outcome": "candidate", "count": 1}
     ]
+    assert cold_libraries["ebooks"]["automatic_decisions_earlier_generations"] == 1
+    corroboration = cold_libraries["ebooks"]["automatic_decision_corroboration"]
+    assert sum(cast("dict[str, int]", corroboration).values()) == 1
+    assert cold_libraries["audiobooks"]["automatic_decisions_earlier_generations"] == 0
     assert libraries["audiobooks"]["automatic_decisions"] == {
         "by_destination": {},
         "excluded_earlier_generations": 0,

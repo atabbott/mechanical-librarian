@@ -203,8 +203,6 @@ recovery store records no work for them.
 - It measures no interaction latency; that needs the live host.
 - Live attention is `null` for a library with a current cover consideration,
   as in the [cold-start report](cold-start-report.md); use the stored basis.
-- Cold-start's own `automatic_decisions` counts every policy generation on a
-  current case; this report's counts only the latest.
 - Reviewer requests in flight are counted for the whole install, since they
   name no library.
 - Failed cover answers are counted whether or not a cover reviewer is ready,

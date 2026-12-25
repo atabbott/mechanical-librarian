@@ -34,7 +34,9 @@ work-only case and evidence only by its runtime reason, ``audiobook_cover_reads`
 counts their Audiobookshelf cover-read states, ``dispatches`` counts every
 current item's initial, retry and replayed provider dispatches with a row for
 every configured provider, and ``automatic_decisions`` counts the decisions on
-current cases. ``not_matched`` counts the works Library's Not matched lens
+current cases under the latest policy generation that decided each field, with
+the ones it left behind in ``automatic_decisions_earlier_generations``.
+``not_matched`` counts the works Library's Not matched lens
 holds by reason, every one of which No attention needed counted before #1407.
 An optional stage-timing file adds the retained tail's per-stage
 percentiles, and an optional provider recovery database adds its job counts and
@@ -150,7 +152,7 @@ from mechanical_librarian.infrastructure.settings_authority import (
     store_runtime_configuration,
 )
 
-COLD_START_REPORT_SCHEMA = "cold-start-report-v10"
+COLD_START_REPORT_SCHEMA = "cold-start-report-v11"
 
 # A current report's medium: an audiobook report carries audio facts.
 _MEDIUM_SQL = (
@@ -261,12 +263,26 @@ _RECOVERY_HEALTH_OUTCOME_SQL = (
     "WHERE job_attempt IS NULL AND outcome IS NOT NULL GROUP BY 1,2,3 ORDER BY 1,2,3"
 )
 _RECOVERY_LAST_EVENT_SQL = "SELECT max(occurred_at) FROM provider_recovery_events"
+# A field's automatic decision under the latest policy generation that decided
+# it on the case; a policy change leaves the earlier ones in the store (#2342).
+LATEST_AUTOMATIC_DECISION_SQL = (
+    "decision.policy_generation=(SELECT MAX(later.policy_generation) "
+    "FROM automatic_decisions later "
+    "WHERE later.review_case_id=decision.review_case_id "
+    "AND later.destination=decision.destination)"
+)
 _AUTOMATIC_DECISION_COUNTS_SQL = (
     "SELECT ml.connection_name,ml.library_name,decision.destination,"
     "json_extract(decision.document,'$.outcome'),count(*) "
     "FROM automatic_decisions decision "
     "JOIN current_review_packages ml ON ml.review_case_id=decision.review_case_id "
-    "GROUP BY 1,2,3,4"
+    "WHERE " + LATEST_AUTOMATIC_DECISION_SQL + " GROUP BY 1,2,3,4"
+)
+_EARLIER_AUTOMATIC_DECISIONS_SQL = (
+    "SELECT ml.connection_name,ml.library_name,count(*) "
+    "FROM automatic_decisions decision "
+    "JOIN current_review_packages ml ON ml.review_case_id=decision.review_case_id "
+    "WHERE NOT " + LATEST_AUTOMATIC_DECISION_SQL + " GROUP BY 1,2"
 )
 _UNMATCHED_WORKS_SQL = (
     "SELECT ml.connection_name,ml.library_name,count(*) "
@@ -344,7 +360,8 @@ _AUTOMATIC_AGREEMENT_SQL = (
     "JOIN metadata_reports mr ON mr.report_id=ml.report_id "
     "JOIN review_cases rc ON rc.review_case_id=ml.review_case_id "
     "JOIN proposal_sets ps ON ps.proposal_set_id=rc.proposal_set_id "
-    "WHERE json_extract(decision.document,'$.outcome')='candidate'"
+    "WHERE json_extract(decision.document,'$.outcome')='candidate' "
+    "AND " + LATEST_AUTOMATIC_DECISION_SQL
 )
 _ID_KEYS = frozenset(
     {
@@ -941,6 +958,9 @@ def cold_start_snapshot(connection: sqlite3.Connection) -> dict[str, object]:
             ),
             "stored_attention_works": _rows(connection, _STORED_ATTENTION_WORKS_SQL),
             "automatic_decisions": _rows(connection, _AUTOMATIC_DECISION_COUNTS_SQL),
+            "earlier_automatic_decisions": _rows(
+                connection, _EARLIER_AUTOMATIC_DECISIONS_SQL
+            ),
             "current_cover_pointer_libraries": _rows(
                 connection, _CURRENT_COVER_POINTER_LIBRARIES_SQL
             ),
@@ -1658,6 +1678,12 @@ def assemble_cold_start_report(
         decisions.setdefault((row[0], row[1]), []).append(
             {"destination": row[2], "outcome": row[3], "count": row[4]}
         )
+    earlier_decisions = {
+        (row[0], row[1]): row[2]
+        for row in cast(
+            "list[tuple[object, ...]]", snapshot["earlier_automatic_decisions"]
+        )
+    }
 
     lane_counts: dict[tuple[object, object], dict[str, Counter[str]]] = {}
     for row in cast("list[tuple[object, ...]]", snapshot["provider_lanes"]):
@@ -1849,6 +1875,9 @@ def assemble_cold_start_report(
                     sorted(agreement.get(key, Counter()).items())
                 ),
                 "automatic_decisions": decisions.get(key, []),
+                "automatic_decisions_earlier_generations": earlier_decisions.get(
+                    key, 0
+                ),
                 "audiobook_dispatch": _audiobook_dispatch(audiobook_rows.get(key, [])),
                 "audiobook_outcomes": _audiobook_outcomes(audiobook_rows.get(key, [])),
                 "audiobook_cover_reads": _audiobook_cover_reads(

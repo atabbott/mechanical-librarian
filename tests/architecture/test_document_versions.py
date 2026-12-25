@@ -347,7 +347,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
         "OPERATIONAL_STATUS_SCHEMA",
         "operational-status-v4",
     ),
-    ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA", "cold-start-report-v10"),
+    ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA", "cold-start-report-v11"),
     (
         "scripts.settled_library_report",
         "SETTLED_LIBRARY_REPORT_SCHEMA",

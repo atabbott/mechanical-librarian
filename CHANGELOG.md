@@ -148,6 +148,10 @@ brackets are GitHub issues.
   private databases, a start now refuses one that is not a regular file owned
   by the container user, such as a symbolic link, instead of following it. See
   [backups](docs/operations/backups-and-recovery.md) (#2302).
+- The cold-start report counts each automatic decision once, under the latest
+  policy that decided the field, and gives the ones earlier policies left as a
+  separate number. After a policy change it counted both. Its format is now
+  `cold-start-report-v11` (#2342).
 
 ## 0.39.0 — Owner trust (in progress)
 

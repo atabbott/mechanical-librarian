@@ -171,7 +171,7 @@ refused.
 | `audio-inspection-v6` | The isolated audio inspection protocol |
 | `epub-inspection-v3` | The isolated EPUB inspection protocol |
 | `batch-manifest-v5` | Source-only foreground evidence batches ([Ebook evidence batches](../operations/ebook-evidence-batches.md)) |
-| `cold-start-report-v10` | The read-only [cold-start report](../operations/cold-start-report.md) |
+| `cold-start-report-v11` | The read-only [cold-start report](../operations/cold-start-report.md) |
 | `settled-library-report-v1` | The read-only [settled-library report](../operations/settled-library-report.md) |
 | `work-route-measurement-v1` | The read-only [work-route measurement](../operations/work-route-measurement.md) |
 | `match-dropout-measurement-v1` | The read-only [match-dropout measurement](../operations/match-dropout-measurement.md) |
