@@ -35,7 +35,7 @@ failed for lack of a model reads "could not be written" or "could not be
 updated" and offers Try again. The 10 more choices count from the last build
 that did not fail that way.
 
-A profile shows its version, the day it was built, how many decisions it read
+A profile shows its version, the day it was built, how many choices it read
 and its rules as "{n} of 40". Its numbered rules sit under four headings: What
 you’re drawn to, What you avoid, How you trade them off, and When to keep or
 switch. Every heading is shown with Add rule, even one with no rules yet.

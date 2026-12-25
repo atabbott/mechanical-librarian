@@ -199,7 +199,7 @@ The container serves one React bundle. Its content-derived build identity must
 match the identity packaged with the application. A missing, extra, stale,
 corrupt or source-map-bearing bundle is not served; the page shows only an
 owner rebuild message. An open page must send the exact identity in the
-`x-ml-build-identity` header on every unsafe API request. A missing or
+`x-ml-build-identity` header on every unsafe `/api/v1` request except sign-in. A missing or
 different identity is refused before any change, so a page left open across an
 upgrade must be reloaded.
 

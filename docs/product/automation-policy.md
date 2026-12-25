@@ -543,7 +543,9 @@ Only covers confirmed for the same edition or book take part. The rules drop
 the wrong shape for the medium (square art for an ebook; book-shaped art for an
 audiobook when square art at least 300 pixels on its short side exists), keep
 the sharpest copy of the same art, and drop covers under 300 pixels on the
-short side. What is left ranks same edition first, then pixel area, width,
+short side. They also drop a cover from an edition labelled in a language the
+library does not hold and, for an omnibus, the cover of one of its volumes.
+What is left ranks same edition first, then pixel area, width,
 height, source order and a stable reference. Sizes are read as the image
 displays. The reviewer's notes can explain a cover but never put one forward,
 rank it or approve it.
@@ -684,7 +686,9 @@ Attention holds only what you can improve:
 - contradictions policy cannot resolve
 - a high-impact change that destroys nothing but is outside what Automatic may
   do
-- a field whose value changed in Audiobookshelf
+- a field other than the cover whose value changed in Audiobookshelf after
+  Mechanical Librarian wrote or kept it, when a choice remains
+- a pinned field whose value changed, with or without another value to choose
 - a field set to Ask me, when a real choice remains (not every choice of tags,
   ASIN, publisher or date)
 - a field with a value to choose where Automatic chose nothing, except the
