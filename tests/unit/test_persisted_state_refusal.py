@@ -242,9 +242,10 @@ def test_damaged_schema_text_refuses_whatever_bytes_it_leaves(
     store: Path, mask: int
 ) -> None:
     """One damaged bit in the schema's own text. Damage is not another
-    build's database: the start's upgrade step changes nothing and the open
-    refuses as an altered object does, never with the clean-rebuild line,
-    whether or not SQLite's complaint quoting it is UTF-8."""
+    build's database: the start stops at its upgrade step with the altered
+    records line, changing nothing, and so does the open, never with the
+    clean-rebuild line, whether or not SQLite's complaint quoting it is
+    UTF-8 (#2379; the owner's choice, 2026-12-25)."""
     connection = sqlite3.connect(store)
     try:
         (statement,) = connection.execute(
@@ -257,18 +258,14 @@ def test_damaged_schema_text_refuses_whatever_bytes_it_leaves(
     store.write_bytes(bytes(content))
     before = _state(store)
 
-    assert (
+    with pytest.raises(LedgerAltered):
         upgrade_on_start(
             SQLiteRegenerationStore(store, lambda: 1_800_000_000),
             configuration=_no_configuration_file,
             grace_seconds=0,
         )
-        is None
-    )
     assert _state(store) == before
-    refusal = _refusal(store)
-    assert not isinstance(refusal, PersistedStateRefusal)
-    assert str(refusal) == _TODAY
+    assert type(_refusal(store)) is LedgerAltered
 
 
 @pytest.mark.parametrize(
