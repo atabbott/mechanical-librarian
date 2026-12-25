@@ -66,6 +66,7 @@ from mechanical_librarian.domain.readable_activity import value_text
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 from mechanical_librarian.interfaces.web.app import _ActivityEvent, _ActivityResponse
+from tests.support.activity_reading import activity_paths, regenerated_reading
 from tests.support.audiobook_providers import payload
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
@@ -92,7 +93,6 @@ from tests.support.ledger_copies import assert_ledger_copies
 from tests.support.ledger_partition import (
     copied_store,
     opens,
-    regenerate,
     rewrite_no_change,
     run_regeneration,
 )
@@ -455,103 +455,6 @@ def test_a_qualified_automatic_no_change_is_recorded_by_normal_scheduling(
     assert opens(path)
 
 
-# Activity's rows whose source is ledger (ADR-0108), by the identifier each
-# row carries: an owner decision's event, a write plan (its row is the plan's
-# group), a no-change row, an owner's authored description and an owner's cover
-# choice. A choice the question check carried has no row of its own.
-_LEDGER_ROW_IDS = (
-    "SELECT event_id FROM human_decision_events "
-    "UNION ALL SELECT plan_id FROM field_effects "
-    "UNION ALL SELECT event_id FROM field_effect_no_changes "
-    "UNION ALL SELECT decision_id FROM owner_authored_descriptions "
-    "UNION ALL SELECT selection.selection_id FROM owner_cover_selections selection "
-    "JOIN human_decisions decision ON decision.decision_id=selection.decision_id "
-    "WHERE decision.carried_from IS NULL"
-)
-
-
-def _activity_paths(
-    path: Path, search: str | None = None
-) -> dict[str, dict[str, object]]:
-    """Read Activity from the store at ``path`` on the in-memory fact store and
-    on the canonical union, assert both serve the same page, and return its
-    rows by the ledger identifier each carries."""
-
-    def application(repository):
-        return ContinuousGuardedApplication(
-            repository,
-            {},
-            {},
-            PersistedFieldEffectAuthority(repository),
-            (("primary", "books"),),
-            lambda: 2_000,
-            lambda *_: None,
-            activity_only=True,
-        )
-
-    canonical = open_repository(path, create=False)
-    reader = open_repository(path, create=False, authority=canonical.authority)
-    try:
-        reader.configure_activity_page_reader(
-            ActivityFactStore(path.with_name("activity-facts.sqlite"))
-        )
-        reader.initialize_activity_facts()
-        actual = application(reader).activity(search=search, page_size=100)
-        # The fact store served it, rather than falling back.
-        assert reader._field_effect_activity._activity_facts is not None
-        assert actual == application(canonical).activity(search=search, page_size=100)
-    finally:
-        reader.close()
-        canonical.close()
-    _ActivityResponse.model_validate(actual)
-    events = cast(list[dict[str, object]], actual["events"])
-    return {
-        str(event.get("transition_id") or event["change_id"]): event for event in events
-    }
-
-
-def _regenerated_reading(path: Path) -> tuple[dict[str, str], set[str]]:
-    """Read the store's ledger rows on Activity, regenerate its derived
-    partition and read them again: each is listed with the same work, library
-    and work id, found by its title, and an owner's row keeps its author label
-    and value facts byte for byte. Returns the owner rows' author labels and
-    the automatic rows."""
-    connection = sqlite3.connect(path)
-    try:
-        ledger = {row_id for (row_id,) in connection.execute(_LEDGER_ROW_IDS)}
-    finally:
-        connection.close()
-    before = {
-        row_id: event
-        for row_id, event in _activity_paths(path).items()
-        if row_id in ledger
-    }
-    assert set(before) == ledger
-    regenerate(path)
-    assert opens(path)
-    after = _activity_paths(path)
-    assert ledger <= set(after)
-    owner = {row_id for row_id, event in before.items() if event["category"] == "owner"}
-    for row_id, event in before.items():
-        moved = after[row_id]
-        for key in ("work_label", "library", "destination", "category", "state"):
-            assert moved[key] == event[key], (row_id, key)
-        # Every row says the same change; Automatic's rows keep no copy of
-        # their authors, a reading ADR-0108 accepts, and the owner's read as
-        # they did.
-        assert moved["change"] == event["change"], row_id
-        if row_id in owner:
-            assert moved["author_label"] == event["author_label"], row_id
-            assert json.dumps(moved["evidence"]) == json.dumps(event["evidence"])
-    for row_id, event in before.items():
-        title = str(event["work_label"])
-        assert title != "Recorded work"
-        assert row_id in _activity_paths(path, search=title), row_id
-    return {row_id: str(before[row_id]["author_label"]) for row_id in owner}, set(
-        before
-    ) - set(owner)
-
-
 def test_activity_keeps_every_ledger_row_across_a_regeneration(
     effects: _EffectEnvironment,  # noqa: F811
     tmp_path: Path,
@@ -579,7 +482,7 @@ def test_activity_keeps_every_ledger_row_across_a_regeneration(
         owner_path = copied_store(store.repository, tmp_path / "owner-store")
     finally:
         store.close()
-    owner, automatic = _regenerated_reading(owner_path)
+    owner, automatic = regenerated_reading(owner_path)
     assert len(owner) == 6 and not automatic
     # Each keeps the report's author label, from its copy.
     assert set(owner.values()) == {"Ada Example"}
@@ -597,11 +500,11 @@ def test_activity_keeps_every_ledger_row_across_a_regeneration(
     automatic_path = copied_store(effects.repository, tmp_path / "automatic-store")
     (kept,) = (
         event["change"]
-        for event in _activity_paths(automatic_path).values()
+        for event in activity_paths(automatic_path).values()
         if event["state"] == "no_change_required"
     )
     assert kept == "Kept Secret History"
-    owner, automatic = _regenerated_reading(automatic_path)
+    owner, automatic = regenerated_reading(automatic_path)
     assert not owner and len(automatic) == 1
     # The owner's authored description, settled with no change.
     (tmp_path / "authored").mkdir(mode=0o700)
@@ -614,7 +517,7 @@ def test_activity_keeps_every_ledger_row_across_a_regeneration(
         authored_path = copied_store(repository, tmp_path / "authored-store")
     finally:
         repository.close()
-    owner, automatic = _regenerated_reading(authored_path)
+    owner, automatic = regenerated_reading(authored_path)
     assert authored.decision_id in owner and len(owner) == 2
 
 
