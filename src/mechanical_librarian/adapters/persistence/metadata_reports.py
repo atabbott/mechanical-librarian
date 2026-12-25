@@ -1500,9 +1500,15 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._field_effects.pending_field_effect_cleanups(limit)
 
     def pending_field_effect_plan_ids(
-        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+        self,
+        limit: int,
+        *,
+        served: frozenset[tuple[str, str]] | None = None,
+        interrupted: bool = False,
     ) -> tuple[str, ...]:
-        return self._field_effects.pending_field_effect_plan_ids(limit, served=served)
+        return self._field_effects.pending_field_effect_plan_ids(
+            limit, served=served, interrupted=interrupted
+        )
 
     def complete_field_effect_cleanup(self, plan_id: str, changed_at: int) -> None:
         self._field_effects.complete_field_effect_cleanup(plan_id, changed_at)

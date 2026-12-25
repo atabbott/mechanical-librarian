@@ -1824,6 +1824,10 @@ brackets are GitHub issues.
 - A Settings save overtaken by one from another tab is now refused as out of
   date, as any other stale save is, and your edits stay on the page. In one
   order it was reported as a server fault and the edits were lost (#2628).
+- Writes to Audiobookshelf no longer stop until a restart when one pass of the
+  write worker meets an error it did not expect, such as another task holding
+  the database. The next pass tries again; a change sent while its record could
+  not be saved is read back from Audiobookshelf, never sent twice (#2623).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

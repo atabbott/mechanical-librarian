@@ -2854,16 +2854,27 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
 
     @local_operation
     def pending_field_effect_plan_ids(
-        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+        self,
+        limit: int,
+        *,
+        served: frozenset[tuple[str, str]] | None = None,
+        interrupted: bool = False,
     ) -> tuple[str, ...]:
+        """Writes a restart settles; `interrupted`, only those claimed or
+        sent with no outcome recorded, which a failed pass can leave (#2623)."""
         if type(limit) is not int or not 1 <= limit <= 100:
             raise FieldEffectError("invalid_limit")
         unserved, parameters = _unserved_readback_sql(served)
+        states = (
+            "('claimed','applying')"
+            if interrupted
+            else "('claimed','applying','reconciling')"
+        )
         return tuple(
             row[0]
             for row in self._connection.execute(
                 "SELECT plan.plan_id FROM field_effects plan "
-                "WHERE plan.state IN ('claimed','applying','reconciling') "
+                "WHERE plan.state IN " + states + " "
                 "AND NOT " + _READBACK_WAITING_SQL + " AND NOT " + unserved + " "
                 "ORDER BY plan.updated_at,plan.plan_id LIMIT ?",
                 (*parameters, limit),
