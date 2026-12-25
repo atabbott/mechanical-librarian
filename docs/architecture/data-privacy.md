@@ -225,24 +225,26 @@ The product sends no telemetry. It contacts only:
   cover switch is on. Find this book sends the title and authors, ISBN or
   ASIN the owner typed to the one source the owner picked
   ([provider egress](provider-egress.md#owner-search)). When Audible finds no
-  match for an audiobook's title, its folder's name is sent to Audible as a
-  title. An ASIN written in a folder name is sent to Audible, Audnexus and
-  AudioSilo. While a source's Cover evidence is on, its covers are downloaded
-  from that source's image service: Hardcover's, Open Library's and the
-  Internet Archive's, Inventaire's, Amazon's for Audible, or Apple's for
-  iTunes. These requests carry no title or author. Open Library's carry your
-  contact email;
+  match for an audiobook's title, or the title is only its series' name,
+  Audible is sent one other title for it: its ebook's, its folder's name or its
+  single audio file's own. If Audiobookshelf has no title or author for it,
+  Audible is sent its ebook's. An ASIN written in a folder name is sent to
+  Audible, Audnexus and AudioSilo. While a source's Cover evidence is on, its
+  covers are downloaded from that source's image service: Hardcover's, Open
+  Library's and the Internet Archive's, Inventaire's, Amazon's for Audible, or
+  Apple's for iTunes. These requests carry no title or author. Open Library's
+  carry your contact email;
 - **an AI reviewer**, only if the owner selected one
   ([AI trust boundary](ai-boundary.md)). Cover review sends opaque candidate
   references, re-encoded previews, incumbent state and bounded public provider
   provenance; never a target, library, path, URL, credential, raw provider
   response or private bibliographic value. For each cover, the AI service also
-  receives the ISBN, publisher, publication date, language and format its
-  source gave, so it can tell which book it is. It receives a small copy of
-  your current cover too. If you name your sources in `config.json`, those
-  names are sent with cover review requests. Description advice sends only
-  provider-backed description texts and the three cleanup choices. The taste
-  profile sends up to 100 previews of covers the owner chose and passed over,
+  receives the ISBN, publisher, publication date, place and country, language
+  and format its source gave, so it can tell which book it is. It receives a
+  small copy of your current cover too. The names you give your sources in
+  `config.json` are sent with cover review requests. Description advice sends
+  only provider-backed description texts and the three cleanup choices. The
+  taste profile sends up to 100 previews of covers the owner chose and passed over,
   as JPEGs, with each cover's size, shape, same-art group and role and the
   book's format, and the rules the owner wrote or edited and the texts the
   owner removed; never a title, author, identifier, path or provider text.
