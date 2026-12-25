@@ -501,7 +501,11 @@ def test_server_uses_validated_tls_before_opening_the_database(mode: str) -> Non
         repository.align_book_matching.assert_not_called()
         composed.call_args.kwargs["align_book_matching"](1_700_000_000)
         repository.align_book_matching.assert_called_once_with(
-            review.work_identity.value, 1_700_000_000
+            review.work_identity.value,
+            1_700_000_000,
+            # Only the configured libraries' cases, and the file lists none
+            # (#2657).
+            libraries=(),
         )
         # Admission, not composition, lets the Activity projector step (#2122).
         gate = composed.call_args.kwargs["admit_activity_projection"]

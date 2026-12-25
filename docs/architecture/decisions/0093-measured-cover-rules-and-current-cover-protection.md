@@ -8,6 +8,8 @@
 - Supersedes: ADR-0073's audiobook cover replacement test, and the matching
   audiobook paragraph of ADR-0059
 - Superseded by: none
+- Amended by: [ADR-0096](0096-owner-chosen-work-identity-strictness.md)
+  (accepted 2026-11-15: the eligible set and its order)
 
 ## Context
 
@@ -343,6 +345,24 @@ database that cannot say which it uses leaves the copy without a list, keeping
 every file. A removal out of attempts still takes its place, is tried again a
 day later and frees it once it succeeds, and the list stays within its byte
 budget.
+
+## Amendment: the omnibus rule has no input yet (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This qualifies rule 5, "One volume's cover is never eligible for an omnibus".
+The rule is built and tested on its own, but it never applies. The caller
+always says that the book is not an omnibus, and nothing marks a candidate
+cover as one volume's. Such a cover, if it is confirmed for the book, can be
+suggested for an omnibus, or fill an empty ebook cover, like any other.
+
+This has been so since the rules were activated (#1840, 2026-11-14), which
+listed it as a known limit. The rule itself stands. #2385 tracks giving it an
+input, as a condition of qualifying automatic cover replacement (#1418). This
+note records the gap because the record did not. No owner decision was found
+on record before 2026-12-24.
+
+Resolved by the amendment below (#2385).
 
 ## Amendment: what counts as an omnibus and as one volume's cover (2026-12-24, #2385)
 

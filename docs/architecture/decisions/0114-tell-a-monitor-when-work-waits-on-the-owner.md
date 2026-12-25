@@ -163,3 +163,28 @@ would be `needs_owner` almost always and a monitor would be ignored.
 - An integration test on real stores: a book failed on a refused setting
   answers `needs_owner`, Scan now answers `ok`, and a book failed for a
   temporary reason answers `ok`.
+
+## Amendment: a refused source counts while a lookup waits (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "a metadata source whose key, permission or setting was refused,
+or whose lookups ended with books still waiting, waits for Retry now" in
+decision 1. A refused source counts only while at least one of its lookups
+waits on it, as the second half already says for lookups that ended. With none
+waiting it does not make the monitor report `needs_owner`.
+
+This has been so since the monitor was built (#2209, 2026-12-15). The record
+changes because the rule above it counts a condition only when it stops some
+unattended work, and a refused source with nothing waiting stops none. No
+owner decision was found on record before 2026-12-24.
+
+## Amendment note: decisions 1 and 5 edited in place for #2245 (2026-12-16)
+
+This note records history and changes nothing. #2266 added stopped writes to
+the reasons counted in decision 1 and "writes still being tried again" to those
+not counted. In decision 5 it changed `operational-status-v3` to
+`operational-status-v4` and added the sentence that begins "Since #2245". It
+also removed the deferred item that said a write that stopped for good "is not
+counted until what clears it is decided". The owner's acceptance of 2026-12-16
+is on the "Amended by" line above and in #2266.

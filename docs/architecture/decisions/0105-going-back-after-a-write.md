@@ -9,6 +9,10 @@
   ADR-0013 (one more clean rebuild)
 - Supersedes: none
 - Superseded by: none
+- Amended by: [ADR-0107](0107-write-description-formatting.md) (accepted
+  2026-12-07: `restore_unavailable`);
+  [ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26: a clear
+  holds its field through the owner's answer record)
 
 ## Context
 

@@ -133,8 +133,8 @@ refused.
 | `bibliographic-relationships-v1` | The allowed title, subtitle and series combinations inside a proposal set and review case |
 | `google-books-html-visible-text-v1` | The inert visible-text projection of Google Books descriptions |
 | `shadow-review-packet-v10` | The deterministic decision packet |
-| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v30` |
-| `deterministic-shadow-decision-policy-v30` | The shadow decision policy |
+| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v31` |
+| `deterministic-shadow-decision-policy-v31` | The shadow decision policy |
 | `shadow-review-action-policy-v5` | Which actions a decision may take |
 | `shadow-outcome-set-v12` | Automatic outcomes; action identities embed the qualification digest ([ADR-0087](../architecture/decisions/0087-operation-bound-qualification-authority.md)) |
 | `value-flag-rules-v1` | The Looks wrong rules: which titles, authors and narrators the Library flags as probably wrong, stored beside each report |
@@ -153,8 +153,8 @@ refused.
 | `cover-automatic-decision-v6` | An automatic cover decision, with the measured rule's reason for a replacement and which shadow identity admitted it: one for a confirmed current cover, one for a cover that is not confirmed, or the taste identity, which also names the taste verdict and profile version behind the switch |
 | `cover-selection-authority-v1`, `cover-selection-authority-v3` | Cover selections: v1 wraps an automatic choice, v3 an owner choice and the switch a Put back undoes |
 | `cover-taste-build-packet-v2` | The closed facts and image transports one taste profile build sends to its model, with the owner's kept rules, the rules the owner removed and the budget left |
-| `cover-taste-profile-v2` | A taste profile version, built or edited: up to 40 numbered rules in four sections, each written by the model, edited by the owner or the owner's own, with the texts the owner removed and the inputs it was built from. The taste judge reads it; nothing shows its verdicts yet |
-| `cover-taste-verdict-v1` | One admitted taste judge verdict: the comparison's own chosen cover reference or none, the decision, a confidence and rule numbers, bound to the profile version, packet and model. Nothing shows it yet |
+| `cover-taste-profile-v2` | A taste profile version, built or edited: up to 40 numbered rules in four sections, each written by the model, edited by the owner or the owner's own, with the texts the owner removed and the inputs it was built from. The taste judge reads it |
+| `cover-taste-verdict-v1` | One admitted taste judge verdict: the comparison's own chosen cover reference or none, the decision, a confidence and rule numbers, bound to the profile version, packet and model. When a current verdict chooses another cover, Covers suggests it while the work's cover has no answer |
 | `field-effect-consent-state-v2` | A library consent and its basis: the owner's grant, or the policy activation or upgrade that carried or added it |
 | `field-effect-consent-envelope-v1` | The consent envelope whose identity digests the destination set |
 | `field-effect-plan-v2`, `field-effect-operation-v1`, `field-effect-event-v1` | Guarded write plans, operations and their append-only audit events |
@@ -168,6 +168,7 @@ refused.
 | `epub-inspection-v3` | The isolated EPUB inspection protocol |
 | `batch-manifest-v5` | Source-only foreground evidence batches ([Ebook evidence batches](../operations/ebook-evidence-batches.md)) |
 | `cold-start-report-v10` | The read-only [cold-start report](../operations/cold-start-report.md) |
+| `settled-library-report-v1` | The read-only [settled-library report](../operations/settled-library-report.md) |
 | `work-route-measurement-v1` | The read-only [work-route measurement](../operations/work-route-measurement.md) |
 | `match-dropout-measurement-v1` | The read-only [match-dropout measurement](../operations/match-dropout-measurement.md) |
 | `review-react-assets-v1` | The browser bundle identity manifest |

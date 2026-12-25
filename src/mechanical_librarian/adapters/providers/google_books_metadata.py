@@ -21,6 +21,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
+    hold_spent_quota,
 )
 from mechanical_librarian.adapters.providers.sdk import (
     BoundedProviderSession,
@@ -101,6 +102,8 @@ _MAX_AGGREGATE_RESPONSE_BYTES = 2_097_152
 _MAX_ATTEMPTS_PER_QUERY = 6
 _MAX_ATTEMPTS_PER_OBSERVATION = 54
 _BURST_WINDOW_SECONDS = 100
+# The unit Google's error details give its "Queries per day" limit.
+_DAILY_QUOTA_UNIT = "1/d/{project}"
 _PACIFIC = ZoneInfo("America/Los_Angeles")
 GOOGLE_BOOKS_HTML_VISIBLE_TEXT_VERSION = "google-books-html-visible-text-v1"
 _FIELDS = (
@@ -580,6 +583,7 @@ class GoogleBooksMetadataProvider(SchemaRejections):
         failure = _classify(facts)
         if failure.category == "burst_throttled" and self._pacer is not None:
             self._pacer.hold_burst(_BURST_WINDOW_SECONDS)
+        hold_spent_quota(self._pacer, failure)
         return failure
 
 
@@ -941,7 +945,7 @@ def _optional_string_list(
                 schema_rejections(1)
             continue
         members.add(item, text)
-    return tuple(members.values)
+    return members.values
 
 
 def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
@@ -978,7 +982,11 @@ def _provider_error(status_code: int, payload: bytes, *, now: float) -> Provider
     reasons = _error_reasons(payload)
     daily = reasons & {"dailyLimitExceeded", "dailyLimitExceededUnreg"}
     burst = reasons & {"rateLimitExceeded", "userRateLimitExceeded"}
-    if daily and not burst and reasons <= daily:
+    # Google also names a spent day with a burst's own reason, and then only
+    # the limit in the error's details says which it is (#2652).
+    if (daily and reasons <= daily) or (
+        burst and reasons <= burst and _names_only_the_daily_limit(payload)
+    ):
         local = datetime.fromtimestamp(now, tz=_PACIFIC)
         reset = datetime.combine(
             local.date() + timedelta(days=1), datetime_time.min, tzinfo=_PACIFIC
@@ -988,7 +996,7 @@ def _provider_error(status_code: int, payload: bytes, *, now: float) -> Provider
             category="quota_exhausted",
             retry_after=max(1, math.ceil(reset.timestamp() - now)),
         )
-    if burst and not daily and reasons <= burst:
+    if burst and reasons <= burst:
         return ProviderFailure(
             ProviderStatus.RATE_LIMITED,
             category="burst_throttled",
@@ -1019,6 +1027,27 @@ def _error_reasons(payload: bytes) -> frozenset[str]:
         )
     except (AttributeError, TypeError, ValueError, UnicodeError, RecursionError):
         return frozenset()
+
+
+def _names_only_the_daily_limit(payload: bytes) -> bool:
+    """Whether every limit Google's error details name is its daily one."""
+    try:
+        value = decode_json(payload)
+        units = [
+            item["metadata"].get("quota_unit")
+            for item in value.get("error", {}).get("details", [])  # type: ignore[attr-defined]  # reason: the decoded payload is deliberately duck-typed here; a non-mapping body raises AttributeError, which this try block already catches.
+            if item.get("@type") == "type.googleapis.com/google.rpc.ErrorInfo"
+        ]
+    except (
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        UnicodeError,
+        RecursionError,
+    ):
+        return False
+    return bool(units) and all(unit == _DAILY_QUOTA_UNIT for unit in units)
 
 
 def _google_books_work_query(value: WorkQuery) -> str:

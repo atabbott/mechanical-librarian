@@ -26,9 +26,10 @@ Fantasy/The Hollow Crown	9780306406157
   exactly and case matters. A row that matches two works is refused: use the
   item ID or a longer path.
 
-An ebook takes an ISBN of 10 digits, the last of which can be X, or of 13
-digits starting 978 or 979. Hyphens are allowed between digits, and the check
-digit must match. It is linked as this edition by its ISBN-13.
+An ebook takes an ISBN of 10 digits, the last of which can be a capital `X`,
+or of 13 digits starting 978 or 979. Single hyphens are allowed between
+digits, and the check digit must match. It is linked as this edition by its
+ISBN-13.
 An audiobook takes an ASIN of 10 letters and digits, linked as this recording.
 
 ## Refusals

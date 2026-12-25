@@ -36,7 +36,7 @@ missing a mistake to naming a correct value.
 | Title is in capitals | at least two words of two or more letters, all capitals | a one-word acronym, "QB VII" |
 | Title is all lower case | the same, all lower case | a title with no cased letters |
 | Title includes an announcement | "Example Story (Now a Major Motion Picture)" | "The Bestseller" |
-| A name starts with a credit label | "Narrated by Example Reader", "Narrator: Example Reader" | "Byron Read" |
+| An author's name starts with a credit label, or A narrator's name starts with a credit label | "Narrated by Example Reader", "Narrator: Example Reader" | "Byron Read" |
 
 A title that a source in the same report states with exactly the same spelling
 is not listed as the author's name or as all lower case: a self-titled work

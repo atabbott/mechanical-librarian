@@ -329,3 +329,21 @@ fits (#1798). The parent cuts a one-file item's claims in the same order
 (#2130): claims that cannot fit beside its audio section give up the claims
 read last, unrecorded, and a report still over `MAX_REPORT_BYTES` once
 providers answered is prepared once more without the claims read last.
+
+## Amendment: what the interpretation module imports (2026-12-24)
+
+- Status: accepted (accepted by the owner on 2026-12-24)
+
+This amends "The interpretation module itself imports only `json` and `re`".
+From the standard library it imports `json`, `re` and `dataclasses`. From the
+product it imports domain modules and, since #1429 (2026-10-27), the shared
+description reader in `adapters/providers/visible_text.py`, which uses the
+standard library's `html` and `html.parser`. The rest of the sentence stands:
+the module touches no filesystem, socket or process.
+
+The reader decodes the character references in a description. It keeps a
+description that states markup as it was stated, and marks one malformed when
+it cannot be read as plain text, for example when decoding it reveals a tag.
+For an audiobook's own files this runs inside the isolated child. The record
+changes because the alternative is to read that untrusted text in the server.
+No owner decision was found on record before 2026-12-24.

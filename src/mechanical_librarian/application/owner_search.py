@@ -490,8 +490,9 @@ class OwnerSearchService:
     def _wait_for_pacer(self, adapter: str, lane: str) -> None:
         """Steps 9 and 10: the shared pacer's one wait (S12, L8).
 
-        A burst hold the pacer raises is a deferral with its own wait; a wait
-        that cannot start the request within ten seconds is `provider_busy`.
+        A burst or daily-quota hold the pacer raises is a deferral with its
+        own wait; a wait that cannot start the request within ten seconds is
+        `provider_busy`.
         A pacer that prices a lane's request (Hardcover counts each top-level
         field, #2300) reserves the whole price in this one wait.
         """
@@ -510,7 +511,11 @@ class OwnerSearchService:
                 raise
             raise OwnerSearchRefused(
                 "provider_deferred",
-                reason="rate_limited",
+                reason=(
+                    "quota_exhausted"
+                    if getattr(error, "category", None) == "shared_quota_exhausted"
+                    else "rate_limited"
+                ),
                 retry_at=math.ceil(self._clock() + cast(float, retry_after)),
             ) from None
         if not started:
