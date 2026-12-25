@@ -108,7 +108,7 @@ def create(path: Path, raw: bytes) -> None:
 
 
 def _finish_interrupted_create(
-    parent: int, descriptor: int, info: os.stat_result
+    parent: int, path: Path, descriptor: int, info: os.stat_result
 ) -> os.stat_result:
     """Remove the second name a `create` killed after its link left (#2539).
 
@@ -117,14 +117,17 @@ def _finish_interrupted_create(
     `read` refuses it.
     """
     for name in os.listdir(parent):
-        if _TEMPORARY.fullmatch(name) is None:
+        if name == path.name or _TEMPORARY.fullmatch(name) is None:
             continue
-        other = os.stat(name, dir_fd=parent, follow_symlinks=False)
-        if (other.st_dev, other.st_ino) == (info.st_dev, info.st_ino):
+        try:
+            other = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if (other.st_dev, other.st_ino) != (info.st_dev, info.st_ino):
+                continue
             os.unlink(name, dir_fd=parent)
-            os.fsync(parent)
-            return os.fstat(descriptor)
-    return info
+        except FileNotFoundError:
+            continue  # its own `create`, or another `read`, removed it first
+        os.fsync(parent)
+    return os.fstat(descriptor)
 
 
 def read(path: Path) -> bytes:
@@ -143,7 +146,7 @@ def read(path: Path) -> bytes:
         )
         info = os.fstat(descriptor)
         if info.st_nlink == 2:
-            info = _finish_interrupted_create(parent, descriptor, info)
+            info = _finish_interrupted_create(parent, path, descriptor, info)
         if (
             not stat.S_ISREG(info.st_mode)
             or info.st_uid != os.geteuid()

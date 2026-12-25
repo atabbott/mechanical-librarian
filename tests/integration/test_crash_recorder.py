@@ -184,3 +184,31 @@ def test_a_scattered_power_cut_writes_back_old_blocks_in_any_order(
         found.add((content[:1], content[-1:]))
 
     assert found == {(b"a", b"a"), (b"b", b"a"), (b"a", b"c"), (b"b", b"c")}
+
+
+@pytest.mark.parametrize("crash", list(PowerCut), ids=list(PowerCut))
+def test_a_file_is_synced_only_by_its_own_sync(tmp_path: Path, crash: PowerCut) -> None:
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "held").write_bytes(b"old")
+    held = (tmp_path / "data" / "held").stat().st_ino
+    folder = (tmp_path / "data").stat().st_ino
+    volume = Volume(tmp_path / "data")
+    for change in (
+        _write(held, 0, b"new"),
+        _named(Kind.CREATE, 1, "temporary"),
+        _write(1, 0, b"content"),
+        Change(Kind.RENAME, 0, 1, 0, 0, "temporary", "named", b""),
+        _named(Kind.FSYNC, folder, ""),
+    ):
+        volume.apply(change)
+
+    found = set()
+    for seed in range(40):
+        target = tmp_path / str(seed)
+        volume.write_power_cut(target, crash, random.Random(seed))
+        assert not (target / "temporary").exists()
+        found.add(((target / "held").read_bytes(), (target / "named").read_bytes()))
+
+    assert (b"old", b"") in found
+    if crash is not PowerCut.ALL_LOST:
+        assert found == {(a, b) for a in (b"old", b"new") for b in (b"", b"content")}

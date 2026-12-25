@@ -309,7 +309,7 @@ class Owner:
 
     # -------------------------------------------------------------- setup
 
-    def set_up(self, until: str | None = None) -> None:
+    def set_up(self) -> None:
         """Finish the setup pages, from wherever they stand."""
 
         claim = self.client.get("/api/setup/claim")
@@ -385,8 +385,6 @@ class Owner:
                 self._doing(step)
                 self._setup_post(path, body, state)
             self._done(step)
-            if step == until:
-                return
         self._doing("kick_off")
         self._setup_post("/api/setup/kick-off", {}, self._get("/api/setup/state"))
         self._done("kick_off")

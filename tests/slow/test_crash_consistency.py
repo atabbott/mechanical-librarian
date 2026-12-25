@@ -1,9 +1,10 @@
-"""Kill the real service, or cut its power, at any moment of three real runs.
+"""Kill the real service, or cut its power, at any moment of four real runs.
 
-Each run is recorded once and crashed at moments a fixed seed chooses, so a
-failure names a case that repeats. `tests/support/crash_consistency.py` says
-what must hold after each crash. To look wider, give it a longer time and
-another seed on the command line.
+Each run is recorded once and crashed at moments a fixed seed chooses.
+Recordings differ a little, so a failure keeps the recording and the data
+directory in the test's own folder, and `--replay` crashes it there again.
+`tests/support/crash_consistency.py` says what must hold after each crash, and
+looks wider from the command line.
 
 `tests/integration/test_crash_recorder.py` is the required test of the
 recorder and its replay, and the `*_kill.py` tests beside it are the required
@@ -17,11 +18,11 @@ import itertools
 import random
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
-from tests.support.crash_consistency import RUNS, Bench, bench, random_cases
-from tests.support.crash_service import Broken
+from tests.support.crash_consistency import RUNS, Bench, bench, explore, random_cases
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="LD_PRELOAD recorder")
 
@@ -36,12 +37,10 @@ def crash_bench() -> Iterator[Bench]:
 
 
 @pytest.mark.parametrize("run", RUNS)
-def test_a_crash_at_any_moment_loses_nothing(crash_bench: Bench, run: str) -> None:
+def test_a_crash_at_any_moment_loses_nothing(
+    crash_bench: Bench, tmp_path: Path, run: str
+) -> None:
     recording = RUNS[run](crash_bench)
-    broken = []
-    for case in itertools.islice(random_cases(recording, random.Random(_SEED)), _CASES):
-        try:
-            crash_bench.check(recording, case)
-        except Broken as error:
-            broken.append(f"{case}: {error}")
-    assert not broken, "\n\n".join(broken)
+    cases = itertools.islice(random_cases(recording, random.Random(_SEED)), _CASES)
+    broken = explore(crash_bench, recording, cases, tmp_path, run)
+    assert not broken, "\n\n".join([f"kept in {tmp_path}", *broken])

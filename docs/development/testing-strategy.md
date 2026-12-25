@@ -167,18 +167,20 @@ commands. The first failure or timeout stops the sequence, and evidence is
 issued only when every command succeeds.
 
 `test_crash_consistency.py` kills the real service, or cuts its power, at
-moments a fixed seed chooses from three recorded runs: a first setup, later
-changes and an upgrade. It then starts the service again and lets the owner
-finish. It needs Linux and a C compiler, and fails without the compiler. To
-look at other moments for longer, run it by hand:
+moments a fixed seed chooses from four recorded runs: a first setup, later
+changes, a restart after a kill and an upgrade. It then starts the service
+again and lets the owner finish. It and `test_crash_recorder.py` in the fast
+tier need Linux and a C compiler, and fail without the compiler. To look at
+other moments for longer, run it by hand:
 
 ```bash
 uv run python -m tests.support.crash_consistency \
   --run first_run --seconds 1800 --seed 7 --results /tmp/crashes
 ```
 
-Each failing case is a line in the results directory with its moment, kind and
-seed, beside the data directory the crash left.
+The results directory holds the recording, a line for each case, and the data
+directory of each failing one. `--replay` with the recording and `--case` with
+a line's moment, kind and seed runs that case again.
 
 The largest slow fixtures are synthetic, run through the installed wheel, and
 need Chromium installed and verified first. Their receipts hold timings (every

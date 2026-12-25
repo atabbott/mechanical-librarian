@@ -94,6 +94,12 @@ static int descriptor_path(int fd, char *out, size_t size) {
 static const char *resolve(int directory, const char *path, char *out, size_t size) {
     char base[PATH_MAX];
     if (!root_length || !path) return NULL;
+    /* A name under an open directory, as `/proc/self/fd/7/name`. */
+    int held, start = 0;
+    if (sscanf(path, "/proc/self/fd/%d/%n", &held, &start) == 1 && start > 0) {
+        directory = held;
+        path += start;
+    }
     if (path[0] == '/') {
         snprintf(out, size, "%s", path);
         return inside(out);
@@ -302,7 +308,14 @@ static int change_mode(int directory, const char *path, mode_t mode) {
 
 int chmod(const char *path, mode_t mode) { return change_mode(AT_FDCWD, path, mode); }
 int fchmodat(int directory, const char *path, mode_t mode, int flags) {
-    if (flags) return syscall(SYS_fchmodat2, directory, path, mode, flags);
+    if (flags) {
+#ifdef SYS_fchmodat2
+        return syscall(SYS_fchmodat2, directory, path, mode, flags);
+#else
+        errno = ENOSYS; /* as a kernel older than the call answers */
+        return -1;
+#endif
+    }
     return change_mode(directory, path, mode);
 }
 

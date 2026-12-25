@@ -7,11 +7,11 @@ can be written out again as a directory:
 
 - `killed`: the process died after the last record. The kernel still holds
   everything it wrote, so every change so far is there.
-- `power_cut`: the host stopped too. File content lasts up to the file's last
-  sync, and names, sizes and removals up to the last sync of anything, in the
-  order they were made. This is what ext4 promises with its default ordered
-  journal. Later changes may be there or not, and the caller's random source
-  chooses among the outcomes the file system allows.
+- `power_cut`: the host stopped too. A file's content lasts up to that file's
+  own last sync, and names, modes and removals up to the last sync of anything,
+  in the order they were made. This is what ext4 promises with its default
+  ordered journal. Later changes may be there or not, each file apart from the
+  others, and the caller's random source chooses among those outcomes.
 """
 
 from __future__ import annotations
@@ -156,8 +156,9 @@ def _place(content: bytearray, offset: int, data: bytes) -> None:
 class PowerCut(enum.StrEnum):
     """Which of the unsynced changes a power cut lost."""
 
-    ALL_LOST = "all_lost"  # everything since the last sync
-    PREFIX = "prefix"  # everything after one moment since the last sync
+    ALL_LOST = "all_lost"  # everything that was not synced
+    # Everything after a moment of its own for the names and for each file.
+    PREFIX = "prefix"
     # As PREFIX, but the blocks a file already had are written back in any order.
     # What a file grew by still appears in order, as its size does.
     SCATTERED = "scattered"
@@ -227,10 +228,12 @@ class Volume:
 
         _write_out(self._names, target, lambda node: node.written())
 
-    def write_power_cut(self, target: Path, how: PowerCut, rng: random.Random) -> int:
+    def write_power_cut(
+        self, target: Path, how: PowerCut, rng: random.Random
+    ) -> list[tuple[int, Change]]:
         """Write out one directory a power cut can leave.
 
-        Returns the number of the last change to a name that was kept.
+        Returns the numbered changes to names that it lost.
         """
 
         kept = self.synced_at
@@ -243,7 +246,10 @@ class Volume:
 
         def content(node: _Node) -> bytearray:
             result = bytearray(node.synced)
+            if how is PowerCut.ALL_LOST or not node.pending:
+                return result
             held = len(result)
+            until = rng.randint(node.pending[0][0] - 1, self.applied)
             for number, change in node.pending:
                 if (
                     how is PowerCut.SCATTERED
@@ -251,12 +257,14 @@ class Volume:
                     and change.offset + len(change.data) <= held
                 ):
                     _place_some(result, change, rng)
-                elif number <= kept:
+                elif number <= until:
                     _write_change(result, change)
             return result
 
         _write_out(names, target, content)
-        return kept
+        return [
+            (number, change) for number, change, _ in self._unsynced if number > kept
+        ]
 
 
 def _place_some(content: bytearray, change: Change, rng: random.Random) -> None:
