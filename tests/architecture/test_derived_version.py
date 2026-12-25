@@ -75,6 +75,9 @@ PINNED: dict[int, tuple[str, int]] = {
     24: ("9733a4594eef173433d7a2cf17f8a610e4cf473a11b17fb272dd3b1c235a1cf9", 1522),
     25: ("f66c4fc28961e1c12bfc2e9cc7090d9b085a528901b8a39dfc58a4c2908ffe17", 2253),
     26: ("145574786c70f29b7a274480deeea791fc0ad8b16bbc410c5e8fdfa11f144196", 1878),
+    # A manual revision: an omnibus never takes one member volume's cover
+    # (#2385).
+    27: ("145574786c70f29b7a274480deeea791fc0ad8b16bbc410c5e8fdfa11f144196", 2385),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

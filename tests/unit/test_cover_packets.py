@@ -49,7 +49,11 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderObservation,
     ProviderQueryKind,
     ProviderStatus,
+    TargetDestination,
     TargetFacts,
+    TargetField,
+    TargetFieldState,
+    TargetSeries,
     default_target_fields,
     provider_lane_candidate_reference,
 )
@@ -3180,6 +3184,14 @@ def _language_stage(library_languages: tuple[str, ...]) -> tuple[dict[str, Any],
         ),
         library_languages=library_languages,
     )
+    french = cover_source_reference(report.report_id, built[2][0].source_id)
+    return _verified_stage(report, built), french
+
+
+def _verified_stage(
+    report: MetadataReport, built: tuple[tuple[CoverSource, bytes], ...]
+) -> dict[str, Any]:
+    """Adjudicate a real report's stage with every candidate a verified work match."""
     by_artifact = {
         cast("CoverArtifact", source.artifact).artifact_id: payload
         for source, payload in built
@@ -3224,8 +3236,7 @@ def _language_stage(library_languages: tuple[str, ...]) -> tuple[dict[str, Any],
             read_preview=lambda artifact, _variant: by_artifact[artifact],
             work_identity_level=WorkIdentityLevel.IDENTIFIER,
         )
-    french = cover_source_reference(report.report_id, built[2][0].source_id)
-    return json.loads(result.document)["stage"], french
+    return cast("dict[str, Any]", json.loads(result.document)["stage"])
 
 
 @pytest.mark.parametrize(
@@ -3253,6 +3264,228 @@ def test_the_edition_language_rule_reads_the_library_languages(
     assert (french in excluded) is flagged
     assert ("edition_language" in stage["issues"]) is flagged
     assert stage["language"] == ("French" if flagged else None)
+
+
+_TRILOGY = "The Example Trilogy"
+_VOLUME = "Example Book One"
+
+
+def _omnibus_record(
+    index: int, work_title: str, edition_title: str | None = None
+) -> ProviderCandidate:
+    identity = f"hardcover-edition-{index}"
+    titles = ((work_title, ClaimScope.WORK), (edition_title, ClaimScope.EDITION))
+    return ProviderCandidate(
+        identity,
+        f"hardcover-work-{index}",
+        tuple(
+            ProviderClaim.create(
+                provider="hardcover",
+                candidate=identity,
+                kind=ClaimKind.TITLE,
+                value=title,
+                state=FieldState.VALID,
+                scope=scope,
+                applicability="not_applicable",
+                raw_order=order,
+            )
+            for order, (title, scope) in enumerate(titles)
+            if title is not None
+        ),
+    )
+
+
+def _omnibus_source(
+    index: int,
+    width: int,
+    height: int,
+    *,
+    embedded: bool = False,
+    designation: CoverDesignation = CoverDesignation.EXACT_EDITION,
+    record: int | None = None,
+) -> tuple[CoverSource, bytes]:
+    payload = _preview(index)
+    kind = CoverSourceKind.EPUB if embedded else CoverSourceKind.HARDCOVER
+    return (
+        CoverSource(
+            cover_source_id(kind, f"{kind.value}:omnibus:{index}"),
+            kind,
+            CoverSourceState.RETRIEVED,
+            CoverArtifact.create(
+                f"original-{index}".encode(), payload, "image/png", width, height
+            ),
+            provenance=None
+            if embedded
+            else CoverProvenance(
+                "hardcover",
+                designation,
+                f"hardcover-work-{record or index}",
+                None
+                if designation is CoverDesignation.WORK
+                else f"hardcover-edition-{record or index}",
+            ),
+        ),
+        payload,
+    )
+
+
+def _omnibus_stage(
+    title: str,
+    sequence: str | None,
+    library: str | None = None,
+    volume: str = _VOLUME,
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """Adjudicate a real ebook report with an empty cover and seven candidates.
+
+    Each provider cover is bound to its own provider record: (a) titled as the
+    omnibus, (b) titled as one volume and the largest, so first in order, (c)
+    titled as one volume for its work but as the omnibus for its edition, and
+    (d) titled as the omnibus for its work, so no title majority holds the
+    stage, but as one volume for its edition. (e) is the file's own cover,
+    bound to no record. (f) is a work cover whose record is titled like (c): a
+    work cover is read by its work title only. (g) is a related edition cover
+    bound to (d)'s record (a provider returns at most five), read like (d).
+    """
+    built = (
+        _omnibus_source(1, 600, 900),
+        _omnibus_source(2, 1000, 1500),
+        _omnibus_source(3, 500, 750),
+        _omnibus_source(4, 400, 600),
+        _omnibus_source(5, 350, 525, embedded=True),
+        _omnibus_source(6, 450, 675, designation=CoverDesignation.WORK),
+        _omnibus_source(
+            7, 420, 630, designation=CoverDesignation.RELATED_EDITION, record=4
+        ),
+    )
+    local = tuple(
+        LocalClaim.create(
+            kind=ClaimKind.SERIES_SEQUENCE,
+            observed=value,
+            canonical=value,
+            excerpt=value,
+            scope=ClaimScope.WORK,
+            basis="package_metadata",
+            applicability="not_applicable",
+            checksum="not_applicable",
+            applicability_basis="not_applicable",
+        )
+        for value in (() if sequence is None else (sequence,))
+    )
+    fields = tuple(
+        TargetField(
+            TargetDestination.SERIES,
+            TargetFieldState.VALUE,
+            (TargetSeries("Example", library),),
+        )
+        if library is not None and field.destination is TargetDestination.SERIES
+        else field
+        for field in default_target_fields(title)
+    )
+    report = MetadataReport.create(
+        target=TargetFacts("synthetic", "books", "item", fields),
+        file=FileFacts(0, "a" * 64, "b" * 64),
+        local_claims=local,
+        local_reasons=("no_opening_claims",),
+        providers=(
+            ProviderObservation(
+                "hardcover",
+                ProviderStatus.CANDIDATES,
+                candidates=(
+                    _omnibus_record(1, _TRILOGY),
+                    _omnibus_record(2, volume),
+                    _omnibus_record(3, volume, _TRILOGY),
+                    _omnibus_record(4, _TRILOGY, volume),
+                    _omnibus_record(6, volume, _TRILOGY),
+                ),
+                query_kind=ProviderQueryKind.DISCOVERY,
+                authority="hardcover",
+            ),
+        ),
+        cover_sources=tuple(
+            sorted((source for source, _ in built), key=lambda value: value.source_id)
+        ),
+    )
+    references = tuple(
+        cover_source_reference(report.report_id, source.source_id)
+        for source, _ in built
+    )
+    return _verified_stage(report, built), references
+
+
+@pytest.mark.parametrize(
+    ("title", "sequence", "library", "omnibus", "outcome"),
+    (
+        # The library title names a collection and no one volume, and neither
+        # the file nor the library states a single position: an omnibus.
+        (_TRILOGY, None, None, True, "fill"),
+        # A range position is no single volume's.
+        (_TRILOGY, "1-3", "1-3", True, "fill"),
+        # A single local series position makes the file one volume.
+        (_TRILOGY, "2", None, False, "fill"),
+        (_TRILOGY, "2.5", None, False, "fill"),
+        # So does a single position in the library's own series.
+        (_TRILOGY, None, "2", False, "fill"),
+        # A collection-marked title that names one volume is that volume. No
+        # record carries this title, so the title result holds the stage.
+        ("The Example Trilogy, Book 2", None, None, False, "hold"),
+        # A title with no collection mark is never an omnibus.
+        ("The Example Bridge", None, None, False, "hold"),
+    ),
+    ids=(
+        "omnibus",
+        "range_positions",
+        "local_position",
+        "local_decimal_position",
+        "library_position",
+        "volume_cue",
+        "unmarked_title",
+    ),
+)
+def test_the_omnibus_rule_reads_the_library_title_and_the_bound_records(
+    title: str, sequence: str | None, library: str | None, omnibus: bool, outcome: str
+) -> None:
+    """#2385: an omnibus never takes one member volume's cover (ADR-0093 rule 5)."""
+    stage, (whole, volume, _edition, member, _own, work, related) = _omnibus_stage(
+        title, sequence, library
+    )
+    assert stage["outcome"] == outcome
+    if omnibus:
+        # (b), (d), (f) and (g) are volumes' covers: (c)'s, (d)'s and (g)'s
+        # edition titles are read first, (f)'s is not, and (e) is bound to no
+        # titled record.
+        assert sorted(stage["exclusions"], key=lambda item: item["reference"]) == [
+            {"exclusion": "omnibus_volume", "reference": reference}
+            for reference in sorted((volume, member, work, related))
+        ]
+        assert stage["choice"] == whole
+    else:
+        assert stage["exclusions"] == []
+        assert stage["choice"] == (volume if outcome == "fill" else None)
+
+
+@pytest.mark.parametrize(
+    "volume",
+    (
+        "The Example Trilogy, Book 1",
+        "The Example Trilogy, Book One",
+        "Example Book One (The Example Trilogy #1)",
+        "The Example Trilogy, Vol. 1",
+    ),
+)
+def test_a_volume_record_that_names_its_set_still_titles_one_volume(
+    volume: str,
+) -> None:
+    """#2385: a record title is read as the library title is, so a title that
+    names its set and one volume in it titles that volume (ADR-0093 rule 5)."""
+    stage, (whole, first, _edition, member, _own, work, related) = _omnibus_stage(
+        _TRILOGY, None, volume=volume
+    )
+    assert stage["outcome"] == "fill"
+    assert sorted(stage["exclusions"], key=lambda item: item["reference"]) == [
+        {"exclusion": "omnibus_volume", "reference": reference}
+        for reference in sorted((first, member, work, related))
+    ]
+    assert stage["choice"] == whole
 
 
 @pytest.mark.parametrize(
