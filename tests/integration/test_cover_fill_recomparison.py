@@ -25,6 +25,7 @@ import pytest
 from mechanical_librarian.adapters.field_effect_authority import (
     PersistedFieldEffectAuthority,
 )
+from mechanical_librarian.adapters.persistence import cover_considerations
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
 )
@@ -352,6 +353,28 @@ def test_a_sent_fill_that_lost_its_connection_is_read_back_first(
             empty.seed(replanned.plan)
             assert replanned.plan.authority.decision_id == after["decision_id"]
             assert again.apply(replanned.plan.plan_id).state == "verified"
+
+
+def test_a_better_cover_reads_back_a_sent_fill_before_it_replaces_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A strictly better cover replaces a choice whatever its write is doing,
+    # so a retry that may already have been sent is read back, not closed.
+    with _empty_cover(tmp_path) as prepared:
+        repository = prepared.repository
+        application, operation, target = _planned(prepared, None)
+        _service(prepared)
+        _started("may_have_landed", application, operation, target, repository)
+        (before,) = _selections(repository)
+        monkeypatch.setattr(
+            cover_considerations, "strictly_better_cover_rank", lambda *_: True
+        )
+
+        _reviewer_changed(prepared)
+
+        _replaced(before, _fill(repository, prepared.review_case_id))
+        kept = repository.get_field_effect(operation.plan.plan_id)
+        assert (kept.state, kept.failure) == ("reconciling", "restart_readback")
 
 
 def test_a_fill_admitted_again_on_its_own_comparison_is_kept(tmp_path: Path) -> None:
