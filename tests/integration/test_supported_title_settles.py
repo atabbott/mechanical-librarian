@@ -10,9 +10,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal, cast
 
 import pytest
 
+from mechanical_librarian.application.review_web import BrowseReviewLibrary
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
     AutomaticSafetyState,
@@ -81,14 +83,25 @@ def _title_decision(store: OwnerStore) -> AutomaticDecision | None:
     return None if row is None else AutomaticDecision.from_json(row[0])
 
 
-def _audiobook(current: str, *titles: str, series_held: bool = False) -> MetadataReport:
+def _audiobook(
+    current: str,
+    *titles: str,
+    series: Literal["to_fill", "held", "unstated"] = "to_fill",
+    subtitle: str | None = None,
+    file_title: bool = True,
+    second_duration: str = "58200.000",
+) -> MetadataReport:
     """One recording titled `current` whose two sources state `titles`.
 
-    Both sources state its series, which the library may already hold: with
-    nothing left to fill, no combination covers the current title.
+    The library lacks the series both state, or already holds it: with nothing
+    left to fill, no combination covers the current title.
     """
     claims = (
-        *audio_local_claims(),
+        *(
+            claim
+            for claim in audio_local_claims()
+            if file_title or claim.kind is not ClaimKind.TITLE
+        ),
         LocalClaim.create(
             kind=ClaimKind.ASIN,
             observed=ASIN,
@@ -113,17 +126,19 @@ def _audiobook(current: str, *titles: str, series_held: bool = False) -> Metadat
                         asin=ASIN,
                         provider=name,
                         title=title,
-                        series=("Tide Cycle", "2"),
+                        series=None if series == "unstated" else ("Tide Cycle", "2"),
+                        duration=duration,
                     ),
                 ),
                 ProviderQueryKind.ASIN,
                 authority,
             )
         )
-        for name, authority, title in zip(
+        for name, authority, title, duration in zip(
             ("catalogue", "recordings"),
             ("audible_catalog", "audnexus"),
             titles,
+            ("58200.000", second_duration),
             strict=True,
         )
     )
@@ -131,7 +146,9 @@ def _audiobook(current: str, *titles: str, series_held: bool = False) -> Metadat
     held: dict[TargetDestination, str | tuple[TargetSeries, ...]] = {
         TargetDestination.TITLE: current
     }
-    if series_held:
+    if subtitle is not None:
+        held[TargetDestination.SUBTITLE] = subtitle
+    if series == "held":
         held[TargetDestination.SERIES] = (TargetSeries("Tide Cycle", "2"),)
     return MetadataReport.create(
         target=replace(
@@ -160,19 +177,29 @@ def _settled(store: OwnerStore) -> AutomaticDecision | None:
     return _title_decision(store)
 
 
+def _asks_for_the_title(store: OwnerStore) -> bool:
+    """Whether Attention lists the title, with every safety switch clear."""
+    assert _settled(store) is None
+    page = BrowseReviewLibrary(store.repository).attention(
+        search=None, limit=50, cursor=None
+    )
+    items = cast("list[dict[str, object]]", page["items"])
+    return "title" in {item["destination"] for item in items}
+
+
 @pytest.mark.parametrize(
     "titles",
     [(BARE, LONGER), (LONGER, BARE)],
     ids=["bare_first", "longer_first"],
 )
-@pytest.mark.parametrize("series_held", [False, True], ids=["series_empty", "held"])
+@pytest.mark.parametrize("series", ["to_fill", "held"])
 def test_a_title_a_source_supports_is_not_replaced_by_another_source(
-    tmp_path: Path, titles: tuple[str, str], series_held: bool
+    tmp_path: Path, titles: tuple[str, str], series: Literal["to_fill", "held"]
 ) -> None:
     """Either spelling could replace the other, so neither does."""
     store = _automatic_store(tmp_path, _audiobook(CURRENT, *titles))
     for current in (CURRENT, LONGER, BARE):
-        store.publish(_audiobook(current, *titles, series_held=series_held))
+        store.publish(_audiobook(current, *titles, series=series))
         assert _settled(store) is None, current
     store.close()
 
@@ -202,7 +229,7 @@ def test_a_title_no_source_supports_is_replaced_once(tmp_path: Path) -> None:
     store.close()
 
 
-def _ebook(current: str, local: str, *titles: str) -> MetadataReport:
+def _ebook(current: str | None, local: str, *titles: str) -> MetadataReport:
     return _bibliographic_report(
         current_title=current,
         local_claims=(_local_title(local),),
@@ -233,15 +260,34 @@ def test_a_title_stated_in_other_letter_case_is_kept(tmp_path: Path) -> None:
     [
         ("Synthetic Work: A Novel", "SYNTHETIC WORK: A NOVEL"),
         ("Synthetic Work (Unabridged)", "Synthetic Work (Unabridged)"),
+        (None, "Synthetic Work"),
     ],
-    ids=["capitals", "unabridged"],
+    ids=["capitals", "unabridged", "no_title"],
 )
-def test_a_new_title_with_no_qualified_operation_asks(
-    tmp_path: Path, current: str, stated: str
+def test_an_ebook_title_no_operation_may_write_asks(
+    tmp_path: Path, current: str | None, stated: str
 ) -> None:
-    """It asks the owner, and automatic titles carry on for other books."""
+    """The owner is asked, and automatic titles carry on for other books."""
     report = _ebook(current, "Synthetic Work", stated, "Synthetic Work")
     store = _automatic_store(tmp_path, report)
     store.publish(report)
-    assert _settled(store) is None
+    assert _asks_for_the_title(store)
+    store.close()
+
+
+def test_a_recording_title_without_recording_support_asks(tmp_path: Path) -> None:
+    """The plain title comes from a listing whose running time is minutes off."""
+    subtitle = "Essays on Salt and Water"
+    report = _audiobook(
+        f"{BARE}: {subtitle}",
+        f"{BARE}: {subtitle}",
+        BARE,
+        subtitle=subtitle,
+        series="unstated",
+        file_title=False,
+        second_duration="61000.000",
+    )
+    store = _automatic_store(tmp_path, report)
+    store.publish(report)
+    assert _asks_for_the_title(store)
     store.close()

@@ -1660,7 +1660,7 @@ brackets are GitHub issues.
   title back and forth when two sources state it differently and one agrees
   with the library. The title is your choice instead (#2634). A source that
   states the current title in other letter case no longer suspends automatic
-  titles for every book: the title is kept. An ebook title that no automatic
+  titles for every book: the title is kept. A title that no automatic
   rule covers is your choice, and no longer suspends them either (#2635).
 
 ## 0.29.2 — Delivery reliability and hygiene
