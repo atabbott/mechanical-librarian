@@ -28,13 +28,27 @@ _OPENS_LIVE_UPDATES = """() => new Promise((resolve) => {
   stream.onopen = () => finish(true)
   stream.onerror = () => finish(false)
 })"""
-# How far the focused control reaches under the bar that finishes a draft.
-_COVERED_BY_TRAY = """() => {
+# Put the end of each control under the bar that finishes a draft, focus it,
+# and return how far it still reaches under the bar.
+_COVERED_ONCE_FOCUSED = """async () => {
   const tray = document.querySelector('.cm-finish-tray')
-  const control = document.activeElement
-  if (control === document.body || tray.contains(control)) return 0
-  const [bar, box] = [tray, control].map((element) => element.getBoundingClientRect())
-  return box.top < bar.bottom ? Math.max(0, box.bottom - bar.top) : 0
+  const settled = () => new Promise((done) =>
+    requestAnimationFrame(() => requestAnimationFrame(done)))
+  const covered = []
+  for (const control of document.querySelectorAll('main :is(a, button):not(:disabled)')) {
+    const box = () => control.getBoundingClientRect()
+    if (tray.contains(control) || box().height === 0) continue
+    document.activeElement.blur()
+    scrollBy(0, box().bottom - box().height * 0.3 - tray.getBoundingClientRect().top)
+    await settled()
+    const top = tray.getBoundingClientRect().top
+    if (!(box().top < top && box().bottom > top)) continue
+    control.focus()
+    if (document.activeElement !== control) continue
+    await settled()
+    covered.push(box().bottom - tray.getBoundingClientRect().top)
+  }
+  return covered
 }"""
 
 
@@ -46,10 +60,7 @@ class _Workspace:
     cases: dict[str, str]
 
     def open(self, page: Page, path: str) -> None:
-        """Open a path; the caller waits for what it needs to see there."""
-
-        # Playwright's Firefox does not always report the page's load event.
-        page.goto(f"{self.shots.origin}{path}", wait_until="domcontentloaded")
+        page.goto(f"{self.shots.origin}{path}")
 
     def field(self, item: str, field: str) -> str:
         return f"/library?lens=all&preview={self.cases[item]}&field={field}"
@@ -68,7 +79,15 @@ def workspace(
         )
         playwright = stack.enter_context(sync_playwright())
         engine = {"firefox": playwright.firefox, "webkit": playwright.webkit}
-        browser = engine[request.param].launch(headless=True)
+        # The service's opener policy moves a page to a new Firefox process as it
+        # loads, and Playwright then loses about one page load in 25.
+        policy: dict[str, str | float | bool] = {
+            "browser.tabs.remote.useCrossOriginOpenerPolicy": False
+        }
+        browser = engine[request.param].launch(
+            headless=True,
+            firefox_user_prefs=policy if request.param == "firefox" else None,
+        )
         stack.callback(browser.close)
         shots = Shots(browser, demo.origin, root, root)
         page = prepare(shots, demo)
@@ -97,12 +116,7 @@ def page(workspace: _Workspace, viewport: ViewportSize) -> Iterator[Page]:
     context = workspace.shots.context(viewport)
     yield context.new_page()
     context.close()
-    # WebKit reports a read that the page's own navigation cancelled this way.
-    errors = [
-        error.message
-        for error in workspace.shots.errors
-        if not error.message.endswith("due to access control checks.")
-    ]
+    errors = [error.message for error in workspace.shots.errors]
     workspace.shots.errors.clear()
     assert errors == []
 
@@ -130,7 +144,7 @@ def test_a_decision_is_kept_and_every_page_opens(
     page.get_by_text(title, exact=True).first.click()
     decided = page.get_by_role("button", name=re.compile("^Title Decided"))
     expect(decided).to_be_visible()
-    page.reload(wait_until="domcontentloaded")
+    page.reload()
     expect(decided).to_be_visible()
 
     for path, heading in (
@@ -148,7 +162,7 @@ def test_a_decision_is_kept_and_every_page_opens(
 
     assert page.evaluate(_OPENS_LIVE_UPDATES)
     page.get_by_role("button", name="Sign out").click()
-    page.wait_for_url(re.compile("/login"), wait_until="domcontentloaded")
+    expect(page.get_by_label("Password")).to_be_visible()
 
 
 @pytest.mark.parametrize("viewport", (PHONE,), ids=("phone",))
@@ -194,7 +208,7 @@ def test_choosing_another_field_keeps_the_page_where_it_was(
 def test_a_cover_choice_grows_with_its_cover(
     workspace: _Workspace, page: Page, after: ViewportSize
 ) -> None:
-    """Safari's engine kept the first height and drew the cover over the rest."""
+    """Safari's engine kept the first height and drew the cover over the rest (#2727)."""
 
     workspace.open(page, workspace.field("li_frankenstein", "cover"))
     choices = page.locator(".library-cover-comparison .cover-choice")
@@ -215,7 +229,7 @@ def test_a_cover_choice_grows_with_its_cover(
 def test_the_link_to_cover_switching_is_one_row_tall(
     workspace: _Workspace, page: Page
 ) -> None:
-    """Safari's engine made it and its row three times as tall (#2591)."""
+    """Safari's engine made it and its row three times as tall (#2591, #2727)."""
 
     workspace.open(page, "/policy?section=curation")
     link = page.locator("a.cm-policy-settings-value")
@@ -270,18 +284,13 @@ def test_a_page_file_that_failed_once_loads_by_itself(
 def test_the_draft_bar_never_covers_the_focused_control(
     workspace: _Workspace, page: Page
 ) -> None:
-    """Neither engine scrolled a partly covered control clear of it (#2672)."""
+    """Firefox left a control where it was when part of it showed (#2672)."""
 
     workspace.open(page, "/policy?section=curation")
     matching = page.get_by_role("region", name="Book matching")
     matching.get_by_role("button", name="Same title and every author").click()
     tray = page.locator(".cm-finish-tray")
     expect(tray).to_have_css("position", "sticky")
-    page.evaluate("scrollTo(0, 0)")
-    page.get_by_role("heading", name="Curation", exact=True).click()
-    covered: list[float] = []
-    for _ in range(45):
-        page.keyboard.press("Tab")
-        page.wait_for_timeout(50)
-        covered.append(page.evaluate(_COVERED_BY_TRAY))
+    covered = page.evaluate(_COVERED_ONCE_FOCUSED)
+    assert len(covered) > 5
     assert max(covered) <= 0.5

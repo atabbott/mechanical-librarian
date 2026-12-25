@@ -136,8 +136,8 @@ use synthetic credentials, disposable databases and loopback HTTPS.
   WebKit builds in a check that is not required.
   `scripts/verify_playwright_browser.py` records Chromium's tree digest and,
   before launch, refuses an unsupported platform or an unreadable, absent,
-  empty or symlinked payload. Every browser reaches only loopback servers built
-  from synthetic fixtures, and no real library.
+  empty or symlinked payload. Every page a test opens is served over loopback
+  from synthetic fixtures, never from a real library.
 - **Coverage** (Apache-2.0) measures line and branch execution for the
   test-value audit in [testing strategy](testing-strategy.md). Only a
   maintainer runs it, by hand. Its `.pth` hook traces subprocesses only when

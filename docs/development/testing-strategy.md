@@ -18,7 +18,7 @@ tested, generated artifacts reproduce, and the gate passes at the exact head.
 | --- | --- | --- | --- |
 | `fast` | `tests/unit`, `tests/integration`, `tests/architecture` | Behaviour, focused integration and static architecture rules | Gate: `fast-source` and three shard jobs |
 | `browser` | `tests/browser` | The built React workspace in Chromium | Gate: three browser shard jobs, required as `protected-browser` |
-| `other-engines` | `tests/engines` | Setup, the main journeys and the faults found so far, in Firefox and in WebKit, the engine Safari uses | Gate: `other-engines`, not required |
+| `other-engines` | `tests/engines` | Setup, the main journeys and the faults fixed so far, in Firefox and in WebKit, the engine Safari uses | Gate: `other-engines`, not required |
 | `slow` | `tests/slow` | Scale, endurance, resource ceilings and exhaustive corpora, through the installed wheel | Maintainer-manual |
 | `required-installed` | A fixed fast subset plus `tests/installed` | The code runs from the installed wheel, not the checkout | Gate: `exact-installed` |
 | `probe` | `tests/slow/test_audio_probe.py` | Real audio probing with the image's own pinned `ffprobe` | Gate: `container-image` |
@@ -222,8 +222,8 @@ pull-request runs.
   payload within one Playwright version.
 - **Firefox and WebKit.** `other-engines` runs the real service over the
   README demo library in each engine, serially: setup from the first page, the
-  main journeys at desktop and phone size, and a test for each fault found
-  there. A fault found in one of these engines gets its test here. Neither
+  main journeys at desktop and phone size, and the faults fixed there so far.
+  A fix for one of these engines gets its test here. Neither
   payload is cached. The job has 15 minutes including setup.
 - **Container image.** `container-image` builds the shipped image at the same
   revision, so a Dockerfile regression fails the gate. It extracts the pinned
