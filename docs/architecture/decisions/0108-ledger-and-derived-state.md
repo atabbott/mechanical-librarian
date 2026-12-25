@@ -36,7 +36,7 @@
   (#2268, accepted 2026-12-24);
   [derived state the open refuses is regenerated on
   start](#amendment-derived-state-the-open-refuses-is-regenerated-on-start-2462)
-  (#2462, proposed 2026-12-24)
+  (#2462, accepted 2026-12-25)
 
 ## Owner answers this record rests on
 
@@ -1908,8 +1908,8 @@ link as a plain `GET`, and the two pages without a form.
 
 ## Amendment: derived state the open refuses is regenerated on start (#2462)
 
-- Status: proposed (2026-12-24); the owner chose the behaviour on a decision
-  card the same day.
+- Status: accepted (2026-12-25, the owner's own answer), as drafted. The
+  owner chose the behaviour on a decision card on 2026-12-24.
 
 Two defects (#2444, #2445) left derived preparation rows out of step with
 their work rows. The objects and versions were this build's, so the Startup
