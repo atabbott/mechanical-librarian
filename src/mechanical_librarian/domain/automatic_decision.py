@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -319,6 +319,9 @@ class AutomaticDecision:
     bundle_id: str | None
     idempotency_digest: str
     occurred_at: int
+    # Only `from_history_json` sets this: a past decision, read to show it,
+    # keeps every check except whether its manifest is still current.
+    history_only: InitVar[bool] = False
 
     @classmethod
     def create(
@@ -348,6 +351,21 @@ class AutomaticDecision:
     @classmethod
     def from_json(cls, document: str) -> "AutomaticDecision":
         """Rehydrate one exact canonical persisted automatic decision."""
+        return cls._from_json(document, history_only=False)
+
+    @classmethod
+    def from_history_json(cls, document: str) -> "AutomaticDecision":
+        """Rehydrate a recorded decision only to show it as history.
+
+        A newer version can change the qualification manifest of the
+        decision's option, after which the decision authorizes nothing. It
+        still happened, so Activity reads it without that check. Nothing that
+        plans, schedules or writes reads a decision this way (#1261).
+        """
+        return cls._from_json(document, history_only=True)
+
+    @classmethod
+    def _from_json(cls, document: str, *, history_only: bool) -> "AutomaticDecision":
         try:
             if type(document) is not str:
                 raise AutomaticDecisionError("invalid")
@@ -372,13 +390,13 @@ class AutomaticDecision:
             values = dict(data)
             values.pop("origin")
             values.pop("schema_version")
-            return cls(**values)
+            return cls(**values, history_only=history_only)
         except AutomaticDecisionError:
             raise
         except (json.JSONDecodeError, RecursionError, TypeError, ValueError):
             raise AutomaticDecisionError("invalid") from None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, history_only: bool) -> None:
         valid_id = lambda prefix, value: type(value) is str and re.fullmatch(prefix + r"_[0-9a-f]{64}", value) is not None
         if (
             not valid_id("automatic_decision", self.decision_id)
@@ -396,11 +414,12 @@ class AutomaticDecision:
             or any(type(v) is not str or not v for v in (self.destination, self.policy_category, self.policy_option))
             or any(re.fullmatch(r"[0-9a-f]{64}", v) is None for v in (self.target_fingerprint, self.qualification_manifest_sha256, self.idempotency_digest))
             or re.fullmatch(r"resolved_policy_[0-9a-f]{64}", self.resolved_policy_id) is None
-            or not qualification_manifest_is_current(
+            or type(history_only) is not bool
+            or (not history_only and not qualification_manifest_is_current(
                 self.policy_category,
                 self.policy_option,
                 self.qualification_manifest_sha256,
-            )
+            ))
             or (self.policy_category in {"title_layout", "date_precision"}
                 and (type(self.bundle_id) is not str or re.fullmatch(r"automatic_bundle_[0-9a-f]{64}", self.bundle_id) is None))
             or (self.policy_category not in {"title_layout", "date_precision"} and self.bundle_id is not None

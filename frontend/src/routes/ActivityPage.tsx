@@ -422,7 +422,10 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const enabled = data.enabled_libraries
   const capability = (library: string) =>
     permission?.capabilities.find((item) => item.library === library)
-  const preparedCount = (library: ActivityLibraryView) => library.prepared?.total ?? 0
+  // What permission would write, as the review's library line says: a change
+  // an earlier version decided is never written, so it offers nothing (#1261).
+  const preparedCount = (library: ActivityLibraryView) =>
+    (library.prepared?.total ?? 0) - (library.prepared?.stale_manifest ?? 0)
   const consentCandidates = configured.filter((item) =>
     (capability(item.library)?.destinations ?? []).some(
       (destination) => destination.state === 'allowed' && !destination.consented,
@@ -689,6 +692,24 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     http,
     data.configured_libraries.length > 0 || data.events.length > 0 || enabled.length > 0,
   )
+  // A prepared change an earlier version decided is never written, so
+  // granting permission would not apply it: it is counted beside Waiting
+  // for permission, per library, and not inside it (#1261).
+  const earlierVersion = data.configured_libraries.flatMap((item) => {
+    const count = item.prepared?.stale_manifest ?? 0
+    return count > 0
+      ? [
+          <div key={`earlier-version-${item.library}`}>
+            <dt>
+              {data.configured_libraries.length > 1
+                ? `Not written in ${names.name(item.library)} because the rules changed`
+                : 'Not written because the rules changed'}
+            </dt>
+            <dd>{count}</dd>
+          </div>,
+        ]
+      : []
+  })
   const consent = readWriteConsent(permission ? { ...data, ...permission } : data, {
     libraryName: names.name,
     enabling,
@@ -1169,6 +1190,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                 <dt>Waiting for permission</dt>
                 <dd>{reasons.awaiting_permission}</dd>
               </div>
+              {earlierVersion}
               <div>
                 <dt>Ready to write</dt>
                 <dd>{reasons.scheduled}</dd>
@@ -1326,6 +1348,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
               <dt>Waiting for permission</dt>
               <dd>{reasons.awaiting_permission}</dd>
             </div>
+            {earlierVersion}
             <div>
               <dt>Ready to write</dt>
               <dd>{reasons.scheduled}</dd>

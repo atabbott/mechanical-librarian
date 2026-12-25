@@ -139,6 +139,41 @@ Compose 2.24.4 or later. The file is read at start: restart after an edit. It
 may still carry a reviewer profile path from an earlier build, which
 [has no effect](../reference/configuration.md#retired-reviewer-profile).
 
+## A data folder on the host
+
+The supplied `compose.yaml` keeps `/data` in a named volume. A new one needs
+no ownership setup. If you keep `/data` in a folder on the host instead, as is
+usual on Unraid and CasaOS, run Mechanical Librarian as the user that owns that
+folder. It does not change a folder's owner, and it does not start while
+`/data` belongs to another user.
+
+1. Create the folder before the first start and give it to a user other than
+   root. If it already holds Mechanical Librarian's data, stop the container
+   and give that user everything in it. For Unraid's usual owner, `99:100`:
+
+   ```text
+   sudo mkdir -p /mnt/user/appdata/mechanical-librarian
+   sudo chown -R 99:100 /mnt/user/appdata/mechanical-librarian
+   ```
+
+2. In `compose.yaml`, change these lines to that user and folder. Keep the
+   other entries under `volumes:`.
+
+   ```yaml
+   user: "99:100"
+   volumes:
+     - /mnt/user/appdata/mechanical-librarian:/data
+   tmpfs:
+     - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=99,gid=100
+   ```
+
+3. Give the same user any bootstrap, TLS, secret and password-hash files you
+   mount, and make sure it can read your media folders.
+
+Mechanical Librarian makes the data folder owner-only (mode 700) when it
+starts. Wherever these guides name user or group 65532, use the folder's owner
+and group instead.
+
 ## Network access
 
 The supplied Compose file publishes `127.0.0.1:8080:8443`, so the service is
@@ -292,8 +327,8 @@ to change them.
 ## Starting, stopping and restarting
 
 **Startup refuses rather than repairs.** The container starts only from an
-empty volume (kept answers and covers aside), a resumable setup, or
-exact-current stores with complete settings. It stops without changing anything if it finds a
+empty volume (kept answers and covers aside), an interrupted first start, a
+resumable setup, or exact-current stores with complete settings. It stops without changing anything if it finds a
 schema mismatch, missing or incomplete settings, a volume owned by another
 user, an invalid configuration file, startup variable or bootstrap file, or a
 permission failure. It

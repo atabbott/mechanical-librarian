@@ -51,6 +51,7 @@ from mechanical_librarian.domain.audio_sidecar_association import (
 from mechanical_librarian.domain.audiobook_corroboration import (
     CorroborationOutcome,
     RecordingAdmissionBasis,
+    RecordingMatchBasis,
     _chapter_candidate_support,
     admitted_recording_asin,
     candidate_narrator_disjoint,
@@ -76,6 +77,9 @@ from mechanical_librarian.domain.audiobook_corroboration import (
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
     recording_identity_basis as _domain_recording_identity_basis,
+)
+from mechanical_librarian.domain.audiobook_corroboration import (
+    recording_match_basis as _domain_recording_match_basis,
 )
 from mechanical_librarian.domain.cover_evidence import (
     CoverDesignation,
@@ -6134,6 +6138,7 @@ __all__ = [
     "UnsupportedMediaError",
     "admitted_audiobook_identity",
     "recording_admission_basis",
+    "recording_match_basis",
     "qualify_provider_lane",
     "alternative_work_lane_permitted",
     "asin_fallback_lane",
@@ -6177,3 +6182,9 @@ def admitted_audiobook_identity(report: MetadataReport) -> bool:
     if type(report) is not MetadataReport:
         raise MetadataReportError("provider observation is invalid")
     return _domain_admitted_audiobook_identity(report)
+
+
+def recording_match_basis(report: MetadataReport) -> RecordingMatchBasis | None:
+    if type(report) is not MetadataReport:
+        raise MetadataReportError("provider observation is invalid")
+    return _domain_recording_match_basis(report)

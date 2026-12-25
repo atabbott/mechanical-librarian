@@ -24,6 +24,7 @@ import httpx
 from httpx._transports import default
 
 from mechanical_librarian.adapters import cover_evidence_observer, owner_previews
+from mechanical_librarian.adapters.library_services import audiobookshelf_item
 from mechanical_librarian.adapters.persistence.activity_documents import (
     ActivityDocuments,
 )
@@ -206,6 +207,10 @@ class RaceService:
         stack.enter_context(
             patch.object(composition, "target_client_token", self._client())
         )
+        # Covers are read by a client of their own, which carries no key.
+        stack.enter_context(
+            patch.object(audiobookshelf_item, "httpx", _CoverReads(_ToLibrary(self)))
+        )
         stack.enter_context(
             patch.object(app, "ReactAssetLoader", lambda *_: font_asset_loader({}))
         )
@@ -376,6 +381,16 @@ class RaceService:
                     advanced = lane._pipeline.run_next()
                     lane._schedule_due()
                     lane._check_connection_due()
+
+
+class _CoverReads:
+    """The module `httpx`, its clients reaching this run's library."""
+
+    def __init__(self, transport: httpx.BaseTransport) -> None:
+        self.Client = functools.partial(httpx.Client, transport=transport)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(httpx, name)
 
 
 class _ToLibrary(httpx.HTTPTransport):

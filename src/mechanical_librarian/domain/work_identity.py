@@ -2421,6 +2421,34 @@ def other_language_position(text: str) -> bool:
     )
 
 
+def band_stripped_series(
+    family: WorkTitleTransformationFamily, local_title: str
+) -> tuple[str, Decimal | None] | None:
+    """The series name and position a band title rung strips (#1260).
+
+    An inverted prefix always strips a position. A parenthetical strips one
+    only when it ends in a decimal number; otherwise it is a name alone. A
+    title the family does not decorate strips nothing. The review case names
+    the same series the band corroboration read (#1300).
+    """
+    title = _normalized_query_text(local_title)
+    match: re.Match[str] | None
+    if family is WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME:
+        paren = _PAREN.search(title)
+        inside = "" if paren is None else _clean(paren.group(1))
+        match = _PAREN_SERIES_POSITION.fullmatch(inside)
+        if match is None:
+            return (inside, None) if inside else None
+    elif family is WorkTitleTransformationFamily.ORDER_INVERTED_SERIES_PREFIX:
+        match = _INVERTED_SERIES.fullmatch(title)
+        if match is None:
+            return None
+    else:
+        return None
+    name = _clean(match.group("series"))
+    return (name, Decimal(match.group("sequence"))) if name else None
+
+
 def _band_decoration_corroborated(
     family: WorkTitleTransformationFamily,
     local_title: str,
@@ -2433,22 +2461,11 @@ def _band_decoration_corroborated(
     or a parenthetical ending in one) its position equals that position as a
     decimal number.
     """
-    title = _normalized_query_text(local_title)
-    match: re.Match[str] | None
-    if family is WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME:
-        paren = _PAREN.search(title)
-        inside = "" if paren is None else _clean(paren.group(1))
-        match = _PAREN_SERIES_POSITION.fullmatch(inside)
-        if match is None:
-            name, position = inside, None
-    else:
-        match = _INVERTED_SERIES.fullmatch(title)
-        if match is None:
-            return False
-    if match is not None:
-        name = _clean(match.group("series"))
-        position = Decimal(match.group("sequence"))
-    return bool(name) and any(
+    stripped = band_stripped_series(family, local_title)
+    if stripped is None:
+        return False
+    name, position = stripped
+    return any(
         _closed_equal(stated_name, name)
         and (
             position is None
@@ -2613,6 +2630,7 @@ __all__ = [
     "WorkTitleTransformationRule",
     "WorkTitleTransformationSide",
     "apply_work_title_transformation",
+    "band_stripped_series",
     "admit_provider_work_identity",
     "closed_creator_display_possibility",
     "direct_work_title_election_matches",

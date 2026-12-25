@@ -89,7 +89,7 @@ The root connection and its dependent writers run with:
 
 - `foreign_keys=ON`
 - `journal_mode=DELETE` (a rollback journal; WAL is not used)
-- `synchronous=FULL`
+- `synchronous=EXTRA`
 - `busy_timeout=5000` (milliseconds)
 
 The connection that serves owner requests also holds a 64 MiB page cache
@@ -504,11 +504,15 @@ repository uses the application coordinator.
 
 ### Journal and sync
 
-Application, session and kept-answer databases use a rollback journal
-(`DELETE` mode) with `synchronous=FULL`. A committed transaction is on disk
-before commit returns.
-The catalogue uses WAL. No other store uses WAL, and the application opener
-refuses `-wal` and `-shm` files.
+Every database but the catalogue, which uses WAL, uses a rollback journal
+(`DELETE` mode). The application opener refuses `-wal` and `-shm` files. The
+application, session and provider-recovery databases use `synchronous=EXTRA`:
+a commit also writes the folder its journal was in, so a power cut cannot undo
+it. The other rollback databases hold only copies and use `synchronous=FULL`:
+a power cut can undo their last commit.
+
+[ADR-0058](decisions/0058-settings-authority-and-first-boot.md#amendment-a-stopped-first-start-begins-again-2552-2565)
+says how the application database is created.
 
 ### Crash recovery
 
