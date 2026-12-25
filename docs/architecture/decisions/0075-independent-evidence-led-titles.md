@@ -75,7 +75,8 @@ material title conflict, however many sources state it, when:
 - the library, the file or a source names a series whose name holds that title
   as whole words;
 - the current title itself says so, as in "Stone Saga, Book 2 (Stone Saga)",
-  "Stone Saga Series, Book 2" and "Book 2 of the Stone Saga"; or
+  "Stone Saga Series, Book 2", "02 - Stone Saga Series" and "Book 2 of the
+  Stone Saga"; or
 - nothing names a series, and nothing follows the number.
 
 A first volume whose label names the series again keeps its short title,

@@ -53,10 +53,14 @@ _VOLUME: Final = re.compile(
     rf"|{_COUNT}(?!\w)|[ivxl]{{1,7}}(?!\w))"
     r"(?:(?: (?:of|von|van|de|di) |/| ?[-–&] ?)[0-9]{1,3}(?!\w))?"
 )
-# Closing words that only say a name is a series, as `_loose` reads them.
+# Closing words that only say a name is a series, in the languages of the volume
+# words and as `_loose` reads them.
 _SERIES_WORDS: Final = frozenset(
-    "series serie serien seria serija reihe cycle ciclo cyklus zyklus cykl "
-    "trilogy trilogie trilogia trilogija".split()
+    "series serie serien seria serija serijal serisi dizisi reihe reeks sarja "
+    "sorozat серия серии σειρα סדרה سلسلة "
+    "cycle ciclo cyclus cyklus zyklus cykl ciklus цикл "
+    "trilogy trilogie trilogien trilogin trilogia trilogija trylogia uclemesi "
+    "трилогия τριλογια".split()
 )
 _SERIES_WORD: Final = re.compile(r"\W*(?:(シリーズ|系列|시리즈)|([^\W\d]+))")
 # The number inside one, and the forms of a first volume's.
@@ -181,7 +185,11 @@ def leaves_only_the_series(
             continue
         volume, rest = found
         if named_within(series, rest):
-            return not (_is_first(volume) and _SERIES_LABEL.match(rest))
+            return not (
+                _is_first(volume)
+                and _SERIES_LABEL.match(rest)
+                and named_within(candidate, rest)
+            )
         if named or not (names or rest):
             return True
     leading = _volume_first(title)

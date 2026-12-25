@@ -142,6 +142,15 @@ def test_a_series_name_without_spaces_is_found_inside_a_longer_one() -> None:
         "Stone Saga Trilogy 2",
         "Stone Saga-Reihe, Band 2",
         "Stone Saga Trilogía, Libro 2",
+        "Stone Saga Serisi 2. Kitap",
+        "Stone Saga-sorozat 2. kötet",
+        "Stone Saga-reeks, deel 2",
+        "Stone Saga -sarja, osa 2",
+        "Stone Saga. Цикл, книга 2",
+        "Stone Saga (трилогия), книга 2",
+        "Stone Saga σειρά, βιβλίο 2",
+        "Stone Saga, trylogia, tom 2",
+        "Stone Saga Üçlemesi, Cilt 2",
         "02 - Stone Saga Series",
         "Stone Saga 2: Stone Saga and the Tower",
     ),
@@ -168,6 +177,9 @@ def test_a_number_before_the_name_of_a_series_is_a_dropped_volume(current: str) 
         pytest.param("Stormfall (Stone Saga, Book 2)", "Stormfall", (), id="label"),
         pytest.param("Stone Saga 02 - Stormfall", "Stormfall", (), id="prefix"),
         pytest.param("2. Stormfall", "Stormfall", (), id="leading_number"),
+        pytest.param(
+            "Stormfall (Stone Saga Series, Book 2)", "Stormfall", (), id="series_word"
+        ),
         pytest.param(
             "Stormfall: 2 (Stone Saga)", "Stormfall", ("Stone Saga",), id="number_first"
         ),
