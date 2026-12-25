@@ -55,15 +55,15 @@ Per provider, where *5xx* means 500, 502, 503 and 504:
   another book refuses the whole fan-out
   ([ADR-0090](decisions/0090-hardcover-audio-edition-witness.md)). Its rows
   state each edition's image and language, which feed only the square
-  audiobook covers of the pre-filter below. An ebook ISBN or WORK lane that
-  accepts a book, when the library lists languages and the connection's
-  covers are on, sends one constant edition-covers document per page, keyed
-  by the integer book id and page offset: 100 rows a page, at most 2 pages
-  per book and 2 books per observation. Only a book the work search marks as
-  a compilation is skipped. Its rows feed cover descriptors only.
-  A row naming another book, a malformed answer, a failure or the deadline
-  stops the fan-out and records `edition_fetch_incomplete`, and a book or
-  page past the bounds records `edition_limit`
+  audiobook covers of the pre-filter below. An ebook ISBN, WORK, `link` or
+  `record` lane that accepts a book, when the library lists languages and the
+  connection's covers are on, sends one constant edition-covers document per
+  page, keyed by the integer book id and page offset: 100 rows a page, at most
+  2 pages per book and 2 books per observation. Only a book the work search
+  marks as a compilation is skipped. Its rows feed cover descriptors only. A
+  row naming another book, a malformed answer, a failure or the deadline stops
+  the fan-out and records `edition_fetch_incomplete`, and a book or page past
+  the bounds records `edition_limit`
   ([ADR-0056](decisions/0056-edition-overflow-work-witness.md)).
 - **Open Library**: fixed-origin `GET`. The contact email goes only in the
   User-Agent to its fixed origins and is stored nowhere else. Retries 5xx,

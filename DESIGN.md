@@ -288,12 +288,14 @@ the top of the window. Below 1200px of shell width the product name recedes
 and the mark remains, and the masthead keeps one row above 760px. Attention
 stays contextual to Library instead of competing as a permanent destination.
 
-Wide task surfaces use asymmetric grids. Library pairs a sticky 310–380px work
-index with a flexible preview; Policy pairs a 220px chapter index with notebook
-pages. Activity instead stacks a status and owner-authority strip above its
-full-width ledger. The common rhythm is compact—`0.25rem`, `0.35rem`, `0.5rem`,
-`0.75rem`, `1rem`, and `1.25rem`—with larger space reserved for page framing
-rather than individual controls.
+Wide task surfaces use asymmetric grids. Library pairs a sticky work index with
+a flexible preview: from 1200px the index is up to 300px wide, or `10.5rem`
+where enlarged text makes that larger; from 1025px to 1199px it takes about a
+third of the workspace. Policy pairs a 230–270px chapter index with notebook
+pages, 220px from 761px to 1024px. Activity instead stacks a status and
+owner-authority strip above its full-width ledger. The common rhythm is
+compact—`0.25rem`, `0.35rem`, `0.5rem`, `0.75rem`, `1rem`, and `1.25rem`—with
+larger space reserved for page framing rather than individual controls.
 
 Width breakpoints follow one ladder: 1200px, 1024px, 760px, and 390px, with a
 320px floor. Every width query uses one of those steps, written as
@@ -331,9 +333,10 @@ ladder width.
 
 The system is flat by default. Depth comes first from paper-toned surface
 changes and one-pixel rules. Ambient shadow is reserved for genuinely floating
-or consequential layers: the preparation popover, sticky Policy and Settings
-finish trays, Policy notebook, dialogs, focused skip link, and compact sticky
-Policy picker.
+or consequential layers: the preparation popover, dropdown and More menus, the
+notice under a work action, the Settings saved notice, the Attention drawer,
+sticky Policy and Settings finish trays, the Policy notebook above 760px,
+dialogs, the focused skip link, and the key number on a cover card.
 Translucent sticky surfaces use a restrained 12px backdrop blur.
 
 ### Shadow Vocabulary
@@ -341,8 +344,6 @@ Translucent sticky surfaces use a restrained 12px backdrop blur.
 - **Reading-Room Lift** (`0 16px 46px rgb(30 40 37 / 0.08)`): light-theme
   floating surfaces and consequential overlays.
 - **After-Hours Lift** (`0 18px 52px rgb(0 0 0 / 0.28)`): dark-theme equivalent.
-- **Compact Index Lift** (`0 8px 18px rgb(0 0 0 / 0.08)`): mobile sticky Policy
-  chapter picker only.
 
 ### Named Rules
 
@@ -358,8 +359,9 @@ approximately `0.45rem`–`0.5rem` corners; rows and direct choices use
 `1rem`. Pills (`999px`) are reserved for navigation, lenses, compact state
 chips, and count summaries—not general containers.
 
-The signature book mark uses an asymmetric `2px 5px 5px 2px` silhouette so a
-synthetic initial block reads as a book spine without requiring cover imagery.
+Library's signature book mark uses an asymmetric `2px 5px 5px 2px` silhouette
+so a synthetic initial block reads as a book spine without requiring cover
+imagery.
 Its initials are the first letter of each of the first two words that have one,
 so punctuation never stands for a word.
 In the dark theme every mark (masthead, Library, and Policy) shares one spine,
@@ -470,9 +472,9 @@ retains the cover its library holds, that real cover takes the mark's place in
 the row and the open work's header, contained whole. In the header it is at
 most 60 by 90px; at 760px and below it is up to 84px wide and 132px tall, with
 Needs you and Automatic under the title beside it. From 761px, where the shell is 50rem or wider, the work actions (Evidence, Find this book, More) sit under the counts at the header's right in a column of at least 15rem that takes only room the title does not need, Evidence under Needs you and Find this book or its pill under Automatic, where a long link pill wraps inside itself, so they push no field down; narrower, they keep their own line below. In a row it fits the spine's own column, at most 48 by 72px (42
-by 63px below 760px), centred as the spine is, so every title starts at the same
-edge and the cover never sets the row's height. Every other work keeps its
-spine, and a cover that fails to load falls back to it.
+by 63px at 760px and below), centred as the spine is, so every title starts at
+the same edge and the cover never sets the row's height. Every other work keeps
+its spine, and a cover that fails to load falls back to it.
 
 ### Direct Value Choice
 
