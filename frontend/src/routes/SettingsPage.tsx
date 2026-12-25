@@ -722,6 +722,16 @@ const SettingsEditor = ({
         (field) => sectionOf(field.fieldId) === group && (field.advanced ?? false) === advanced,
       )
       .map(numberRow)
+  // The restore point offer waits while its question is on the page, a delete
+  // is sending or the row can only reload, and while an import links, since
+  // the offer's Delete would leave the import's sheet. An earlier delete that
+  // failed hides nothing: the restore point may still be kept.
+  const rowState = restorePoint[0].kind
+  const offerWaits =
+    importBusy ||
+    rowState === 'sending' ||
+    rowState === 'stale' ||
+    (rowState === 'confirming' && active === 'access')
   const currentSection = sections.find((section) => section.id === active) ?? sections[0]
 
   return (
@@ -738,8 +748,7 @@ const SettingsEditor = ({
           <p>To change a locked value, edit the file and restart Mechanical Librarian.</p>
         </section>
       ) : null}
-      {/* Hidden while an import links: the offer's Delete would leave its sheet. */}
-      {replaced === null || restorePoint[0].kind !== 'idle' || importBusy ? null : (
+      {replaced === null || offerWaits ? null : (
         <RestorePointOffer
           http={http}
           replaced={replaced}

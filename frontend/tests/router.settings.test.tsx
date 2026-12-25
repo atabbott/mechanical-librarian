@@ -4030,6 +4030,46 @@ describe('restore point offer after a replaced key or password', () => {
     expect(offer()).not.toBeInTheDocument()
   })
 
+  it.each([
+    ['was refused', new ApiError(409, 'restore_point_unsafe'), /so nothing was deleted/],
+    ['got no answer', new AmbiguousMutationError(), 'No answer came back. Try again.'],
+  ])('offers the delete for a key replaced after a delete that %s', async (_case, failure, line) => {
+    const user = userEvent.setup()
+    const http = savingHttp()
+    kept(http)
+    http.deleteRestorePoint = vi.fn(async () => {
+      throw failure
+    })
+    renderRoute('/settings?group=access', http)
+    await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
+    await user.click(screen.getByRole('button', { name: 'Delete restore point' }))
+    expect(await screen.findByText(line)).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: /^Metadata sources/ }))
+    await replaceHardcoverKey(user)
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    await user.click(within(region).getByRole('button', { name: 'Delete restore point' }))
+    // The question replaces the earlier failure.
+    const question = await screen.findByText('Delete the restore point? It cannot be undone.')
+    await waitFor(() => expect(question).toHaveFocus())
+    expect(screen.queryByText(line)).not.toBeInTheDocument()
+    expect(http.deleteRestorePoint).toHaveBeenCalledOnce()
+  })
+
+  it('offers the delete when its question was left open in another section', async () => {
+    const user = userEvent.setup()
+    const http = savingHttp()
+    kept(http)
+    renderRoute('/settings?group=access', http)
+    await user.click(await screen.findByRole('button', { name: 'Delete restore point' }))
+    await user.click(screen.getByRole('button', { name: /^Metadata sources/ }))
+    await replaceHardcoverKey(user)
+    const region = await screen.findByRole('region', { name: 'Restore point notice' })
+    await user.click(within(region).getByRole('button', { name: 'Delete restore point' }))
+    const question = await screen.findByText('Delete the restore point? It cannot be undone.')
+    await waitFor(() => expect(question).toHaveFocus())
+  })
+
   it('offers the delete when an OpenRouter key removal has no answer', async () => {
     const user = userEvent.setup()
     const http = createHttp()
