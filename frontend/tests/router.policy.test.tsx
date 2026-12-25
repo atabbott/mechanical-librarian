@@ -2495,6 +2495,26 @@ describe('Policy route', () => {
   })
 })
 
+it('says a policy change is still running when Preview mode is refused for it', async () => {
+  const user = userEvent.setup()
+  const http: ReviewHttp = {
+    ...createHttp(),
+    policyCommand: vi.fn(async () => {
+      throw new ApiError(409, 'policy_transition_is_processing')
+    }),
+  }
+  renderRoute('/policy', http)
+
+  await user.click(await screen.findByText('Automatic is off'))
+  await user.click(screen.getByRole('button', { name: 'Enter Preview mode' }))
+
+  const [status] = await screen.findAllByText(
+    'The previous policy update is still running. Try again once it finishes.',
+  )
+  expect(status).toBeVisible()
+  expect(screen.queryByText(/Nothing was changed|No answer came back/u)).toBeNull()
+})
+
 it('saves description preferences independently next to Cover guidance and keeps automatic off by default', async () => {
   const http = createHttp()
   const initial = view()

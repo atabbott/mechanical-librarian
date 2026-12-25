@@ -56,7 +56,6 @@ from mechanical_librarian.application.field_effects import GuardedFieldApplicati
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_covers import cover_page
 from mechanical_librarian.application.review_web import (
-    BrowseReviewLibrary,
     InspectCurrentReviewCase,
 )
 from mechanical_librarian.bootstrap import composition
@@ -81,7 +80,10 @@ from mechanical_librarian.domain.owner_link import OwnerLinkTarget
 from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.integration.test_cover_rules_activation import (
+    _attention,
+    _pending,
     _Prepared,
+    _read_again,
     _reprepare,
     _selections,
     _service,
@@ -229,28 +231,6 @@ def _with_new_current_cover(
     )
 
 
-def _read_again(
-    root: Path,
-    repository: SQLiteMetadataReportRepository,
-    report: MetadataReport,
-    replaces: MetadataReport | None = None,
-) -> tuple[_Prepared, Any]:
-    """Read the work again as the first scan after the run does, or as a
-    later scan over the report it `replaces`: publish its report, propose,
-    admit a new case and compare its cover."""
-    repository.publish(
-        report, lambda: True, None if replaces is None else replaces.report_id
-    )
-    proposal = current_proposal(repository, report)
-    repository.publish_proposal(proposal)
-    admitted = json.loads(repository.admit_review_case(proposal))
-    assert "review_case_id" in admitted, admitted
-    later = _Prepared(root, repository, report, admitted["review_case_id"], proposal)
-    service = _service(later)
-    _reprepare(service, later)
-    return later, service
-
-
 @contextmanager
 def _upgraded(
     tmp_path: Path,
@@ -335,22 +315,6 @@ def _outcomes(repository: SQLiteMetadataReportRepository) -> list[tuple[Any, ...
         "SELECT answer_id,review_case_id,destination,outcome,carried_decision_id "
         "FROM carry_outcomes"
     ).fetchall()
-
-
-def _pending(repository: SQLiteMetadataReportRepository) -> list[str]:
-    return [
-        json.loads(document)["decision_id"]
-        for document in repository.pending_field_effect_decision_documents(100)
-    ]
-
-
-def _attention(repository: SQLiteMetadataReportRepository) -> list[dict[str, Any]]:
-    return cast(
-        "list[dict[str, Any]]",
-        BrowseReviewLibrary(repository).attention(search=None, limit=50, cursor=None)[
-            "items"
-        ],
-    )
 
 
 def _cover_field(upgraded: _Upgraded) -> dict[str, Any]:
