@@ -99,6 +99,7 @@ from tests.support.epub_packages import (
     epub_alternate_directory_bytes,
     epub_alternate_member_name_bytes,
     epub_bytes,
+    opening_epub3_landmarks,
     opening_resource_limit,
     opening_strict_xhtml,
 )
@@ -194,6 +195,41 @@ def test_matching_snapshot_is_the_immutable_source_used_for_all_parser_reads() -
     assert [value.outcome for value in written] == [
         EpubInspectionOutcome.NO_APPLICABLE_EVIDENCE
     ]
+
+
+def test_snapshot_holds_the_source_once_as_a_read_only_view(tmp_path: Path) -> None:
+    source = tmp_path / "book.epub"
+    source.write_bytes(b"0123456789" * 300_000)
+    with source.open("rb") as file:
+        snapshot = child._snapshot_source(file.fileno(), 3_000_000)
+        with pytest.raises(ValueError, match="exceeds its limit"):
+            child._snapshot_source(file.fileno(), 2_999_999)
+    assert isinstance(snapshot, memoryview) and snapshot.readonly
+    assert snapshot == source.read_bytes()
+    with pytest.raises(TypeError):
+        snapshot[0] = 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the address-space cap is Linux's")
+def test_an_epub_far_inside_the_archive_limit_is_read_by_the_real_child(
+    tmp_path: Path,
+) -> None:
+    book = tmp_path / "book.epub"
+    book.write_bytes(opening_epub3_landmarks())
+    with zipfile.ZipFile(book, "a", zipfile.ZIP_STORED) as archive:
+        for number in range(150):
+            archive.writestr(f"extra/{number:03d}.bin", bytes([number]) * 1_000_000)
+    limits = EpubOpeningLimits()
+    assert book.stat().st_size < limits.package.source_archive_bytes
+    digest = hashlib.sha256(book.read_bytes()).hexdigest()
+    with book.open("rb") as file:
+        report = run_epub_inspector_child(
+            file.fileno(),
+            Fingerprint("sha256", SchemaVersion("local-file-v1"), digest),
+            limits,
+            logical_identity=digest,
+        )
+    assert report.outcome is EpubInspectionOutcome.SUCCESS
 
 
 def test_unknown_capability_is_rejected_without_package_dispatch() -> None:
