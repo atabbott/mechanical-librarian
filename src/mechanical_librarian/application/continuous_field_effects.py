@@ -1904,11 +1904,17 @@ class ContinuousGuardedApplication:
         return False
 
     def _complete_walk(self, generation: int) -> None:
+        # Read again at the end: a pointer that moved during the walk can move
+        # back before the next check, which the stamp taken before the first
+        # page would then read as no change at all.
+        stamp = self._repository.field_effect_waiting_stamp()
         with self._schedule_lock:
             if generation != self._schedule_generation:
                 return
             self._walked_generation = generation
             cause = self._walk_cause
+        if stamp != self._walk_stamp:
+            self._walk_stamp = None
         self._walk_ended_at = self._clock()
         _walk_event(cause, self._walk_pages, self._walk_decisions)
 

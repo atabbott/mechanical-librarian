@@ -1011,6 +1011,47 @@ def test_a_change_during_a_check_is_found_by_the_next(
             assert bool(taken) is found
 
 
+def test_a_change_put_back_after_a_walk_evaluated_it_is_walked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A change that lands during a walk, after its stamp, and is put back
+    before the next check leaves a stamp equal to the walk's first. The walk
+    reads the stamp again as it ends, so the next check walks again and finds
+    the decision it evaluated under the change (#2653)."""
+    with _unpermitted(tmp_path, monkeypatch, "owner_authors") as work:
+        application, repository = work.application, work.repository
+        application._run_until_idle()
+        assert application._last_failure is None
+        _committed_elsewhere(
+            work, "UPDATE current_review_packages SET checkpoint=checkpoint+1"
+        )
+        real = repository.pending_field_effect_decision_documents
+
+        def page(*arguments: Any) -> Any:
+            value = real(*arguments)
+            monkeypatch.setattr(
+                repository, "pending_field_effect_decision_documents", real
+            )
+            # After the walk's stamp and before its evaluation, so it binds.
+            _committed_elsewhere(
+                work, "UPDATE current_review_packages SET checkpoint=checkpoint-1"
+            )
+            return value
+
+        monkeypatch.setattr(repository, "pending_field_effect_decision_documents", page)
+        taken = evaluated(application, monkeypatch)
+        _ten_minutes_on(work)
+        assert len(taken) == 1
+        assert application._last_failure is None
+        # Put back, unannounced; a library check moves the revision.
+        _committed_elsewhere(
+            work, "UPDATE current_review_packages SET checkpoint=checkpoint+1"
+        )
+        _library_check(work)
+        _ten_minutes_on(work)
+        assert application._last_failure == "authority_binding"
+
+
 def test_a_chosen_cover_whose_file_is_lost_is_found_after_a_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
