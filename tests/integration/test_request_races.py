@@ -497,7 +497,7 @@ def _under_way(service: RaceService, item: str, destination: str) -> bool:
     )
     try:
         row = connection.execute(
-            "SELECT 1 FROM field_effects WHERE item_id=? AND destination=?"
+            "SELECT 1 FROM field_effects WHERE work_id=? AND destination=?"
             " AND state IN ('claimed','applying','reconciling')",
             (item, destination),
         ).fetchone()
