@@ -88,7 +88,7 @@ separation.
 ## Merging
 
 `.github/workflows/public-gate.yml` is the public gate. It runs on every
-pull-request head and on each push to `main`, checks out the exact head SHA
+pull-request head and on each push to `main` or a `release/X.Y` branch, checks out the exact head SHA
 with read-only permissions, and holds no credential or private corpus.
 [What merging proves](../../CONTRIBUTING.md#what-merging-proves) lists every
 check.
