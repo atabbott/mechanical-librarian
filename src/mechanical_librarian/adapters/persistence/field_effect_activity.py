@@ -2162,8 +2162,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         # Set, under the page cache lock, while a pending refresh may abandon
         # its read for bounded catch-up and a retry (#1225).
         self._activity_fact_retry = False
-        # A configured reader's pending counts, readiness example and count of
-        # stopped writes to retry, each with the stamp it was read at (#1223).
+        # A configured reader's pending counts, readiness example and Activity
+        # status, each with the stamp it was read at (#1223, #2440).
         self._pending_reads: dict[str, tuple[_ActivityStamp, object]] | None = None
         # What each exact report, case, proposal and outcome text validated
         # as (#1231, #2115). Keyed by the exact text, it maps what the current
@@ -4270,6 +4270,23 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             or type(include_events) is not bool
         ):
             raise FieldEffectError("invalid_limit")
+        if include_events:
+            return self._activity_status(limit, True, waiting_only)
+        # Every Activity request reads the status, and on a long history its
+        # counts take most of what a page costs, so a configured reader keeps
+        # it per exact stamp as it keeps the pending counts: it reads no clock
+        # and nothing outside this connection's file (#2440). Each caller gets
+        # its own copy to change.
+        return deepcopy(
+            self._pending_read(
+                "status:waiting" if waiting_only else "status",
+                lambda: self._activity_status(1, False, waiting_only),
+            )
+        )
+
+    def _activity_status(
+        self, limit: int, include_events: bool, waiting_only: bool
+    ) -> dict[str, object]:
         try:
             consent_rows = self._connection.execute(
                 "SELECT c.consent_id,c.updated_at,c.document,s.generation,"
@@ -4367,22 +4384,19 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # A stopped write tried again on its own once its wait has passed
             # waits to retry, as its row's note says; one that nothing may
             # try, or that stopped trying, does not (#2245).
-            retry_waiting = self._pending_read(
-                "retry",
-                lambda: self._connection.execute(
-                    "SELECT count(*) FROM field_effects effect WHERE "
-                    + _RETRIED_STALE_SQL
-                    + " AND "
-                    + _STOPPED_WRITE_CURRENT_SQL
-                    + " AND "
-                    + _RETRY_ROUNDS_SQL
-                    + "<? AND "
-                    + _RETRY_ROOM_SQL
-                    + " AND NOT "
-                    + _STOPPED_WRITE_WAITING_SQL,
-                    (FIELD_EFFECT_RETRY_ROUNDS,),
-                ).fetchone()[0],
-            )
+            retry_waiting = self._connection.execute(
+                "SELECT count(*) FROM field_effects effect WHERE "
+                + _RETRIED_STALE_SQL
+                + " AND "
+                + _STOPPED_WRITE_CURRENT_SQL
+                + " AND "
+                + _RETRY_ROUNDS_SQL
+                + "<? AND "
+                + _RETRY_ROOM_SQL
+                + " AND NOT "
+                + _STOPPED_WRITE_WAITING_SQL,
+                (FIELD_EFFECT_RETRY_ROUNDS,),
+            ).fetchone()[0]
             owner_action = (
                 {}
                 if waiting_only
