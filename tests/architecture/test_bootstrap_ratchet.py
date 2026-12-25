@@ -182,7 +182,9 @@ CEILING = {
     # the four by-hand commands and #2380 opens review-activity's recovery
     # store read-only: one helper, one keyword (straight-line wiring). Then
     # -15 since #2588 removed _store_first_preparation: the store answers itself.
-    "composition.py": 3292,
+    # Then +1 since #2652 passes the pacers' hold reader to a recovery retry:
+    # one keyword (straight-line wiring).
+    "composition.py": 3293,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -258,8 +260,9 @@ RESIDUAL: dict[str, int | None] = {
     _C + "create_review_pipeline": 273,
     # Wires recovery to the built pipeline; catches an adapter error type.
     # 96 since #1064 passes the response store to the retry constructor. 97
-    # since #2432 passes each source's Retry-After hold to the activation.
-    _C + "_provider_recovery_wiring": 97,
+    # since #2432 passes each source's Retry-After hold to the activation. 98
+    # since #2652 passes the same reader to the retry resolver: one keyword.
+    _C + "_provider_recovery_wiring": 98,
     # CLI entries: each opens its own stores and adapters for one command and
     # shapes the result for the CLI (the CLI projections A-U4 kept).
     # run_batch also checks its manifest against configuration and catalogue.
