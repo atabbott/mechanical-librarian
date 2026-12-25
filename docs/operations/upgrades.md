@@ -31,10 +31,16 @@ build and start it with `docker compose up --build -d`, as in
 [Deployment](deployment.md); `docker compose up -d` alone starts the image
 you already built. When the database needs a regeneration, a ledger
 migration or an index update, the container does it before the server
-starts. Nothing answers at the address until it finishes. A regeneration logs
-a `derived_regeneration` line when it starts and when it is done, and an
-index update one `derived_index_update` line
-([Observability](observability.md)). A regeneration reads every library
+starts. Nothing answers at the address until it finishes. The container
+first logs a `derived_regeneration` line with `outcome` `checking`, then
+checks the whole database, which can take minutes on a large library and is
+where a start uses the most memory. After that a regeneration logs a
+`derived_regeneration` line when it starts and when it is done, and an index
+update one `derived_index_update` line ([Observability](observability.md)).
+If the container keeps restarting and `docker logs` shows only the
+`checking` line, it is most likely running out of memory: check the
+container's memory limit, which the supplied `compose.yaml` sets to 2 GiB.
+A regeneration reads every library
 again.
 
 A **Derived regeneration required** entry changes only what preparation

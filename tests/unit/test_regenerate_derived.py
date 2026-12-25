@@ -955,9 +955,10 @@ def test_a_failure_the_command_does_not_name_prints_only_its_one_line(
     assert exited.value.code == 1
     printed = capsys.readouterr()
     assert printed.out == cli.FAILED + "\n"
-    # Nothing on stderr but the value-free line a regeneration logs as it
-    # starts (#2155), once it reached the backup.
-    assert printed.err in {"", _STARTED_LINE}
+    # Nothing on stderr but the value-free lines a regeneration logs as
+    # admission checks the database (#2574) and as it starts (#2155), once
+    # it reached the backup.
+    assert printed.err in {"", _CHECKING_LINE, _CHECKING_LINE + _STARTED_LINE}
     assert _sha(path) == before
     assert _no_scratch_left(path)
 
@@ -1089,7 +1090,8 @@ def test_a_plain_index_difference_is_updated_in_place(
     status, lines, _ = _run(path)
     assert (status, lines) == (0, [cli.INDEXES_UPDATED])
     assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
-        {"event": "derived_index_update", "outcome": "updated", "tables": 1}
+        _CHECKING,
+        {"event": "derived_index_update", "outcome": "updated", "tables": 1},
     ]
     assert _objects(path) == expected
     assert (_ledger(path), _derived(path)) == (ledger, derived)
@@ -1195,6 +1197,7 @@ def test_a_full_temporary_area_rolls_back_and_continues_as_a_regeneration(
     capsys.readouterr()
     status, _, outcome = _run(path, retire_pending=True)
     assert [json.loads(line) for line in capsys.readouterr().err.splitlines()] == [
+        _CHECKING,
         {"event": "derived_index_update", "outcome": "full"},
         *_REGENERATION_EVENTS,
     ]
@@ -1539,6 +1542,10 @@ _REGENERATION_EVENTS = [
     {"event": "derived_regeneration", "outcome": "regenerated"},
 ]
 _STARTED_LINE = '{"event":"derived_regeneration","outcome":"started"}\n'
+# Admission logs `checking` before its dry run, once it finds a run is
+# needed (#2574).
+_CHECKING = {"event": "derived_regeneration", "outcome": "checking"}
+_CHECKING_LINE = '{"event":"derived_regeneration","outcome":"checking"}\n'
 
 
 def _stage(owner: OwnerStore, plan_id: str, state: str) -> None:
@@ -1998,8 +2005,11 @@ class _Store:
     def __init__(self, session: _Session) -> None:
         self.session = session
 
-    def admit(self, *, refused: bool = False) -> _Session:
+    def admit(
+        self, *, refused: bool = False, checking: Callable[[], None] = lambda: None
+    ) -> _Session:
         assert refused is False
+        self.checking = checking
         return self.session
 
 
@@ -3273,8 +3283,8 @@ def _commit_fails(monkeypatch: pytest.MonkeyPatch, failure: str) -> list[_Commit
     admit = SQLiteRegenerationStore.admit
     wrapped: list[_CommitFails] = []
 
-    def failing(store: SQLiteRegenerationStore) -> Any:
-        session = admit(store)
+    def failing(store: SQLiteRegenerationStore, **keywords: Any) -> Any:
+        session = admit(store, **keywords)
         alias = session._binding.alias_path
         journal = store._database.parent / f"{alias.name}-journal"
         wrapped.append(_CommitFails(session._connection, journal, failure))
