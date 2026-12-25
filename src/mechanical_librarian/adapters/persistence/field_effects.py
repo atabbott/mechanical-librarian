@@ -2270,15 +2270,18 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
 
     @local_operation
     def next_refused_field_effect_writes(
-        self, libraries: tuple[tuple[str, str], ...], after: Mapping[str, str]
+        self,
+        libraries: tuple[tuple[str, str], ...],
+        after: Mapping[tuple[str, str], str],
     ) -> tuple[tuple[str, str, str, str, str], ...]:
         """One stopped write per refused field, to ask about the field through.
 
         A field refused for its permission or its shape is returned with the
         connection, library, work, destination and plan of one current stopped
         write that waits on it, in a configured library: the first whose plan
-        comes after `after`'s for that destination, else the first (#2454).
-        A lost connection is asked about by its own watch instead.
+        comes after `after`'s for that connection and destination, else the
+        first (#2454). A lost connection is asked about by its own watch
+        instead.
         """
         try:
             rows = self._connection.execute(
@@ -2310,7 +2313,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         chosen: dict[tuple[str, str], tuple[str, str, str, str, str]] = {}
         for row in rows:
             key = (row[0], row[3])
-            last = after.get(row[3], "")
+            last = after.get(key, "")
             if key not in chosen or chosen[key][4] <= last < row[4]:
                 chosen[key] = tuple(row)
         return tuple(chosen.values())

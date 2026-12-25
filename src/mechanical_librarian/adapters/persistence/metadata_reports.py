@@ -70,6 +70,9 @@ from mechanical_librarian.adapters.persistence.level_reconciliation import (
     case_level_unreconciled,
     reconcile_case_level_in_transaction,
 )
+from mechanical_librarian.adapters.persistence.library_edits import (
+    notice_library_edits,
+)
 from mechanical_librarian.adapters.persistence.library_visit import (
     record_library_visit,
 )
@@ -1380,7 +1383,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._field_effects.revive_due_field_effect_retries(now, limit)
 
     def next_refused_field_effect_writes(
-        self, libraries: tuple[tuple[str, str], ...], after: Mapping[str, str]
+        self,
+        libraries: tuple[tuple[str, str], ...],
+        after: Mapping[tuple[str, str], str],
     ) -> tuple[tuple[str, str, str, str, str], ...]:
         return self._field_effects.next_refused_field_effect_writes(libraries, after)
 
@@ -2617,6 +2622,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                         serialized,
                     ),
                 )
+            # A value changed in Audiobookshelf since the product left it is
+            # noticed before Automatic decides, so its decision never writes
+            # over it (ADR-0085, Amendment 7).
+            notice_library_edits(self._connection, case, evaluated_at)
             # Preview remains an immutable observation even once it has become
             # the input to decision-only automatic handling.  Decisions are
             # derived inside this same exact-current transaction, never by a

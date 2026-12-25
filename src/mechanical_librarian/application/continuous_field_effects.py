@@ -6,8 +6,8 @@ import json
 import sys
 import threading
 import time
-from collections.abc import Mapping
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Callable, Final, Literal, Protocol, cast
 
@@ -242,7 +242,9 @@ class ContinuousFieldEffectRepository(Protocol):
     def lift_field_effect_holds(self, now: int) -> int: ...
     def revive_due_field_effect_retries(self, now: int, limit: int = 100) -> int: ...
     def next_refused_field_effect_writes(
-        self, libraries: tuple[tuple[str, str], ...], after: Mapping[str, str]
+        self,
+        libraries: tuple[tuple[str, str], ...],
+        after: Mapping[tuple[str, str], str],
     ) -> tuple[tuple[str, str, str, str, str], ...]: ...
     def field_effect_connection_replan(
         self, decision_id: str
@@ -464,7 +466,7 @@ class ContinuousGuardedApplication:
         # When the refused fields were last asked about, and the stopped write
         # each was asked through (#2454).
         self._refusals_asked_at: int | None = None
-        self._refusal_probe_after: dict[str, str] = {}
+        self._refusal_probe_after: dict[tuple[str, str], str] = {}
         self._capability_cache: dict[str, tuple[int, dict[str, object]]] = {}
         self._capability_lock = threading.Lock()
         self._serialize: Callable[[Callable[[], object]], object] = lambda call: call()
@@ -865,7 +867,7 @@ class ContinuousGuardedApplication:
         ):
             if self._stop.is_set():
                 return
-            self._refusal_probe_after[destination] = plan_id
+            self._refusal_probe_after[connection, destination] = plan_id
             self._ask_refused_field(connection, library, work_id, destination)
 
     def _ask_refused_field(
@@ -1097,6 +1099,22 @@ class ContinuousGuardedApplication:
         if not persisted:
             raise GuardedApplicationError("manual_hold")
         self._wake.set()
+
+    @contextmanager
+    def write_turn(self) -> Iterator[None]:
+        """Send an owner's request apart from every other runtime's writes.
+
+        The worker's start-up recovery, here or in the next runtime, would take
+        a write a request is sending for one nobody is (#2633).
+        """
+        with (
+            nullcontext(True)
+            if self._operation_admission is None
+            else self._operation_admission.workers("writes", self, self._stop.is_set)
+        ) as taken:
+            if not taken:
+                raise GuardedApplicationError("draining")
+            yield
 
     def status(self, plan_id: str) -> FieldEffectOperation:
         return self._repository.get_field_effect(plan_id)
@@ -2639,14 +2657,21 @@ class ContinuousGuardedApplication:
         return results
 
     def _run(self) -> None:
+        self._admission.wait()
+        with (
+            nullcontext(not self._stop.is_set())
+            if self._operation_admission is None
+            else self._operation_admission.workers("writes", self, self._stop.is_set)
+        ) as admitted:
+            if admitted:
+                self._work()
+
+    def _work(self) -> None:
         with (
             nullcontext()
             if self._operation_admission is None
             else self._operation_admission.classify("background")
         ):
-            self._admission.wait()
-            if self._stop.is_set():
-                return
             if self._dormant_start:
                 self._dormant_start = False
                 try:
