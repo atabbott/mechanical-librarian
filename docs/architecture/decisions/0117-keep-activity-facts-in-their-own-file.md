@@ -99,16 +99,17 @@ recovery stop on a busy error (#2122).
    read by no report, diagnostic or support bundle, and needs no backup: a
    restored copy is checked like any other, or discarded.
    It is not one of the files a clean rebuild may carry.
-10. **Upgrades.** The application database's schema, ledger format and
-    `DERIVED_VERSION` do not change, so this needs no clean rebuild and no
-    `regenerate-derived`, and fits a patch under ADR-0116. Today's store is
-    only in memory, so there is nothing to carry over: the first start of
-    the new build finds no file and writes one in the background while
-    Activity answers as it does today. Every later upgrade works the same
-    way: a build whose header does not match, including one that changes
-    how Activity words an event or the file's own tables, discards the file
-    and writes a new one. No upgrade of this file ever needs a clean
-    rebuild, a migration or the owner.
+10. **Upgrades.** The application database's ledger format does not change,
+    so this needs no clean rebuild and fits a patch under ADR-0116. The change
+    number (decision 2) is derived state: its one `DERIVED_VERSION` step is a
+    derived regeneration, which the container's start runs on its own.
+    Today's store is only in memory, so there is nothing to carry over: the
+    first start of the new build finds no file and writes one in the
+    background while Activity answers as it does today. Every later upgrade
+    works the same way: a build whose header does not match, including one
+    that changes how Activity words an event or the file's own tables,
+    discards the file and writes a new one. No upgrade of this file ever
+    needs a clean rebuild, a migration or the owner.
 
 ## Consequences
 
@@ -140,8 +141,9 @@ recovery stop on a busy error (#2122).
 
 - The witness rules of ADR-0082 and its amendments stand. Its statements that
   the store is in memory, bounded at 64 MiB, and witnessed in full in one read
-  by each new borrower, and that there is no persistent projection, are
-  replaced by this record.
+  by each new borrower, that a changed revision re-witnesses the mutable
+  tables whole, and that there is no persistent projection, are replaced by
+  this record.
 - #2249's guard on the canonical path stays as the fallback.
 
 ## Alternatives considered
@@ -168,6 +170,9 @@ worst case.
   projection tests run against the file: totals, filters, counts, order and
   pages equal the canonical projection after each kind of source change
   ADR-0082 covers.
+- Marker reads give the same witnesses, facts, marks and pages as whole
+  reads after each kind of change, and each untrusted stamp falls back to a
+  whole read.
 - New tests for a missing, truncated, tampered, older-format and foreign
   file, a full disk, a failed write, and a crash between an application
   commit and the file's update: none changes a result or stops startup.
