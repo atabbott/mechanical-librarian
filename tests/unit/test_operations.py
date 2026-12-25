@@ -81,6 +81,13 @@ from mechanical_librarian.domain.field_effect import (
 )
 from mechanical_librarian.domain.setup_state import claim_token_digest
 from mechanical_librarian.infrastructure.first_boot import FirstBootError, FirstBootMode
+from mechanical_librarian.infrastructure.settings_authority import (
+    INVALID_VARIABLE,
+    MISSING_ORIGIN,
+    ORIGIN_VARIABLE,
+    REVIEW_BOOTSTRAP_PATH,
+    VARIABLE_PREFIX,
+)
 from mechanical_librarian.interfaces.web.upgrade_waiting import ResetPending, Waiting
 from tests.support.ledger_chain import chain
 from tests.support.ledger_partition import rewrite
@@ -633,6 +640,42 @@ def test_container_start_without_readable_setup_settings_prints_one_line(
     ):
         container.main([])
     assert raised.value.code == container.SETUP_SETTINGS_UNREADABLE
+    assert raised.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected"),
+    [
+        (None, MISSING_ORIGIN.format(variable=ORIGIN_VARIABLE)),
+        ("ftp://secret.test", INVALID_VARIABLE.format(variable=ORIGIN_VARIABLE)),
+    ],
+    ids=["unset", "unusable"],
+)
+def test_container_start_on_refused_setup_variables_prints_their_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    origin: str | None,
+    expected: str,
+) -> None:
+    """With no bootstrap file, the refusal of the compose.yaml variables is
+    the container's one line: the variable to correct, never its value
+    (#2370 after #2379)."""
+    assert not REVIEW_BOOTSTRAP_PATH.exists()
+    for name in list(os.environ):
+        if name.startswith(VARIABLE_PREFIX):
+            monkeypatch.delenv(name)
+    if origin is not None:
+        monkeypatch.setenv(ORIGIN_VARIABLE, origin)
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    with (
+        _patched_volume(root),
+        patch.object(container.signal, "signal"),
+        pytest.raises(SystemExit) as raised,
+    ):
+        container.main([])
+    assert raised.value.code == expected
+    assert "secret" not in str(raised.value.code)
     assert raised.value.__suppress_context__
 
 

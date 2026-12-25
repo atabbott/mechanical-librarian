@@ -24,6 +24,7 @@ from mechanical_librarian.application.configuration import (
     ReportLimits,
     ReviewBootstrapUnavailable,
     ReviewWebConfiguration,
+    StartupVariablesRefused,
     TargetConnectionConfiguration,
 )
 from mechanical_librarian.domain.owner_settings import SettingsView
@@ -210,7 +211,7 @@ def _prefixed_names(environment: Mapping[str, str]) -> list[str]:
         if name.startswith(VARIABLE_PREFIX) and name not in DEVELOPMENT_VARIABLES
     )
     if any(not _PRINTABLE_NAME.fullmatch(name) for name in names):
-        raise ConfigurationError(UNPRINTABLE_VARIABLE)
+        raise StartupVariablesRefused(UNPRINTABLE_VARIABLE)
     return names
 
 
@@ -283,10 +284,10 @@ def review_bootstrap_from_environment(
         if name in _TRANSPORT_VARIABLES or name in mounts:
             continue
         if name.startswith(MOUNT_VARIABLE_PREFIX):
-            raise ConfigurationError(
+            raise StartupVariablesRefused(
                 INVALID_MOUNT_NAME.format(variable=name, prefix=MOUNT_VARIABLE_PREFIX)
             )
-        raise ConfigurationError(UNKNOWN_VARIABLE.format(variable=name))
+        raise StartupVariablesRefused(UNKNOWN_VARIABLE.format(variable=name))
     source: dict[str, object] = {"schema_version": REVIEW_BOOTSTRAP_SCHEMA}
     for field, name in _FIELD_VARIABLES.items():
         if name in environment:
@@ -302,7 +303,7 @@ def review_bootstrap_from_environment(
         if not separator:
             service_path = container_path
         if not (service_path.startswith("/") and container_path.startswith("/")):
-            raise ConfigurationError(INVALID_MOUNT_VALUE.format(variable=name))
+            raise StartupVariablesRefused(INVALID_MOUNT_VALUE.format(variable=name))
         entries.append(
             {
                 "name": name.removeprefix(MOUNT_VARIABLE_PREFIX).lower(),
@@ -331,7 +332,7 @@ def review_bootstrap_from_environment(
             message = INVALID_VARIABLE.format(
                 variable=_FIELD_VARIABLES[str(location[0])]
             )
-        raise ConfigurationError(message) from None
+        raise StartupVariablesRefused(message) from None
 
 
 def resolve_review_bootstrap(
@@ -356,7 +357,7 @@ def resolve_review_bootstrap(
     names = _prefixed_names(environment)
     if names:
         refusal = BOTH_SOURCES if checked else UNCHECKED_PATH
-        raise ConfigurationError(refusal.format(variable=names[0], path=path))
+        raise StartupVariablesRefused(refusal.format(variable=names[0], path=path))
     return load_review_bootstrap(path)
 
 
