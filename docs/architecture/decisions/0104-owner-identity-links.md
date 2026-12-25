@@ -107,9 +107,7 @@ about the work, and it should steer what preparation reads.
    `variant`, `runtime` or `narrators`). The report's `owner_link` facts record
    medium, scope, provider, identity, outcome, reason and anchor, bound by the
    link's digest. Outcomes are `admitted`, `contradicted`, `unavailable`,
-   `merged`, `missing`, `not_an_isbn` and `source_disabled`, in that
-   precedence (`not_an_isbn`: an edition link stored before #2452 to thirteen
-   digits outside 978 and 979, which asks no source), and
+   `merged`, `missing` and `source_disabled`, in that precedence, and
    `medium_changed` for a link made for the other medium, which reads nothing.
    Whether a record was kept through the link is derived from the report's
    lanes (`owner_link_admission`), never stored.
