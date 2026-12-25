@@ -285,7 +285,8 @@ RESIDUAL: dict[str, int | None] = {
     # the restore point after 30 days: one keyword. 281 since #2208 hands
     # status the provider recovery rows: one keyword. 97 since #1700 moved
     # the generation's body to _compose_review_generation, shared with file
-    # mode: what stays opens the store and reads its settings.
+    # mode: what stays opens the store and reads its settings. 93 since
+    # #2588 asks the store itself whether this is the first preparation.
     _C + "compose_store_runtime_generation": 93,
     # One generation's pipeline, guarded writes, Activity readers and review
     # application over an open repository, for the store and the configuration
