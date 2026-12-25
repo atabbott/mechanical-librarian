@@ -987,8 +987,13 @@ def test_a_settings_save_leaves_a_book_to_the_worker_still_reading_it(
         previous.begin_drain()
         assert not recovered.wait(0.3)
         assert work() == ("extraction", "running", 1)
+        # A second save closes claims while it commits. The late start leaves
+        # them closed, and the save failing opens them again.
+        following.suspend_admission()
         release.set()
         assert recovered.wait(5)
+        assert not advanced.wait(0.3)
+        following.resume_admission()
         assert advanced.wait(5)
         assert not previous.recovery_required and not following.recovery_required
         assert [name for name, _ in claims] == (
