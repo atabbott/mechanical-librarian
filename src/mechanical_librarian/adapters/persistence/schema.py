@@ -4036,7 +4036,9 @@ def _validate_schema_contents_without_attention_facts(
     root's ``documents``, what validates is kept there by its exact bytes for
     the Activity reader (#1231).
     """
-    _validate_schema_contents_without_review_field_facts(connection, offline=offline)
+    _validate_schema_contents_without_review_field_facts(
+        connection, documents, offline=offline
+    )
     _validate_review_field_facts(connection)
     parse = (
         lru_cache(maxsize=1)(MetadataReport.from_json)
@@ -4052,7 +4054,10 @@ def _validate_schema_contents_without_attention_facts(
 
 
 def _validate_schema_contents_without_review_field_facts(
-    connection: sqlite3.Connection, *, offline: bool = False
+    connection: sqlite3.Connection,
+    documents: ActivityDocuments | None = None,
+    *,
+    offline: bool = False,
 ) -> None:
     if connection.execute("PRAGMA foreign_key_check").fetchall() or connection.execute(
         "PRAGMA integrity_check"
@@ -4066,7 +4071,11 @@ def _validate_schema_contents_without_review_field_facts(
         raise MetadataReportError("database is unavailable or incompatible") from error
     _validate_metadata_policy_documents(connection)
     _validate_cover_selection_authorities(connection)
-    _validate_field_effect_state(connection, offline=offline)
+    _validate_field_effect_state(
+        connection,
+        offline=offline,
+        parse_report=None if documents is None else documents.report,
+    )
     if (
         connection.execute(_OWNER_ITEM_KEY_DISAGREES_SQL).fetchone()
         or connection.execute(_LEDGER_COPY_DISAGREES_SQL).fetchone()

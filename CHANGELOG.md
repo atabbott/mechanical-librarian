@@ -1128,6 +1128,12 @@ brackets are GitHub issues.
   suggested the cover it ranked first, which could be a different picture.
   This changes suggestions only: no release yet replaces such a cover without
   your choice (#2381).
+- An EPUB whose ZIP directory can be read two ways is now refused as
+  malformed before any member is read, instead of being read inconsistently
+  or ending as an internal failure. That covers an archive with a second
+  directory record that its end record does not ask for, and a member listed
+  under two different names. Ordinary and ZIP64 archives read as before
+  (#2403).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
@@ -1161,6 +1167,25 @@ brackets are GitHub issues.
   some answers failed once, the retry an hour later no longer leaves the app
   reporting its database as unavailable or incompatible at the next start;
   it opens normally (#2350).
+- Three cases no longer leave Mechanical Librarian stopping at every start
+  with `first boot state is unavailable`, which also kept you from opening
+  Settings. One was pressing Scan now on a library with a failed cover
+  review while preparation waited because Audiobookshelf no longer listed
+  the library, for example after it was deleted and added again and
+  Settings still named the old library ID. Another was pressing Scan now,
+  or Resume on a work, while preparation was still running or waiting, if
+  Mechanical Librarian then stopped running before preparation finished.
+  The third was Mechanical Librarian stopping just after preparation picked
+  up one of several works whose retries had come due at the same time. In
+  each case it now starts normally and preparation carries on. An install
+  that already stops this way is not repaired by this build (#2444).
+- Scan now pressed while some of a library's books are being prepared again,
+  for example after Resume, is no longer silently dropped when that library
+  was scanned three times in an earlier run. The app also no longer reports
+  its database as unavailable or incompatible at its next start after Scan
+  now on a finished library with a failed book while another library is
+  still being prepared, or after a library's preparation finishes or is
+  queued again by Resume in the same second as its previous finish (#2417).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
@@ -1543,6 +1568,15 @@ brackets are GitHub issues.
   everything they loaded. On amd64 a start fell from about 4.7 s to 1.8 s, a
   health check from 1.3 s to 0.4 s and an ebook reader's start from 0.8 s to
   0.2 s. The image is about 53 MB larger (#2324).
+- A scheduled scan that comes due while the database is busy with another
+  task, such as opening the Activity page on a library with a very long
+  history right after the app starts, is tried again a moment later.
+  Before, preparation stopped for every library until a restart (#2463).
+- The server starts sooner on a large library: its check of the whole database
+  at start no longer reads a work's stored report, case, proposals and outcomes
+  again for each field left unchanged. Every check still runs, and a damaged
+  database is refused as before. On a synthetic library of 10,000 works the
+  server was live in about 155 seconds instead of about 220 (#2368).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

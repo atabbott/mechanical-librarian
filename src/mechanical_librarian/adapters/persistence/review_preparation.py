@@ -63,6 +63,7 @@ from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBind
 from mechanical_librarian.adapters.persistence.ledger_meta import derived_epoch
 from mechanical_librarian.adapters.persistence.level_sql import _reconciled_level_sql
 from mechanical_librarian.adapters.persistence.preparation_presentation import (
+    mark_preparation_recovery,
     record_preparation_names,
     refresh_preparation_presentation,
     refresh_preparation_run_state,
@@ -260,7 +261,8 @@ def recover_stranded_preparation_work(
             (scan_id, connection_name, library_name, scan_id),
         ).rowcount
         connection.execute(
-            "UPDATE review_preparation_scans SET state='processing',updated_at="
+            "UPDATE review_preparation_scans SET state='processing',refresh_count=0,"
+            "updated_at="
             + _REOPENED_AT_SQL
             + " WHERE scan_id=? AND state IN ('completed','completed_with_failures') "
             "AND EXISTS(SELECT 1 FROM review_preparation_work w "
@@ -281,7 +283,11 @@ def requeue_projection_work(
 
     With no ``trigger`` nothing new is recorded for Preparation to show: the
     work joins its library's latest scan as any requeued work does, with no
-    trigger and no run reopened for it (ADR-0108, Resume's request).
+    trigger and no run reopened for it (ADR-0108, Resume's request). A work
+    an open run already shows still has its row follow it back to the queue,
+    keeping the stage and outcome it reached as a recovery high water, as a
+    triggered requeue keeps them: the store refuses a row of an open run
+    that says complete over queued work with neither.
     """
     for work_id, _scan_id in rows:
         connection.execute(
@@ -297,6 +303,21 @@ def requeue_projection_work(
         reopen_preparation_projection(
             connection, tuple(row[0] for row in rows), updated_at, trigger
         )
+        refresh_preparation_presentation(connection, updated_at)
+    elif rows:
+        # Only an open enrollment's rows are marked and refreshed; a
+        # finished run's rows keep the outcome they finished with, and no
+        # enrollment is reopened.
+        scans = {
+            cast(str, scan[0])
+            for work_id, _scan_id in rows
+            for scan in connection.execute(
+                "SELECT scan_id FROM review_preparation_work WHERE work_id=?",
+                (work_id,),
+            )
+        }
+        for scan_id in sorted(scans):
+            mark_preparation_recovery(connection, scan_id)
         refresh_preparation_presentation(connection, updated_at)
 
 
@@ -1024,12 +1045,15 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 raise MetadataReportError("review preparation control is invalid")
             # Promote due work before the eligible library/ordinal claim. The
             # due index bounds this transition even when a cohort begins with
-            # many delayed rows.
-            self._connection.execute(
+            # many delayed rows. Each promoted work's Preparation row follows
+            # it, not only the one claimed: an open run's row that says
+            # delayed over queued work makes a store the next start refuses.
+            for (promoted,) in self._connection.execute(
                 "UPDATE review_preparation_work SET state='queued',updated_at=? "
-                "WHERE state='delayed' AND retry_not_before<=?",
+                "WHERE state='delayed' AND retry_not_before<=? RETURNING work_id",
                 (claimed_at, claimed_at),
-            )
+            ).fetchall():
+                refresh_preparation_work(self._connection, promoted, claimed_at)
             # Before any scan settles below, in this transaction (#2023).
             recover_stranded_preparation_work(self._connection, claimed_at)
             scan = self._connection.execute(
@@ -1042,7 +1066,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             ).fetchone()
             if scan is not None:
                 self._connection.execute(
-                    "UPDATE review_preparation_scans SET state='discovering',updated_at=? "
+                    "UPDATE review_preparation_scans SET state='discovering',"
+                    "updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=? AND state='queued'",
                     (claimed_at, scan[0]),
                 )
@@ -1224,7 +1249,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
-                    "qualification_epoch=NULL,refresh_count=0,rescan_requested=0,updated_at=? "
+                    "qualification_epoch=NULL,refresh_count=0,rescan_requested=0,"
+                    "updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=?",
                     (claimed_at, scan_id),
                 )
@@ -1234,7 +1260,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET state='queued',"
                     "catalogue_generation=NULL,catalogue_fingerprint=NULL,total=0,"
-                    "qualification_epoch=NULL,rescan_requested=0,updated_at=? WHERE scan_id=?",
+                    "qualification_epoch=NULL,rescan_requested=0,"
+                    "updated_at=MAX(?,updated_at) WHERE scan_id=?",
                     (claimed_at, scan_id),
                 )
             else:
@@ -1252,7 +1279,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     self._commit_review_absences(scan_id, claimed_at)
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET state=?,rescan_requested=0,"
-                    "updated_at=? WHERE scan_id=?",
+                    "updated_at=MAX(?,updated_at) WHERE scan_id=?",
                     (state, claimed_at, scan_id),
                 )
                 # A completed scan fails only the Resume of a book whose own
@@ -1646,7 +1673,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                 "catalogue_generation=?,catalogue_fingerprint=?,total=?,"
                 "refresh_count=refresh_count+1,rescan_requested="
                 "CASE WHEN ? THEN 1 ELSE rescan_requested END,"
-                "updated_at=? "
+                "updated_at=MAX(?,updated_at) "
                 "WHERE scan_id=?",
                 (
                     generation,
@@ -2929,7 +2956,7 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                     "THEN NULL ELSE ? END,"
                     "refresh_count=CASE WHEN rescan_requested=1 AND ? "
                     "THEN 0 ELSE refresh_count END,"
-                    "rescan_requested=0,updated_at=? "
+                    "rescan_requested=0,updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=? AND state='discovering'",
                     (
                         pending_manual_return,
@@ -3037,7 +3064,8 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             if state == "stale":
                 self._connection.execute(
                     "UPDATE review_preparation_scans SET rescan_requested="
-                    "CASE WHEN refresh_count<3 THEN 1 ELSE 0 END,updated_at=? "
+                    "CASE WHEN refresh_count<3 THEN 1 ELSE 0 END,"
+                    "updated_at=MAX(?,updated_at) "
                     "WHERE scan_id=?",
                     (completed_at, action.scan_id),
                 )
