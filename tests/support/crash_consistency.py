@@ -290,10 +290,15 @@ class Bench:
         for step, (applied, moment) in answered.items():
             if applied <= kept:
                 acknowledged[step] = moment
+        unrecorded = {write.item_id for applied, write in writes if applied > kept}
+        for step in [*acknowledged]:
+            # Its answer landed with no record of that, so it can be asked again.
+            if step.partition(":")[2] in unrecorded:
+                del acknowledged[step]
         self.reset_library(recording.library, [write for _, write in writes])
         owner = Owner(self.service(), self.library, self.build)
         owner.asked, owner.acknowledged = asked, acknowledged
-        return owner, {write.item_id for applied, write in writes if applied > kept}
+        return owner, unrecorded
 
     def check(self, recording: Recording, case: Case) -> None:
         """Crash, restart, finish the run, and compare; `Broken` on a failure."""
@@ -348,6 +353,20 @@ def later_changes(made: Bench) -> Recording:
     return made.record("later_changes", owner)
 
 
+def after_kill(made: Bench) -> Recording:
+    """The restart after a kill among the preparations, to crash once more."""
+
+    earlier = made.record("first_run")
+    (begun,) = earlier.moments(
+        lambda entry: isinstance(entry, Event) and entry.acknowledged == "kick_off"
+    )
+    (written, *_) = earlier.moments(
+        lambda entry: isinstance(entry, Event) and bool(entry.write)
+    )
+    owner, _ = made.crash(earlier, Case((begun + written) // 2, KILLED, 0))
+    return made.record("first_run", owner)
+
+
 def after_upgrade(made: Bench) -> Recording:
     """An upgrade that starts on a store killed among its writes."""
 
@@ -367,6 +386,7 @@ def after_upgrade(made: Bench) -> Recording:
 RUNS: dict[str, Callable[[Bench], Recording]] = {
     "first_run": first_run,
     "later_changes": later_changes,
+    "after_kill": after_kill,
     "after_upgrade": after_upgrade,
 }
 
