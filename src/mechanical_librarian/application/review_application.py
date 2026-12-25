@@ -136,6 +136,7 @@ from mechanical_librarian.domain.owner_settings import (
     OwnerSettingsError,
     SecretWrite,
     SettingsView,
+    names_a_host,
 )
 from mechanical_librarian.domain.preparation_presentation import (
     PreparationPresentation,
@@ -1324,6 +1325,19 @@ class ReviewApplication:
 
             def write() -> object:
                 validated = cast("OwnerSettingsDocument", document)
+                unreachable = {
+                    connection.endpoint
+                    for connection in validated.connections
+                    if not names_a_host(connection.endpoint)
+                }
+                # An address already saved never blocks another setting.
+                if unreachable and not unreachable <= {
+                    connection.endpoint
+                    for connection in self.serialized(
+                        settings.read_document
+                    ).connections
+                }:
+                    raise OwnerSettingsError("library address is invalid")
                 secret_writes = cast("tuple[SecretWrite, ...]", secrets)
                 preferences = validated.cover_preferences
                 cover_update = (

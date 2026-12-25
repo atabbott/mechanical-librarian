@@ -342,6 +342,118 @@ def test_a_save_of_only_switching_binds_the_same_cover_policy(
     assert bound[0].reference == bound[1].reference
 
 
+def _settings_with(endpoint: str, revision: int = 2) -> OwnerSettingsDocument:
+    return OwnerSettingsDocument.model_validate(
+        {
+            "schema_version": OWNER_SETTINGS_SCHEMA,
+            "revision": revision,
+            "connections": [{"name": "primary", "endpoint": endpoint}],
+            "libraries": [
+                {
+                    "name": "books",
+                    "connection": "primary",
+                    "library_id": "library",
+                    "media_kind": "ebook",
+                }
+            ],
+        }
+    )
+
+
+def _saved_settings(
+    repository: FakeReviewRepository, saved: OwnerSettingsDocument, endpoint: str
+) -> list[object]:
+    """Save `endpoint` over `saved` and return what reached the store."""
+    written: list[object] = []
+
+    class Settings:
+        def read_document(self):
+            return saved
+
+        def write(
+            self, document, _revision, _secrets, live_update=None, *, accepted_at=0
+        ):
+            written.append(document)
+            return SimpleNamespace(document=document)
+
+    application = compose_review_application(
+        state_owner=repository,
+        session_store=repository,
+        case_store=repository,
+        decision_store=repository,
+        library_store=repository,
+        policy_store=repository,
+        verify_password=lambda _: True,
+        session_digest=lambda token: hashlib.sha256(token.encode()).hexdigest(),
+        client_digest=lambda value: hashlib.sha256(value.encode()).hexdigest(),
+        clock=lambda: _NOW,
+        session_lifetime_seconds=600,
+        graceful_shutdown_seconds=30,
+        settings=OwnerSettingsOperations(cast("OwnerSettingsRepository", Settings())),
+    )
+    application.write_owner_settings(_settings_with(endpoint), 1, ())
+    return written
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    (
+        "192.168.1.10:13378",
+        "library.local",
+        "ftp://127.0.0.1",
+        "http://",
+        "http://:13378",
+        "http://127.0.0.1:port",
+        "http://127.0.0.1:99999",
+        "http://library example",
+        "\u202e",
+    ),
+    ids=(
+        "no scheme",
+        "bare name",
+        "another scheme",
+        "no host",
+        "port alone",
+        "port not a number",
+        "port out of range",
+        "space",
+        "format character",
+    ),
+)
+def test_an_address_with_no_scheme_or_host_is_refused_and_not_saved(
+    repository: FakeReviewRepository, endpoint: str
+) -> None:
+    """The address is what is wrong, so the refusal is not `unavailable`
+    (#2576)."""
+    with pytest.raises(ReviewApplicationError) as error:
+        _saved_settings(repository, _settings_with("http://127.0.0.1", 1), endpoint)
+    assert error.value.code == "settings_invalid"
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    (
+        "http://192.168.1.10:13378/",
+        "https://library.example.invalid/audiobookshelf",
+        "http://abs_server:13378",
+        "http://[::1]:13378",
+    ),
+    ids=("trailing slash", "path behind a proxy", "service name", "ipv6"),
+)
+def test_an_address_that_names_a_host_is_saved(
+    repository: FakeReviewRepository, endpoint: str
+) -> None:
+    saved = _saved_settings(repository, _settings_with("http://127.0.0.1", 1), endpoint)
+    assert saved == [_settings_with(endpoint)]
+
+
+def test_an_address_saved_before_this_check_does_not_block_other_settings(
+    repository: FakeReviewRepository,
+) -> None:
+    saved = _saved_settings(repository, _settings_with("http://", 1), "http://")
+    assert saved == [_settings_with("http://")]
+
+
 def test_live_cover_binding_fault_is_a_fixed_settings_failure(
     repository: FakeReviewRepository,
 ) -> None:
