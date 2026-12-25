@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { FinishTray } from '../src/components/FinishTray'
@@ -37,6 +37,19 @@ describe('a focused control under the floating finish tray (#2672)', () => {
     expect(scrolled).toHaveBeenCalledOnce()
     expect(scrolled.mock.contexts[0]).toBe(control)
     expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' })
+  })
+
+  it('stays where it is when a press focuses it, so the click lands', () => {
+    const { scrolled } = page('sticky')
+    const control = screen.getByRole('button', { name: 'Ask me' })
+    vi.spyOn(control, 'getBoundingClientRect').mockReturnValue(box(628, 672))
+    fireEvent.pointerDown(control)
+    control.focus()
+    expect(scrolled).not.toHaveBeenCalled()
+    fireEvent.pointerUp(control)
+    control.blur()
+    control.focus()
+    expect(scrolled).toHaveBeenCalledOnce()
   })
 
   it('stays where it is when the tray does not cover it', () => {
