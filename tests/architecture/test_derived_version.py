@@ -63,6 +63,9 @@ PINNED: dict[int, tuple[str, int]] = {
     17: ("4ecb8fa2dcfc12bd1c54a882097c6cd8e8656bcd9d54f1af13e66c0f1f0649a4", 2251),
     18: ("2f0ce63bf7c04202a002c0519dc3554f561ffafbbb44043b42890bce8e584946", 2289),
     19: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2364),
+    # A manual revision: an undersized cover takes a copy of its own art before
+    # other art (#2381).
+    20: ("f615cb67e6f3ce3a8e95d3103df696c0a94b64d50357fddba54c4984a8654935", 2381),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {

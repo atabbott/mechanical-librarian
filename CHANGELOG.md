@@ -1091,6 +1091,12 @@ brackets are GitHub issues.
   series that Audible, Audnexus or AudioSilo lists with a blank number now
   counts, with its number missing, and that source's other series count too.
   Works asked again because of the order settle by themselves (#2364).
+- **Derived regeneration required.** When a current cover's only fault is a
+  short side under 300 px, Mechanical Librarian now suggests a copy of the
+  same picture of at least 300 px before any different picture. Until now, it
+  suggested the cover it ranked first, which could be a different picture.
+  This changes suggestions only: no release yet replaces such a cover without
+  your choice (#2381).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
