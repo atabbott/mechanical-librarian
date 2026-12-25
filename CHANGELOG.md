@@ -34,6 +34,8 @@ brackets are GitHub issues.
   it fresh. A fresh recovery database loses pending provider retries, and a
   fresh session database every browser's sign-in. A catalogue left mid-write by
   a crash opens with the write undone, instead of refusing every start (#2202).
+- An ebook evidence batch whose creation was killed at its last step can be
+  run, instead of being refused every time (#2539).
 - An upgrade no longer waits on a page when Audiobookshelf may have received a
   write the previous build sent. The new build reads that field back first:
   the change is recorded as written or not, as not confirmed if Audiobookshelf
