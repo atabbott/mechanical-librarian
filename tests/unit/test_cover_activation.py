@@ -46,7 +46,11 @@ from mechanical_librarian.application.field_effects import (
     GuardedApplicationError,
     GuardedFieldApplication,
 )
-from mechanical_librarian.application.review_web import InspectCurrentReviewCase
+from mechanical_librarian.application.review_covers import history_choice_preview
+from mechanical_librarian.application.review_web import (
+    InspectCurrentReviewCase,
+    ReviewWebError,
+)
 from mechanical_librarian.bootstrap import composition
 from mechanical_librarian.domain import cover_qualification_policy
 from mechanical_librarian.domain.cover_automatic_decision import (
@@ -404,6 +408,7 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
         )["events"]
         # Current selected-value authority does not rewrite retained selection
         # history or the verified effect through the same automatic decision.
+        from mechanical_librarian.adapters.persistence import activity_facts
         from mechanical_librarian.adapters.persistence.activity_facts import (
             ActivityFactStore,
         )
@@ -411,9 +416,13 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
             ContinuousGuardedApplication,
         )
 
-        facts = ActivityFactStore()
+        # Counted projections are a change's; an unchanged read's sweep
+        # renders stored facts again by design (ADR-0117).
+        monkeypatch.setattr(activity_facts, "_RERENDER_FACTS", 0)
+        facts = ActivityFactStore(database.with_name("activity-facts.sqlite"))
         reader = open_repository(database, create=False, authority=repository.authority)
         reader.configure_activity_page_reader(facts)
+        reader.initialize_activity_facts()
         try:
             actual, canonical = (
                 ContinuousGuardedApplication(
@@ -539,7 +548,9 @@ def test_real_automatic_cover_admission_controls_guarded_fake_service_effect(
                 database, create=False, authority=repository.authority
             )
             try:
-                fresh.configure_activity_page_reader(ActivityFactStore())
+                fresh.configure_activity_page_reader(
+                    ActivityFactStore(database.with_name("fresh-facts.sqlite"))
+                )
                 with patch.object(ProposalSet, "from_json", counted):
                     try:
                         result: object = fresh.field_effect_activity_page(
@@ -891,6 +902,12 @@ def test_an_automatic_cover_selection_writes_only_in_the_automatic_posture(
             repository.activate_qualified_automatic(now)
             assert authority.current(operation.plan.authority)
             assert ready() == 1
+            # Paused, it waits the same way, so it holds no other write back.
+            repository.pause_automatic_safety(True, now)
+            assert (ready(), repository.next_field_effect_plan_id(None)) == (0, None)
+            with pytest.raises(GuardedApplicationError, match="deferred"):
+                application.apply(operation.plan.plan_id)
+            repository.pause_automatic_safety(False, now)
             assert repository.next_field_effect_plan_id(None) == (
                 operation.plan.plan_id,
                 operation.plan.library,
@@ -1209,8 +1226,8 @@ def test_selected_original_reaches_verified_guarded_fake_service_application() -
         assert not stale_cover["needs_attention"]
         assert stale_cover["classification"] == "owner_choosable"
         assert stale_cover["classification_reason"] == (
-            "Your current cover is kept, so no review is needed. You can still "
-            "choose another cover."
+            "Your current cover is kept, so there is nothing to decide. You "
+            "can still choose another cover."
         )
 
         consideration_now[0] = 103
@@ -1294,6 +1311,43 @@ def test_selected_original_reaches_verified_guarded_fake_service_application() -
         )
         assert not selected_history["consideration"]["current"]
         assert selected_value == selected_history["decision"]["selected_value"]
+        # The chosen cover's picture, named by this entry's own ids (#2276).
+        assert selected_history["picture_url"] == (
+            "/api/v1/covers/history-choice?case="
+            + review_case_id
+            + "&consideration="
+            + selected_history["consideration_id"]
+            + "&decision="
+            + selected_history["decision_id"]
+        )
+        assert all(
+            item["picture_url"] is None
+            for item in history["items"]
+            if "consideration" in item and item["kind"] not in {"selected"}
+        )
+        # The route's binder serves exactly the ids History names a picture
+        # by. The stale write's event names the same comparison and decision
+        # as that decision's chosen entry, so those ids are served (#2276).
+        named = {
+            (item["consideration_id"], item["decision_id"])
+            for item in history["items"]
+            if item.get("picture_url") is not None
+        }
+        for item in history["items"]:
+            if "consideration" not in item or item["decision_id"] is None:
+                continue
+            ids = (item["consideration_id"], item["decision_id"])
+            if ids not in named:
+                with pytest.raises(ReviewWebError) as refused:
+                    history_choice_preview(repository, review_case_id, *ids)
+                assert refused.value.code == "missing"
+                continue
+            digest = history_choice_preview(repository, review_case_id, *ids)
+            assert digest == selected["preview_sha256"]
+            assert consideration_service.retained_preview(digest)
+        assert {"stale", "selected"} <= {
+            item["kind"] for item in history["items"] if item.get("decision_id")
+        }
         assert {
             "actor",
             "application",
@@ -1694,6 +1748,20 @@ def test_cover_decision_v4_binds_option_and_reason_and_rejects_tampering():
         == COVER_ELECTION_QUALIFICATION_MANIFEST_SHA256
     )
     assert parse_automatic_authority(current.to_json()) == current
+    # Only the exact document it wrote decodes: another origin or an added
+    # key is refused even when the rest is canonical.
+    for tampered in (
+        current.to_json().replace(
+            '"origin":"automatic_cover_policy"', '"origin":"automatic_policy"'
+        ),
+        json.dumps(
+            {**json.loads(current.to_json()), "extra": 1},
+            sort_keys=True,
+            separators=(",", ":"),
+        ),
+    ):
+        with pytest.raises(AutomaticDecisionError):
+            parse_automatic_authority(tampered)
     # The ADR-0073 replacement option is retired (#1363 Q11).
     for bad in (
         None,
@@ -1733,6 +1801,49 @@ def test_cover_decision_v4_binds_option_and_reason_and_rejects_tampering():
         CoverAutomaticDecision.create(
             **(arguments | {"qualification_identity": identity})
         )
+
+
+def test_an_audiobook_cover_fill_decodes_only_while_its_record_is_current(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mechanical_librarian.domain import audiobook_decision_qualification
+    from mechanical_librarian.domain.automatic_decision import AutomaticDecisionError
+    from mechanical_librarian.domain.cover_automatic_decision import (
+        parse_automatic_authority,
+    )
+
+    identity = audiobook_decision_qualification.F46_COVER_FILL_IDENTITY
+    raw = json.loads(
+        json.loads(
+            (Path(__file__).parents[1] / "fixtures/cover-authority-v2.json").read_text()
+        )["decisions"][0]
+    )
+    arguments = {
+        name: raw.get(name)
+        for name in inspect.signature(CoverAutomaticDecision.create).parameters
+    } | {
+        "rank_key": tuple(raw["rank_key"]),
+        "citation_ids": tuple(raw["citation_ids"]),
+        "policy_option": identity.split(":", 1)[1],
+        "qualification_identity": identity,
+    }
+    passing = audiobook_decision_qualification.F46_PASSING_AUTOMATIC_OPTIONS
+    monkeypatch.setattr(
+        audiobook_decision_qualification,
+        "F46_PASSING_AUTOMATIC_OPTIONS",
+        passing | {identity},
+    )
+    document = CoverAutomaticDecision.create(**arguments).to_json()
+    assert parse_automatic_authority(document).to_json() == document
+    # A record that no longer passes the identity refuses the persisted
+    # decision, exactly as a rotated record does (ADR-0087).
+    monkeypatch.setattr(
+        audiobook_decision_qualification,
+        "F46_PASSING_AUTOMATIC_OPTIONS",
+        passing - {identity},
+    )
+    with pytest.raises(AutomaticDecisionError):
+        parse_automatic_authority(document)
 
 
 @pytest.mark.parametrize(

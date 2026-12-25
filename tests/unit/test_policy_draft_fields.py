@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -691,9 +692,6 @@ def _preview_and_stored(
 @pytest.mark.parametrize(
     ("option", "current", "sources", "left_to_owner"),
     (
-        ("replace_qualified", _CURRENT_ORDER, (_OTHER_ORDER,), True),
-        ("replace_qualified", _CURRENT_ORDER, (_OTHER_ORDER, _OTHER_ORDER), True),
-        ("replace_qualified", _OTHER_ORDER, (_OTHER_ORDER, _CURRENT_ORDER), True),
         (
             "replace_qualified",
             (("Reading Order", "2"),),
@@ -715,9 +713,6 @@ def _preview_and_stored(
         ),
     ),
     ids=(
-        "one_source_reorders",
-        "two_sources_reorder",
-        "sources_differ_on_order",
         "replace_only_adds",
         "fill",
         "replace",
@@ -761,6 +756,31 @@ def test_the_preview_leaves_a_series_to_the_owner_where_the_stored_outcome_does(
         if left_to_owner
         else ("manual" if close_link else "candidate", False)
     )
+
+
+@pytest.mark.parametrize(
+    ("current", "sources"),
+    (
+        (_CURRENT_ORDER, (_OTHER_ORDER,)),
+        (_CURRENT_ORDER, (_OTHER_ORDER, _OTHER_ORDER)),
+        (_OTHER_ORDER, (_OTHER_ORDER, _CURRENT_ORDER)),
+    ),
+    ids=("one_source_reorders", "two_sources_reorder", "sources_differ_on_order"),
+)
+def test_a_list_that_only_reorders_the_series_is_no_change(
+    current: tuple[tuple[str, str], ...],
+    sources: tuple[tuple[tuple[str, str], ...], ...],
+) -> None:
+    """Even under Replace, the preview and the stored outcome keep it (#2364)."""
+    row, stored = _preview_and_stored(
+        _series_recording(current, *sources),
+        _draft({"series": "replace_qualified"}, {"series": "automatic"}),
+        "series",
+    )
+
+    assert (row.outcome, row.reason) == ("no_op", "unchanged")
+    assert row.desired_value == row.current_value
+    assert stored.disposition == "keep_current"
 
 
 _SPACE_AND_SHIPS = ((ClaimKind.TAG, "Space"), (ClaimKind.TAG, "Ships"))
@@ -909,3 +929,51 @@ def test_the_preview_leaves_a_field_to_the_owner_where_its_stored_outcome_does(
         )
     else:
         assert ("projected", "candidate") == (row.outcome, stored.disposition)
+
+
+@pytest.mark.parametrize(
+    ("case", "held", "sentence"),
+    (
+        (
+            "source",
+            "file_isbn_unqualified",
+            "The file and a source agree on this ISBN, but this way of choosing is not checked yet, so it is left to you.",
+        ),
+        (
+            "page",
+            "file_page_isbn_unqualified",
+            "The file gives this ISBN in its details and on its copyright page, but this way of choosing is not checked yet, so it is left to you.",
+        ),
+    ),
+)
+def test_the_preview_leaves_a_file_stated_isbn_to_the_owner_with_its_value(
+    case: str, held: str, sentence: str
+) -> None:
+    """A held file-stated ISBN reads as the owner's, value and reason shown (#2253)."""
+    from tests.support.proposal_evidence import (
+        FILE_STATED_ISBN,
+        file_stated_isbn_report,
+    )
+
+    report = file_stated_isbn_report(case)
+    draft = _draft({"isbn_form": "preserve_exact"}, {"isbn_form": "automatic"})
+    library = report.target.library
+    preview = preview_policy(draft, (library,), {}, _Capture((report,)))
+    (comparison,) = preview.libraries[0].comparisons
+    row = next(field for field in comparison.fields if field.destination == "isbn")
+    _, stored = _preview_and_stored(report, draft, "isbn")
+
+    assert ("suggested", FILE_STATED_ISBN, held) == (
+        row.draft.outcome,
+        row.draft.desired_value,
+        row.draft.reason,
+    )
+    assert ("ask", json.dumps(FILE_STATED_ISBN)) == policy_application._cell(
+        row.draft, "automatic"
+    )
+    assert sentence == row.to_data()["draft"]["refusal"]
+    assert ("abstention", held, None) == (
+        stored.disposition,
+        stored.reason_code,
+        stored.candidate_id,
+    )

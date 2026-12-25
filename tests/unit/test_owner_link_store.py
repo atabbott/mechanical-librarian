@@ -50,6 +50,7 @@ from tests.support.metadata_report_schemas import (
     WITHOUT_UNREAD_REVIEW_WORK_SQL,
     set_pre_2038_schema,
     undo_2038_tables,
+    undo_2252_field_facts,
 )
 
 ITEM = OwnerLinkItem("abs", "Books", "item-1")
@@ -822,6 +823,16 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             "DROP TABLE cover_taste_judgements;"
             "DROP TABLE reviewer_task_requests;"
             "DROP TABLE reviewer_access;"
+            # Nor did it derive name forms (#1522).
+            "DROP TRIGGER metadata_reports_project_browse_facts;"
+            "DROP TABLE metadata_report_name_forms;"
+            + schema._REPORT_BROWSE_FACTS_INSERT_SQL.replace(
+                "; INSERT INTO metadata_report_name_forms(report_id,destination,form,"
+                "form_key,form_digest) SELECT DISTINCT NEW.report_id,"
+                + schema._report_name_form_values_sql("", "NEW.document"),
+                "",
+            )
+            + ";"
             + schema._COVER_TASTE_TABLES["reviewer_task_requests"].replace(
                 "('cover_taste_build','cover_taste_judge')", "('cover_taste_build')"
             )
@@ -834,6 +845,7 @@ def test_the_review_store_main_created_before_the_file_source_is_refused_unchang
             + ";"
             + "".join(sql + ";" for (sql,) in kept)
         )
+        undo_2252_field_facts(connection)
         rows = connection.execute(
             "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' "
             "ORDER BY type,name"

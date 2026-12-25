@@ -7,6 +7,7 @@ import posixpath
 from dataclasses import dataclass
 from typing import cast
 
+from mechanical_librarian.domain.evidence_bounds import has_forbidden_codepoints
 from mechanical_librarian.domain.metadata_report import canonical_json
 
 
@@ -125,9 +126,16 @@ def item_relative_path(item: object, service_path: str | None) -> str | None:
     """The item's own path within its library, or `None` when it states none.
 
     Raises `ValueError` when the item's coordinates disagree, as preparation's
-    own reading does.
+    own reading does, and when the path climbs out of the library or holds a
+    control or bidirectional character: it is shown to the owner and copied
+    as one line per path, so it must read as what it is.
     """
-    return _item_coordinates(item, service_path)[0]
+    relative = _item_coordinates(item, service_path)[0]
+    if relative is not None and (
+        not is_safe_relative_path(relative) or has_forbidden_codepoints(relative)
+    ):
+        raise ValueError("ebook item mapping is invalid")
+    return relative
 
 
 def _canonical_relative(

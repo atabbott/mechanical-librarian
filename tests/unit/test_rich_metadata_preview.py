@@ -62,6 +62,7 @@ from tests.support.audiobook_synopsis import synopsis_report
 from tests.support.description_advice import _description_candidate
 from tests.support.genre_reports import audiobook_genre_report
 from tests.support.proposal_evidence import (
+    FILE_STATED_ISBN,
     _claim,
     _exact_edition_cover,
     _fields,
@@ -73,6 +74,7 @@ from tests.support.proposal_evidence import (
     _result,
     _target_work_candidate,
     _target_work_report,
+    file_stated_isbn_report,
 )
 from tests.support.provider_recovery_rail import (
     _automatic_series_fields,
@@ -466,6 +468,51 @@ def test_a_reordered_series_list_is_one_option_in_the_order_most_sources_give(
         claim.reference for bundle in claims for claim in bundle
     }
     assert len(option.correlations) == len({authority for authority, _ in sources})
+
+
+def test_the_current_series_in_the_order_fewer_sources_give_is_kept():
+    """Two sources against one reorder the current list: it stays (#2364)."""
+    sources = (
+        ("audnexus", _TRILOGY_FIRST),
+        ("hardcover", _TRILOGY_FIRST),
+        ("audible_catalog", _REALM_FIRST),
+    )
+    claims = [
+        _series_source_bundle(f"source-{index}", f"edition-{index}", memberships)
+        for index, (_, memberships) in enumerate(sources)
+    ]
+    report = _report(
+        fields=_fields(
+            "Current title",
+            authors=TargetField(
+                TargetDestination.AUTHORS, TargetFieldState.VALUE, ("Ada Example",)
+            ),
+            series=TargetField(
+                TargetDestination.SERIES,
+                TargetFieldState.VALUE,
+                tuple(TargetSeries(name, number) for name, number in _REALM_FIRST),
+            ),
+        ),
+        local_claims=(_local_isbn("9780306406157", "valid_isbn_13"),),
+        providers=tuple(
+            _series_provider(
+                f"source-{index}", f"edition-{index}", authority, claims[index]
+            )
+            for index, (authority, _) in enumerate(sources)
+        ),
+    )
+    result = _result(evaluate_report(report), TargetDestination.SERIES)
+
+    assert result.outcome is ProposalOutcome.KEEP
+    (option,) = result.alternatives
+    assert option.assessment is ProposalAssessment.PRESERVES_TARGET
+    assert tuple((item.name, item.sequence) for item in option.value.value) == (
+        _REALM_FIRST
+    )
+    # Every source still supports the kept list.
+    assert set(option.evidence_references) == {
+        claim.reference for bundle in claims for claim in bundle
+    }
 
 
 def test_a_series_named_twice_is_not_the_list_that_names_it_once():
@@ -3399,6 +3446,37 @@ def test_isbn_options_preserve_or_select_only_exact_admitted_forms() -> None:
         preferred.reason,
         preferred.desired_value,
     )
+
+
+@pytest.mark.parametrize("option", ("preserve_exact", "prefer_isbn13"))
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    (("source", "file_stated_isbn"), ("page", "file_page_isbn")),
+)
+def test_isbn_preview_projects_an_isbn_the_file_states(
+    case: str, reason: str, option: str
+) -> None:
+    """The preview offers a file-stated ISBN under its own reason (#2253)."""
+    field = _preview_field(file_stated_isbn_report(case), "isbn_form", option)
+
+    assert ("projected", FILE_STATED_ISBN, reason) == (
+        field.outcome,
+        field.desired_value,
+        field.reason,
+    )
+    assert field.source_candidate_id is not None
+
+
+@pytest.mark.parametrize("case", ("source", "page"))
+def test_isbn_preview_keeps_a_current_isbn_beside_a_file_stated_one(
+    case: str,
+) -> None:
+    field = _preview_field(
+        file_stated_isbn_report(case, populated=True), "isbn_form", "preserve_exact"
+    )
+
+    assert field.outcome != "projected"
+    assert field.reason not in {"file_stated_isbn", "file_page_isbn"}
 
 
 @pytest.mark.parametrize(

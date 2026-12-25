@@ -11,7 +11,10 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NoReturn, TextIO
 
-from mechanical_librarian.application.configuration import ConfigurationError
+from mechanical_librarian.application.configuration import (
+    ConfigurationError,
+    ConfigurationFileRequired,
+)
 from mechanical_librarian.domain.human_decision import validate_cover_confirmation
 from mechanical_librarian.domain.metadata_policy import MetadataPolicyProfile
 
@@ -63,6 +66,17 @@ def _read_profile(path: Path) -> bytes:
         return payload
     finally:
         os.close(descriptor)
+
+
+def _printable(path: Path) -> str:
+    """The path as typed, with any character that is not printable escaped,
+    so it cannot move the terminal's cursor or split the line."""
+    return "".join(
+        character
+        if character.isprintable()
+        else character.encode("unicode_escape").decode("ascii")
+        for character in str(path)
+    )
 
 
 def _parser() -> _Parser:
@@ -235,6 +249,13 @@ def main(
             arguments.host,
             arguments.port,
         )
+    except ConfigurationFileRequired as missing:
+        errors.write(
+            f"{arguments.command} needs a configuration file and "
+            f"{_printable(missing.path)} does not exist, so nothing was changed. "
+            "It runs only in file mode.\n"
+        )
+        return 3
     except ConfigurationError:
         errors.write("Review server failed: configuration unavailable.\n")
         return 3

@@ -182,6 +182,7 @@ COHORTS = {
             ("tests/unit", "test_cover_taste_judge_persistence.py"),
             ("tests/unit", "test_cover_taste_persistence.py"),
             ("tests/unit", "test_cover_taste_suggestions.py"),
+            ("tests/unit", "test_library_edit_plans.py"),
             ("tests/unit", "test_pending_field_effect_lookup.py"),
             ("tests/unit", "test_preparation_presentation.py"),
             ("tests/unit", "test_preparation_scan_takeover.py"),

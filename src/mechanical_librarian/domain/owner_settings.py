@@ -32,6 +32,7 @@ from mechanical_librarian.domain.validation import (
     OWNER_SESSION_LIFETIME_DEFAULT,
     OWNER_SESSION_LIFETIME_MAXIMUM,
     OWNER_SESSION_LIFETIME_MINIMUM,
+    boolean_constants_hold_booleans,
     credential,
 )
 
@@ -63,6 +64,18 @@ class OwnerSettingsError(ValueError):
 
 class _Closed(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _constant_booleans_are_booleans(cls, value: object) -> object:
+        """A constant cover setting admits the boolean alone, as the
+        configuration file's does."""
+        if not boolean_constants_hold_booleans(
+            {name: field.annotation for name, field in cls.model_fields.items()},
+            value,
+        ):
+            raise ValueError("a boolean constant is required")
+        return value
 
 
 class TargetSettings(_Closed):
@@ -185,7 +198,7 @@ PROVIDER_LABELS: Final[Mapping[str, str]] = MappingProxyType(
 def provider_label(authority: str | None) -> str:
     """Name one provider adapter, or say that its name is unavailable."""
     if authority is None or authority not in PROVIDER_LABELS:
-        return "Provider (name unavailable)"
+        return "Unnamed source"
     return PROVIDER_LABELS[authority]
 
 

@@ -1,9 +1,9 @@
 """The upgrade waiting page composes nothing but its page (#2163, AC5).
 
 While a container start waits, its listener answers without a session. These
-checks pin that surface to six routes, the page module to the few imports
-that build it, and the composition root's server for it to the listener and
-the page; the composition root names no regeneration and no set-aside at
+checks pin that surface to six routes, and a reset's page (#2156) to those
+and its one form, the page module to the few imports that build it, and the
+composition root's server for it to the listener and the page; the composition root names no regeneration and no set-aside at
 all, so the server process never drops, migrates, regenerates or moves a store
 aside.
 """
@@ -16,6 +16,8 @@ from pathlib import Path
 from starlette.routing import Route
 
 from mechanical_librarian.interfaces.web.upgrade_waiting import (
+    FinishUpdate,
+    ResetPending,
     Waiting,
     create_upgrade_waiting_app,
 )
@@ -51,16 +53,62 @@ def test_the_page_app_has_exactly_six_read_only_routes() -> None:
     ]
 
 
+def test_a_resets_page_adds_only_its_one_form() -> None:
+    application = create_upgrade_waiting_app(
+        FinishUpdate(
+            ResetPending(("Links to sources",), "d" * 64),
+            lambda _password: False,
+            None,
+            stop=lambda: None,
+        ),
+        canonical_origin="https://library.example",
+        trusted_proxy_ips=(),
+        require_forwarding=False,
+    )
+    assert [
+        (route.path, route.methods)
+        for route in application.routes
+        if type(route) is Route
+    ] == [
+        ("/health/live", _READ),
+        ("/health/ready", _READ),
+        ("/health/owner", _READ),
+        ("/assets/waiting.css", _READ),
+        ("/assets/theme.js", _READ),
+        ("/finish-update", {"POST"}),
+        ("/{path:path}", _READ),
+    ]
+
+
 # Module -> the names the page may take from it; None allows the module whole.
 _PAGE_IMPORTS: dict[str, frozenset[str] | None] = {
     "__future__": frozenset({"annotations"}),
     "html": None,
+    # A reset's confirmation (#2156): its token and digest comparison, its
+    # throttle's clock and window, the hash file and the form's parsing.
+    "hmac": None,
+    "secrets": None,
+    "time": None,
+    "collections": frozenset({"deque"}),
+    "pathlib": frozenset({"Path"}),
+    "urllib.parse": frozenset({"parse_qsl"}),
     "collections.abc": frozenset({"Awaitable", "Callable"}),
     "mechanical_librarian.interfaces.web": frozenset({"review_frontend"}),
     "mechanical_librarian.interfaces.web.app": frozenset(
-        {"_request_matches_origin", "_secured_error", "_set_security_headers"}
+        {
+            "_request_matches_origin",
+            "_secured_error",
+            "_set_security_headers",
+            # The sign-in's own client, verifier loading and refusal.
+            "client_identity",
+            "load_owner_password_verifier",
+            "owner_password_verifier",
+        }
     ),
-    "mechanical_librarian.application.regenerate_derived": frozenset({"Waiting"}),
+    "mechanical_librarian.application.regenerate_derived": frozenset(
+        {"ResetPending", "Waiting"}
+    ),
+    "mechanical_librarian.application.review_web": frozenset({"ReviewWebError"}),
     "mechanical_librarian.application.metadata_report": frozenset(
         {"LedgerFromNewerBuild"}
     ),
@@ -128,6 +176,12 @@ def test_the_waiting_server_composes_only_the_listener_and_the_page() -> None:
         "sorted",
         # The review app's own test of the canonical scheme.
         "startswith",
+        # A reset's confirmation (#2156): the owner password of the file's
+        # listener or the store's, and the stop its success asks for.
+        "finish_update",
+        "isinstance",
+        "Path",
+        "request_shutdown",
     }
 
 

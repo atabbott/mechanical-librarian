@@ -10,7 +10,9 @@ import mechanical_librarian.interfaces.web
 from mechanical_librarian.application.configuration import (
     AUDIOBOOK_PROVIDER_ADAPTERS,
     ConfigurationError,
+    ConfigurationFileInvalid,
     ProviderConnectionConfiguration,
+    ReviewBootstrapUnavailable,
 )
 from mechanical_librarian.application.cover_consideration import (
     _COVER_EVIDENCE_STATEMENTS,
@@ -75,7 +77,7 @@ def test_absent_file_selects_store(tmp_path: Path) -> None:
 def test_invalid_present_file_does_not_select_store(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     path.write_text("{", encoding="utf-8")
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(ConfigurationFileInvalid, match="configuration document"):
         resolve_startup_configuration(path, lambda: "store")
 
 
@@ -94,8 +96,14 @@ def test_bootstrap_is_strict_private_and_closed(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     os.chmod(path, 0o600)
-    with pytest.raises(ConfigurationError, match="bootstrap"):
+    with pytest.raises(ReviewBootstrapUnavailable, match="bootstrap"):
         load_review_bootstrap(path)
+
+
+def test_a_missing_bootstrap_is_the_unreadable_bootstrap(tmp_path: Path) -> None:
+    """The container prints one line for it (#2379)."""
+    with pytest.raises(ReviewBootstrapUnavailable):
+        load_review_bootstrap(tmp_path / "review-bootstrap.json")
 
 
 def test_store_projection_combines_only_deploy_bootstrap_and_store_authority() -> None:
@@ -507,8 +515,8 @@ def test_every_surface_states_one_canonical_provider_label() -> None:
         assert (
             _choice_source_label({"provider": adapter, "source": "provider"}) == label
         )
-    assert provider_label(None) == "Provider (name unavailable)"
-    assert provider_label("unknown_adapter") == "Provider (name unavailable)"
+    assert provider_label(None) == "Unnamed source"
+    assert provider_label("unknown_adapter") == "Unnamed source"
     assert _choice_source_label({"provider": None, "source": "local"}) == (
         "Local library record"
     )
@@ -578,6 +586,33 @@ def test_store_authority_carries_the_order_only_while_audible_is_enabled() -> No
     assert (
         store_runtime_configuration(disabled, bootstrap).providers[0].marketplaces == ()
     )
+
+
+@pytest.mark.parametrize("automatic", [True, False], ids=["on", "off"])
+def test_store_authority_carries_the_owners_automatic_description_choice(
+    automatic: bool,
+) -> None:
+    bootstrap = ReviewBootstrap.model_validate(
+        {
+            "schema_version": REVIEW_BOOTSTRAP_SCHEMA,
+            "canonical_origin": "https://review.example.invalid",
+            "tls_certificate_file": "/run/secrets/tls.crt",
+            "tls_private_key_file": "/run/secrets/tls.key",
+        }
+    )
+    view = SettingsView(
+        document=_audiobook_document(
+            description_advice={"automatic_application": automatic}
+        ),
+        fields=(),
+        secrets=(),
+        authority="store",
+    )
+
+    configuration = store_runtime_configuration(view, bootstrap)
+
+    assert configuration.review is not None
+    assert configuration.review.description_automatic_application is automatic
 
 
 def test_the_settings_marketplace_vocabulary_stays_one_closed_set() -> None:
@@ -673,6 +708,16 @@ def test_bootstrap_accepts_exact_browser_modes(tmp_path: Path, mode: str) -> Non
         {"trusted_proxy_ips": ["127.0.0.1", "127.0.0.1"]},
         {"trusted_proxy_ips": ["127.0.0.0/8"]},
         {"allow_http": True},
+        {
+            "mounts": [
+                {
+                    "name": "books",
+                    "container_path": "/media/books",
+                    "service_path": "/library/books",
+                    "read_only": False,
+                }
+            ]
+        },
         {},
     ],
 )
@@ -1304,3 +1349,33 @@ def test_development_names_are_exactly_the_ml_names_the_repository_uses() -> Non
         and name != MOUNT_VARIABLE_PREFIX
     }
     assert others - _EXAMPLE_UNKNOWN_NAMES == DEVELOPMENT_VARIABLES
+
+
+@pytest.mark.parametrize("read_only", [True, 1, 1.0], ids=["true", "1", "1.0"])
+def test_a_bootstrap_mount_is_read_only_by_the_boolean_alone(
+    tmp_path: Path, read_only: object
+) -> None:
+    """A mount's `read_only` is the constant `true`, and 1 == True."""
+    path = tmp_path / "bootstrap.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": REVIEW_BOOTSTRAP_SCHEMA,
+                "canonical_origin": "http://review.test",
+                "mounts": [
+                    {
+                        "name": "books",
+                        "container_path": "/synthetic/books",
+                        "service_path": "/synthetic/library/books",
+                        "read_only": read_only,
+                    }
+                ],
+            }
+        )
+    )
+    path.chmod(0o600)
+    if read_only is True:
+        assert load_review_bootstrap(path).mounts[0].read_only is True
+    else:
+        with pytest.raises(ConfigurationError, match="bootstrap"):
+            load_review_bootstrap(path)

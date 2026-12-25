@@ -18,7 +18,7 @@ from unittest.mock import Mock, patch
 import anyio
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from mechanical_librarian.adapters.evidence_extractors.audio_local import (
     AudioPathContext,
@@ -83,9 +83,12 @@ from mechanical_librarian.domain.audio_health import (
     AudioHealthKind,
 )
 from mechanical_librarian.domain.audio_inspection import (
+    SIDECAR_FIELDS,
     AudioChapter,
     AudioEvidenceSurface,
+    AudioInspectionField,
     AudioInspectionLimits,
+    AudioSidecarRefusal,
     AudioTrackDigest,
 )
 from mechanical_librarian.domain.audiobook_decision_qualification import (
@@ -143,11 +146,13 @@ from mechanical_librarian.interfaces.web.app import (
     _MediaHealthObservation,
     _ReportDetailResponse,
     _ReviewField,
+    _SidecarsSetAside,
     _unless_aborted,
 )
 from tests.support.audiobook_reports import (
     admitted_audiobook_report,
     asserted_asin_report,
+    set_aside_sidecars,
 )
 from tests.support.proposal_evidence import (
     _claim as _proposal_claim,
@@ -2688,7 +2693,7 @@ def test_provider_comparison_notices_never_create_a_permanent_case_banner(
     unaffected = InspectCurrentReviewCase(web.repository).run(web.case.review_case_id)
     assert [] == unaffected["comparison_notices"]
     assert "Google Books" == provider_label("google_books")
-    assert "Provider (name unavailable)" == provider_label(None)
+    assert "Unnamed source" == provider_label(None)
     for spoofed_name in (
         "google-books-private-instance",
         "open-library-owner-home",
@@ -2997,7 +3002,7 @@ def test_attention_reads_the_automatic_outcome_and_cause_columns(
 
     The reader consumed the last two positionally behind `len(row)`
     guards, so a store that stopped at four columns produced a plain
-    "needs your review" queue with no failure anywhere (#703).
+    "needs your choice" queue with no failure anywhere (#703).
     """
     report = _bibliographic_report(
         current_title="Mistborn Secret History",
@@ -3023,11 +3028,12 @@ def test_attention_reads_the_automatic_outcome_and_cause_columns(
         item["destination"]: item["classification_reason"]
         for item in response.json()["items"]
     }
-    assert reasons["title"] == "Automatic is paused, so this field is waiting for you."
+    assert reasons["title"] == "Automatic is paused, so this field needs your choice."
+    # An abstention and a row with neither column read the same sentence, so
+    # only the title row proves the reader read a column rather than a
+    # constant the double always emits.
     assert reasons["series"] == "This field needs your choice."
-    # The third row carries neither column, so the two above prove the
-    # reader read them rather than a constant the double always emits.
-    assert reasons["subtitle"] == "This field needs your review."
+    assert reasons["subtitle"] == "This field needs your choice."
 
 
 def test_retained_policy_attention_fact_reaches_detail_and_attention(web):
@@ -3594,6 +3600,119 @@ def test_the_media_health_transport_cap_is_the_domain_ceiling() -> None:
         field = model.model_fields["media_health"]
         (constraint,) = [item for item in field.metadata if hasattr(item, "max_length")]
         assert constraint.max_length == MAX_HEALTH_OBSERVATIONS
+
+
+# What `set_aside_sidecars` projects to: every code in declaration order, its
+# files in manifest order, one entry per disputed field in field order, and
+# nothing for the file that only repeated the target or hid behind a mark.
+_SET_ASIDE = [
+    {
+        "code": "target_record",
+        "field": None,
+        "files": ["metadata.abs", "metadata.json"],
+    },
+    {"code": "shared_folder", "field": None, "files": ["Folder notes.nfo"]},
+    {"code": "other_file", "field": None, "files": ["Recorded audiobook.cue"]},
+    {"code": "other_book", "field": None, "files": ["Author interview.nfo"]},
+    {"code": "initials_spelling", "field": None, "files": ["R. F. Author.opf"]},
+    {
+        "code": "collection",
+        "field": None,
+        "files": ["RecordedAudiobookCompleteBoxSetBooksOneThroughNineUnabridged.opf"],
+    },
+    {
+        "code": "other_edition",
+        "field": None,
+        "files": ["Recorded audiobook.metadata.json"],
+    },
+    {
+        "code": "sidecars_disagree",
+        "field": "series_sequence",
+        "files": ["Recorded audiobook.nfo", "Recorded audiobook.opf"],
+    },
+    {
+        "code": "sidecars_disagree",
+        "field": "description",
+        "files": [
+            "Recorded audiobook.metadata.json",
+            "Recorded audiobook.nfo",
+            "Recorded audiobook.opf",
+        ],
+    },
+]
+
+
+def test_recorded_evidence_names_each_file_set_aside_and_why(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """Media health on the report detail lists the set-aside files by code (#1795)."""
+    web.repository.browse_without_cases.append(
+        admitted_audiobook_report(
+            library="ebooks", item="item-12", sidecars=set_aside_sidecars()
+        )
+    )
+    web.login()
+
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-12"
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["sidecars_set_aside"] == _SET_ASIDE
+
+
+def test_an_audiobook_case_names_each_file_set_aside_and_why() -> None:
+    """The case detail carries the same list, from the same retained report."""
+    report = admitted_audiobook_report(sidecars=set_aside_sidecars())
+    case = ReviewCase.create(evaluate_report(report), report)
+
+    detail = InspectCurrentReviewCase(FakeReviewRepository(case, report)).run(
+        case.review_case_id
+    )
+
+    assert detail["sidecars_set_aside"] == _SET_ASIDE
+    # No manifest, or no audio at all, states a present and empty list.
+    for silent in (admitted_audiobook_report(), _report()):
+        silent_case = ReviewCase.create(evaluate_report(silent), silent)
+        assert (
+            InspectCurrentReviewCase(FakeReviewRepository(silent_case, silent)).run(
+                silent_case.review_case_id
+            )["sidecars_set_aside"]
+            == []
+        )
+
+
+def test_the_set_aside_wire_vocabulary_is_the_manifest_vocabulary() -> None:
+    """The two variants admit exactly the manifest's codes and fields.
+
+    The literals are transcribed for strict mode, so this pins them to
+    `AudioSidecarRefusal` and to `SIDECAR_FIELDS` in `AudioInspectionField`
+    order, and the discriminator refuses a field on the wrong variant.
+    """
+    adapter: TypeAdapter[list[object]] = TypeAdapter(_SidecarsSetAside)
+    schemas = adapter.json_schema()["$defs"]
+    codes = schemas["_SidecarSetAside"]["properties"]["code"]["enum"]
+    fields = schemas["_SidecarsDisagree"]["properties"]["field"]["enum"]
+
+    assert codes == [
+        code.value
+        for code in AudioSidecarRefusal
+        if code is not AudioSidecarRefusal.SIDECARS_DISAGREE
+    ]
+    assert fields == [
+        field.value for field in AudioInspectionField if field in SIDECAR_FIELDS
+    ]
+    assert adapter.validate_python(_SET_ASIDE) is not None
+    refusals: tuple[dict[str, object], ...] = (
+        {"code": "sidecars_disagree", "field": None, "files": ["a.opf", "b.nfo"]},
+        {"code": "other_book", "field": "series", "files": ["a.opf"]},
+        {"code": "other_book", "field": None, "files": []},
+        {"code": "other_book", "field": None, "files": [""]},
+        {"code": "echoed", "field": None, "files": ["a.opf"]},
+    )
+    for refused in refusals:
+        with pytest.raises(ValidationError):
+            adapter.validate_python([refused])
 
 
 def _claim_rich_report(count: int) -> MetadataReport:
@@ -4809,9 +4928,7 @@ def test_unrecorded_synopsis_does_not_reconstruct_a_refusal(mode):
         detail = InspectCurrentReviewCase(repository).run(case.review_case_id)
     field = next(f for f in detail["fields"] if f["destination"] == "description")
     assert field["automatic_withheld_reason"] == (
-        "No recorded automatic evaluation is available for this field."
-        if mode == "automatic"
-        else None
+        "Automatic has no record for this field." if mode == "automatic" else None
     )
 
 
@@ -4847,7 +4964,7 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
             {"current": _EMPTY, "proposed_values": _ONE},
             False,
             (
-                "Another source gave a value that isn\u2019t offered here. "
+                "Another source gave a value that is not offered here. "
                 "Choose whether to use this one.",
                 "competing_evidence",
             ),
@@ -4923,7 +5040,7 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
             None,
             {"current": _EMPTY, "proposed_values": _TWO},
             False,
-            ("No recorded automatic evaluation is available for this field.", None),
+            ("Automatic has no record for this field.", None),
         ),
         # Disagreement is stated only where a source offered another value: a
         # series whose every source value matches the current one, unresolved
@@ -4951,6 +5068,60 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
             {"current": {"state": "value", "value": []}, "proposed_values": []},
             True,
             ("Changes made for you are paused for this field.", None),
+        ),
+        # Where the sources disagree the field's note says so, so the header
+        # is left out and the note is kept (#2321).
+        (
+            "title",
+            "evidence_sufficiency_manual",
+            None,
+            {
+                "current": {"state": "value", "value": "Alice in Wonderland"},
+                "proposed_values": _TWO,
+                "notices": ["competing_evidence"],
+            },
+            False,
+            (None, None),
+        ),
+        (
+            "title",
+            "evidence_sufficiency_manual",
+            None,
+            {
+                "current": {"state": "value", "value": "Alice in Wonderland"},
+                "proposed_values": _TWO,
+                "notices": ["competing_evidence"],
+            },
+            True,
+            ("Changes made for you are paused for this field.", None),
+        ),
+        # Without that note no other words state the reason, so the fallback
+        # stays rather than leave the field without one.
+        (
+            "title",
+            "evidence_sufficiency_manual",
+            None,
+            {"current": _EMPTY, "proposed_values": _TWO},
+            False,
+            (
+                "No value was chosen for you, and no more specific reason is known.",
+                None,
+            ),
+        ),
+        # A current value no source confirms is named (#2321).
+        (
+            "title",
+            "target_only_preservation",
+            None,
+            {
+                "current": {"state": "value", "value": "Alice in Wonderland"},
+                "proposed_values": _TWO,
+            },
+            False,
+            (
+                "No source confirms the current value, so changing it is left to you.",
+                None,
+            ),
         ),
         # A paused field still states the condition after its prefix (#1802).
         (
@@ -5172,7 +5343,11 @@ def test_attention_consecutive_documents_keep_row_specific_classification():
     parse.assert_called_once_with(case.to_json(), report.to_json())
     assert page["items"] == expected
     assert [item["work_attention_count"] for item in expected] == [2, 3, 4]
-    assert len({item["classification_reason"] for item in expected}) == 3
+    assert [item["classification_reason"] for item in expected] == [
+        "This field needs your choice.",
+        "This field needs your choice.",
+        "Automatic is paused, so this field needs your choice.",
+    ]
     assert page["total"] == 4 and page["next_cursor"] is None
 
 
@@ -6199,3 +6374,127 @@ def test_library_reads_answer_503_once_admission_closes(
         "error": {"code": "unavailable"},
         "schema_version": "review-error-v1",
     }
+
+
+_EVERY_FIXED_ROLE = "+".join(
+    (
+        "author",
+        "editor",
+        "translator",
+        "illustrator",
+        "foreword",
+        "designer",
+        "photographer",
+        "cartographer",
+        "adapter",
+        "other",
+    )
+)
+
+
+def test_a_report_shows_a_contributor_with_every_fixed_role(
+    web: ReviewWebContext[_CloseRecordingRepository],
+) -> None:
+    """A contributor keeps all their roles, joined with `+`: every fixed
+    role at once is 94 characters, past the free-text role bound, and the
+    report detail still shows it."""
+    role = _EVERY_FIXED_ROLE
+    report = MetadataReport.create(
+        target=TargetFacts(
+            "primary", "ebooks", "item-8", default_target_fields("Many hats")
+        ),
+        file=FileFacts(0, "c" * 64, "d" * 64),
+        local_claims=(
+            LocalClaim.create(
+                kind=ClaimKind.CONTRIBUTOR,
+                observed="Many Hats",
+                canonical="Many Hats",
+                excerpt="Many Hats",
+                applicability="not_applicable",
+                basis="package_metadata",
+                checksum="not_applicable",
+                applicability_basis="not_applicable",
+                role=role,
+                occurrence=1,
+            ),
+        ),
+        local_reasons=("package_contributor",),
+        providers=(),
+    )
+    web.repository.browse_without_cases.append(report)
+    web.login()
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-8"
+    )
+    assert response.status_code == 200, response.text
+    assert [entry["role"] for entry in response.json()["evidence"]] == [role]
+
+
+def test_a_report_shows_a_provider_contributor_with_every_fixed_role(
+    web: ReviewWebContext[_CloseRecordingRepository],
+) -> None:
+    """A provider's contributor keeps the same joined roles on the report."""
+    from dataclasses import replace
+
+    from mechanical_librarian.domain.metadata_report import (
+        _provider_reference_data,
+        stable_reference,
+    )
+    from tests.support.audiobook_reports import admitted_audiobook_report
+
+    role = _EVERY_FIXED_ROLE
+    base = admitted_audiobook_report(library="ebooks", item="item-9")
+    provider = base.providers[0]
+    candidate = provider.candidates[0]
+    order = max(claim.raw_order for claim in candidate.claims) + 1
+    stated = ProviderClaim(
+        stable_reference(
+            "provider",
+            _provider_reference_data(
+                provider.provider,
+                candidate.identity,
+                ClaimKind.CONTRIBUTOR,
+                "Many Hats",
+                FieldState.VALID,
+                ClaimScope.WORK,
+                "not_applicable",
+                role,
+                order,
+                None,
+                None,
+                None,
+                None,
+            ),
+        ),
+        ClaimKind.CONTRIBUTOR,
+        "Many Hats",
+        FieldState.VALID,
+        ClaimScope.WORK,
+        "not_applicable",
+        role=role,
+        raw_order=order,
+    )
+    report = MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=(
+            replace(
+                provider,
+                candidates=(
+                    replace(candidate, claims=(*candidate.claims, stated)),
+                    *provider.candidates[1:],
+                ),
+            ),
+            *base.providers[1:],
+        ),
+        audio=base.audio,
+    )
+    web.repository.browse_without_cases.append(report)
+    web.login()
+    response = web.client.get(
+        "/api/v1/library/report?connection=primary&library=ebooks&item=item-9"
+    )
+    assert response.status_code == 200, response.text
+    assert role in [entry["role"] for entry in response.json()["provider_evidence"]]

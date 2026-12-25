@@ -28,6 +28,13 @@ brackets are GitHub issues.
   install that mounts the file moves its values or keeps it, as
   [Upgrades](docs/operations/upgrades.md) says. The release bundle is now
   `compose.yaml`, `INSTALL.md` and the licences (#2370).
+- The image carries the licence text of every third-party component in it, in
+  `/opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt`, with an
+  inventory in `third-party-inventory.json` beside it;
+  [deployment](docs/operations/deployment.md#commands-in-the-image) says how
+  to read them. The image build writes both, and fails, naming the component,
+  when one has no licence text or is not accounted for. The release bundle
+  ships both files under `LICENSES/` (#2307).
 - A schema change to the catalogue, provider-recovery or session database no
   longer stops the container: the start moves that file into `/data/set-aside/`
   (deleted at a later start once 30 days old), logs `store_set_aside` and starts
@@ -138,6 +145,12 @@ brackets are GitHub issues.
   at once. A lookup that keeps failing while its source answers others is
   still given up. Sources given up after a long failure start again a day
   after the upgrade (#2206).
+- Earlier builds created `/data/private/provider-recovery.sqlite` readable by
+  other users (`0644`). It is now created `0600`, and a start takes group and
+  other access off an existing one the container user owns. As with the other
+  private databases, a start now refuses one that is not a regular file owned
+  by the container user, such as a symbolic link, instead of following it. See
+  [backups](docs/operations/backups-and-recovery.md) (#2302).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -358,6 +371,9 @@ brackets are GitHub issues.
   recommended model. A preflight prints the requests and the most the run can
   cost before anything is sent, and the run stops under a spending cap
   (ADR-0110, #2092, #2094).
+- The model qualifier can score a model that llama.cpp serves on your own Mac.
+  It reaches that server only on the same machine, and each result records the
+  server build and the model files. The app cannot use a local model (#2365).
 - **Ledger migration.** Through the reviewer access API, each AI task can use
   a pinned Claude or GPT model family directly, with a write-only key per
   service; OpenRouter choices stay and a saved Codex choice turns off (#2097).
@@ -512,6 +528,11 @@ brackets are GitHub issues.
 - Activity now opens and searches on a library whose history has outgrown its
   in-memory copy. Before, the first such read filled the temporary space and every
   Activity page then failed until a restart (#2249).
+- Activity searches and pages no longer take over 30 seconds once the history
+  outgrows memory: its facts live in their own private file,
+  `/data/private/activity-facts.sqlite`, checked against the database at each
+  start. It needs no backup and no rebuild; a damaged or outdated file is
+  written again in the background while Activity answers as before (#2108).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
@@ -526,6 +547,18 @@ brackets are GitHub issues.
   alone. If the value changes there, the field asks again and shows what you
   pinned. A field with nothing to decide is pinned in the `No change:` panel.
   Covers have no pin. Library counts pinned fields; the guide shows a pin (#1346).
+
+## 0.35.0 — Library health findings (in progress)
+
+- **Derived regeneration required.** Library has a fourth view, Names. For
+  each library it lists the authors, and separately the narrators, stored
+  under more than one form of a name: forms that differ only in capital
+  letters, spacing, quotation marks, dashes or a "Family, Given" order. Each
+  form lists its works. Nothing is merged or changed, and initials, accents
+  and other spellings are not grouped (#1522).
+- An audiobook's Media health, in Recorded evidence and on its case, names
+  each metadata file beside the audio that was not fully used, and says why
+  (#1795).
 
 ## 0.33.0 — First library (in progress)
 
@@ -607,6 +640,17 @@ brackets are GitHub issues.
   under the search. Previous and Next replace Show more covers (#2194).
 
 ## 0.31.0 — Coverage: admission rules and reviewer-informed covers (in progress)
+
+- **Derived regeneration required.** Audible and Audnexus list a translator
+  among a book's authors, as "Name — Translator" or "Name - translator".
+  Matching now reads that credit as a translator. A translated audiobook can
+  match when the listing's other authors are exactly its own, the running
+  times are within 90 seconds, they share a narrator and any language both
+  state is the same. An audiobook's author in Audiobookshelf ending the same
+  way is left out of the comparison only when the listing credits that
+  translator, and stays as stored. No stored author an audiobook listing
+  credits as translator is proposed for removal. No earlier match is lost.
+  Translated ebooks still never match (#1878).
 
 - **Clean rebuild required.** With Book matching set to "Same title and any
   author", a source record that lists only some of the book's authors, or all
@@ -886,6 +930,18 @@ brackets are GitHub issues.
   prepared. Some changes prepare every book with something to review, such as
   an upgrade that reads the library again or a new adviser. Turn the switch off
   first if you do not want that (#2229).
+- **Derived regeneration required.** An empty ebook ISBN can now come from the
+  file. It is taken when a source record for the same book states it too. It is
+  also taken when the file's package details and copyright page both state it.
+  Automatic writes none of these until you have checked a private sample of
+  about 40 and a qualification record is added. Until then the field needs you
+  and says why (#2253).
+- **Derived regeneration required.** Four kinds of field no longer ask you and
+  stay choosable on the work's page: an empty ebook ISBN with two or more
+  editions offered, an audiobook ASIN a source confirms (also under Ask me),
+  an audiobook's existing publication date, and an empty subtitle only one
+  source offers. A value only one source suggests no longer asks while
+  Automatic is on either (#2252).
 
 ## 0.30.0 — Audiobook matching and editions (in progress)
 
@@ -1025,17 +1081,223 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A change that ends in an unexpected error is always undone and lets go of
+  the database. Before, some of them could leave it held until a restart, and
+  a change reported as saved after that could be lost (#2538, #2594).
+- Text boxes on the sign-in and setup pages have the darker edge the
+  workspace's text boxes already have, so their outline is clear in both
+  themes. Hint text in search boxes and fields, such as "Search works...", is
+  darker in light and lighter in dark, where it was hard to read. A work's
+  More menu now stays on screen: with large text on a phone, and on a work
+  that has no Find this book, it ran off the left edge and History could not
+  be read (#2353).
+- The stylesheet follows the design page again in four places. The text boxes
+  for your own value, Find this book, Settings and the Activity page number
+  stand on the same bright ground as the search boxes. An open dropdown list
+  and the Attention drawer cast the standard soft shadow, which in the dark
+  theme replaces a pale glow. A cover's key number and the dot beside the
+  preparation summary no longer cast a shadow of their own (#2431).
+- An EPUB that fails the same way on every scan no longer ends as "internal
+  failure", which tells the owner to scan again. One whose compressed
+  opening document is corrupt is read without evidence from that document
+  ("no applicable evidence"), and one whose archive has a file name holding
+  a control or text-direction character is refused as a malformed package
+  ("parser refused"). Folder entries are not affected (#2439).
+- **Derived regeneration required.** Four kinds of book content are handled
+  instead of ending the book as "internal failure" or "unknown": a
+  contributor keeps every role, up to all ten, joined with "+" and shown on
+  the report page; a series position
+  thousands of digits long is reported as oversized and withheld; text that
+  looks like the product's own withheld-text marker is withheld like other
+  unsafe text, in the opening and back pages; and a package identifier
+  in non-ASCII digits, such as fullwidth or superscript ones, is never read
+  as a valid ISBN, with a labelled one kept as an invalid ISBN (#2439).
+- Policy and Settings use plainer names. Sixteen Policy options are renamed,
+  for example `Main series` and `Keep names as written`, and Activity shows
+  the same names. You check an API key and test a model. Messages say
+  `Restart Mechanical Librarian`, and when Automatic stops itself, that is a
+  hold you release (#2426).
+- Activity says what it does in plainer words. Writes are on or off, and you
+  give write permission. A change is written, not applied, and ends `Written
+  and checked`. The list is headed `Events`, a write plan has steps, and what
+  is waiting reads `On hold` (#2425).
+- Library and the review screens now use one set of words. A work that waits
+  on you reads `Needs you`, and one with nothing left reads `Settled`. You
+  make a choice, not a decision. A work is an entry in your library, and a
+  book is the published book it is matched to. Messages spell out `cannot`
+  and `could not` (#2424).
+- When a source could not answer as a book was searched again, Automatic could
+  write a field that source disagreed on, and questions you had answered were
+  asked again. This happened if another source had already failed at the
+  earlier search. Such a search now changes nothing and is tried again within
+  the week (#2357).
+- **Ledger migration.** Automatic no longer writes over a value you changed by
+  hand in Audiobookshelf after Mechanical Librarian wrote it or found it
+  already right. Automatic decides nothing for that field until you answer, and
+  the field is asked with the Audiobookshelf value as current. Your answer then
+  holds it like any other until Resume automatic handling. A change by another
+  tool counts the same, and covers are unchanged (#2367).
+- **Derived regeneration required.** A field asked because its value was
+  changed in Audiobookshelf is listed in Attention. Its question says
+  `This value was changed in Audiobookshelf, so it is left to you.` (#2367).
+- A start on a database whose records were changed by hand or by another
+  tool no longer stops with a traceback. It says the records do not match
+  this build and nothing was changed, as `regenerate-derived` does. A start
+  that cannot read `/data/config.json`, or store mode's setup settings at
+  `/run/secrets/review-bootstrap.json`, also stops with one line (#2379).
+- `policy-preview`, `cover-review`, `review-activity` and `provider-recovery`
+  read their settings only from the `--config` file. Without that file, as
+  on a store-mode install, each now says it needs a configuration file,
+  names the path, says it runs only in file mode, and exits 3. They printed
+  "Review server failed safely." and exited 1 (#2386).
+- In Covers, Switched's Show menu now narrows the whole list, not only the page
+  on screen, and lists every taste profile version and fault in the tab
+  (#2383).
+- Covers offers the 25 picks only once enough works have two different covers
+  to finish them. Until then Taste profile says how many works are needed and
+  To decide shows no entry (#2384).
+- Automatically apply ready description advice no longer writes adviser text
+  with nothing visible in it, which could leave a description blank. You can
+  still choose that text yourself (#2347).
+- A description holding a character code that Mechanical Librarian cannot turn
+  into a character no longer stops the reading. A book whose description advice
+  holds one now opens. That advice shows as text that can't be read safely and
+  cannot be chosen. A source description holding one is recorded as unusable,
+  and the rest of that source's answer is still read (#2491).
+- `regenerate-derived` stops with nothing changed when the database's
+  reviewer access record is one the server would refuse, instead of
+  regenerating a database that then cannot be opened (#2415).
+- An upgrade of a large database stopped while its commit was finishing could
+  leave a database every later start refused, asking you to restore a backup.
+  The next start now rolls the interrupted upgrade back and runs it again
+  (#2519).
+- When only the last step of an upgrade's commit fails, the upgrade reports
+  what the database keeps: rolled back and unchanged, or saved and not
+  finished closing, as a saved run is (#2415).
+- A cover you chose that is not yet written is checked when its work is
+  read again and covers are compared. Some readings compare no covers,
+  for example when the work is kept unchanged because it was written to
+  recently. After such a reading Covers still showed Your choice, though
+  nothing had checked it, nothing was written and you were not asked. Covers
+  now does not show it as your choice while the work's current reading
+  compares no covers. The choice is kept, and the next reading that offers
+  covers checks it. A work read again while a source was still answering
+  also had its cover compared before that source finished, and that
+  comparison does not check your choice. If the source's retry then failed,
+  no new reading came, and Covers kept showing Your choice until you pressed
+  Try again on the cover. A source waiting for its next retry is not
+  answering. The first library scan that finds no source answering for
+  that work now compares its cover once more, which keeps your choice or
+  asks again. It does this once, not at every scan (#2268).
+- Adding a library in Settings while preparation is paused no longer stops
+  preparation or, on an install that has prepared before, leaves the app
+  reporting its database as unavailable or incompatible at the next start.
+  The added library now waits until preparation is resumed (#2471).
+- A cover you chose that is not yet written was kept when its work was read
+  again and the same picture was offered, even if the cover in Audiobookshelf
+  had changed since, for example because you uploaded another there. Its
+  write then replaced the newer cover. The choice is now kept only while
+  Audiobookshelf still holds the cover you chose it over. Otherwise the cover
+  is asked again, in Attention and under To decide in Covers, with your
+  earlier choice, and nothing is written over the newer cover. After a
+  `regenerate-derived` run the app can tell a changed cover only by its file,
+  so a new picture saved under the same file name is still kept, which #2333
+  tracks (#2332).
+- A change Automatic decided from an earlier reading of a work is no longer
+  written once the work has been read again. It waits until preparation
+  finishes with the new reading, and Automatic then decides the field from
+  that. Before, it could still be written in between, or for as long as a
+  failed preparation was not tried again (#2325).
+- A provider retry that got an answer is no longer recorded as a failure,
+  given up for good, because the other preparation lane was busy, a rescan was
+  still finding the library's items, or the service was stopping. Recovery
+  waits for that lane, or keeps the item and finishes it later without asking
+  the provider again (#2301).
+- iTunes Search and Hardcover are now paced inside their published limits:
+  iTunes starts at most one search every 3 seconds, and Hardcover requests
+  are spaced by the fields each one holds, counted against its 60 a minute.
+  An empty 403 from iTunes is Apple's rate limit, so the lookup now waits
+  and retries instead of stopping. An iTunes lookup that stopped this way
+  before the upgrade stays stopped: press **Retry now** once (#2300).
 - An automatic cover replacement keeps the original only while there is room
   for it. A restore point's list names only the originals its copy can still
   put back, and a released original it holds takes no room. Put back reaches
   the newest 1,000 automatic switches whose originals fit in 1.5 GiB. A
   removal that failed three times is tried again once a day (#1418).
+- A screen reader now hears a Library row's library and format, such as
+  "Household ebooks · Ebook (EPUB)", in the row's name, and its link label,
+  such as "Linked, preparing", as its description. The Activity filters are
+  announced as the group "Filter activity by type", and an open Evidence
+  control is named "Hide evidence for …" to match what it shows. Nothing on
+  screen changes (#2337).
+- A cover comparison that asked no reviewer (no AI model is connected, or the
+  cover is an audiobook's) now reads "Manual cover comparison" in plain text,
+  not "Visual review is unavailable." in a shaded box, and Activity no longer
+  lists "Cover advice unavailable" for it. A reviewer that could not answer
+  still shows the warning. An audiobook's cover no longer offers
+  "Retry visual review": audiobook covers are never reviewed visually (#2320).
+- A question whose sources disagree no longer also says "No value was chosen
+  for you, and no more specific reason is known." The field's note "The
+  sources disagree. Choose the value yourself" says it once. A current value
+  that no source confirms now gives its reason: "No source confirms the
+  current value, so changing it is left to you." (#2321).
+- Pressing Tab just after typing a Library search now keeps focus on the
+  control you moved to. Library used to move focus to its header when the
+  search was applied, about 150 ms later, so your next key went there
+  instead. The same holds after Clear search, in Library or the Attention
+  queue, and after closing Attention with its toggle. Opening Attention
+  still moves focus to the queue's heading (#2287).
+- Resuming preparation now reads every work whose book link changed while
+  preparation was paused: a work you linked, a link you changed or withdrew,
+  and links from an imported identifiers file. Such a work waited, with no
+  new options to choose, until the next library scan (#2259).
+- **Derived regeneration required.** Series no longer needs your choice again
+  when a source lists a work's current series, with the same numbers, in
+  another order. The current order is kept and a reorder is never offered. A
+  series that Audible, Audnexus or AudioSilo lists with a blank number now
+  counts, with its number missing, and that source's other series count too.
+  Works asked again because of the order settle by themselves (#2364).
+- **Derived regeneration required.** One volume's cover is no longer suggested
+  for an omnibus or used to fill or replace its cover. A work is an omnibus
+  when its title says so, as in "omnibus", "trilogy", "box set" or
+  "Books 1-3", unless the title names one volume, such as "Book 2", or its
+  series gives one position. A cover is one volume's when every source that
+  titles it gives a title with no such word, or one that names one volume,
+  such as "The Example Trilogy, Book 1". You can still choose it (#2385).
+- **Derived regeneration required.** When a current cover's only fault is a
+  short side under 300 px, Mechanical Librarian now suggests a copy of the
+  same picture of at least 300 px before any different picture. Until now, it
+  suggested the cover it ranked first, which could be a different picture.
+  This changes suggestions only: no release yet replaces such a cover without
+  your choice (#2381).
+- An EPUB whose ZIP directory can be read two ways is now refused as
+  malformed before any member is read, instead of being read inconsistently
+  or ending as an internal failure. That covers an archive with a second
+  directory record that its end record does not ask for, and a member listed
+  under two different names. Ordinary and ZIP64 archives read as before
+  (#2403).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
   which opens the key box. Keep current key closes it again (#2142).
 - Pressing Enter in the key box of setup's AI advice step now checks the key,
   as Check key does (#2142).
+- A value you accepted is now written while automatic decisions are paused or
+  suspended, even when an automatic write was already queued. That write used
+  to be tried first and refused, and nothing behind it went out. It now waits
+  until Automatic is resumed or recovered, holds no other write back, and is
+  not counted among the writes Activity shows as ready (#2338).
+- When a source answers a request by asking to wait longer than a minute,
+  that request now stops instead of retrying within seconds. Recovery waits
+  as long as the source asked, up to a day, before it tries that source again;
+  a retry already scheduled keeps its time. Other lookups still go to the
+  source at its usual pace (#2432).
+- An item whose tag, genre, narrator or series name in Audiobookshelf holds an
+  invisible character, such as the joiner inside some emoji or a soft hyphen,
+  now gets its proposals. Before, it got none. The character is ignored only
+  when values are compared, so a source value that differs by nothing else
+  counts as the same, and the value is still stored and written unchanged
+  (#2359).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
@@ -1053,6 +1315,43 @@ brackets are GitHub issues.
   some answers failed once, the retry an hour later no longer leaves the app
   reporting its database as unavailable or incompatible at the next start;
   it opens normally (#2350).
+- Three cases no longer leave Mechanical Librarian stopping at every start
+  with `first boot state is unavailable`, which also kept you from opening
+  Settings. One was pressing Scan now on a library with a failed cover
+  review while preparation waited because Audiobookshelf no longer listed
+  the library, for example after it was deleted and added again and
+  Settings still named the old library ID. Another was pressing Scan now,
+  or Resume on a work, while preparation was still running or waiting, if
+  Mechanical Librarian then stopped running before preparation finished.
+  The third was Mechanical Librarian stopping just after preparation picked
+  up one of several works whose retries had come due at the same time. In
+  each case it now starts normally and preparation carries on. An install
+  that already stops this way is not repaired by this build (#2444).
+- The app no longer reports its database as unavailable or incompatible at
+  its next start after the host clock is set back during preparation, a
+  rescan or Scan now in the second a book's failure is recorded, saving Book
+  matching around a failed book, or a book going stale while Scan now waits.
+  Installs stopped by the same-second case or an ended run's unfinished book
+  now open; others are not repaired (#2479-#2482, #2434).
+- Saving Book matching while a library is being prepared is no longer refused
+  with the error "review preparation persistence failed" after one of the
+  library's books failed and a later scan in the same run no longer found
+  that book because it had been removed from the library. The save was lost
+  before and is now kept. The app still started normally afterwards (#2505).
+- Scan now pressed while some of a library's books are being prepared again,
+  for example after Resume, is no longer silently dropped when that library
+  was scanned three times in an earlier run. The app also no longer reports
+  its database as unavailable or incompatible at its next start after Scan
+  now on a finished library with a failed book while another library is
+  still being prepared, or after a library's preparation finishes or is
+  queued again by Resume in the same second as its previous finish (#2417).
+- Three more cases no longer leave Mechanical Librarian stopping at every
+  start with `first boot state is unavailable`, which also kept you from
+  opening Settings. Each needed Mechanical Librarian to stop running while
+  preparation was still running. One was activating or retrying a policy.
+  Another was a source's retry bringing back a new search result. The
+  third was a Preview mode result for a work that had changed since. In
+  each case it now starts normally and preparation carries on (#2445).
 - **Derived regeneration required.** A language code in capitals or mixed
   case, such as `EN`, `En` or `en-us`, is now read as that language. An ebook
   whose language is `EN` and whose sources say English is written as
@@ -1072,6 +1371,8 @@ brackets are GitHub issues.
   ids under From, To or Kept. It says what you did with the cover, for
   example that you chose a proposed cover, and the day of an earlier choice it
   was kept from (#2177).
+- A cover chosen or kept in a work's History now shows its picture beside the
+  entry (#2276).
 - On a wide window, a work's link pill no longer touches the Automatic
   count above it. "Linked on Hardcover" fits on one line wherever the title
   leaves room. The title keeps its width and no field moves (#2233).
@@ -1384,6 +1685,75 @@ brackets are GitHub issues.
 - A workspace link opened from another site, a local file or a chat opens
   signed in instead of asking for the password again; a change sent from
   another site is still refused (#2109).
+- **Derived regeneration required.** With an audiobook linked through Find
+  this book and Tags on Automatic with "Fill only when empty" or "Add missing
+  values", Automatic wrote a tag list even when one tag came only from the book
+  you linked. Such a list is now left to you, with "Only the book you linked
+  supports this value, so it is left to you." A list whose every tag another
+  source gives, or the field already holds, is written as before (#2331).
+- The provider-response, reviewer-answer, cover-download, catalogue,
+  provider-recovery and session databases under `/data` no longer stop the
+  container start with a traceback when the text describing their own tables
+  is damaged into unreadable bytes. The first three are left unused for that
+  run, so requests are sent and covers downloaded again. The other three get
+  their usual refusal (#2411).
+- Damage to the text describing the application database's tables is now
+  refused the same way as records altered by hand or by another tool. Damage
+  that left the text readable used to get the start line saying the database
+  needs a clean rebuild. A clean rebuild discards the decisions, consents and
+  settings it holds, and the remedy for damage is to restore a backup (#2411).
+- Reading a kept original cover that is not in the cover store no longer
+  leaves a file open each time, which could stop a long-running server opening
+  files (#2411).
+- A named pipe where a cover file or kept original should be is now refused as
+  not a regular file, including one put in place of a kept original after it
+  was checked and before it is kept again. The read used to wait for ever
+  (#2411).
+- A withdrawn cover download is no longer served again after a later write to
+  the same address that left it in place, or after the same download is kept
+  again. It stays unused until it is removed or replaced by a download fetched
+  later (#2411).
+- Import identifiers no longer fails the whole preview on a row of thirteen
+  digits with a matching check digit that do not start 978 or 979, such as
+  `1234567890128`. That row alone is refused with "Needs an ISBN of 10 digits,
+  or 13 starting 978 or 979, with a matching check digit", and the other rows
+  preview (#2411).
+- In Import identifiers, an audiobook row of thirteen digits with a matching
+  check digit that do not start 978 or 979, such as `1234567890128`, now reads
+  "Needs an ASIN of 10 letters and digits" instead of "This is an ISBN, and an
+  audiobook needs an ASIN" (#2411).
+- `config.json` and `review-bootstrap.json` no longer accept the numbers `1`,
+  `1.0`, `0` or `0.0` where a field must be exactly `true` or exactly `false`,
+  such as a mount's `read_only` or a disabled source's `enabled`. They were
+  read as the boolean. A file that uses one is now refused at start with the
+  usual configuration refusal, so replace the number with `true` or `false`
+  (#2411).
+- The image now carries compiled Python. The running container cannot keep
+  any, so until now the server at each start, the health check every 30
+  seconds and the reader started for each ebook, audiobook and cover compiled
+  everything they loaded. On amd64 a start fell from about 4.7 s to 1.8 s, a
+  health check from 1.3 s to 0.4 s and an ebook reader's start from 0.8 s to
+  0.2 s. The image is about 53 MB larger (#2324).
+- Removing a library added during a pause, once the rest of the run has
+  finished, no longer leaves the app reporting its database as unavailable or
+  incompatible at the next start. Preparation shows the run finished (#2502).
+- A scheduled scan that comes due while the database is busy with another
+  task, such as opening the Activity page on a library with a very long
+  history right after the app starts, is tried again a moment later.
+  Before, preparation stopped for every library until a restart (#2463).
+- The server starts sooner on a large library: its check of the whole database
+  at start no longer reads a work's stored report, case, proposals and outcomes
+  again for each field left unchanged. Every check still runs, and a damaged
+  database is refused as before. On a synthetic library of 10,000 works the
+  server was live in about 155 seconds instead of about 220 (#2368).
+- Preparation no longer stops until a restart if another task holds the
+  database just as it starts. It tries again about a second later to recover
+  interrupted work and take in libraries added during a pause (#2466).
+- The container's health check now allows a start 10 minutes before it can be
+  reported unhealthy, up from 1 minute: a start checks the whole database, and
+  on a large library a normal start was reported unhealthy part-way through. A
+  container that shows the waiting page is `starting` for those 10 minutes
+  (#2492).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

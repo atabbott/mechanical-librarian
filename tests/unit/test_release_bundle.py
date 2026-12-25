@@ -20,6 +20,27 @@ import scripts.check_fresh_install as check
 ROOT = Path(__file__).parents[2]
 DIGEST = "sha256:" + "ab" * 32
 REF = "ghcr.io/atabbott/mechanical-librarian"
+NOTICES = "Third-party notices\n\nreact 19.3.1\n"
+INVENTORY = {"schema": "third-party-inventory-v1", "components": [{"name": "react"}]}
+
+
+def _write_notices(directory: Path, inventory: object = INVENTORY) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "THIRD-PARTY-NOTICES.txt").write_text(NOTICES, encoding="utf-8")
+    (directory / "third-party-inventory.json").write_text(
+        json.dumps(inventory), encoding="utf-8"
+    )
+    return directory
+
+
+# The image's notices, as the release workflow copies them out; set per test.
+IMAGE_NOTICES = Path()
+
+
+@pytest.fixture(autouse=True)
+def _image_notices(tmp_path_factory: pytest.TempPathFactory) -> None:
+    global IMAGE_NOTICES
+    IMAGE_NOTICES = _write_notices(tmp_path_factory.mktemp("image-notices"))
 
 
 def _assemble(output: Path, *, version: str = "1.0.0-rc.1", root: Path = ROOT):
@@ -28,6 +49,7 @@ def _assemble(output: Path, *, version: str = "1.0.0-rc.1", root: Path = ROOT):
         image_ref=REF,
         image_digest=DIGEST,
         output=output,
+        licences_from=IMAGE_NOTICES,
         root=root,
     )
 
@@ -73,13 +95,22 @@ def test_bundle_holds_one_folder_of_root_owned_plain_files(tmp_path: Path) -> No
         f"{top}/INSTALL.md",
         f"{top}/LICENSE",
         f"{top}/LICENSES/Inter-OFL-1.1.txt",
+        f"{top}/LICENSES/THIRD-PARTY-NOTICES.txt",
+        f"{top}/LICENSES/third-party-inventory.json",
         f"{top}/compose.yaml",
     }
     assert built.members == (
         "INSTALL.md",
         "LICENSE",
         "LICENSES/Inter-OFL-1.1.txt",
+        "LICENSES/THIRD-PARTY-NOTICES.txt",
+        "LICENSES/third-party-inventory.json",
         "compose.yaml",
+    )
+    assert _read(built.archive, f"{top}/LICENSES/THIRD-PARTY-NOTICES.txt") == NOTICES
+    assert (
+        json.loads(_read(built.archive, f"{top}/LICENSES/third-party-inventory.json"))
+        == INVENTORY
     )
     for entry in members.values():
         assert (entry.uid, entry.gid, entry.uname, entry.gname) == (0, 0, "", "")
@@ -184,6 +215,7 @@ def test_a_malformed_image_is_refused(
             image_ref=image_ref,
             image_digest=image_digest,
             output=tmp_path,
+            licences_from=IMAGE_NOTICES,
         )
 
 
@@ -243,7 +275,15 @@ def test_the_largest_source_date_a_tarball_holds_is_accepted(
 def test_the_command_prints_one_summary_line_or_a_fixed_refusal(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    arguments = ["--image-ref", REF, "--image-digest", DIGEST, "--output"]
+    arguments = [
+        "--image-ref",
+        REF,
+        "--image-digest",
+        DIGEST,
+        "--licences-from",
+        str(IMAGE_NOTICES),
+        "--output",
+    ]
     assert bundle.main(["--version", "1.0.0", *arguments, str(tmp_path)]) == 0
     summary = json.loads(capsys.readouterr().out)
     assert summary["schema"] == "release-bundle-v1"
@@ -256,6 +296,55 @@ def test_the_command_prints_one_summary_line_or_a_fixed_refusal(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == "release bundle refused: output_exists\n"
+
+
+@pytest.mark.parametrize(
+    ("change", "refusal"),
+    [
+        ("missing", "third_party_notices_unreadable"),
+        ("not_json", "third_party_notices_unreadable"),
+        ("other_schema", "third_party_notices_invalid"),
+        ("no_components", "third_party_notices_invalid"),
+        ("blank_notices", "third_party_notices_invalid"),
+    ],
+)
+def test_a_missing_or_foreign_set_of_notices_stops_assembly(
+    tmp_path: Path, change: str, refusal: str
+) -> None:
+    notices = _write_notices(tmp_path / "notices")
+    inventory = notices / "third-party-inventory.json"
+    if change == "missing":
+        inventory.unlink()
+    elif change == "not_json":
+        inventory.write_text("{", encoding="utf-8")
+    elif change == "other_schema":
+        _write_notices(notices, {**INVENTORY, "schema": "other"})
+    elif change == "no_components":
+        _write_notices(notices, {**INVENTORY, "components": []})
+    else:
+        (notices / "THIRD-PARTY-NOTICES.txt").write_text(" \n", encoding="utf-8")
+    with pytest.raises(bundle.BundleError, match=refusal):
+        bundle.assemble(
+            version="1.0.0",
+            image_ref=REF,
+            image_digest=DIGEST,
+            output=tmp_path / "out",
+            licences_from=notices,
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_bundle_ships_the_files_the_notices_stage_writes() -> None:
+    import scripts.write_third_party_notices as notices
+
+    assert bundle.INVENTORY_SCHEMA == notices.INVENTORY_SCHEMA
+    stage = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY --from=notices /licenses /opt/mechanical-librarian/licenses" in stage
+    assert check.IMAGE_NOTICES == "/opt/mechanical-librarian/licenses"
+    for name in bundle.THIRD_PARTY_NOTICES:
+        assert name in (ROOT / "scripts/write_third_party_notices.py").read_text(
+            encoding="utf-8"
+        )
 
 
 # --- the fresh-install check ------------------------------------------------
@@ -755,6 +844,60 @@ def test_a_port_instruction_the_check_cannot_follow_stops_it(
     monkeypatch.setattr(check, "run", lambda *command, **options: pytest.fail("ran"))
     with pytest.raises(check.CheckError, match="port_edit_missing"):
         check.check_port_edit(install, "project", check.Report())
+
+
+def test_the_image_notices_are_copied_out_and_the_container_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def docker(*command: str, **options: object) -> str:
+        calls.append(command)
+        if command[:2] == ("docker", "cp"):
+            Path(command[3]).write_text("copied", encoding="utf-8")
+        return ""
+
+    removed: list[tuple[str, ...]] = []
+    monkeypatch.setattr(check, "run", docker)
+    monkeypatch.setattr(
+        check.subprocess, "run", lambda command, **options: removed.append(command)
+    )
+    target = check.image_notices(f"{REF}@{DIGEST}", tmp_path / "notices", "p")
+    assert calls == [
+        ("docker", "create", "--name", "p-notices", f"{REF}@{DIGEST}"),
+        *(
+            (
+                "docker",
+                "cp",
+                f"p-notices:/opt/mechanical-librarian/licenses/{name}",
+                str(target / name),
+            )
+            for name in bundle.THIRD_PARTY_NOTICES
+        ),
+    ]
+    assert sorted(path.name for path in target.iterdir()) == sorted(
+        bundle.THIRD_PARTY_NOTICES
+    )
+    assert removed == [("docker", "rm", "-f", "p-notices")]
+
+
+@pytest.mark.parametrize("tampered", [None, "LICENSES/THIRD-PARTY-NOTICES.txt"])
+def test_the_image_must_carry_every_licence_the_bundle_ships(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tampered: str | None
+) -> None:
+    install = check.unpack(_assemble(tmp_path / "download").archive, tmp_path / "i")
+    files = {
+        name: hashlib.sha256((install / name).read_bytes()).hexdigest()
+        for name in bundle.licence_members()
+    }
+    if tampered:
+        files[tampered] = "0" * 64
+    probe = json.dumps({"expression": check.LICENCE_EXPRESSION, "files": files})
+    monkeypatch.setattr(check, "run", lambda *command, **options: probe)
+    report = check.Report()
+    check.check_licences([], install, report)
+    assert report.passed is (tampered is None)
+    assert report.facts["third_party_components"] == 1
 
 
 def test_a_refused_bundle_stops_the_check_with_its_reason(

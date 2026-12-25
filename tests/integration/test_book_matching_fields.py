@@ -32,6 +32,7 @@ from mechanical_librarian.adapters.persistence.review_preparation import (
     matching_check_given_up,
 )
 from mechanical_librarian.adapters.persistence.schema import (
+    _offer_rule,
     _offered_alternatives_sql,
     _review_case_field_fact_values_sql,
     refresh_offered_field_facts,
@@ -1165,10 +1166,15 @@ def test_works_list_and_attention_facts_follow_the_offer(tmp_path: Path) -> None
         "CREATE TABLE review_preparation_owner_control(singleton,work_identity_level);"
         "CREATE TABLE proposal_set_browse_facts(proposal_set_id,resolved_policy_id);"
         "CREATE TABLE metadata_policy_resolutions(resolved_policy_id,document);"
-        "CREATE TABLE review_cases(review_case_id,proposal_set_id,document);"
+        "CREATE TABLE review_cases(review_case_id,proposal_set_id,report_id,document);"
+        "CREATE TABLE metadata_reports(report_id,document);"
         "CREATE TABLE review_case_field_facts(review_case_id,destination,"
-        "unresolved_choice,manual_bibliographic_attention,has_owner_decision_actions);"
+        "unresolved_choice,manual_bibliographic_attention,has_owner_decision_actions,"
+        "offer_rule);"
     )
+    # A description is offered by no rule, but the SQL derives the offer
+    # rule for every field (#2252).
+    connection.create_function("ml_offer_rule", 5, _offer_rule)
     live = {
         "destination": "description",
         "outcome": "propose_change",
@@ -1176,15 +1182,23 @@ def test_works_list_and_attention_facts_follow_the_offer(tmp_path: Path) -> None
         "alternatives": [{"assessment": "preserves_target", "correlations": []}],
     }
     connection.execute(
-        "INSERT INTO review_cases VALUES('case-1','proposal-1',?)",
-        (json.dumps({"results": [live]}),),
+        "INSERT INTO review_cases(review_case_id,proposal_set_id,document) "
+        "VALUES('case-1','proposal-1',?)",
+        (
+            json.dumps(
+                {
+                    "proposal_document": json.dumps({"media_kind": "ebook"}),
+                    "results": [live],
+                }
+            ),
+        ),
     )
     statement = (
         "SELECT "
         + _review_case_field_fact_values_sql("rc.document", offered=True)
         + " FROM review_cases rc,json_each(rc.document,'$.results') result"
     )
-    assert connection.execute(statement).fetchall() == [("description", 0, 0, 0)]
+    assert connection.execute(statement).fetchall() == [("description", 0, 0, 0, None)]
     connection.execute(
         "INSERT INTO review_case_level_reconciliation VALUES('case-1',?)",
         (_WIDE.value,),
@@ -1208,11 +1222,11 @@ def test_works_list_and_attention_facts_follow_the_offer(tmp_path: Path) -> None
             ),
         ),
     )
-    assert connection.execute(statement).fetchall() == [("description", 0, 0, 1)]
+    assert connection.execute(statement).fetchall() == [("description", 0, 0, 1, None)]
     # The reconciliation's refresh writes those offered facts.
     refresh_offered_field_facts(connection, "case-1")
     assert connection.execute("SELECT * FROM review_case_field_facts").fetchall() == [
-        ("case-1", "description", 0, 0, 1)
+        ("case-1", "description", 0, 0, 1, None)
     ]
     connection.close()
 

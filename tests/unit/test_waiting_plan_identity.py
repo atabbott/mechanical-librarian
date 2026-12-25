@@ -57,26 +57,12 @@ from mechanical_librarian.domain.human_decision import HumanDecision, HumanDecis
 from mechanical_librarian.domain.review_case import ReviewCase
 from tests.support.field_effects import CAPABILITY, Clock, _EffectEnvironment
 from tests.support.field_effects import effects as effects
+from tests.support.waiting_writes import decision_plans as _decision_plans
 from tests.unit.test_connection_replan import _automatic_tags_lane, _sent
 from tests.unit.test_cover_activation import _selected_cover
 from tests.unit.test_field_effects import audiobook_pair as audiobook_pair
 
 _SITES = ("library_revoke", "matrix_drop", "matrix_envelope", "grant_envelope")
-
-
-def _decision_plans(
-    repository: SQLiteMetadataReportRepository, decision_id: str
-) -> list[tuple[str, str, str | None]]:
-    return [
-        (operation.plan.plan_id, operation.state, operation.failure)
-        for operation in (
-            FieldEffectOperation.from_json(row[0])
-            for row in repository._connection.execute(
-                "SELECT document FROM field_effects WHERE decision_id=? ORDER BY rowid",
-                (decision_id,),
-            )
-        )
-    ]
 
 
 def _cleanup(

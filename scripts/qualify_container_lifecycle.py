@@ -111,6 +111,79 @@ class QualificationError(RuntimeError):
     pass
 
 
+# Run by the image's interpreter with the modules to import as its arguments.
+# The container cannot write bytecode (an unprivileged user on a read-only
+# root), so a module without current bytecode in the image is compiled from
+# source by every process that imports it: the server at each start, the
+# health check every 30 seconds and each reader child (#2324). This imports
+# what those processes load and names every loaded source module, and every
+# other source file of a package it loaded, whose cache file is absent, is
+# another interpreter's, or is not hash-based bytecode of its source. The
+# other files are there for imports made inside functions, which this cannot
+# trigger. Timestamp bytecode is named too: a build that rewrites file
+# times would leave it stale without an error. The answer goes to standard
+# error, so a failure's list reaches the job log and standard output stays the
+# qualifier's evidence.
+BYTECODE_MODULES = (
+    "mechanical_librarian.bootstrap.container",
+    "mechanical_librarian.bootstrap.container_health",
+    "mechanical_librarian.bootstrap.epub_child",
+    "mechanical_librarian.bootstrap.audio_child",
+    "mechanical_librarian.bootstrap.probe_shim",
+    "mechanical_librarian.bootstrap.cover_child",
+)
+BYTECODE_CHECK = """
+import importlib
+import importlib.util
+import json
+import os
+import sys
+
+for name in sys.argv[1:]:
+    importlib.import_module(name)
+
+
+def current(source):
+    try:
+        with open(importlib.util.cache_from_source(source), "rb") as cache:
+            header = cache.read(16)
+        with open(source, "rb") as file:
+            text = file.read()
+    except OSError:
+        return False
+    return (
+        len(header) == 16
+        and header[:4] == importlib.util.MAGIC_NUMBER
+        and header[4] & 1 == 1
+        and header[8:] == importlib.util.source_hash(text)
+    )
+
+
+sources = {
+    name: origin
+    for name, origin in (
+        (name, getattr(getattr(module, "__spec__", None), "origin", None))
+        for name, module in list(sys.modules.items())
+    )
+    if isinstance(origin, str) and origin.endswith(".py")
+}
+# An import inside a function loads its module only when the function runs,
+# so every source file of each package loaded here is checked too, by path.
+loaded = set(sources.values())
+for name, module in list(sys.modules.items()):
+    if "." not in name:
+        for root in getattr(module, "__path__", None) or ():
+            for directory, _, files in os.walk(root):
+                for file in files:
+                    path = os.path.join(directory, file)
+                    if file.endswith(".py") and path not in loaded:
+                        sources[path] = path
+uncompiled = sorted(name for name, origin in sources.items() if not current(origin))
+print(json.dumps({"checked": len(sources), "uncompiled": uncompiled}), file=sys.stderr)
+raise SystemExit(1 if uncompiled or not sources else 0)
+"""
+
+
 def _run(arguments: list[str], *, capture: bool = True) -> str:
     result = subprocess.run(
         arguments,
@@ -457,7 +530,11 @@ def _active_preparation_stream(
         )
         request = urllib.request.Request(
             f"{scheme}://127.0.0.1:{port}/api/v1/updates",
-            headers={"Host": "review.test", "Origin": f"{scheme}://review.test"},
+            headers={
+                "Host": "review.test",
+                "Origin": f"{scheme}://review.test",
+                "Accept": "text/event-stream",
+            },
         )
         stream = opener.open(request, timeout=65)
         if stream.status != 200 or "text/event-stream" not in stream.headers.get(
@@ -739,7 +816,10 @@ def _complete_first_run_setup(
     if status != 200 or not isinstance(result, dict) or result.get("revision") != 3:
         raise QualificationError("first_run_step_failed")
     status, discovery = request_json(
-        opener, port, "/api/setup/libraries?expected_revision=3"
+        opener,
+        port,
+        "/api/setup/libraries?expected_revision=3",
+        headers={"Content-Type": "application/json"},
     )
     if (
         status != 200
@@ -1173,6 +1253,32 @@ def main() -> None:
                 "value.entry == 'index.html' and any(a.kind == 'script' for a in value.assets) "
                 "and any(a.kind == 'style' for a in value.assets) else 1)",
             ]
+        )
+        # Not captured, so a failure's list of modules reaches the job log
+        # on standard error.
+        _run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--user",
+                "65532:65532",
+                "--read-only",
+                "--network",
+                "none",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges:true",
+                "--entrypoint",
+                "/opt/mechanical-librarian/bin/python",
+                image,
+                "-I",
+                "-c",
+                BYTECODE_CHECK,
+                *BYTECODE_MODULES,
+            ],
+            capture=False,
         )
         _run(
             [

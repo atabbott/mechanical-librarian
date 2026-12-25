@@ -9,7 +9,7 @@ export const audiobookOperationLabels = {
   fill: 'Fill an empty field',
   preserve: 'Keep the current value',
   normalize: 'Normalise the current value',
-  add: 'Add supported members',
+  add: 'Add to the current values',
   replace: 'Replace the current value',
   replace_invalid: 'Replace an unreadable ASIN',
   replace_recording: 'Replace a valid ASIN',
@@ -65,7 +65,7 @@ export const fields: readonly FieldDefinition[] = [
     meaning: 'Decide the title and subtitle together.',
     options: ['preserve', 'title_and_subtitle'],
     optionLabels: {
-      preserve: 'Preserve current layout',
+      preserve: 'Keep the current layout',
       title_and_subtitle: 'Separate title and subtitle',
     },
     chapter: 'identity',
@@ -75,7 +75,7 @@ export const fields: readonly FieldDefinition[] = [
     label: 'Authors and narrators',
     meaning: 'Keep the order of names and choose how they are written.',
     options: ['preserve', 'canonical'],
-    optionLabels: { preserve: 'Preserve supported form', canonical: 'Use canonical names' },
+    optionLabels: { preserve: 'Keep names as written', canonical: 'Use the sources’ spelling' },
     chapter: 'identity',
   },
   {
@@ -84,7 +84,7 @@ export const fields: readonly FieldDefinition[] = [
     meaning: 'Write each language by name, such as English.',
     options: ['display_name'],
     optionLabels: {
-      display_name: 'Use language display name',
+      display_name: 'Write the language name',
     },
     chapter: 'identity',
   },
@@ -106,7 +106,7 @@ export const fields: readonly FieldDefinition[] = [
     label: 'Publication date and year',
     meaning: "Audiobooks use the date the work was first published, and ebooks the edition's date.",
     options: ['year', 'full_date'],
-    optionLabels: { year: 'Year only', full_date: 'Keep source date precision' },
+    optionLabels: { year: 'Year only', full_date: 'Full date when the source gives one' },
     chapter: 'publication',
   },
   {
@@ -123,13 +123,13 @@ export const fields: readonly FieldDefinition[] = [
     meaning:
       'Use the ISBN of the audiobook recording or the ebook edition. An ISBN used only to search is not enough.',
     options: ['preserve_exact', 'prefer_isbn13'],
-    optionLabels: { preserve_exact: 'Preserve exact ISBN', prefer_isbn13: 'Prefer ISBN-13' },
+    optionLabels: { preserve_exact: 'Use the ISBN as recorded', prefer_isbn13: 'Prefer ISBN-13' },
     chapter: 'publication',
   },
   {
     key: 'series',
-    label: 'Series memberships',
-    meaning: 'Fill an empty Series, add supported memberships, or replace the current list.',
+    label: 'Series',
+    meaning: 'Fill an empty Series, add to it, or replace the current list.',
     options: [
       'primary_narrative',
       'source_order',
@@ -138,11 +138,11 @@ export const fields: readonly FieldDefinition[] = [
       'replace_qualified',
     ],
     optionLabels: {
-      primary_narrative: 'Primary narrative',
-      source_order: 'First source membership',
-      all_qualified: 'All supported memberships',
-      add_qualified: 'Add supported memberships',
-      replace_qualified: 'Replace with supported memberships',
+      primary_narrative: 'Main series',
+      source_order: 'First series a source gives',
+      all_qualified: 'Every series',
+      add_qualified: 'Add series',
+      replace_qualified: 'Replace with the sources’ series',
     },
     chapter: 'publication',
   },
@@ -178,9 +178,9 @@ export const fields: readonly FieldDefinition[] = [
     meaning: "Use one source's description. Audiobooks keep useful text they already have.",
     options: ['safe_plain_text', 'google_visible_text', 'replace_safe_plain_text'],
     optionLabels: {
-      safe_plain_text: 'Fill empty with safe plain text',
-      google_visible_text: 'Visible Google text',
-      replace_safe_plain_text: 'Fill empty or replace safe text',
+      safe_plain_text: 'Fill empty with plain text',
+      google_visible_text: 'Google Books text',
+      replace_safe_plain_text: 'Fill empty or replace a placeholder',
     },
     chapter: 'curation',
   },
@@ -197,10 +197,12 @@ export const fields: readonly FieldDefinition[] = [
   {
     key: 'asin',
     label: 'ASIN',
-    meaning: 'Use the ASIN of the audiobook recording, or of a confirmed ebook edition.',
+    meaning:
+      'Use the ASIN of the audiobook recording, or of a confirmed ebook edition. ' +
+      'An audiobook ASIN that a source confirms is kept without asking, even when this field is set to Ask me.',
     options: ['preserve_exact', 'ebook_manifestation'],
     optionLabels: {
-      preserve_exact: 'Preserve exact ASIN',
+      preserve_exact: 'Use the ASIN as recorded',
       ebook_manifestation: 'Ebook edition ASIN',
     },
     chapter: 'curation',
@@ -212,7 +214,7 @@ export const fields: readonly FieldDefinition[] = [
     options: ['unsupported', 'adult_product'],
     optionLabels: {
       unsupported: 'Leave flag unchanged',
-      adult_product: 'Set from adult-product evidence',
+      adult_product: 'Set from an adult-product source',
     },
     chapter: 'unsupported',
   },
@@ -316,19 +318,19 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     admitted: 'provider-backed memberships for this work',
     transformation: 'selects the primary narrative membership',
     effect: 'Automatic fills an empty Series field only',
-    fallback: 'makes no change when no series membership is confirmed',
+    fallback: 'makes no change when no series is confirmed',
   },
   'series:source_order': {
     admitted: 'provider-backed memberships for this work',
     transformation: 'selects the first admitted source membership',
     effect: 'Automatic fills an empty Series field only',
-    fallback: 'makes no change when no series membership is confirmed',
+    fallback: 'makes no change when no series is confirmed',
   },
   'series:all_qualified': {
     admitted: 'all provider-backed qualified memberships for this work',
     transformation: 'keeps them visible in admitted order',
-    effect: 'shows every membership, but Automatic fills an empty Series field with only the first',
-    fallback: 'makes no change when no series membership is confirmed',
+    effect: 'shows every series, but Automatic fills an empty Series field with only the first',
+    fallback: 'makes no change when no series is confirmed',
   },
   'series:add_qualified': {
     admitted: 'supported series and sequence associations for this work',
@@ -346,19 +348,19 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     admitted: 'one exact eligible source list',
     transformation: 'keeps the list unchanged',
     effect: 'fills empty Genres only',
-    fallback: 'makes no change when Genres already has values or no list is eligible',
+    fallback: 'makes no change when Genres already has values or no list can be used',
   },
   'genres:add': {
     admitted: 'one exact eligible source list',
     transformation: 'adds only values absent from Genres',
     effect: 'extends Genres',
-    fallback: 'makes no change when no list is eligible',
+    fallback: 'makes no change when no list can be used',
   },
   'genres:replace': {
     admitted: 'one exact eligible source list',
     transformation: 'uses that list without combining providers',
     effect: 'replaces Genres',
-    fallback: 'makes no change when no list is eligible',
+    fallback: 'makes no change when no list can be used',
   },
   'tags:off': {
     admitted: 'no source value',
@@ -370,7 +372,7 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     admitted: 'compatible explicit tag lists from applicable sources',
     transformation: 'audiobooks combine supported members in stable source order',
     effect: 'fills empty Tags only',
-    fallback: 'makes no change when Tags already has values or no list is eligible',
+    fallback: 'makes no change when Tags already has values or no list can be used',
   },
   'tags:add': {
     admitted: 'compatible explicit tag lists from applicable sources',
@@ -382,7 +384,7 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     admitted: 'one exact eligible source list',
     transformation: 'uses that list without combining providers',
     effect: 'replaces Tags',
-    fallback: 'makes no change when no list is eligible',
+    fallback: 'makes no change when no list can be used',
   },
   'description_fill:safe_plain_text': {
     admitted:
@@ -412,7 +414,7 @@ export const policyRepresentationGuidance: Readonly<Record<string, Representatio
     admitted: 'identity-confirmed non-current covers after provider fetching is quiescent',
     transformation: 'uses the frozen identity, aspect, size and packet tie-break order',
     effect: 'fills an empty Cover',
-    fallback: 'preserves an existing Cover',
+    fallback: 'keeps an existing Cover',
   },
   'asin:preserve_exact': {
     admitted: 'an already admitted exact ASIN',
@@ -462,7 +464,7 @@ export const chapters: readonly { key: PolicySection; label: string }[] = [
 ]
 
 // A suspension category is a policy field or, for a provider-consensus
-// title, the destination itself: `Recover Title suspension` (#1286).
+// title, the destination itself: `Release the hold on Title` (#1286).
 export const readableCategory = (key: string) => {
   const destination = TARGET_DESTINATIONS.find((candidate) => candidate === key)
   return (

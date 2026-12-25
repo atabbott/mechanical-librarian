@@ -9,8 +9,6 @@ from pathlib import Path
 from typing import Annotated, Final, Literal, TypeVar
 
 from pydantic import (
-    BaseModel,
-    ConfigDict,
     Field,
     StrictStr,
     ValidationError,
@@ -24,12 +22,14 @@ from mechanical_librarian.application.configuration import (
     MediaMountConfiguration,
     ProviderConnectionConfiguration,
     ReportLimits,
+    ReviewBootstrapUnavailable,
     ReviewWebConfiguration,
     TargetConnectionConfiguration,
 )
 from mechanical_librarian.domain.owner_settings import SettingsView
 from mechanical_librarian.domain.work_identity_levels import WorkIdentityLevel
 from mechanical_librarian.infrastructure.configuration import (
+    _Closed,
     _read_regular,
     _reject_number,
     _unique_object,
@@ -148,10 +148,6 @@ UNPRINTABLE_VARIABLE: Final = (
 _Configuration = TypeVar("_Configuration")
 
 
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-
 class BootstrapMount(_Closed):
     name: Annotated[StrictStr, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
     container_path: Annotated[StrictStr, Field(min_length=1, max_length=1024)]
@@ -200,7 +196,7 @@ def load_review_bootstrap(path: Path) -> ReviewBootstrap:
         )
         return ReviewBootstrap.model_validate(source)
     except (OSError, UnicodeError, ValueError, ValidationError, RecursionError):
-        raise ConfigurationError("review bootstrap is unavailable") from None
+        raise ReviewBootstrapUnavailable("review bootstrap is unavailable") from None
 
 
 def _prefixed_names(environment: Mapping[str, str]) -> list[str]:

@@ -314,12 +314,13 @@ space about the size of the database. Unknown or malformed recovery files stop
 startup. Do not delete journal or alias files by hand. The procedure is in
 [SQLite topology](../architecture/sqlite-topology.md#crash-recovery).
 
-**Readiness.** The service reports ready only after the stores open and
-Activity's history has been loaded into memory, so a large history adds
-startup time. Each start first checks the database's integrity, which adds
+**Readiness.** The service reports ready only after the stores open.
+Activity's facts file is checked against the database, or written again after
+an upgrade, in the background; until then Activity answers from the slower
+canonical path. Each start first checks the database's integrity, which adds
 time on a large library. A regeneration or a migration on start answers
 nothing at the address until it finishes. While the waiting page shows, `/health/ready`
-answers `503 upgrade_waiting` and the container reports unhealthy. Restart
+answers `503 upgrade_waiting`. Restart
 resumes in-flight work from its last durable checkpoint.
 
 **Graceful stop.** `review.graceful_shutdown_seconds` (default 30, maximum
@@ -333,7 +334,13 @@ A worker still running at the deadline resumes from its checkpoint on restart.
 **Health.** The image's `HEALTHCHECK` and the Compose `healthcheck` both run
 `mechanical-librarian-container-health`, which reads `/health/ready` over the
 container's loopback without a credential. With direct TLS it verifies the
-configured certificate against the canonical host name. It stays on
+configured certificate against the canonical host name. Docker shows the
+container as `starting` until `/health/ready` first answers `200`, for up to
+10 minutes, so a long start on a large library is not reported unhealthy. A
+start that has not answered by then, such as one showing the waiting page, is
+reported unhealthy about a minute later, or a minute and a half if the checks
+time out. If you write your own
+health check, keep that start period. The check stays on
 `/health/ready`, so Docker never restarts a container that only waits for
 you. To hear when work waits on you, point a monitor such as Uptime Kuma at
 `/health/owner`: it answers `503 needs_owner` until you act. Setup mode
@@ -492,8 +499,10 @@ when an upgrade cannot go ahead. Given `regenerate-derived`, with or without
 `--retire-pending`, it runs that offline command on the stopped volume
 instead ([upgrades](upgrades.md#reading-the-report-first)); any other
 argument exits 2 with a usage line before anything is opened. The image also installs the
-`mechanical-librarian` command with these subcommands, which use the same
-configuration and data paths:
+`mechanical-librarian` command, at
+`/opt/mechanical-librarian/bin/mechanical-librarian`, with these subcommands.
+Each needs `--config` with the path of a configuration file, and the data
+paths it works on as options:
 
 | Command | Purpose |
 | --- | --- |
@@ -504,9 +513,24 @@ configuration and data paths:
 | `provider-recovery` | Run one provider recovery claim ([provider recovery](provider-recovery.md)) |
 
 They use the same application services as the browser and bypass no consent or
-write check. Catalogue, report and batch tools are not installed; they are
+write check. An install set up in the browser has no configuration file, so
+`policy-preview`, `cover-review`, `review-activity` and `provider-recovery`
+are for file mode. Catalogue, report and batch tools are not installed; they are
 contributor tools described in the
 [contributor workbench](../development/contributor-workbench.md).
+
+The image carries the licence notices of every third-party component in it, in
+`/opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt`. That file holds
+each licence text, except for a Debian package of the base image, whose entry
+names the package's own copyright file, `/usr/share/doc/<package>/copyright`,
+which is in the image too. Beside it,
+`third-party-inventory.json` lists each component's name, version and
+licence, and where its text came from. Both are written when the image is
+built. To read the notices:
+
+```text
+docker run --rm --entrypoint cat mechanical-librarian:local /opt/mechanical-librarian/licenses/THIRD-PARTY-NOTICES.txt
+```
 
 ## Backups
 

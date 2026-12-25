@@ -13,22 +13,31 @@ nothing. Synthetic fixtures only.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
 from mechanical_librarian.application.field_effects import GuardedApplicationError
-from mechanical_librarian.application.review_web import InspectCurrentReviewCase
-from mechanical_librarian.domain.automatic_decision import AutomaticDecision
 from mechanical_librarian.domain.metadata_policy import (
     DEFAULT_OPTIONS,
     OPTION_CATALOGUE,
     MetadataPolicyProfile,
     resolve_policy,
 )
-from mechanical_librarian.domain.metadata_report import MetadataReport
-from tests.support.evidence_led_titles import isbn_title_report
+from tests.support.automatic_title import (
+    ORIGINAL,
+    OWN,
+    SOURCES,  # noqa: F401  # reason: other test modules still import it from here
+)
+from tests.support.automatic_title import activate_policy as _activate
+from tests.support.automatic_title import automatic_decisions as _automatic
+from tests.support.automatic_title import (
+    automatic_writes_first as _automatic_writes_first,
+)
+from tests.support.automatic_title import case_field as _field
+from tests.support.automatic_title import queued_write as _queued
+from tests.support.automatic_title import title_profile as _profile
+from tests.support.automatic_title import title_store as _store
 from tests.support.genre_reports import genre_report
 from tests.support.owner_field_record import (
     hold_root,
@@ -38,102 +47,11 @@ from tests.support.owner_field_record import (
 )
 from tests.support.owner_values import OwnerStore, rewritten
 
-ORIGINAL = "Example Series 03 - Example Title"  # what the library holds
-SOURCES = "Example Title"  # what the sources agree on
-OWN = {"kind": "text", "value": "My Own Title"}
 GENRES = genre_report(current=("Drama",), genres=("Fantasy",))
-
-
-def _profile(name: str, title: str) -> MetadataPolicyProfile:
-    base = MetadataPolicyProfile.builtin()
-    destinations = {
-        key: "unsupported" if key == "explicit" else "ask"
-        for key, _ in base.destinations
-    }
-    destinations["title_layout"] = title
-    destinations["publisher_preference"] = "automatic"
-    return MetadataPolicyProfile.create(name, dict(base.options), destinations)
-
-
-def _activate(
-    store: OwnerStore,
-    profile: MetadataPolicyProfile,
-    previous: MetadataPolicyProfile,
-    library: str,
-) -> None:
-    repository = store.repository
-    resolved = resolve_policy(profile, library)
-    generation = repository._connection.execute(
-        "SELECT generation FROM metadata_policy_state"
-    ).fetchone()[0]
-    repository.create_metadata_policy_draft(profile.canonical_json)
-    repository.activate_metadata_policy(
-        profile.policy_id,
-        previous.policy_id,
-        ((library, resolved.resolved_id, resolved.canonical_json),),
-        store.clock(),
-        expected_active_generation=generation,
-    )
-    store.resolved = resolved
-
-
-def _store(
-    tmp_path: Path, *, title: str = "automatic", posture: str = "automatic"
-) -> tuple[OwnerStore, MetadataReport, MetadataPolicyProfile]:
-    report = isbn_title_report()
-    store = OwnerStore(tmp_path, None)
-    store.repository.enter_shadow_preview(1, ())
-    profile = _profile("First policy", title)
-    _activate(store, profile, MetadataPolicyProfile.builtin(), report.target.library)
-    if posture == "automatic":
-        store.repository.activate_qualified_automatic(store.clock())
-    return store, report, profile
-
-
-def _automatic(store: OwnerStore, destination: str) -> list[AutomaticDecision]:
-    return [
-        AutomaticDecision.from_json(row[0])
-        for row in store.repository._connection.execute(
-            "SELECT document FROM automatic_decisions WHERE destination=? "
-            "ORDER BY rowid",
-            (destination,),
-        )
-    ]
-
-
-def _queued(store: OwnerStore, destination: str = "title") -> AutomaticDecision | None:
-    """The automatic decision the scheduler would write next."""
-    pending = {
-        json.loads(document)["decision_id"]
-        for document in store.repository.pending_field_effect_decision_documents(32)
-    }
-    queued = [
-        value
-        for value in _automatic(store, destination)
-        if value.decision_id in pending
-    ]
-    return queued[-1] if queued else None
 
 
 def _hold(store: OwnerStore, destination: str = "title") -> str | None:
     return hold_token(store.repository, store.case.review_case_id, destination)
-
-
-def _field(store: OwnerStore, destination: str) -> dict[str, object]:
-    detail = InspectCurrentReviewCase(store.repository).run(store.case.review_case_id)
-    return next(
-        value for value in detail["fields"] if value["destination"] == destination
-    )
-
-
-def _automatic_writes_first(store: OwnerStore, report: MetadataReport) -> None:
-    store.publish(report)
-    queued = _queued(store)
-    assert queued is not None
-    first = store.write(queued)
-    assert (first.plan.pre_value, first.plan.desired_value) == (ORIGINAL, SOURCES)
-    store.publish(rewritten(report, title=SOURCES))  # the read-back
-    assert _queued(store) is None
 
 
 def _root(store: OwnerStore, destination: str = "title") -> str | None:
@@ -303,6 +221,7 @@ def test_genres_chosen_after_an_automatic_change_stay(tmp_path: Path) -> None:
 
 
 # Kept green from the audit: a pause stops a write Automatic had decided.
+# It waits, unclaimed, rather than holding other writes back (#2338).
 def test_a_pause_refuses_a_write_already_decided(tmp_path: Path) -> None:
     store, report, _ = _store(tmp_path)
     store.publish(report)
@@ -312,7 +231,8 @@ def test_a_pause_refuses_a_write_already_decided(tmp_path: Path) -> None:
     store.repository.pause_automatic_safety(True, store.clock())
     with pytest.raises(GuardedApplicationError) as refused:
         store.service.apply(operation.plan.plan_id)
-    assert refused.value.args[0] == "authority"
+    assert refused.value.args[0] == "deferred"
+    assert store.repository.get_field_effect(operation.plan.plan_id).state == "planned"
     assert store.patches == []
     store.close()
 

@@ -14,7 +14,7 @@
         "group": "choice",
         "hold": null,
         "media_kind": "m4b",
-        "review_case_id": "review_case_98acb53b1c066966c472ff03c6f45111a7aac5e79baf3fd21554f987ee1656f0",
+        "review_case_id": "review_case_e419d891600ab25b1a7bf4e0c682aec6712135563d1d2f5b4aae5259af7f6a09",
         "suggestion": null,
         "switched": null,
         "title": "Ember Tide Protocol",
@@ -25,7 +25,8 @@
     "page": 1,
     "previous_cursor": null,
     "query": null,
-    "schema_version": "review-covers-v4",
+    "schema_version": "review-covers-v5",
+    "show_options": null,
     "view": "decide"
   },
   "method": "GET",

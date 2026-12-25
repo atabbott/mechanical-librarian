@@ -42,6 +42,7 @@ from mechanical_librarian.domain.audio_health import (
 from mechanical_librarian.domain.audio_inspection import (
     MAX_AUDIO_TRACKS,
     AudioInspectionField,
+    AudioSidecarRefusal,
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
     owner_band_recordings,
@@ -110,6 +111,7 @@ from mechanical_librarian.domain.metadata_report import (
     owner_link_facts_from_data,
     recording_variant_conflict,
 )
+from mechanical_librarian.domain.offer_without_asking import OfferRule
 from mechanical_librarian.domain.owner_link import (
     OwnerLink,
     OwnerLinkError,
@@ -126,6 +128,8 @@ from mechanical_librarian.domain.owner_settings import (
 from mechanical_librarian.domain.proposal_set import (
     audiobook_review_scope,
     canonical_target_fields,
+    case_series_names,
+    subtitle_restates_series,
 )
 from mechanical_librarian.domain.review_browse import (
     CaseBrowseFacts,
@@ -146,6 +150,7 @@ from mechanical_librarian.domain.review_case import (
     level_offer_destinations,
 )
 from mechanical_librarian.domain.review_field_classification import (
+    OfferReason,
     ReviewFieldCause,
     ReviewFieldClassification,
     classify_review_field,
@@ -170,9 +175,11 @@ from mechanical_librarian.domain.value_flags import value_flags
 # v18: a cover asked again names its earlier choice's picture URL (#2154).
 # v19: a case whose report was prepared before its current book link state
 # says so in `link_pending` (#2219).
-ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v19"]
+# v20: Media health names the files beside the audio that were set aside, and
+# why, in `sidecars_set_aside` (#1795).
+ReviewCaseDetailSchemaVersion = Literal["review-case-detail-v20"]
 REVIEW_CASE_DETAIL_SCHEMA: Final[ReviewCaseDetailSchemaVersion] = (
-    "review-case-detail-v19"
+    "review-case-detail-v20"
 )
 
 ReviewCaseEvidenceSchemaVersion = Literal["review-case-evidence-v6"]
@@ -193,9 +200,10 @@ REVIEW_ATTENTION_SCHEMA: Final[ReviewAttentionSchemaVersion] = "review-attention
 # v8: a description value's formatted copy, and advice as it is written (#2003);
 # v9: the question check's carried decision, `settled` or applied (ADR-0108).
 # v10: a carried owner answer names the day of the choice it kept (#2039).
-ReviewCaseHistorySchemaVersion = Literal["review-case-history-v10"]
+# v11: a cover choice's entry names its picture (#2276).
+ReviewCaseHistorySchemaVersion = Literal["review-case-history-v11"]
 REVIEW_CASE_HISTORY_SCHEMA: Final[ReviewCaseHistorySchemaVersion] = (
-    "review-case-history-v10"
+    "review-case-history-v11"
 )
 
 # One book link History event; v2: a file link's identifier, source and
@@ -210,9 +218,11 @@ OWNER_LINK_HISTORY_EVENT_SCHEMA: Final[OwnerLinkHistoryEventSchemaVersion] = (
 ReviewLibrarySchemaVersion = Literal["review-library-v13"]
 REVIEW_LIBRARY_SCHEMA: Final[ReviewLibrarySchemaVersion] = "review-library-v13"
 
-ReviewReportDetailSchemaVersion = Literal["review-report-detail-v7"]
+# v8: the files beside the audio that were set aside, and why (#1795).
+# v9: a contributor's distinct fixed roles joined with "+", up to 94 characters (#2439).
+ReviewReportDetailSchemaVersion = Literal["review-report-detail-v9"]
 REVIEW_REPORT_DETAIL_SCHEMA: Final[ReviewReportDetailSchemaVersion] = (
-    "review-report-detail-v7"
+    "review-report-detail-v9"
 )
 
 # A degraded value with nothing proposed beside it is the current one (#1283).
@@ -248,6 +258,12 @@ CoverReadObservation = tuple[tuple[str, str], frozenset[tuple[str, str, str, str
 
 if TYPE_CHECKING:
     from mechanical_librarian.application.duplicate_works import DuplicateCandidates
+    from mechanical_librarian.application.name_variants import (
+        NameGroupsPage,
+        NameRole,
+        NameVariantCount,
+        NameWorksPage,
+    )
     from mechanical_librarian.application.review_covers import (
         CalibrationRow,
         CoverKey,
@@ -339,6 +355,9 @@ class CurrentReviewCaseSnapshot:
     # choice that only trims or extends (#1253), a populated subjective value
     # a fill-only option keeps, and tags while their option is off (#1310).
     settled_choice_destinations: tuple[str, ...] = ()
+    # Each field an offer rule offers without asking, and the rule, as the
+    # persisted field facts state it (#2252).
+    offer_rules: tuple[tuple[str, OfferRule], ...] = ()
     # The destinations the case's evaluated policy keeps, read live through
     # the same predicate: tags while their option is off, and a floor-passing
     # subjective value a fill-only option keeps. A fill's fact is always
@@ -410,6 +429,11 @@ class CurrentReviewCaseSnapshot:
     # This case's owner decisions a completed Resume took back: they no
     # longer decide their field, and keep only a recorded line (D3).
     covered_decision_ids: tuple[str, ...] = ()
+    # Fields whose value changed in Audiobookshelf since the product last
+    # left it and that no answer has replaced: Automatic decides nothing for
+    # them, and they are asked where the case offers a decision (ADR-0085,
+    # Amendment 7).
+    library_edit_destinations: tuple[str, ...] = ()
     # Each pin on the record: its destination, whether it is in force here,
     # and the pinned case's target field as JSON (ADR-0085, Amendment 2).
     pins: tuple[tuple[str, bool, str], ...] = ()
@@ -819,11 +843,28 @@ class ReviewLibraryStore(Protocol):
         *,
         before: CoverKey | None = None,
         search: str | None = None,
+        show: int | str | None = None,
     ) -> CoverPageSnapshot: ...
     def read_switch_cover_previews(self, plan_id: str) -> frozenset[str]: ...
     def read_earlier_cover_choice_preview(self, review_case_id: str) -> str | None: ...
+    def read_history_cover_choice(
+        self, review_case_id: str, consideration_id: str, decision_id: str
+    ) -> tuple[str, str, str] | None: ...
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]: ...
     def read_duplicate_candidates(self) -> DuplicateCandidates: ...
+    def read_name_variant_counts(self) -> tuple[NameVariantCount, ...]: ...
+    def read_name_groups(
+        self, connection: str, library: str, role: NameRole, limit: int, offset: int
+    ) -> NameGroupsPage: ...
+    def read_name_works(
+        self,
+        connection: str,
+        library: str,
+        role: NameRole,
+        form_digest: str,
+        limit: int,
+        offset: int,
+    ) -> NameWorksPage: ...
 
 
 class HumanDecisionStore(CurrentReviewCaseStore, Protocol):
@@ -1492,6 +1533,9 @@ def _classify_field(
     # A description every source repeats offers its choices only beside
     # description advice (`_field`): optional, never attention (#1905).
     repeated = preserved_description(proposal) and bool(actions)
+    # A choice no offered value answers is optional too: neither the choice
+    # nor an abstention asks about it, while a pause still does (#2252).
+    offer = dict(snapshot.offer_rules).get(destination)
     # The measured stage's decision over a current comparison: a suggested
     # switch is optional work, never attention, and a hold (a title naming
     # another book, or a current cover whose sources do) asks (#1363 S9,
@@ -1533,6 +1577,7 @@ def _classify_field(
             (
                 destination in snapshot.asked_again_destinations
                 or destination in snapshot.withdrawn_destinations
+                or destination in snapshot.library_edit_destinations
             )
             and bool(actions)
         )
@@ -1546,6 +1591,7 @@ def _classify_field(
                     policy_attention_destinations=snapshot.policy_attention_destinations,
                     settled_choice_destinations=snapshot.settled_choice_destinations,
                     cover_suggested=cover_optional,
+                    offer_rule=offer,
                 )
             )
             or (
@@ -1565,7 +1611,9 @@ def _classify_field(
             else "abstention"
             # A repeated description is optional, never attention, so neither
             # an abstention nor a pause asks about it (#1905).
-            if destination in snapshot.shadow_abstention_destinations and not repeated
+            if destination in snapshot.shadow_abstention_destinations
+            and not repeated
+            and offer is None
             else None
             if automatic_decision is None
             else str(automatic_decision["outcome"])
@@ -1599,7 +1647,10 @@ def _classify_field(
                 actions,
                 cover_admits=cover_admits,
                 cover_preparation_available=cover_preparation_available,
-                optional=policy_settled or single_source or cover_optional,
+                optional=policy_settled
+                or single_source
+                or cover_optional
+                or offer is not None,
             )
         ),
         changeable=bool(actions) or owner_entry,
@@ -1611,6 +1662,7 @@ def _classify_field(
         kept_by_fill_policy=policy_settled and destination != "tags",
         kept_by_tags_off=policy_settled and destination == "tags",
         single_source=single_source,
+        offer_rule=_offer_reason(context, proposal, offer),
         pin=pin,
         repeated_description=repeated,
         # The record's earlier answer holds the field against Automatic and
@@ -1934,6 +1986,46 @@ def _cover_taste_suggestion(
     }
 
 
+def history_cover_choice(
+    candidates: Iterable[Mapping[str, object]],
+    kind: object,
+    outcome: object,
+    artifact_id: object,
+    automatic_reference: str | None,
+) -> str | None:
+    """The preview digest of the cover a History entry chose or kept, or None.
+
+    History and its picture route both ask this, so an entry names a picture
+    exactly when the route serves one (#2276). An owner accept shows the
+    candidate it chose, an owner keep the cover it kept, and an automatic
+    choice (`automatic_reference` set) the candidate its decision names.
+    Every other kind, a kind its decision disagrees with, no single match, a
+    candidate with no preview and a retained original show nothing.
+    """
+    if automatic_reference is not None:
+        matches = [
+            item
+            for item in candidates
+            if kind == "selected"
+            and item.get("reference") == automatic_reference
+            and item.get("artifact_id") == artifact_id
+        ]
+    elif kind == "selected" and outcome == "accept" and type(artifact_id) is str:
+        matches = [
+            item for item in candidates if item.get("artifact_id") == artifact_id
+        ]
+    elif kind == "kept_incumbent" and outcome == "keep_current":
+        matches = [item for item in candidates if item.get("incumbent") is True]
+    else:
+        return None
+    if len(matches) != 1 or matches[0].get("candidate_kind") == "retained":
+        return None
+    preview = matches[0].get("preview_sha256")
+    return (
+        preview if type(preview) is str and _PREVIEW_DIGEST.fullmatch(preview) else None
+    )
+
+
 class InspectCurrentReviewCase:
     def __init__(
         self,
@@ -2116,6 +2208,7 @@ class InspectCurrentReviewCase:
                 # it is derived from the same retained report the fields above
                 # were read from, never from a second source.
                 "media_health": _media_health(report),
+                "sidecars_set_aside": _sidecars_set_aside(report),
                 "recording_identity_basis": recording_identity_basis(report),
                 "recording_admission_basis": recording_admission_basis(report),
                 "audiobook_review_scope": audiobook_review_scope(report),
@@ -2522,6 +2615,7 @@ class InspectCurrentReviewCase:
             # The fields Book matching's level offer substitutes: the offer
             # `_read` composed and validated from this snapshot (#1355).
             substituted = level_offer_destinations(snapshot.level_offer_document)
+            offered_without_asking = {name for name, _ in snapshot.offer_rules}
             policy = ResolvedMetadataPolicy.from_data(
                 json.loads(snapshot.resolved_policy_document)
             )
@@ -2574,6 +2668,11 @@ class InspectCurrentReviewCase:
                     and advice["selected_advice"].get("current") is True
                 ):
                     continue
+                # A value changed in Audiobookshelf holds the field whatever
+                # Automatic would choose (ADR-0085, Amendment 7).
+                if destination in snapshot.library_edit_destinations:
+                    field["automatic_withheld_reason"] = LIBRARY_EDIT_HELD_TEXT
+                    continue
                 if outcome is not None and outcome.disposition not in {
                     "abstention",
                     "conflict",
@@ -2588,6 +2687,15 @@ class InspectCurrentReviewCase:
                     destination in substituted
                     and field["manual_required"] is True
                     and field["decision_actions"]
+                ):
+                    continue
+                # A field an offer rule names gives its one reason why it
+                # does not ask; why Automatic withheld a value would repeat it
+                # or contradict it (#2252). A paused field still asks, so it
+                # keeps the line.
+                if (
+                    destination in offered_without_asking
+                    and field["classification"] == "owner_choosable"
                 ):
                     continue
                 withheld, field["automatic_withheld_condition"] = _automatic_withheld(
@@ -2717,6 +2825,9 @@ class InspectCurrentReviewCase:
             ],
         ] = {}
         decisions: dict[str, dict[str, object]] = {}
+        # Each cover decision's owner outcome, artifact and automatic
+        # candidate, which pick the picture its History entry shows (#2276).
+        cover_choices: dict[str, tuple[str | None, object, str | None]] = {}
         for document in snapshot.decision_documents:
             if (
                 json.loads(document).get("schema_version")
@@ -2730,9 +2841,15 @@ class InspectCurrentReviewCase:
                 destination = automatic["destination"]
                 assert type(decision_id) is str
                 decisions[decision_id] = automatic
-                if destination == "cover":
-                    continue
                 historical_decision = parse_automatic_authority(document)
+                if destination == "cover":
+                    if type(historical_decision) is CoverAutomaticDecision:
+                        cover_choices[decision_id] = (
+                            None,
+                            historical_decision.artifact_id,
+                            historical_decision.candidate_reference,
+                        )
+                    continue
                 if (
                     historical_decision.review_case_id != case.review_case_id
                     or historical_decision.report_id != case.report_id
@@ -2797,6 +2914,12 @@ class InspectCurrentReviewCase:
             except HumanDecisionError:
                 continue
             decisions[decision.decision_id] = _decision_projection(decision)
+            if decision.destination == "cover":
+                cover_choices[decision.decision_id] = (
+                    decision.outcome,
+                    (decision.selected_value or {}).get("value"),
+                    None,
+                )
         history_items = []
         for raw in snapshot.history:
             item = dict(raw)
@@ -2838,23 +2961,9 @@ class InspectCurrentReviewCase:
                 if selected_formatted is not None:
                     item["selected_formatted"] = selected_formatted
             history_items.append(item)
-        cover_history = []
-        for raw in snapshot.cover_history:
-            item = dict(raw)
-            consideration_document = item.pop("consideration_document", None)
-            if (
-                type(consideration_document) is not str
-                or self._cover_considerations is None
-            ):
-                raise ReviewWebError("history")
-            item["consideration"] = self._cover_considerations.project_historical(
-                consideration_document
-            )
-            decision_id = item.get("decision_id")
-            item["decision"] = (
-                decisions.get(decision_id) if type(decision_id) is str else None
-            )
-            cover_history.append(item)
+        cover_history = self._cover_history(
+            review_case_id, snapshot, decisions, cover_choices
+        )
         items = sorted(
             (*history_items, *cover_history),
             key=lambda item: int(cast(int, item.get("occurred_at", 0))),
@@ -2866,6 +2975,57 @@ class InspectCurrentReviewCase:
             "review_case_id": review_case_id,
             "schema_version": REVIEW_CASE_HISTORY_SCHEMA,
         }
+
+    def _cover_history(
+        self,
+        review_case_id: str,
+        snapshot: CurrentReviewCaseSnapshot,
+        decisions: Mapping[str, dict[str, object]],
+        cover_choices: Mapping[str, tuple[str | None, object, str | None]],
+    ) -> list[dict[str, object]]:
+        """History's cover comparison entries, each with its decision and the
+        picture of the cover it chose or kept, which the History route serves
+        by the same rule (#2276)."""
+        cover_history = []
+        for raw in snapshot.cover_history:
+            item = dict(raw)
+            consideration_document = item.pop("consideration_document", None)
+            if (
+                type(consideration_document) is not str
+                or self._cover_considerations is None
+            ):
+                raise ReviewWebError("history")
+            consideration = self._cover_considerations.project_historical(
+                consideration_document
+            )
+            item["consideration"] = consideration
+            decision_id = item.get("decision_id")
+            item["decision"] = (
+                decisions.get(decision_id) if type(decision_id) is str else None
+            )
+            choice = (
+                cover_choices.get(decision_id) if type(decision_id) is str else None
+            )
+            item["picture_url"] = (
+                "/api/v1/covers/history-choice?"
+                + urlencode(
+                    {
+                        "case": review_case_id,
+                        "consideration": item.get("consideration_id"),
+                        "decision": decision_id,
+                    }
+                )
+                if choice is not None
+                and history_cover_choice(
+                    cast("list[dict[str, object]]", consideration["candidates"]),
+                    item.get("kind"),
+                    *choice,
+                )
+                is not None
+                else None
+            )
+            cover_history.append(item)
+        return cover_history
 
 
 class RecordHumanDecision:
@@ -3637,6 +3797,32 @@ def _media_health(recorded: MetadataReport) -> list[dict[str, object]]:
     return [value.to_data() for value in derive_audio_health(recorded)]
 
 
+def _sidecars_set_aside(recorded: MetadataReport) -> list[dict[str, object]]:
+    """Name the files beside the audio that were set aside, and why (#1795).
+
+    Read from the report's sidecar manifest, beside `_media_health` on both
+    surfaces: one entry per refusal in declaration order, its files in
+    manifest (name) order, and one entry per disputed field, in field order,
+    for the files that disagreed on it.  What was echoed, read as shadow, or
+    found behind a byte-order mark withheld nothing the owner has to know.
+    """
+    sidecars = () if recorded.audio is None else recorded.audio.sidecars
+    entries: list[dict[str, object]] = []
+    for code in AudioSidecarRefusal:
+        if code is AudioSidecarRefusal.SIDECARS_DISAGREE:
+            for field in AudioInspectionField:
+                files = [entry.name for entry in sidecars if field in entry.disputed]
+                if files:
+                    entries.append(
+                        {"code": code.value, "field": field.value, "files": files}
+                    )
+            continue
+        files = [entry.name for entry in sidecars if code in entry.refusals]
+        if files:
+            entries.append({"code": code.value, "field": None, "files": files})
+    return entries
+
+
 def _report_detail(
     report: dict[str, object], recorded: MetadataReport
 ) -> dict[str, object]:
@@ -3721,6 +3907,7 @@ def _report_detail(
         # retains rather than persisted, so the section exists for every report
         # already published and nothing was rebuilt to obtain it.
         "media_health": _media_health(recorded),
+        "sidecars_set_aside": _sidecars_set_aside(recorded),
         "recording_identity_basis": recording_identity_basis(recorded),
         "recording_admission_basis": recording_admission_basis(recorded),
         "audiobook_review_scope": audiobook_review_scope(recorded),
@@ -3803,7 +3990,7 @@ def _report_title(report: dict[str, object]) -> str:
 # value it disagrees with is not offered, such as one in another language
 # (#1497).
 _UNOFFERED_DISSENT_TEXT = (
-    "Another source gave a value that isn\u2019t offered here. "
+    "Another source gave a value that is not offered here. "
     "Choose whether to use this one."
 )
 
@@ -3852,6 +4039,13 @@ def _withheld_by_owner_band(
     )
 
 
+# Why Automatic leaves a field whose value changed in Audiobookshelf since
+# the product last set it (ADR-0085, Amendment 7).
+LIBRARY_EDIT_HELD_TEXT = (
+    "This value was changed in Audiobookshelf, so it is left to you."
+)
+
+
 def _automatic_withheld(
     field: Mapping[str, Any],
     outcome: ShadowFieldOutcome | None,
@@ -3870,7 +4064,7 @@ def _automatic_withheld(
     if owner_band:
         message = _OWNER_BAND_TEXT
     elif outcome is None:
-        message = "No recorded automatic evaluation is available for this field."
+        message = "Automatic has no record for this field."
     elif (
         destination == "language"
         and "language_display_name" in field.get("notices", ())
@@ -3890,6 +4084,13 @@ def _automatic_withheld(
         field
     ):
         message, condition = _UNOFFERED_DISSENT_TEXT, "competing_evidence"
+    elif outcome.reason_code == "evidence_sufficiency_manual" and (
+        "competing_evidence" in field.get("notices", ())
+    ):
+        # The field's own note already says the sources disagree, so the
+        # header leaves it to that note rather than say no reason is known
+        # (#2321).
+        message = None
     else:
         message = AUTOMATIC_REFUSAL_TEXT.get(
             outcome.reason_code,
@@ -4936,6 +5137,38 @@ def _kept_cover(proposal: dict[str, object]) -> bool:
     return proposal["destination"] == "cover" and "current_cover_verified" in reasons
 
 
+def _offer_reason(
+    context: _ReviewCaseReadContext,
+    proposal: dict[str, object],
+    offer: OfferRule | None,
+) -> OfferReason | None:
+    """The sentence an offer rule's field reads by (#2252).
+
+    The facts store a one-source subtitle that only restates the series as
+    `subtitle_single_source`, because they read no report; the page holds the
+    case's report and proposal set, so it says which, by the same test the
+    automatic subtitle guard reads (`subtitle_restates_series`).
+    """
+    if offer != "subtitle_single_source":
+        return offer
+    result = proposal["result"]
+    assert type(result) is dict
+    alternatives = result["alternatives"]
+    assert type(alternatives) is list
+    values = [
+        alternative["value"].get("value")
+        for alternative in alternatives
+        if alternative["assessment"] != "preserves_target"
+        and type(alternative["value"]) is dict
+    ]
+    if len(values) == 1 and subtitle_restates_series(
+        values[0],
+        case_series_names(context.report, context.case.proposal_set),
+    ):
+        return "subtitle_restates_series"
+    return offer
+
+
 def _single_source_choice(proposal: dict[str, object]) -> bool:
     """One uncorroborated source proposes the only alternative (#1310).
 
@@ -4966,6 +5199,7 @@ def _needs_attention(
     policy_attention_destinations: tuple[str, ...] = (),
     settled_choice_destinations: tuple[str, ...] = (),
     cover_suggested: bool = False,
+    offer_rule: OfferRule | None = None,
 ) -> bool:
     """Whether one proposal is the owner's to answer rather than settled.
 
@@ -4979,7 +5213,10 @@ def _needs_attention(
     a populated subjective value a fill-only option keeps and tags while their
     option is off; the facts read those options, so the detail passes their
     settled destinations (#1310). A value only one uncorroborated source
-    proposes is not queued either (#1310).
+    proposes is not queued either (#1310), nor is a choice an offer rule
+    names, as its facts read it; a subtitle that only repeats the title also
+    leaves the title, subtitle and series combination's manual review
+    (#2252, ADR-0097).
     """
     result = proposal["result"]
     assert type(result) is dict
@@ -4995,10 +5232,22 @@ def _needs_attention(
             and not _single_source_choice(proposal)
             and proposal["destination"] not in settled_choice_destinations
             and not cover_suggested
+            and offer_rule is None
         )
-        or proposal["manual_required"] is True
-        or "no_safe_bibliographic_combination" in reasons
+        or (
+            (
+                proposal["manual_required"] is True
+                or "no_safe_bibliographic_combination" in reasons
+            )
+            and offer_rule != "subtitle_repeats_title"
+        )
     )
+
+
+def library_work_id(connection: str, library: str, item: str) -> str:
+    """The id a Library row names its work by, which a Library search opens."""
+    material = f"review-library-work-v1\0{connection}\0{library}\0{item}"
+    return "library_work_" + hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
 def _report_authors(target: TargetFacts) -> list[str]:
@@ -5029,7 +5278,7 @@ _NON_LIMITING_PROVIDER_STATUSES = frozenset(
 _PROVIDER_OUTCOME_REASONS: dict[str, str] = {
     "candidates": "Returned possible matches to compare.",
     "no_match": "Returned no matching metadata.",
-    "disabled": "Not enabled, so this source was never asked.",
+    "disabled": "Turned off, so this source was never asked.",
     "insufficient_input": "This work lacks the identifiers this source needs.",
     "authentication": (
         "Nothing was recorded from it. Check it in Settings → Metadata sources."
@@ -5129,7 +5378,7 @@ def _provider_outcomes(lanes: tuple[ProviderLaneFacts, ...]) -> list[dict[str, o
             else _COMPANION_ISBN_REASONS[lane.status]
             if lane.companion_isbn and lane.status in _COMPANION_ISBN_REASONS
             else _PROVIDER_OUTCOME_REASONS.get(
-                lane.status, "Ended in a way this version cannot name."
+                lane.status, "Ended, and no more detail can be shown."
             ),
             # Its own status, so Sources never labels it unavailable (#1498).
             "status": "adapter_fault" if lane.adapter_fault else lane.status,
@@ -5171,7 +5420,7 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Check it in Settings → Metadata sources, then scan this library again.",
     ),
     "stale": (
-        "The book changed while it was being prepared.",
+        "This work changed while it was being prepared.",
         "Mechanical Librarian will prepare its current version automatically.",
     ),
     "transient": ("Preparation stopped after three tries.", _SCAN_AGAIN),
@@ -5185,7 +5434,7 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Mechanical Librarian will prepare its current version automatically.",
     ),
     "persistence": (
-        "Mechanical Librarian could not save its progress on this book.",
+        "Mechanical Librarian could not save its progress on this work.",
         _SCAN_AGAIN,
     ),
     "unsupported_media": (
@@ -5193,7 +5442,7 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Replace it with a supported file, then scan this library again.",
     ),
     "unreadable_media": (
-        "A file of this book could not be read.",
+        "One of this work’s files could not be read.",
         "Replace it with a readable copy, then scan this library again.",
     ),
     "parser_refused": (
@@ -5201,15 +5450,15 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
         "Replace the file, then scan this library again.",
     ),
     "multi_file_budget_exceeded": (
-        "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one book.",
+        "This audiobook has more files, audio or tag text than Mechanical Librarian reads as one work.",
         "Use fewer or smaller files, or shorten their tags, then scan this library again.",
     ),
     "missing_required_input": (
-        "Something this book needs for preparation is missing.",
-        "Check the book’s files in Audiobookshelf, then scan this library again.",
+        "Something this work needs for preparation is missing.",
+        "Check this work’s files in Audiobookshelf, then scan this library again.",
     ),
     "malformed_retained_data": (
-        "Saved preparation data for this book could not be read.",
+        "Saved preparation data for this work could not be read.",
         _NO_LIBRARY_STEP,
     ),
     "internal_failure": (
@@ -5218,17 +5467,16 @@ _TERMINAL_PREPARATION_GUIDANCE: dict[str, tuple[str, str]] = {
     ),
     # #2013: Audiobookshelf listed the book but could not give it usably.
     "item_no_media": (
-        "Audiobookshelf has no audio or ebook file for this book.",
+        "Audiobookshelf has no audio or ebook file for this work.",
         "Add its file in Audiobookshelf, then scan this library again.",
     ),
     "item_unreadable": (
-        "Mechanical Librarian could not read this book’s details from Audiobookshelf.",
-        "Check this book in Audiobookshelf, then scan this library again.",
+        "Mechanical Librarian could not read this work’s details from Audiobookshelf.",
+        "Check this work in Audiobookshelf, then scan this library again.",
     ),
     "item_oversized": (
-        "This book’s details from Audiobookshelf are over the Audiobookshelf "
-        "response limit.",
-        "Raise it in Settings → Background work, or check this book in "
+        "This work’s details are over the Audiobookshelf response limit.",
+        "Raise it in Settings → Background work, or check this work in "
         "Audiobookshelf, then scan this library again.",
     ),
     "unknown": (
@@ -5684,11 +5932,9 @@ def _library_item(
             }
         )
     )
-    material = (
-        f"review-library-work-v1\0{report.target.connection}\0"
-        f"{report.target.library}\0{report.target.item}"
+    work_id = library_work_id(
+        report.target.connection, report.target.library, report.target.item
     )
-    work_id = "library_work_" + hashlib.sha256(material.encode("utf-8")).hexdigest()
     current_attention_count = (
         len(attention) if attention_count is None else attention_count
     )

@@ -77,9 +77,12 @@ class _Pacer:
     def __init__(self) -> None:
         self.waits = 0
 
-    def wait(self, deadline: float | None) -> bool:
+    def wait(self, deadline: float | None, *, cost: int = 1) -> bool:
         self.waits += 1
         return True
+
+    def clear_retry_after(self, kind: str | None = None) -> None:
+        self.cleared = kind
 
 
 def _store(tmp_path: Path) -> SQLiteProviderResponseStore:

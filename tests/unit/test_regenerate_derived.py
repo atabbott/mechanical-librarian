@@ -26,7 +26,14 @@ from typing import Any
 
 import pytest
 
-from mechanical_librarian.adapters.persistence import regeneration, schema
+from mechanical_librarian.adapters.persistence import (
+    ledger_migrations,
+    regeneration,
+    schema,
+)
+from mechanical_librarian.adapters.persistence.ledger_migrations import (
+    LedgerMigration,
+)
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
 from mechanical_librarian.adapters.persistence.regeneration import (
     SQLiteRegenerationStore,
@@ -35,6 +42,7 @@ from mechanical_librarian.application.metadata_policy import PolicyContentionErr
 from mechanical_librarian.application.metadata_report import (
     DerivedIndexUpdateRequired,
     DerivedRegenerationRequired,
+    LedgerAltered,
     LedgerFromNewerBuild,
     LedgerRebuildRequired,
     MetadataReportError,
@@ -46,7 +54,10 @@ from mechanical_librarian.application.regenerate_derived import (
     LibraryReport,
     Outcome,
     Reason,
+    ResetPending,
+    Waiting,
     regenerate_derived,
+    upgrade_on_start,
 )
 from mechanical_librarian.application.review_pipeline import (
     ReviewPreparationSupervisor,
@@ -69,6 +80,7 @@ from tests.support.owner_values import OwnerStore
 from tests.support.prepared_library import accept, prepared, regenerate
 from tests.support.set_aside import SET_ASIDE_ORDER, set_aside_of_each_kind
 from tests.unit.test_field_effects import audiobook_pair  # noqa: F401  # reason: a fixture, used by name.
+from tests.unit.test_ledger_fixture import _copy
 
 GENRES = {"kind": "list", "value": ["Fantasy"]}
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "derived" / "pre-cutover-mutated.sql"
@@ -375,16 +387,16 @@ def test_an_earlier_ledger_the_chain_does_not_reach_needs_a_clean_rebuild(
 
 def test_an_altered_ledger_object_refuses_with_its_own_line(tmp_path: Path) -> None:
     """Refused before anything else, as startup refuses it (S1 precedence),
-    but in the command's own words (copy R10), never startup's internal
-    text."""
+    in the command's own words (copy R10), which a start prints too for the
+    same case (#2379)."""
     path = _fresh(tmp_path / "data")
     rewrite(path, "ALTER TABLE owner_links ADD COLUMN planted TEXT")
-    with pytest.raises(MetadataReportError) as startup:
+    with pytest.raises(LedgerAltered) as startup:
         open_repository(path, create=False)
     _, lines, outcome = _refuses_unchanged(path)
     assert outcome.refusal is regeneration.Refusal.LEDGER_ALTERED
     assert lines == [cli.REFUSALS[regeneration.Refusal.LEDGER_ALTERED]]
-    assert str(startup.value) not in lines[0]
+    assert lines == [str(startup.value)]
 
 
 def test_a_ledger_row_its_check_refuses_is_not_admitted(tmp_path: Path) -> None:
@@ -1101,6 +1113,8 @@ def test_a_plain_index_difference_is_updated_in_place(
         "CREATE INDEX planted ON human_decisions(destination)",
         "CREATE INDEX planted ON review_cases(report_id,review_case_id); "
         "CREATE UNIQUE INDEX planted_unique ON review_cases(review_case_id,report_id)",
+        f"UPDATE ledger_meta SET derived_version={schema.DERIVED_VERSION + 1}",
+        "UPDATE ledger_meta SET derived_schema_digest='" + "0" * 64 + "'",
     ],
     ids=[
         "derived_table",
@@ -1109,6 +1123,8 @@ def test_a_plain_index_difference_is_updated_in_place(
         "unique_index",
         "ledger_table_index",
         "planted_unique_beside_plain",
+        "another_derived_version",
+        "another_derived_schema",
     ],
 )
 def test_only_a_plain_index_difference_is_updated_in_place(
@@ -1125,6 +1141,24 @@ def test_only_a_plain_index_difference_is_updated_in_place(
     )
     status, lines, outcome = _run(path)
     assert (status, outcome.kind, lines[-1]) == (0, "regenerated", cli.REGENERATED)
+    assert _regenerations(path) == 1
+    assert opens(path)
+
+
+def test_a_pending_migration_beside_a_plain_index_difference_still_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An earlier ledger whose only visible difference is a plain index is
+    migrated and regenerated, not updated in place."""
+    path = _fresh(tmp_path / "data")
+    _change(path, _PLAIN_ONLY)
+    chain(monkeypatch, identity(_FORMAT), current=_FORMAT + 1)
+    status, lines, outcome = _run(path)
+    assert (status, outcome.kind, lines[-1]) == (0, "regenerated", cli.REGENERATED)
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute(
+            "SELECT ledger_format_version FROM ledger_meta"
+        ).fetchone() == (_FORMAT + 1,)
     assert _regenerations(path) == 1
     assert opens(path)
 
@@ -1910,7 +1944,8 @@ def test_the_waiting_items_render_grouped_with_their_action_last() -> None:
 class _Session:
     """A session that admits a database of another build and records what
     the run wrote. `plain_only` makes its only difference plain indexes,
-    whose update reports `updated` tables, or None for a full volume."""
+    whose update reports `updated` tables, or None for a full volume;
+    `space` is the bytes free and needed the run reads after admission."""
 
     def __init__(
         self,
@@ -1918,11 +1953,13 @@ class _Session:
         *,
         plain_only: bool = False,
         updated: int | None = 1,
+        space: tuple[int, int] = (1, 0),
     ) -> None:
         self.inspection = inspection
         self.written: list[str] = []
         self.plain_only = plain_only
         self.updated = updated
+        self.space = space
 
     def up_to_date(self) -> bool:
         return False
@@ -1935,7 +1972,7 @@ class _Session:
         return self.updated
 
     def free_space(self) -> tuple[int, int]:
-        return 1, 0
+        return self.space
 
     def store_libraries(self) -> None:
         return None
@@ -2030,6 +2067,55 @@ def test_the_decision_rule(
         assert session.written == []
     if kind == "report":
         assert outcome.reports == (report,)
+
+
+@pytest.mark.parametrize(
+    ("retirable", "space", "expected", "line"),
+    [
+        (
+            (),
+            (5_000_000, 9_000_000),
+            Outcome("no_space", free=5_000_000, needed=9_000_000, backup_held=True),
+            cli.NO_SPACE.format(free=cli._size(5_000_000), needed=cli._size(9_000_000))
+            + " "
+            + cli.NO_SPACE_HELD,
+        ),
+        (
+            (_RESUME,),
+            (1, 0),
+            Outcome(
+                "report", items=(_RESUME,), reports=(_ONLY_LIST_1,), backup_held=True
+            ),
+            cli.REPLACES,
+        ),
+        (
+            (),
+            (1, 0),
+            Outcome("regenerated", reports=(_ONLY_LIST_1,), backup_held=True),
+            cli.REPLACED,
+        ),
+    ],
+    ids=["short_after_admission", "report", "regenerated"],
+)
+def test_each_outcome_names_the_restore_point_the_run_replaces(
+    retirable: tuple[BlockingItem, ...],
+    space: tuple[int, int],
+    expected: Outcome,
+    line: str,
+) -> None:
+    """A volume short once admitted, the report and a run that went ahead
+    each carry what the run read, the restore point already held included,
+    and say it; a short volume writes nothing."""
+    session = _Session(Inspection(retirable, (_ONLY_LIST_1,), True), space=space)
+    outcome = regenerate_derived(
+        _Store(session), retire_pending=False, configuration=_store_mode
+    )
+    assert outcome == expected
+    lines: list[str] = []
+    cli.render(outcome, lines.append)
+    assert line + "\n" in lines
+    if expected.kind != "regenerated":
+        assert session.written == []
 
 
 @pytest.mark.parametrize(
@@ -3127,3 +3213,296 @@ def test_a_report_whose_release_fails_prints_failed_and_shows_again(
     assert _command() == 1
     assert capsys.readouterr().out.endswith(cli.GO_AHEAD + "\n")
     assert _aliases(path) == []
+
+
+# --- A commit whose last step fails (crash finding C) ---------------------------
+
+# How the session's `COMMIT` fails: before it saves anything, with the
+# transaction still open for the run's own ROLLBACK (SQLite itself would
+# already have rolled it back); once it has written the database, unable to
+# delete the journal, which a later read then finds hot and rolls back, as
+# SQLite does when that delete fails; or after the change is saved and the
+# journal is gone. With the journal left, the read after it can fail too,
+# so the rollback it starts may not finish (second review of #2416).
+_BEFORE, _JOURNAL_LEFT, _SAVED = "before", "journal_left", "saved"
+_REREAD_FAILS = "reread_fails"
+
+
+class _CommitFails:
+    """The session's connection, whose first `COMMIT` raises SQLite's I/O
+    error as `failure` says."""
+
+    def __init__(
+        self, connection: sqlite3.Connection, journal: Path, failure: str
+    ) -> None:
+        self._connection = connection
+        self._journal = journal
+        self._failure = failure
+        self.failed = False
+        self.reread = False
+
+    def execute(self, statement: str, *parameters: Any) -> sqlite3.Cursor:
+        if statement == "COMMIT" and not self.failed:
+            self.failed = True
+            if self._failure in {_JOURNAL_LEFT, _REREAD_FAILS}:
+                # A second name keeps the journal through the commit's delete.
+                kept = self._journal.with_name(self._journal.name + "-kept")
+                os.link(self._journal, kept)
+                self._connection.execute(statement)
+                os.rename(kept, self._journal)
+            elif self._failure == _SAVED:
+                self._connection.execute(statement)
+            raise sqlite3.OperationalError("disk I/O error")
+        if self._failure == _REREAD_FAILS and self.failed and not self.reread:
+            # The read that would roll the hot journal back fails before it
+            # writes a page; a real one can fail part way through.
+            self.reread = True
+            raise sqlite3.OperationalError("disk I/O error")
+        return self._connection.execute(statement, *parameters)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connection, name)
+
+
+def _commit_fails(monkeypatch: pytest.MonkeyPatch, failure: str) -> list[_CommitFails]:
+    """Each admitted session's first `COMMIT` fails as `failure` says."""
+    admit = SQLiteRegenerationStore.admit
+    wrapped: list[_CommitFails] = []
+
+    def failing(store: SQLiteRegenerationStore) -> Any:
+        session = admit(store)
+        alias = session._binding.alias_path
+        journal = store._database.parent / f"{alias.name}-journal"
+        wrapped.append(_CommitFails(session._connection, journal, failure))
+        session._connection = wrapped[-1]  # type: ignore[assignment]
+        return session
+
+    monkeypatch.setattr(SQLiteRegenerationStore, "admit", failing)
+    return wrapped
+
+
+def _needs(path: Path, change: str | None) -> None:
+    if change is None:
+        _another_build(path)
+    else:
+        _change(path, change)
+
+
+_RUNS = pytest.mark.parametrize(
+    ("change", "line"),
+    [(_PLAIN_ONLY, cli.INDEXES_UPDATED), (None, cli.REGENERATED)],
+    ids=["index_update", "regeneration"],
+)
+
+
+@_RUNS
+@pytest.mark.parametrize(
+    "failure", [_BEFORE, _JOURNAL_LEFT], ids=[_BEFORE, _JOURNAL_LEFT]
+)
+def test_a_commit_whose_change_is_not_kept_says_the_database_is_unchanged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: str | None,
+    line: str,
+    failure: str,
+) -> None:
+    """A commit that could not delete its journal has written the database,
+    and the run said it was unchanged while the file kept the change (crash
+    finding C). The run now reads the database again, which rolls the
+    journal back, so what it says is true; the next run does the work."""
+    path = _fresh(tmp_path / "data")
+    _needs(path, change)
+    before = _sha(path)
+    _contained(path, monkeypatch)
+    with monkeypatch.context() as patched:
+        wrapped = _commit_fails(patched, failure)
+        assert _command() == 1
+    (connection,) = wrapped
+    assert connection.failed
+    printed = capsys.readouterr()
+    assert printed.out == cli.REFUSALS[regeneration.Refusal.ROLLED_BACK] + "\n"
+    assert "Traceback" not in printed.err
+    assert _sha(path) == before
+    assert not list(path.parent.glob(".metadata-report-*"))
+    assert _command() == 0
+    assert line + "\n" in capsys.readouterr().out
+
+
+@_RUNS
+def test_a_commit_that_fails_after_its_change_is_saved_says_it_was_saved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: str | None,
+    line: str,
+) -> None:
+    """The change is saved, so "the database is unchanged" would be false:
+    the run's own line, the one that says it could not finish closing, and
+    exit 0, as `upgrades.md` says of a saved run; the next run has nothing
+    to do."""
+    path = _fresh(tmp_path / "data")
+    _needs(path, change)
+    before = _sha(path)
+    _contained(path, monkeypatch)
+    with monkeypatch.context() as patched:
+        wrapped = _commit_fails(patched, _SAVED)
+        assert _command() == 0
+    (connection,) = wrapped
+    assert connection.failed
+    printed = capsys.readouterr()
+    assert printed.out == line + "\n" + cli.NOT_CLOSED + "\n"
+    assert "Traceback" not in printed.err
+    assert _sha(path) != before
+    assert opens(path)
+    assert _command() == 0
+    assert capsys.readouterr().out == cli.NOTHING_TO_DO + "\n"
+
+
+@pytest.mark.parametrize(
+    ("failure", "waits"),
+    [(_JOURNAL_LEFT, True), (_SAVED, False)],
+    ids=[_JOURNAL_LEFT, _SAVED],
+)
+def test_a_start_whose_commit_fails_waits_only_if_nothing_was_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, waits: bool
+) -> None:
+    """The waiting page says nothing was changed, so the start shows it only
+    when that is true; with the change saved it goes on to serve. Either
+    way the next run finds the database current or brings it there."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    before = _sha(path)
+    with monkeypatch.context() as patched:
+        wrapped = _commit_fails(patched, failure)
+        waiting = upgrade_on_start(
+            SQLiteRegenerationStore(path, lambda: 1_700_000_000),
+            configuration=_store_mode,
+            grace_seconds=0,
+        )
+    (connection,) = wrapped
+    assert connection.failed
+    assert (waiting, _sha(path) == before) == (
+        (Waiting.STOPPED, True) if waits else (None, False)
+    )
+    assert _run(path, retire_pending=True)[2].kind == (
+        "regenerated" if waits else "nothing_to_do"
+    )
+    assert opens(path)
+
+
+def test_a_rollback_that_could_not_finish_is_finished_by_the_next_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The commit leaves its journal and the read that would roll it back
+    fails too. Deleting that journal at close left the file with the change,
+    or half rolled back, while the run said it was unchanged (second review
+    of #2416). The journal is kept with its alias, an ordinary open refuses
+    the folder, and the next run rolls it back before anything else, so the
+    database is the one the run said it kept; then it does the work."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    before = _sha(path)
+    _contained(path, monkeypatch)
+    with monkeypatch.context() as patched:
+        wrapped = _commit_fails(patched, _REREAD_FAILS)
+        assert _command() == 1
+    (connection,) = wrapped
+    assert connection.failed and connection.reread
+    printed = capsys.readouterr()
+    assert printed.out == cli.REFUSALS[regeneration.Refusal.ROLLED_BACK] + "\n"
+    assert "Traceback" not in printed.err
+    kept = sorted(path.parent.glob(".metadata-report-binding-*"))
+    assert [name.name.endswith("-journal") for name in kept] == [False, True]
+    assert not opens(path)
+    SQLiteRegenerationStore(path, lambda: 1_700_000_001).admit().close()
+    assert _sha(path) == before
+    assert not list(path.parent.glob(".metadata-report-*"))
+    assert _command() == 0
+    assert cli.REGENERATED + "\n" in capsys.readouterr().out
+    assert opens(path)
+
+
+def test_a_start_whose_rollback_could_not_finish_waits_and_the_next_start_serves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The waiting page says nothing was changed, which holds once the next
+    run rolls the kept journal back; the next start then brings the
+    database to this build."""
+    path = _fresh(tmp_path / "data")
+    _another_build(path)
+    before = _sha(path)
+    with monkeypatch.context() as patched:
+        wrapped = _commit_fails(patched, _REREAD_FAILS)
+        waiting = upgrade_on_start(
+            SQLiteRegenerationStore(path, lambda: 1_700_000_000),
+            configuration=_store_mode,
+            grace_seconds=0,
+        )
+    (connection,) = wrapped
+    assert connection.failed and connection.reread
+    assert waiting is Waiting.STOPPED
+    SQLiteRegenerationStore(path, lambda: 1_700_000_001).admit().close()
+    assert _sha(path) == before
+    assert (
+        upgrade_on_start(
+            SQLiteRegenerationStore(path, lambda: 1_700_000_001),
+            configuration=_store_mode,
+            grace_seconds=0,
+        )
+        is None
+    )
+    assert opens(path)
+
+
+# --- A pending reset (#2156) ----------------------------------------------------
+
+
+_RESET_WORDS = ("the test shelf and its labels", "notes you made on test items")
+
+
+def test_the_reset_outcome_names_what_it_resets_and_where_to_finish() -> None:
+    out = io.StringIO()
+    outcome = Outcome("reset", reset=ResetPending(_RESET_WORDS, "d" * 64))
+    assert cli.render(outcome, out.write) == 1
+    assert out.getvalue().splitlines() == [
+        "Nothing was changed. This upgrade resets what it cannot keep:",
+        "  the test shelf and its labels",
+        "  notes you made on test items",
+        "Your settings, write permissions, API keys and owner password are kept.",
+        "Start the container, then finish the upgrade on its page with the owner "
+        "password. To keep everything as it is, start the previous build.",
+    ]
+
+
+@pytest.mark.parametrize("retire_pending", [False, True], ids=["plain", "flag"])
+def test_a_pending_reset_stops_the_command_with_nothing_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retire_pending: bool
+) -> None:
+    """The command never resets, with or without the flag: it names what
+    the upgrade resets and exits 1, with no restore point and the database
+    unchanged; the waiting page is where the owner confirms it."""
+    path = _copy(tmp_path / "data")
+    current = schema.LEDGER_FORMAT_VERSION
+    chain(
+        monkeypatch,
+        *ledger_migrations.LEDGER_MIGRATIONS,
+        LedgerMigration(
+            current,
+            lambda _connection: None,
+            resets=("cover_taste_profile_versions", "cover_taste_builds"),
+            reset_words=_RESET_WORDS,
+        ),
+        current=current + 1,
+    )
+    status, lines, outcome = _refuses_unchanged(path, retire_pending=retire_pending)
+    assert (status, outcome.kind) == (1, "reset")
+    assert lines == [
+        cli.RESETS,
+        *(f"  {word}" for word in _RESET_WORDS),
+        cli.RESET_KEEPS,
+        cli.RESET_FINISH,
+    ]
+    assert not (path.parent / "regeneration-backup").exists()
