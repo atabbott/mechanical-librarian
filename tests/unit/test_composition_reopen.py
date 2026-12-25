@@ -265,7 +265,12 @@ def test_store_runtime_wires_one_owner_reviewer_authority_to_http_and_cover(
     repository.align_book_matching.assert_not_called()
     compose_application.call_args.kwargs["align_book_matching"](1_700_000_000)
     repository.align_book_matching.assert_called_once_with(
-        review.work_identity.value, 1_700_000_000
+        review.work_identity.value,
+        1_700_000_000,
+        # Only the configured libraries' cases (#2657).
+        libraries=tuple(
+            (library.connection, library.name) for library in configuration.libraries
+        ),
     )
     preparation.request_library_addition.assert_not_called()
     preparation.request.assert_not_called()

@@ -2369,23 +2369,48 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             raise
 
     @local_operation
-    def align_book_matching(self, work_identity_level: str, aligned_at: int) -> None:
+    def align_book_matching(
+        self,
+        work_identity_level: str,
+        aligned_at: int,
+        *,
+        libraries: tuple[tuple[str, str], ...] | None = None,
+    ) -> None:
         """Make the configured Book matching level the one every case follows.
 
         Startup calls this in both modes (#1355, amendment 5): the level is
         written where the gates read it and every case reconciled or compared
         at another level is checked again, so a level changed while the
-        server was stopped is reconciled before any owner write.
+        server was stopped is reconciled before any owner write. Given the
+        configured ``libraries``, it checks only theirs: it runs before
+        preparation recovers, which closes a removed library's scan (#2657).
         """
-        if work_identity_level not in {level.value for level in WorkIdentityLevel} or (
-            type(aligned_at) is not int or aligned_at < 0
+        if (
+            work_identity_level not in {level.value for level in WorkIdentityLevel}
+            or type(aligned_at) is not int
+            or aligned_at < 0
+            or (
+                libraries is not None
+                and (
+                    type(libraries) is not tuple
+                    or any(
+                        type(pair) is not tuple
+                        or len(pair) != 2
+                        or any(type(part) is not str for part in pair)
+                        for pair in libraries
+                    )
+                )
+            )
         ):
             raise MetadataReportError("book matching alignment request is invalid")
         transaction = self._transaction("align_book_matching")
         try:
             transaction.begin()
             request_matching_check(
-                self._connection, work_identity_level, updated_at=aligned_at
+                self._connection,
+                work_identity_level,
+                updated_at=aligned_at,
+                libraries=libraries,
             )
             transaction.commit()
         except sqlite3.Error as error:

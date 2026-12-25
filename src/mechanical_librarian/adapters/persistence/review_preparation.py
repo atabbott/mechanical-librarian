@@ -55,7 +55,7 @@ import hashlib
 import re
 import sqlite3
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from typing import cast
 
@@ -358,6 +358,7 @@ def request_matching_check(
     *,
     updated_at: int,
     review_case_id: str | None = None,
+    libraries: Collection[tuple[str, str]] | None = None,
 ) -> None:
     """Check current cover comparisons against Book matching (#1355).
 
@@ -379,7 +380,12 @@ def request_matching_check(
     fields were reconciled at another level waits for this check, which
     reconciles it (#1355, amendment 5). ``review_case_id`` checks only that
     case: a refused decision asks for its own case's check again, ahead of
-    nothing (amendment 4).
+    nothing (amendment 4). ``libraries``, the (connection, library) pairs
+    Settings lists, leaves the works of any other library alone: until the
+    start that follows the save closes a removed library's scan, checking
+    its works would reopen that scan, which the library's addition, if it is
+    added back while paused, then conflicts with (#2657). The library is
+    checked again when it is added back and enrolled.
     """
     connection.execute(
         "UPDATE review_preparation_owner_control SET work_identity_level=? WHERE singleton=1",
@@ -388,7 +394,8 @@ def request_matching_check(
     rows = connection.execute(
         "SELECT DISTINCT w.work_id,w.scan_id,w.stage,w.state,"
         "w.review_case_id=c.review_case_id AND w.proposal_set_id=c.proposal_set_id "
-        "AND w.report_id=c.report_id,c.review_case_id,c.proposal_set_id,c.report_id "
+        "AND w.report_id=c.report_id,c.review_case_id,c.proposal_set_id,c.report_id,"
+        "w.connection_name,w.library_name "
         + _MATCHING_UNCHECKED_SQL
         + "AND w.state IN ('complete','failed','stale') "
         # A library added back while preparation is paused is enrolled at
@@ -405,7 +412,20 @@ def request_matching_check(
     ).fetchall()
     projections: list[tuple[str, str]] = []
     retried_scans: set[str] = set()
-    for work_id, scan_id, stage, state, same_case, case_id, proposal, report in rows:
+    if libraries is not None:
+        listed = frozenset(libraries)
+        rows = [row for row in rows if (row[8], row[9]) in listed]
+    for (
+        work_id,
+        scan_id,
+        stage,
+        state,
+        same_case,
+        case_id,
+        proposal,
+        report,
+        *_,
+    ) in rows:
         if same_case and (
             (stage, state) == ("complete", "complete")
             or (stage == "projection" and state in {"failed", "stale"})
