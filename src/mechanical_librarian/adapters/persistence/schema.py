@@ -84,6 +84,7 @@ from mechanical_librarian.adapters.persistence.question_check import (
 )
 from mechanical_librarian.adapters.persistence.review_sql import (
     _ATTENTION_FACT_SOURCE_SQL,
+    _AUTOMATIC_EFFECT_HELD_SQL,
     _CURRENT_LIBRARY_FROM_SQL,
     _CURRENT_REVIEW_FROM_SQL,
     _OWNER_SELECTION_COPIES,
@@ -1615,6 +1616,36 @@ _LINK_UNREAD_EFFECT_SQL = (
     )
     + ")"
 )
+
+
+def _reading_replaced_case_sql(case: str) -> str:
+    """Whether case `case` is its work's current case and no longer stands on
+    the work's current report (#2325): the work was read again, and
+    preparation has not yet admitted the new report. Admission ends it: the
+    work leaves the case, and the ordinary guards end its effects. So does
+    the earlier report becoming current again."""
+    return (
+        "EXISTS (SELECT 1 FROM current_review_case_lineages replaced "
+        "CROSS JOIN current_metadata_report_lineages reading "
+        "ON reading.connection_name=replaced.connection_name "
+        "AND reading.library_name=replaced.library_name "
+        "AND reading.item_id=replaced.item_id "
+        f"WHERE replaced.review_case_id={case} "
+        "AND reading.report_id<>replaced.report_id)"
+    )
+
+
+# A change Automatic decided waits while its case no longer stands on the
+# work's current report (#2325): it was decided from evidence a newer reading
+# has replaced. An owner's choice is not gated on it.
+_READING_REPLACED_EFFECT_SQL = (
+    "(json_extract(effect.document,'$.plan.authority.origin')='automatic_policy' "
+    "AND "
+    + _reading_replaced_case_sql(
+        "json_extract(effect.document,'$.plan.authority.review_case_id')"
+    )
+    + ")"
+)
 # A stopped write also waits, without a round, while its work has not been
 # read with the current book link: its claim would wait the same way, and the
 # next reading replaces its case (#2245, #2246). Revival, a restored
@@ -1632,10 +1663,18 @@ _FIELD_EFFECT_HELD_SQL = (
     "AND (held.destination=effect.destination OR (held.destination='subtitle' "
     "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL)))"
 )
+# An automatic plan waits, unclaimed, while Automatic is off, or is paused
+# or suspended for its decision, as the claim would refuse it: selection
+# passes it by, so the next ready plan, the owner's own included, goes out
+# (#2338).
 _FIELD_EFFECT_DEFERRED_SQL = (
     "(CASE WHEN json_valid(effect.document) THEN COALESCE(("
     "(json_extract(effect.document,'$.plan.authority.origin')='automatic_policy' "
-    "AND NOT " + _AUTOMATIC_POSTURE_SQL + ") OR "
+    "AND (NOT "
+    + _AUTOMATIC_POSTURE_SQL
+    + " OR "
+    + _AUTOMATIC_EFFECT_HELD_SQL
+    + ")) OR "
     "(json_extract(effect.document,'$.plan.authority.origin')='human' "
     "AND EXISTS (SELECT 1 FROM current_review_case_lineages awaiting "
     "JOIN review_case_transitions retirement "
@@ -1654,6 +1693,8 @@ _FIELD_EFFECT_DEFERRED_SQL = (
     + _UNRECONCILED_OWNER_EFFECT_SQL
     + " OR "
     + _LINK_UNREAD_EFFECT_SQL
+    + " OR "
+    + _READING_REPLACED_EFFECT_SQL
     + " OR "
     + _FIELD_EFFECT_HELD_SQL
     + "),0) ELSE 0 END OR "
@@ -2341,7 +2382,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 7
-DERIVED_VERSION = 18
+DERIVED_VERSION = 21
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -3643,7 +3684,19 @@ def _validate_ledger_meta(connection: sqlite3.Connection) -> None:
             "SELECT ledger_format_version,derived_version,derived_schema_digest "
             "FROM ledger_meta"
         ).fetchall()
-    except sqlite3.Error as error:
+    except (sqlite3.Error, UnicodeError) as error:
+        # The first read parses the schema, so damage to it surfaces here.
+        # Damage is not another build's database: it refuses as an altered
+        # ledger object does, never with the clean-rebuild line. SQLite's
+        # complaint quotes the damaged text, which need not be UTF-8.
+        code = getattr(error, "sqlite_errorcode", None)
+        if isinstance(error, UnicodeError) or (
+            type(code) is int
+            and code & 0xFF in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
+        ):
+            raise MetadataReportError(
+                "database is unavailable or incompatible"
+            ) from error
         raise LedgerRebuildRequired from error
     if len(rows) != 1:
         raise LedgerRebuildRequired

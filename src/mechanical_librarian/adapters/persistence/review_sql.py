@@ -1249,6 +1249,7 @@ _SHADOW_OUTCOME_HISTORY_SQL = (
 
 
 __all__ = [
+    "_AUTOMATIC_EFFECT_HELD_SQL",
     "_ATTENTION_FACT_CURRENT_SQL",
     "_ATTENTION_FACT_SOURCE_SQL",
     "_ATTENTION_FACTS_JOIN_SQL",
@@ -1361,12 +1362,29 @@ _STOPPED_WRITE_CURRENT_SQL = (
     "AND lineage.item_id=effect.work_id AND lineage.review_case_id="
     "json_extract(effect.document,'$.plan.authority.review_case_id'))"
 )
+# Effect `effect` writes an automatic decision, or travels with one as its
+# subtitle, that Automatic is paused or suspended for: the claim refuses it,
+# so it waits, unclaimed, until Automatic may act again (#2245, #2338). An
+# authored description Automatic chose is held in its own table and is always
+# in the description lane, a cover in its selection's lane; an owner's is in
+# none.
+_AUTOMATIC_EFFECT_HELD_SQL = (
+    "EXISTS (SELECT 1 FROM automatic_safety_state safety,(SELECT decision_id,"
+    "json_extract(document,'$.policy_category') AS policy_category "
+    "FROM automatic_decisions UNION ALL SELECT decision_id,'description' "
+    "FROM automatic_description_decisions UNION ALL SELECT decision_id,"
+    "json_extract(json_extract(document,'$.decision_document'),"
+    "'$.policy_category') "
+    "FROM automatic_cover_selections) outcome WHERE safety.singleton=1 "
+    "AND outcome.decision_id IN (effect.decision_id,json_extract(effect.document,"
+    "'$.plan.subtitle_companion.authority.decision_id')) AND ("
+    + _AUTOMATIC_SAFETY_BLOCKED_SQL
+    + "))"
+)
 # A stopped write that waits without spending a round (#2245): writes are
 # paused, a suspension other than a hold refuses its connection or one of its
 # fields, or Automatic is paused or suspended for one of its automatic
 # decisions' lanes. Revival skips it, and Activity says nothing of a retry.
-# An authored description Automatic chose is held in its own table and is
-# always in the description lane; an owner's is in neither (#2245).
 _STOPPED_WRITE_BLOCKED_SQL = (
     "(EXISTS (SELECT 1 FROM field_effect_control control "
     "WHERE control.singleton=1 AND control.paused=1) "
@@ -1376,14 +1394,7 @@ _STOPPED_WRITE_BLOCKED_SQL = (
     "AND (suspension.scope='connection' OR suspension.destination=effect.destination "
     "OR (suspension.destination='subtitle' "
     "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL))) "
-    "OR EXISTS (SELECT 1 FROM automatic_safety_state safety,(SELECT decision_id,"
-    "json_extract(document,'$.policy_category') AS policy_category "
-    "FROM automatic_decisions UNION ALL SELECT decision_id,'description' "
-    "FROM automatic_description_decisions) outcome WHERE safety.singleton=1 "
-    "AND outcome.decision_id IN (effect.decision_id,json_extract(effect.document,"
-    "'$.plan.subtitle_companion.authority.decision_id')) AND ("
-    + _AUTOMATIC_SAFETY_BLOCKED_SQL
-    + ")))"
+    "OR " + _AUTOMATIC_EFFECT_HELD_SQL + ")"
 )
 # A write stopped on a failure that is tried again; a cover never is (#2245).
 _RETRIED_STALE_SQL = (

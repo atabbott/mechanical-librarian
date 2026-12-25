@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import stat
+import threading
 from pathlib import Path
 
 import pytest
@@ -418,6 +419,73 @@ def test_the_store_refuses_bytes_that_do_not_match_their_digest(tmp_path: Path) 
     with pytest.raises(ValueError):
         store.keep("not-a-digest", OLD)
     assert list(root.iterdir()) == []
+
+
+def test_keeping_again_refuses_a_pipe_swapped_in_after_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The open file is checked again: a pipe put under the name after the
+    check by name is refused instead of blocking the keep."""
+    root = tmp_path / "retained"
+    store = RetainedCoverStore(root)
+    digest = hashlib.sha256(OLD).hexdigest()
+    store.keep(digest, OLD)
+    path = root / f"{digest}.retained"
+    checked_by_name = store._require_private_file
+
+    def swap_after_the_check(information: os.stat_result) -> None:
+        checked_by_name(information)
+        if not stat.S_ISFIFO(path.lstat().st_mode):
+            path.unlink()
+            os.mkfifo(path, 0o600)
+
+    monkeypatch.setattr(store, "_require_private_file", swap_after_the_check)
+    refused: list[ValueError] = []
+
+    def keep() -> None:
+        try:
+            store.keep(digest, OLD)
+        except ValueError as error:
+            refused.append(error)
+
+    keeper = threading.Thread(target=keep, daemon=True)
+    keeper.start()
+    keeper.join(5)
+    waiting = keeper.is_alive()
+    if waiting:
+        # A writer that comes and goes ends the keep this test left waiting.
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        keeper.join()
+    assert not waiting
+    assert 1 == len(refused)
+
+
+def test_the_store_refuses_a_pipe_under_an_original_name_without_waiting(
+    tmp_path: Path,
+) -> None:
+    """Only a private regular file is an original; a pipe has no writer to wait for."""
+    root = tmp_path / "retained"
+    store = RetainedCoverStore(root)
+    digest = hashlib.sha256(OLD).hexdigest()
+    os.mkfifo(root / f"{digest}.retained", 0o600)
+    refused: list[ValueError] = []
+
+    def read() -> None:
+        try:
+            store.read(digest)
+        except ValueError as error:
+            refused.append(error)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(5)
+    waiting = reader.is_alive()
+    if waiting:
+        # A writer that comes and goes ends the read this test left waiting.
+        os.close(os.open(root / f"{digest}.retained", os.O_WRONLY | os.O_NONBLOCK))
+        reader.join()
+    assert not waiting
+    assert 1 == len(refused)
 
 
 def test_the_store_bounds_total_bytes_and_keeping_again_is_a_no_op(

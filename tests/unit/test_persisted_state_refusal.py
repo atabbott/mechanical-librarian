@@ -237,6 +237,40 @@ def test_an_extra_or_altered_object_refuses_as_today(store: Path, change: str) -
     assert str(refusal) == _TODAY
 
 
+@pytest.mark.parametrize("mask", [0x01, 0x80], ids=["readable", "not_utf8"])
+def test_damaged_schema_text_refuses_whatever_bytes_it_leaves(
+    store: Path, mask: int
+) -> None:
+    """One damaged bit in the schema's own text. Damage is not another
+    build's database: the start's upgrade step changes nothing and the open
+    refuses as an altered object does, never with the clean-rebuild line,
+    whether or not SQLite's complaint quoting it is UTF-8."""
+    connection = sqlite3.connect(store)
+    try:
+        (statement,) = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid DESC"
+        ).fetchone()
+    finally:
+        connection.close()
+    content = bytearray(store.read_bytes())
+    content[content.index(statement.encode()) + len("CREATE ") + 1] ^= mask
+    store.write_bytes(bytes(content))
+    before = _state(store)
+
+    assert (
+        upgrade_on_start(
+            SQLiteRegenerationStore(store, lambda: 1_800_000_000),
+            configuration=_no_configuration_file,
+            grace_seconds=0,
+        )
+        is None
+    )
+    assert _state(store) == before
+    refusal = _refusal(store)
+    assert not isinstance(refusal, PersistedStateRefusal)
+    assert str(refusal) == _TODAY
+
+
 @pytest.mark.parametrize(
     "change",
     [

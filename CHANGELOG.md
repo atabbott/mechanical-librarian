@@ -1030,6 +1030,15 @@ brackets are GitHub issues.
 - Covers offers the 25 picks only once enough works have two different covers
   to finish them. Until then Taste profile says how many works are needed and
   To decide shows no entry (#2384).
+- Automatically apply ready description advice no longer writes adviser text
+  with nothing visible in it, which could leave a description blank. You can
+  still choose that text yourself (#2347).
+- `regenerate-derived` stops with nothing changed when the database's
+  reviewer access record is one the server would refuse, instead of
+  regenerating a database that then cannot be opened (#2415).
+- When only the last step of an upgrade's commit fails, the upgrade reports
+  what the database keeps: rolled back and unchanged, or saved and not
+  finished closing, as a saved run is (#2415).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its
@@ -1040,6 +1049,11 @@ brackets are GitHub issues.
   `regenerate-derived` run the app can tell a changed cover only by its file,
   so a new picture saved under the same file name is still kept, which #2333
   tracks (#2332).
+- A change Automatic decided from an earlier reading of a work is no longer
+  written once the work has been read again. It waits until preparation
+  finishes with the new reading, and Automatic then decides the field from
+  that. Before, it could still be written in between, or for as long as a
+  failed preparation was not tried again (#2325).
 - A provider retry that got an answer is no longer recorded as a failure,
   given up for good, because the other preparation lane was busy, a rescan was
   still finding the library's items, or the service was stopping. Recovery
@@ -1073,6 +1087,22 @@ brackets are GitHub issues.
   sources disagree. Choose the value yourself" says it once. A current value
   that no source confirms now gives its reason: "No source confirms the
   current value, so changing it is left to you." (#2321).
+- Resuming preparation now reads every work whose book link changed while
+  preparation was paused: a work you linked, a link you changed or withdrew,
+  and links from an imported identifiers file. Such a work waited, with no
+  new options to choose, until the next library scan (#2259).
+- **Derived regeneration required.** Series no longer needs your choice again
+  when a source lists a work's current series, with the same numbers, in
+  another order. The current order is kept and a reorder is never offered. A
+  series that Audible, Audnexus or AudioSilo lists with a blank number now
+  counts, with its number missing, and that source's other series count too.
+  Works asked again because of the order settle by themselves (#2364).
+- **Derived regeneration required.** When a current cover's only fault is a
+  short side under 300 px, Mechanical Librarian now suggests a copy of the
+  same picture of at least 300 px before any different picture. Until now, it
+  suggested the cover it ranked first, which could be a different picture.
+  This changes suggestions only: no release yet replaces such a cover without
+  your choice (#2381).
 - Setup's AI advice step no longer shows an empty key box after a key is
   saved. It leads with the result, for example
   `Anthropic key saved. All four tasks use Claude Sonnet.`, then Replace key,
@@ -1082,6 +1112,11 @@ brackets are GitHub issues.
 - A source that asks to wait longer than a minute is no longer asked again
   within seconds. The request stops, and recovery waits as long as the source
   asked, up to a day, before it tries that source again (#2432).
+- A value you accepted is now written while automatic decisions are paused or
+  suspended, even when an automatic write was already queued. That write used
+  to be tried first and refused, and nothing behind it went out. It now waits
+  until Automatic is resumed or recovered, holds no other write back, and is
+  not counted among the writes Activity shows as ready (#2338).
 - **Derived regeneration required.** A new cover reviewer model or service
   compares covers again, as Activity shows; other reviewer saves compare no
   cover whose answer was given. A failed cover answer is asked again after a
@@ -1457,6 +1492,49 @@ brackets are GitHub issues.
 - A workspace link opened from another site, a local file or a chat opens
   signed in instead of asking for the password again; a change sent from
   another site is still refused (#2109).
+- **Derived regeneration required.** With an audiobook linked through Find
+  this book and Tags on Automatic with "Fill only when empty" or "Add missing
+  values", Automatic wrote a tag list even when one tag came only from the book
+  you linked. Such a list is now left to you, with "Only the book you linked
+  supports this value, so it is left to you." A list whose every tag another
+  source gives, or the field already holds, is written as before (#2331).
+- The provider-response, reviewer-answer, cover-download, catalogue,
+  provider-recovery and session databases under `/data` no longer stop the
+  container start with a traceback when the text describing their own tables
+  is damaged into unreadable bytes. The first three are left unused for that
+  run, so requests are sent and covers downloaded again. The other three get
+  their usual refusal (#2411).
+- Damage to the text describing the application database's tables is now
+  refused the same way as records altered by hand or by another tool. Damage
+  that left the text readable used to get the start line saying the database
+  needs a clean rebuild. A clean rebuild discards the decisions, consents and
+  settings it holds, and the remedy for damage is to restore a backup (#2411).
+- Reading a kept original cover that is not in the cover store no longer
+  leaves a file open each time, which could stop a long-running server opening
+  files (#2411).
+- A named pipe where a cover file or kept original should be is now refused as
+  not a regular file, including one put in place of a kept original after it
+  was checked and before it is kept again. The read used to wait for ever
+  (#2411).
+- A withdrawn cover download is no longer served again after a later write to
+  the same address that left it in place, or after the same download is kept
+  again. It stays unused until it is removed or replaced by a download fetched
+  later (#2411).
+- Import identifiers no longer fails the whole preview on a row of thirteen
+  digits with a matching check digit that do not start 978 or 979, such as
+  `1234567890128`. That row alone is refused with "Needs an ISBN of 10 digits,
+  or 13 starting 978 or 979, with a matching check digit", and the other rows
+  preview (#2411).
+- In Import identifiers, an audiobook row of thirteen digits with a matching
+  check digit that do not start 978 or 979, such as `1234567890128`, now reads
+  "Needs an ASIN of 10 letters and digits" instead of "This is an ISBN, and an
+  audiobook needs an ASIN" (#2411).
+- `config.json` and `review-bootstrap.json` no longer accept the numbers `1`,
+  `1.0`, `0` or `0.0` where a field must be exactly `true` or exactly `false`,
+  such as a mount's `read_only` or a disabled source's `enabled`. They were
+  read as the boolean. A file that uses one is now refused at start with the
+  usual configuration refusal, so replace the number with `true` or `false`
+  (#2411).
 - The image now carries compiled Python. The running container cannot keep
   any, so until now the server at each start, the health check every 30
   seconds and the reader started for each ebook, audiobook and cover compiled

@@ -44,6 +44,7 @@ from mechanical_librarian.adapters.persistence.ledger_migrations import (
     LedgerMigration,
 )
 from mechanical_librarian.adapters.persistence.metadata_reports import open_repository
+from mechanical_librarian.application import regenerate_derived
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.field_effect import (
     SUPPORTED_DESTINATIONS,
@@ -56,6 +57,10 @@ from mechanical_librarian.domain.metadata_policy import (
     ResolvedMetadataPolicy,
 )
 from mechanical_librarian.domain.reviewer_access import REVIEWER_ACCESS_SCHEMA
+from mechanical_librarian.domain.upgrade_notice import (
+    RESET_WORD_CHARACTERS_MAX,
+    RESET_WORDS_MAX,
+)
 from mechanical_librarian.interfaces.cli import regenerate as cli
 from tests.support import consent_upgrade
 from tests.support.consent_upgrade import (
@@ -1331,6 +1336,32 @@ def test_an_unknown_v6_shape_refuses_the_whole_run(tmp_path: Path) -> None:
     assert (outcome.kind, lines) == ("failed", [cli.FAILED])
 
 
+@pytest.mark.parametrize(
+    ("version", "statement"),
+    [
+        (
+            1,
+            "UPDATE reviewer_access SET document=replace(document,"
+            "'\"cover_metadata\":null','\"cover_metadata\":-1')",
+        ),
+        (6, "UPDATE reviewer_access SET revision=revision+1"),
+        (7, "DELETE FROM reviewer_access"),
+    ],
+    ids=["v1_metadata_not_an_object", "v6_revision_disagrees", "v7_key_without_a_row"],
+)
+def test_reviewer_access_the_open_refuses_stops_the_whole_run(
+    tmp_path: Path, version: int, statement: str
+) -> None:
+    """Admission's dry run ends in "the open's content validation", and the
+    open reads reviewer access: a row it refuses stops the run with nothing
+    changed at every format, as an unknown v6 shape does, so the command
+    never says it regenerated a database the server then refuses."""
+    path = _copy(tmp_path / "data", _fixture(version))
+    assert rewrite(path, statement) == 1
+    _, lines, outcome = _refuses_unchanged(path)
+    assert (outcome.kind, lines) == ("failed", [cli.FAILED])
+
+
 def test_a_step_that_leaves_the_v6_label_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1640,3 +1671,326 @@ def test_the_frozen_v6_fixture_migrates_to_format_7_keeping_every_ledger_row(
     }
     assert _not_byte_for_byte(path) == []
     assert opens(path)
+
+
+# --- A step that resets what it cannot keep (#2156) ---------------------------
+
+_COVER_TASTE = ("cover_taste_profile_versions", "cover_taste_builds")
+_DECISIONS = (
+    "owner_field_answers",
+    "owner_cover_pointers",
+    "owner_cover_selections",
+    "human_decision_events",
+    "human_decisions",
+    "owner_field_events",
+)
+
+
+# Reset steps go from this build's ledger format to the next.
+_SOURCE = schema.LEDGER_FORMAT_VERSION
+
+
+def _resetting(
+    tables: tuple[str, ...],
+    migrate: Callable[[sqlite3.Connection], None] = lambda _connection: None,
+    words: tuple[str, ...] = ("the test shelf and its labels",),
+) -> LedgerMigration:
+    return LedgerMigration(_SOURCE, migrate, resets=tables, reset_words=words)
+
+
+@contextmanager
+def _migrating(
+    path: Path, monkeypatch: pytest.MonkeyPatch, step: LedgerMigration
+) -> Iterator[sqlite3.Connection]:
+    """The fixture copy in one transaction, with foreign keys enforced and
+    `step` registered from this build's format to the next; rolled back afterwards."""
+    chain(monkeypatch, *ledger_migrations.LEDGER_MIGRATIONS, step, current=_SOURCE + 1)
+    connection = sqlite3.connect(path, isolation_level=None)
+    try:
+        regeneration._prepare(connection)
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("BEGIN")
+        yield connection
+        connection.execute("ROLLBACK")
+    finally:
+        connection.close()
+
+
+def _dump(connection: sqlite3.Connection) -> dict[str, list[tuple[Any, ...]]]:
+    return {
+        name: sorted(connection.execute(f'SELECT * FROM "{name}"').fetchall(), key=repr)
+        for (name,) in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+        ).fetchall()
+    }
+
+
+def _triggers(connection: sqlite3.Connection) -> list[tuple[Any, ...]]:
+    return connection.execute(
+        "SELECT name,tbl_name,sql FROM sqlite_master WHERE type='trigger' ORDER BY name"
+    ).fetchall()
+
+
+def test_a_reset_empties_its_tables_before_its_step_and_keeps_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At the step's own place in the chain its tables are emptied first,
+    their triggers dropped and made again from their stored SQL; every other
+    row, the kept tables' included, is as it was."""
+    path = _copy(tmp_path / "data")
+    seen: list[list[tuple[Any, ...]]] = []
+
+    def migrate(connection: sqlite3.Connection) -> None:
+        seen.append(
+            [
+                connection.execute(f"SELECT count(*) FROM {table}").fetchone()
+                for table in _COVER_TASTE
+            ]
+        )
+
+    with _migrating(path, monkeypatch, _resetting(_COVER_TASTE, migrate)) as connection:
+        before, triggers = _dump(connection), _triggers(connection)
+        assert all(before[table] for table in _COVER_TASTE)
+        assert [t for t in triggers if t[1] in _COVER_TASTE]
+        ledger_migrations.migrate_ledger(connection, _SOURCE, _SOURCE + 1)
+        after = _dump(connection)
+        assert seen == [[(0,), (0,)]]
+        assert _triggers(connection) == triggers
+        assert all(after[table] == [] for table in _COVER_TASTE)
+        assert {
+            table: rows
+            for table, rows in after.items()
+            if table not in {*_COVER_TASTE, "ledger_meta"}
+        } == {
+            table: rows
+            for table, rows in before.items()
+            if table not in {*_COVER_TASTE, "ledger_meta"}
+        }
+        assert all(before[table] for table in ledger_migrations.RESET_KEPT)
+        assert connection.execute(
+            "SELECT ledger_format_version FROM ledger_meta"
+        ).fetchone() == (_SOURCE + 1,)
+
+
+@pytest.mark.parametrize(
+    "tables",
+    [
+        ("ledger_meta",),
+        *((table,) for table in ledger_migrations.RESET_KEPT),
+        ("field_effect_consents",),
+        ("metadata_policy_resolutions",),
+        ("field_effect_suspensions",),
+        ("field_effect_hold_steps",),
+        ("field_effect_authorities",),
+        ("field_effect_no_changes",),
+        ("field_effect_cleanups", "field_effect_actions"),
+        ("retained_cover_listings",),
+        ("planted",),
+        ("carry_outcomes", "carry_outcomes"),
+    ],
+    ids=[
+        "ledger_meta",
+        *ledger_migrations.RESET_KEPT,
+        "consents",
+        "policy_resolutions",
+        "safety_holds",
+        "hold_steps",
+        "authorities",
+        "no_changes",
+        "write_history",
+        "write_history_by_reference",
+        "absent",
+        "twice",
+    ],
+)
+def test_the_runner_refuses_a_reset_no_step_may_make(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tables: tuple[str, ...]
+) -> None:
+    """The runtime guard, before anything is emptied."""
+    path = _copy(tmp_path / "data")
+    with _migrating(path, monkeypatch, _resetting(tables)) as connection:
+        before = _dump(connection)
+        with pytest.raises(MetadataReportError, match=_INCOMPATIBLE):
+            ledger_migrations.migrate_ledger(connection, _SOURCE, _SOURCE + 1)
+        assert _dump(connection) == before
+
+
+@pytest.mark.parametrize(
+    ("tables", "words"),
+    [(("carry_outcomes",), ()), ((), ("Carry outcomes",))],
+    ids=["no_words", "no_tables"],
+)
+def test_the_runner_refuses_a_reset_without_tables_and_words(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tables: tuple[str, ...],
+    words: tuple[str, ...],
+) -> None:
+    path = _copy(tmp_path / "data")
+    step = _resetting(tables, words=words)
+    with _migrating(path, monkeypatch, step) as connection:
+        with pytest.raises(MetadataReportError, match=_INCOMPATIBLE):
+            ledger_migrations.migrate_ledger(connection, _SOURCE, _SOURCE + 1)
+
+
+_MOST_WORDS = tuple(f"word {number}" for number in range(RESET_WORDS_MAX))
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ("",),
+        (" \t\n",),
+        ("the test shelf and its labels", " "),
+        (1,),
+        ("x" * (RESET_WORD_CHARACTERS_MAX + 1),),
+        (*_MOST_WORDS, "one word too many"),
+    ],
+    ids=["empty", "blank", "one_blank", "not_text", "overlong", "too_many"],
+)
+def test_the_runner_refuses_a_reset_word_the_owner_could_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, words: tuple[str, ...]
+) -> None:
+    """A blank word would list nothing on the page and in the notice; one
+    over 200 characters, or more than 16 in the chain, is past what they
+    list. Refused before anything is emptied."""
+    path = _copy(tmp_path / "data")
+    with _migrating(
+        path, monkeypatch, _resetting(_COVER_TASTE, words=words)
+    ) as connection:
+        before = _dump(connection)
+        with pytest.raises(MetadataReportError, match=_INCOMPATIBLE):
+            ledger_migrations.migrate_ledger(connection, _SOURCE, _SOURCE + 1)
+        assert _dump(connection) == before
+
+
+@pytest.mark.parametrize(
+    "words",
+    [("x" * RESET_WORD_CHARACTERS_MAX,), _MOST_WORDS],
+    ids=["longest", "most"],
+)
+def test_the_runner_resets_with_the_longest_word_and_the_most_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, words: tuple[str, ...]
+) -> None:
+    """Negative control: the bounds themselves are allowed."""
+    path = _copy(tmp_path / "data")
+    with _migrating(
+        path, monkeypatch, _resetting(_COVER_TASTE, words=words)
+    ) as connection:
+        ledger_migrations.migrate_ledger(connection, _SOURCE, _SOURCE + 1)
+        assert [
+            connection.execute(f"SELECT count(*) FROM {table}").fetchone()
+            for table in _COVER_TASTE
+        ] == [(0,), (0,)]
+
+
+@pytest.mark.parametrize(
+    "violation",
+    [_add_an_authority, _make_an_authority_current],
+    ids=["authority_added", "authority_made_current"],
+)
+def test_a_reset_step_is_held_to_the_authority_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    violation: Callable[[sqlite3.Connection], None],
+) -> None:
+    """No reset may name an authority table, so the check that no authority
+    appears or becomes current runs over every chain, one that resets
+    included."""
+    path = _copy(tmp_path / "data")
+    with _migrating(
+        path, monkeypatch, _resetting(_COVER_TASTE, violation)
+    ) as connection:
+        with pytest.raises(MetadataReportError, match=_INCOMPATIBLE):
+            ledger_migrations.migrate_ledger(connection, _SOURCE, _SOURCE + 1)
+
+
+def test_a_parent_emptied_before_its_child_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Child before parent is the declared order: the other way round the
+    enforced foreign keys refuse the first delete."""
+    path = _copy(tmp_path / "data")
+    step = _resetting(("identifier_imports", "identifier_import_events", "owner_links"))
+    with _migrating(path, monkeypatch, step) as connection:
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"):
+            ledger_migrations.migrate_ledger(connection, _SOURCE, _SOURCE + 1)
+    step = _resetting(("owner_links", "identifier_import_events", "identifier_imports"))
+    with _migrating(path, monkeypatch, step) as connection:
+        ledger_migrations.migrate_ledger(connection, _SOURCE, _SOURCE + 1)
+
+
+def _bump_reviewer_access(connection: sqlite3.Connection) -> None:
+    connection.execute("UPDATE reviewer_access SET revision=revision+1")
+
+
+def test_a_reset_step_that_changes_a_kept_table_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _copy(tmp_path / "data")
+    step = _resetting(("carry_outcomes",), _bump_reviewer_access)
+    with _migrating(path, monkeypatch, step) as connection:
+        with pytest.raises(MetadataReportError, match=_INCOMPATIBLE):
+            ledger_migrations.migrate_ledger(connection, _SOURCE, _SOURCE + 1)
+    # Negative control: the same change in a step that resets nothing is not
+    # what the kept check looks at.
+    with _migrating(
+        path, monkeypatch, LedgerMigration(_SOURCE, _bump_reviewer_access)
+    ) as connection:
+        ledger_migrations.migrate_ledger(connection, _SOURCE, _SOURCE + 1)
+
+
+def test_a_reset_step_that_fills_its_table_again_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _copy(tmp_path / "data")
+    (row,) = _rows(path, "SELECT * FROM reviewer_task_requests")
+
+    def refill(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            f"INSERT INTO reviewer_task_requests VALUES({','.join('?' * len(row))})",
+            row,
+        )
+
+    step = _resetting(("reviewer_task_requests",), refill)
+    with _migrating(path, monkeypatch, step) as connection:
+        with pytest.raises(MetadataReportError, match=_INCOMPATIBLE):
+            ledger_migrations.migrate_ledger(connection, _SOURCE, _SOURCE + 1)
+
+
+def test_a_reset_of_the_record_passes_the_chain_but_the_start_stops(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The chain's own checks skip exactly the tables a step empties, so
+    emptying the owner's decisions passes it; admission's dry run then
+    refuses the ledger it leaves (a write's no-change row names a decision
+    that is gone), so a start stops before it offers a confirmation, with
+    nothing changed and no restore point."""
+    path = _copy(tmp_path / "data")
+    step = _resetting(_DECISIONS)
+    with _migrating(path, monkeypatch, step) as connection:
+        ledger_migrations.migrate_ledger(connection, _SOURCE, _SOURCE + 1)
+        assert all(
+            connection.execute(f"SELECT 1 FROM {table}").fetchone() is None
+            for table in _DECISIONS
+        )
+    before = _sha(path)
+    capsys.readouterr()
+    waiting = regenerate_derived.upgrade_on_start(
+        regeneration.SQLiteRegenerationStore(path, lambda: 1_800_000_000),
+        configuration=_no_file,
+        grace_seconds=0,
+    )
+    assert waiting is regenerate_derived.Waiting.STOPPED
+    assert _sha(path) == before
+    assert not (path.parent / "regeneration-backup").exists()
+    assert json.loads(capsys.readouterr().err.splitlines()[-1]) == {
+        "event": "upgrade_waiting",
+        "reason": "stopped",
+    }
+
+
+def _no_file() -> Any:
+    raise FileNotFoundError

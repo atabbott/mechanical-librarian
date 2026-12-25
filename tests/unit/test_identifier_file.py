@@ -210,6 +210,17 @@ def test_identifiers_are_classified_by_medium(
     assert classify_identifier(medium, value) == expected
 
 
+@pytest.mark.parametrize(
+    "value",
+    ["1234567890128", "0000000000000", "9771234567898", "123-4-567-89012-8"],
+    ids=["leading_1", "zeros", "issn_977", "hyphenated"],
+)
+def test_thirteen_digits_outside_the_isbn_prefixes_are_not_an_isbn(value: str) -> None:
+    """A valid check digit alone does not make thirteen digits an ISBN-13."""
+    assert classify_identifier("ebook", value) == "invalid_isbn"
+    assert classify_identifier("audiobook", value) == "invalid_asin"
+
+
 def test_conflicting_then_repeated_then_already_linked() -> None:
     third = IdentifierCandidate("item-third", "Third", "ebook", "Third", ())
     text = (
