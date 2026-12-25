@@ -207,14 +207,34 @@ def test_a_change_with_another_browsers_csrf_token_keeps_the_password() -> None:
     changer = service.login(_CURRENT, _CLIENT)
     other = service.login(_CURRENT, "client:203.0.113.9")
 
-    with pytest.raises(ReviewWebError, match="csrf"):
+    with pytest.raises(ReviewWebError) as refused:
         service.change_password(
             changer.session_token, other.csrf_token, _CURRENT, _NEW, _NEW, _CLIENT
         )
 
+    assert refused.value.code == "csrf"
     assert store.steps == []
     assert holder.verify(_CURRENT) and not holder.verify(_NEW)
     assert service.authenticate(changer.session_token) == "owner"
+
+
+@pytest.mark.parametrize(
+    "session_token", ["s" * 31, "s" * 40], ids=["too-short", "not-signed-in"]
+)
+def test_a_change_without_a_live_session_keeps_the_password(
+    session_token: str,
+) -> None:
+    service, holder, store, _sessions = _service()
+    changer = service.login(_CURRENT, _CLIENT)
+
+    with pytest.raises(ReviewWebError) as refused:
+        service.change_password(
+            session_token, changer.csrf_token, _CURRENT, _NEW, _NEW, _CLIENT
+        )
+
+    assert refused.value.code == "unauthorized"
+    assert store.steps == []
+    assert holder.verify(_CURRENT) and not holder.verify(_NEW)
 
 
 def test_adopt_refuses_a_snapshot_that_is_no_longer_current() -> None:

@@ -91,7 +91,7 @@ export const reviewField = (overrides: Overrides = {}) => ({
   choice_contexts: [fieldChoiceContext()],
   classification: 'needs_attention',
   classification_cause: 'review_needed',
-  classification_reason: 'This field needs your review.',
+  classification_reason: 'This field needs your choice.',
   corroboration_sources: [],
   cover_consideration: null,
   cover_taste_suggestion: null,

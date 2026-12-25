@@ -1474,16 +1474,25 @@ PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL = (
         + persistence_schema._report_value_flag_values_sql("", "NEW.document"),
         "",
     )
+    # Nor did they derive #1522's name forms.
+    .replace(
+        "; INSERT INTO metadata_report_name_forms(report_id,destination,form,"
+        "form_key,form_digest) SELECT DISTINCT NEW.report_id,"
+        + persistence_schema._report_name_form_values_sql("", "NEW.document"),
+        "",
+    )
 )
 assert "metadata_report_value_flags" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
+assert "metadata_report_name_forms" not in PRIOR_REPORT_BROWSE_FACTS_INSERT_SQL
 
 
 _CURRENT_REPORT_BROWSE_FACT_PAIRS = persistence_schema._report_browse_fact_pairs
 
 
 def prior_report_browse_fact_pairs(key: str) -> tuple[tuple[str, str], ...]:
-    """The open-time fact comparison those producers' stores answer."""
-    (derived, stored), *unchanged = _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
+    """The open-time fact comparison those producers' stores answer: none of
+    them had #1522's name forms, the last pair."""
+    (derived, stored), *unchanged, _name_forms = _CURRENT_REPORT_BROWSE_FACT_PAIRS(key)
     return (
         (
             _without_match_state(derived, "mr.document")
