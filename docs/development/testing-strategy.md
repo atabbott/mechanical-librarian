@@ -91,10 +91,10 @@ tier uses recorded probe documents.
 
 ### Parallel and sharded runs
 
-`--workers N` (N at least 2) runs `fast` or `browser` in N fresh
-interpreters, largest work unit first: a file for `fast`, a group of functions
-from one file for `browser`. The result matches a serial run's. The tier is
-refused if any unit refuses or leaves no record, or a split loses a collected
+`--workers N` (N at least 2) runs `fast`, `browser` or `shipped-sqlite` in N
+fresh interpreters, largest work unit first: a group of functions from one file
+for `browser`, a file for the others. The result matches a serial run's. The
+tier is refused if any unit refuses or leaves no record, or a split loses a collected
 case. A test that passes only after another file has run is a defect.
 
 `--shard K/N` runs one share of the tier: `fast` with `--workers`, `browser`
@@ -200,8 +200,8 @@ pull-request runs.
   payload within one Playwright version.
 - **Container image.** `container-image` builds the shipped image at the same
   revision, so a Dockerfile regression fails the gate. It extracts the pinned
-  `ffprobe` and SQLite for the `probe` and `shipped-sqlite` tiers and never
-  starts or pushes the image.
+  `ffprobe` and SQLite for the `probe` and `shipped-sqlite` tiers, runs the
+  second with `--workers 2`, and never starts or pushes the image.
 - **Container lifecycle.** `container-lifecycle` builds its own image, with no
   layer cache, from an archive of the same revision, then starts it on an
   existing configuration, restarts it, runs the recovery fixtures inside it and
