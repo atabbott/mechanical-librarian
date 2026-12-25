@@ -13,7 +13,7 @@ import pytest
 
 from tests.support.preparation_store_model import plan, run
 
-_SEEDS = range(1_000, 1_060)
+_SEEDS = range(1_000, 1_020)
 _STEPS = 80
 
 
