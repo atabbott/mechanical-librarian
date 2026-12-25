@@ -646,9 +646,11 @@ match a fresh probe. A policy or consent change between the browser's
 re-read and the grant goes undetected; a capability or library change is
 refused.
 
-Every claim rechecks backup readiness, capability, authority, consent,
-dependencies, target pre-state, pause and optimistic state in one transaction.
-Failures suspend the connection or destination
+Every claim rechecks
+[backup readiness](decisions/0039-continuous-guarded-application.md#amendment-a-full-database-check-answers-for-15-minutes-2026-12-25),
+capability, authority, consent, dependencies, target pre-state, pause and
+optimistic state in one transaction. Failures suspend the connection or
+destination
 ([suspended destinations](../operations/backups-and-recovery.md#suspended-destinations)),
 and a probe never clears `unexpected_effect_behavior`. Read-only keys cannot
 write; update-only keys cannot upload covers.

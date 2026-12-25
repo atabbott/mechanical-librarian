@@ -405,3 +405,32 @@ A plan is in one of nine states: `planned`, `claimed`, `applying`,
 `reconciling`, `retryable`, `verified`, `stale`, `superseded` or `abandoned`.
 The record changes because the word was a mistake and adding the state would
 serve nothing. No owner decision was found on record before 2026-12-24.
+
+## Amendment: a full database check answers for 15 minutes (2026-12-25)
+
+- Status: accepted (accepted by the owner on 2026-12-25)
+
+This amends "Backup readiness means the exact-current SQLite store passes its
+consistency check" and, for the preclaim only, "confirmation and preclaim
+retain their fresh checks" (#2654). Confirmation and the permission disclosure
+still run the full check each time.
+
+A write needs a full check that passed, started less than 15 minutes ago, and
+since which only the server's own saves have changed the database file. When
+that cannot be shown, the write runs the full check first. So it runs before
+the first write after a start, after another program's change to the file, and
+after a save the server did not follow. Both runs of the guards still ask for
+backup readiness, in the same place as before. The second takes the first's
+answer, so a write runs the full check at most once unless the file is touched
+in between or those 15 minutes end in between.
+
+The server knows the file by its change counter, device, inode, size and
+modification time. Each save moves the expected state on by its own commit
+alone; any other difference costs one full check.
+
+The check reads the whole database, and ran twice before each write: about 2.5
+seconds at 1.75 GB. The owner chose "When touched, or every 15 min". The card
+said: "Writes go out without delay; a silently failing disk could go unnoticed
+for 15 minutes." and "A file changed by another program still stops the very
+next write." So damage that leaves no trace on the file can go unnoticed for
+up to 15 minutes. Before, the next write found it.
