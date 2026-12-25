@@ -1361,6 +1361,17 @@ def test_the_second_name_a_stopped_move_left_on_the_real_one_is_removed(
     assert sorted(os.listdir(data)) == [path.name, "private"]
 
 
+def test_a_second_name_of_another_file_stays_beside_the_real_one(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    path = data / "application.sqlite3"
+    open_repository(path).close()
+    _two_links(data / _UNFINISHED)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert sorted(os.listdir(data)) == sorted([_UNFINISHED, path.name, "private"])
+
+
 def test_the_journal_applied_copy_decides_not_the_live_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
