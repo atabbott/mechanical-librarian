@@ -79,7 +79,7 @@ database created for v2 is rejected at startup before any outcome is read.
 
 ## Amendment: Decision preview also reads ignored and withheld results (2026-12-25)
 
-- Status: proposed
+- Status: accepted (accepted by the owner on 2026-12-25)
 
 This narrows the sentence saying the persistence projection "alone" includes
 `policy_ignored` proposals (#2722). Title, subtitle and series are decided
