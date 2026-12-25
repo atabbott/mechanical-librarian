@@ -4000,8 +4000,10 @@ def test_stale_cover_choice_stays_visible_until_owner_opens_current_comparison()
                 current_comparison.get_by_role(
                     "button", name="Evidence for EPUB file cover"
                 ).click()
+                # Open, the control is named "Hide evidence for …".
                 disclosure = current_comparison.get_by_role(
-                    "button", name="Evidence for EPUB file cover", exact=True
+                    "button",
+                    name=re.compile(r"^(Hide evidence|Evidence) for EPUB file cover$"),
                 )
                 disclosure.focus()
                 assert disclosure.evaluate("node => document.activeElement === node")
@@ -5325,8 +5327,10 @@ def test_a_long_description_is_chosen_from_anywhere_on_its_card(touch) -> None:
 
         radio, card = card_of("Choose proposed description")
         text = card.locator(".description-value p")
+        # Open, the control is named "Hide evidence for …".
         evidence = card.get_by_role(
-            "button", name="Evidence for proposed description 1", exact=True
+            "button",
+            name=re.compile(r"^(Hide evidence|Evidence) for proposed description 1$"),
         )
         press(card.get_by_role("button", name="Read full description"))
         press(card.get_by_role("button", name="Show less description"))
@@ -5747,7 +5751,8 @@ def test_protected_cover_comparison_contains_every_image_without_cropping() -> N
                 # A scrolled pointer must hit disclosure, never a sticky choice
                 # covering it. Keyboard-only tests cannot detect this overlap.
                 disclosure = page.get_by_role(
-                    "button", name="Evidence for Current cover", exact=True
+                    "button",
+                    name=re.compile(r"^(Hide evidence|Evidence) for Current cover$"),
                 )
                 disclosure.evaluate(
                     "node => window.scrollBy(0, node.getBoundingClientRect().top - 450)"
@@ -11979,8 +11984,11 @@ def test_retained_decoration_is_visible_through_real_library(component, long_com
                 ).first
                 evidence = page.get_by_role(
                     "button",
-                    name=f"Evidence for proposed value: {expected}",
-                    exact=True,
+                    name=re.compile(
+                        "^(Hide evidence|Evidence) for proposed value: "
+                        + re.escape(expected)
+                        + "$"
+                    ),
                 )
                 for width, height in ((1280, 800), (390, 844)):
                     page.set_viewport_size({"width": width, "height": height})
@@ -17007,11 +17015,14 @@ def test_works_no_provider_matched_have_their_own_lens_and_reasons(
         lambda: ReactAssetLoader(Path(os.environ["ML_REACT_ASSET_DIR"])),
     )
     rows = (
-        "Ember Tide Protocol. Corin Halloway. Found, but not this work",
-        "Work no-match. Author details unavailable. No source matched",
-        "Work rechecked. Author details unavailable. "
+        "Ember Tide Protocol. Corin Halloway. ebooks · Audiobook (M4B). "
+        "Found, but not this work",
+        "Work no-match. Author details unavailable. ebooks · Ebook (EPUB). "
+        "No source matched",
+        "Work rechecked. Author details unavailable. ebooks · Ebook (EPUB). "
         "Sources unavailable, retry scheduled",
-        "Work unavailable. Author details unavailable. Sources unavailable",
+        "Work unavailable. Author details unavailable. ebooks · Ebook (EPUB). "
+        "Sources unavailable",
     )
     with running_owner_fixture(tmp_path, 1) as (fixture, origin):
         rechecked = _ebook("rechecked", ProviderStatus.UNAVAILABLE)

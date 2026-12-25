@@ -4333,9 +4333,11 @@ describe('Library route', () => {
     const row = await screen.findByRole('button', { name: /^A Book\./u })
     const status = row.querySelector('.library-work-status')
     if (copy === null) {
+      // The library and format line is in the name, where the row shows it.
       expect(row).toHaveAccessibleName(
-        'A Book. Author details unavailable. 1 field needs attention',
+        'A Book. Author details unavailable. Books · Ebook (EPUB). 1 field needs attention',
       )
+      expect(row.querySelector('.library-work-origin')).toHaveTextContent('Books · Ebook (EPUB)')
       expect(row).not.toHaveTextContent('pinned')
       expect(status?.querySelectorAll('.status-pill')).toHaveLength(1)
       return
@@ -4345,7 +4347,7 @@ describe('Library route', () => {
     expect(pills.map((pill) => pill.textContent)).toEqual(['1 field needs attention', copy])
     expect(pills[1]).toHaveClass('is-neutral')
     expect(row).toHaveAccessibleName(
-      `A Book. Author details unavailable. 1 field needs attention. ${copy}`,
+      `A Book. Author details unavailable. Books · Ebook (EPUB). 1 field needs attention. ${copy}`,
     )
   })
 
@@ -4546,11 +4548,12 @@ describe('Library route', () => {
     expect(currentEvidence).toHaveAccessibleName('Evidence for Current value: Old title')
     expect(proposedEvidence).toHaveAccessibleName('Evidence for proposed value: New title')
     await user.click(currentEvidence)
+    // The open control reads "Hide evidence" and is named for it (WCAG 2.5.3).
     expect(
-      screen.getByRole('button', { name: 'Evidence for Current value: Old title' }),
+      screen.getByRole('button', { name: 'Hide evidence for Current value: Old title' }),
     ).toHaveAttribute('aria-expanded', 'true')
     expect(
-      screen.getByRole('button', { name: 'Evidence for Current value: Old title' }),
+      screen.getByRole('button', { name: 'Hide evidence for Current value: Old title' }),
     ).toHaveTextContent('Hide evidence')
     expect(await screen.findByText('Local library record')).toBeVisible()
     // The panel carries the name of the control that opened it (#1894).
@@ -6141,6 +6144,12 @@ describe('Library route', () => {
         name: 'Evidence for Open Library cover, 800 × 1200 px (4)',
       }),
     )
+    // Open, a cover card's control is named for what it now reads (WCAG 2.5.3).
+    expect(
+      within(mixedComparison).getByRole('button', {
+        name: 'Hide evidence for Open Library cover, 800 × 1200 px (4)',
+      }),
+    ).toHaveAttribute('aria-expanded', 'true')
     const ineligibleEvidence = within(mixedComparison).getByLabelText(
       'Open Library cover, 800 × 1200 px (4) evidence',
     )
@@ -7238,13 +7247,12 @@ describe('Library route', () => {
       }
       const evidence = screen.getByRole('button', { name: 'Evidence for Current cover' })
       await user.click(evidence)
-      expect(screen.getByRole('button', { name: 'Evidence for Current cover' })).toHaveAttribute(
-        'aria-expanded',
-        'true',
-      )
-      expect(screen.getByRole('button', { name: 'Evidence for Current cover' })).toHaveTextContent(
-        'Hide evidence',
-      )
+      expect(
+        screen.getByRole('button', { name: 'Hide evidence for Current cover' }),
+      ).toHaveAttribute('aria-expanded', 'true')
+      expect(
+        screen.getByRole('button', { name: 'Hide evidence for Current cover' }),
+      ).toHaveTextContent('Hide evidence')
       expect(screen.getByText('Already in the library')).toBeVisible()
       expect(screen.getByText('Its image could not be previewed.')).toBeVisible()
       expect(screen.getByRole('radio', { name: 'Keep current cover' })).toHaveAttribute(
@@ -9821,7 +9829,7 @@ describe('Library route', () => {
     )
     await user.click(
       screen.getByRole('button', {
-        name: 'A Book. Author details unavailable. 1 field needs attention',
+        name: 'A Book. Author details unavailable. Books · Ebook (EPUB). 1 field needs attention',
       }),
     )
 
