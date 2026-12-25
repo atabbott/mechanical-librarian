@@ -21,6 +21,9 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- Setup sends a pasted AI key to OpenAI only when it is one of OpenAI's own
+  keys. Another service's `sk-` key is refused, with the same message as any
+  key Setup does not recognise, and is sent nowhere (#2777).
 - A new install needs only `compose.yaml`: the address, trusted proxies, TLS
   files and media folders are `ML_` variables there, read when
   `review-bootstrap.json` is not mounted. The file still works alone. The file
@@ -155,6 +158,34 @@ brackets are GitHub issues.
   private databases, a start now refuses one that is not a regular file owned
   by the container user, such as a symbolic link, instead of following it. See
   [backups](docs/operations/backups-and-recovery.md) (#2302).
+- A finished book is looked at again when you turn on a field you had set to
+  Ignore. If every change its sources proposed was on ignored fields, it stayed
+  out of review until its next scheduled search, up to 90 days later.
+  Activating the policy now prepares it again, and the policy preview counts
+  it. See [automation policy](docs/product/automation-policy.md) (#2735).
+- A cover Automatic chose for a book with none is no longer lost when its
+  covers are compared again before the write starts: after you activate a
+  policy or save Book matching or the cover reviewer, when a lookup finishes
+  or when the book is read again. Automatic now chooses again instead of
+  sending the cover to Attention, and a cover already sent there leaves it at
+  the next comparison. A write that has started is left as it is (#2329).
+- Entering Preview mode while an earlier policy change is still being applied
+  now says that the update is still running and to try again once it finishes.
+  It used to say that no answer came back, although nothing had changed (#2715).
+- A choice you made on a field and that is not yet written is still written
+  after you set the field to Ignore, as long as Audiobookshelf still holds the
+  value you saw; it used to read as decided and never be written. A title,
+  subtitle or series choice waits while another of the three is asked again.
+  A book with nothing else to decide keeps its case while such a choice waits
+  (#2721).
+- Three Policy options are renamed for what they do on audiobooks: "Keep names
+  as written" is now "Ask me about narrators", "Year only" is "Ask me about
+  audiobook dates" and "Keep the current layout" is "Ask me before splitting a
+  title". Saved policies and books are unchanged (#2723).
+- The automation policy page now says that an audiobook description holding
+  only a placeholder, or cut off with "…" where the new text completes it,
+  counts as empty for a fill, and that
+  a library's policy override comes only from a configuration file (#2725).
 - When Open Library or Google Books limits requests and names a time to come
   back, recovery now waits that long, up to a day, before it tries the source
   again, as it already does for every other source. The time was ignored, so
@@ -474,7 +505,7 @@ brackets are GitHub issues.
   book kept, the evidence for which sources get a direct lookup of a dropped
   match. The rebuild checks run it too (#1353).
 
-## 0.38.0 — Owner-directed matching (in progress)
+## 0.38.0 — Owner-directed matching
 
 - **Clean rebuild required.** Find this book, in a work's header in Library,
   searches one source by title and authors, ISBN or ASIN and links the work to
@@ -507,7 +538,7 @@ brackets are GitHub issues.
   checked only after an upgrade, so it was neither written nor asked again
   (#2240, #2176).
 
-## 0.37.0 — Provider economy (in progress)
+## 0.37.0 — Provider economy
 
 - Mechanical Librarian keeps each source's answers and reuses them when it asks
   the same question again, so preparing a book again sends far fewer requests.
@@ -2256,6 +2287,13 @@ brackets are GitHub issues.
   matching has come each time they are opened. The count is kept until another
   change is saved; recording that Library was opened does not discard it
   (#2517).
+- On a large library, Library, Library search, Needs attention and Attention
+  open sooner right after a saved change: the count of prepared changes they
+  wait for now sets aside the changes already written before it looks at the
+  rest (#2699).
+- While no write permission is given, a library check that finds nothing new no
+  longer makes the server evaluate every waiting change again. On 10,000 books
+  that took over two minutes of CPU after each check (#2653).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

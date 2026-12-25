@@ -2638,6 +2638,35 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 )
         return True
 
+    def _withdraw_automatic_cover_in_transaction(
+        self, decision_id: str, changed_at: int
+    ) -> None:
+        """Withdraw an automatic cover choice that another comparison, a
+        changed cover policy or a changed taste replaces.
+
+        Its waiting write closes, unless its request may have reached
+        Audiobookshelf: that one is read back, never closed unread, and the
+        next choice's write waits for the read (#2329, #2566).
+        """
+        for document, state in self._connection.execute(
+            "SELECT document,state FROM field_effects WHERE decision_id=? "
+            "AND (state='retryable' OR (state='stale' "
+            "AND json_extract(document,'$.failure')='connection')) ORDER BY rowid",
+            (decision_id,),
+        ).fetchall():
+            waiting = FieldEffectOperation.from_json(document)
+            # A keep's revocation may already have closed a later row of the
+            # same decision.
+            if self._connection.execute(
+                "SELECT state FROM field_effects WHERE plan_id=?",
+                (waiting.plan.plan_id,),
+            ).fetchone() != (state,):
+                continue
+            self._keep_sent_for_readback(waiting, state, changed_at)
+        self._revoke_field_effect_authority_in_transaction(
+            decision_id, changed_at, required=False
+        )
+
     def _supersede_waiting_consent_plans(
         self, connection: str, library: str, consent_id: str, changed_at: int
     ) -> int:

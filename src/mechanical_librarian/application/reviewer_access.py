@@ -113,13 +113,20 @@ _SETUP_FAMILIES: Final[dict[LabEngine, ModelFamily]] = {
 }
 
 
+_OPENAI_KEY_MARK: Final = "T3BlbkFJ"
+
+
 def recognised_engine(api_key: str) -> ReviewerEngine | None:
     """The service a pasted key is for, from its prefix alone (setup only)."""
     if api_key.startswith("sk-ant-"):
         return "anthropic"
     if api_key.startswith("sk-or-"):
         return "openrouter"
-    if api_key.startswith("sk-"):
+    # Other services issue `sk-` keys too, so a bare `sk-` is not enough to
+    # send a key to OpenAI. Every OpenAI key format (project, service
+    # account, admin and the older user keys) carries `T3BlbkFJ`, the
+    # base64 of "OpenAI".
+    if api_key.startswith("sk-") and _OPENAI_KEY_MARK in api_key:
         return "openai"
     return None
 

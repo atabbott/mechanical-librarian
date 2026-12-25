@@ -52,7 +52,10 @@ from mechanical_librarian.application.duplicate_works import (
     DuplicateCandidate,
     DuplicateCandidates,
 )
-from mechanical_librarian.application.metadata_policy import PolicyTransition
+from mechanical_librarian.application.metadata_policy import (
+    PolicyContentionError,
+    PolicyTransition,
+)
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.name_variants import (
     HeldNameForm,
@@ -3202,6 +3205,41 @@ def test_admission_closed_after_committed_automatic_pause_is_not_a_refusal(
     assert web.repository.automatic_safety.paused is True
     assert response.status_code == 503, response.text
     assert response.json()["error"]["code"] == "unavailable"
+
+
+@pytest.mark.parametrize(
+    ("failure", "status", "code"),
+    (
+        (
+            PolicyContentionError("processing", "state moved"),
+            409,
+            "policy_transition_is_processing",
+        ),
+        (MetadataReportError("state moved"), 503, "persistence"),
+    ),
+)
+def test_entering_preview_says_when_a_policy_change_is_still_running(
+    web: ReviewWebContext[FakeReviewRepository],
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    status: int,
+    code: str,
+) -> None:
+    """A refusal that changed nothing is not an answer that never came (#2715)."""
+    login = web.login()
+
+    def refused(*_: object) -> str:
+        raise failure
+
+    monkeypatch.setattr(web.repository, "enter_shadow_preview", refused)
+
+    response = web.client.post(
+        "/api/v1/metadata-policy/preview-mode/enter",
+        headers={**web.origin, "x-csrf-token": login["csrf_token"]},
+    )
+
+    assert response.status_code == status, response.text
+    assert response.json()["error"]["code"] == code
 
 
 @pytest.mark.parametrize(

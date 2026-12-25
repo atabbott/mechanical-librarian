@@ -44,7 +44,7 @@ status line that says who accepted it and when.
 | [0031](0031-persisted-review-preparation.md) | accepted; partly superseded by 0032; amended by 0105; #2013 amendment accepted 2026-12-07; #2198 amendment accepted 2026-12-14; #1953 amendment accepted 2026-12-24 | Persist progressive review preparation |
 | [0032](0032-continuous-review-reconciliation.md) | accepted; amendment accepted 2026-12-24 | Reconcile reviews continuously |
 | [0033](0033-versioned-policy-draft-preview.md) | accepted | Persist immutable policy drafts before activation |
-| [0034](0034-atomic-policy-generation-cutover.md) | accepted; amendment 1 accepted 2026-12-07; amended by 0108; amendment accepted 2026-12-24 | Cut over metadata policy in one atomic generation |
+| [0034](0034-atomic-policy-generation-cutover.md) | accepted; amendment 1 accepted 2026-12-07; amended by 0108; amendment accepted 2026-12-24; amendment 3 accepted 2026-12-25 | Cut over metadata policy in one atomic generation |
 | [0035](0035-persist-non-authoritative-policy-preview-outcomes.md) | accepted | Persist non-authoritative policy Preview outcomes |
 | [0036](0036-qualified-decision-only-automatic-policy.md) | accepted | Qualify decision-only automatic policy defaults |
 | [0037](0037-origin-neutral-guarded-field-effects.md) | accepted; amended by 0085 | Use one guarded field-effect boundary for every origin |
@@ -103,7 +103,7 @@ status line that says who accepted it and when.
 | [0090](0090-hardcover-audio-edition-witness.md) | accepted | Hardcover audio editions witness which recording an audiobook is |
 | [0091](0091-decode-browser-responses-and-report-uncertain-writes.md) | accepted | Decode every browser response and report uncertain writes truthfully |
 | [0092](0092-keep-the-automatic-decision-abstention-gate.md) | accepted; amended by 0096 | Keep the automatic-decision abstention gate and define the would-admit note |
-| [0093](0093-measured-cover-rules-and-current-cover-protection.md) | accepted; amended by 0096; two amendments accepted 2026-12-24; #2385 omnibus amendment accepted 2026-12-25 | Choose covers by measured rules, protect fault-free current covers, and keep replaced covers for revert |
+| [0093](0093-measured-cover-rules-and-current-cover-protection.md) | accepted; amended by 0096; two amendments accepted 2026-12-24; #2385 omnibus and #2329 unwritten cover amendments accepted 2026-12-25 | Choose covers by measured rules, protect fault-free current covers, and keep replaced covers for revert |
 | [0094](0094-unconfirmed-current-covers-take-part.md) | accepted | Let an unconfirmed current cover take part in cover election |
 | [0095](0095-learned-cover-taste-profile.md) | accepted 2026-12-07; amended by 0108; amendment accepted 2026-12-24 | Learn the owner's cover taste as a readable profile and let a closed judge verdict choose covers |
 | [0096](0096-owner-chosen-work-identity-strictness.md) | accepted; amended by 0108; Duplicates amendment accepted 2026-12-07; amendment accepted 2026-12-24 | Let the owner choose how strictly title and creator agreement establishes work identity |

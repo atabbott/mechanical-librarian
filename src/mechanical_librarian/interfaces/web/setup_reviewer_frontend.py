@@ -10,7 +10,7 @@ from __future__ import annotations
 
 SETUP_REVIEWER_JS = r"""// The service a pasted key is for, by its prefix alone. The server decides
 // (`recognised_engine`); this mirrors it only for the hint.
-const keyService=value=>value.startsWith('sk-ant-')?'anthropic':value.startsWith('sk-or-')?'openrouter':value.startsWith('sk-')?'openai':null;
+const keyService=value=>value.startsWith('sk-ant-')?'anthropic':value.startsWith('sk-or-')?'openrouter':value.startsWith('sk-')&&value.includes('T3BlbkFJ')?'openai':null;
 const serviceNames={anthropic:'Anthropic',openai:'OpenAI',openrouter:'OpenRouter'};
 const keyHints={anthropic:'Anthropic key. All four tasks will use Claude Sonnet.',openai:'OpenAI key. All four tasks will use GPT Luna.',openrouter:'OpenRouter key. Every task will use GPT-6 Luna, except Taste profile, which uses Claude Sonnet 5.5.'};
 const keyHint=value=>!value?'Paste a key to see which service it\'s for.':keyHints[keyService(value)]||recoveryCopy('key_unrecognised');
