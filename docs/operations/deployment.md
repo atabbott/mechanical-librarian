@@ -283,7 +283,7 @@ an upgrade, in the background; until then Activity answers from the slower
 canonical path. Each start first checks the database's integrity, which adds
 time on a large library. A regeneration or a migration on start answers
 nothing at the address until it finishes. While the waiting page shows, `/health/ready`
-answers `503 upgrade_waiting` and the container reports unhealthy. Restart
+answers `503 upgrade_waiting`. Restart
 resumes in-flight work from its last durable checkpoint.
 
 **Graceful stop.** `review.graceful_shutdown_seconds` (default 30, maximum
@@ -297,7 +297,13 @@ A worker still running at the deadline resumes from its checkpoint on restart.
 **Health.** The image's `HEALTHCHECK` and the Compose `healthcheck` both run
 `mechanical-librarian-container-health`, which reads `/health/ready` over the
 container's loopback without a credential. With direct TLS it verifies the
-configured certificate against the canonical host name. It stays on
+configured certificate against the canonical host name. Docker shows the
+container as `starting` until `/health/ready` first answers `200`, for up to
+10 minutes, so a long start on a large library is not reported unhealthy. A
+start that has not answered by then, such as one showing the waiting page, is
+reported unhealthy about a minute later, or a minute and a half if the checks
+time out. If you write your own
+health check, keep that start period. The check stays on
 `/health/ready`, so Docker never restarts a container that only waits for
 you. To hear when work waits on you, point a monitor such as Uptime Kuma at
 `/health/owner`: it answers `503 needs_owner` until you act. Setup mode

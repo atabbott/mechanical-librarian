@@ -71,6 +71,7 @@ from mechanical_librarian.adapters.persistence.review_sql import (
     _episode_decision_sql,
     _pin_record_sql,
     _record_holds_sql,
+    library_edit_hold_sql,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _FIELD_EFFECT_COMPANION_DECISION_SQL,
@@ -189,7 +190,11 @@ _OWNER_MINT_CONFLICT_SQL = (
     "AND latest.outcome NOT IN ('pin','unpin') "
     "ORDER BY latest.ordinal DESC LIMIT 1),'')<>'withdraw') UNION ALL "
     + case_record_sql(":case", ":destination")
-    + " AND record.pin_fingerprint IS NOT NULL"
+    + " AND record.pin_fingerprint IS NOT NULL UNION ALL SELECT 1 WHERE "
+    # A value changed in Audiobookshelf since the product left it, that no
+    # answer has replaced and no Resume has handed back (ADR-0085,
+    # Amendment 7).
+    + library_edit_hold_sql(":case", ":destination")
 )
 # What keeps Automatic from deciding a field on a case: the owner's conflict
 # above, or its own decision in this generation. Bound by
@@ -1023,9 +1028,6 @@ class SQLiteDecisionRepository(ConnectionScoped):
         except HumanDecisionError:
             transaction.rollback()
             raise
-        except MetadataReportError:
-            transaction.rollback()
-            raise
         except (
             sqlite3.Error,
             ReviewCaseValueError,
@@ -1034,6 +1036,9 @@ class SQLiteDecisionRepository(ConnectionScoped):
         ) as error:
             transaction.rollback()
             raise MetadataReportError("human decision persistence failed") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _insert_owner_decision(
         self,
@@ -1399,12 +1404,12 @@ class SQLiteDecisionRepository(ConnectionScoped):
                     review_case_id=review_case_id,
                 )
             transaction.commit()
-        except MetadataReportError:
-            transaction.rollback()
-            raise
         except sqlite3.Error as error:
             transaction.rollback()
             raise MetadataReportError("human decision persistence failed") from error
+        except BaseException:
+            transaction.rollback()
+            raise
         if not bound:
             raise HumanDecisionError("link_changed")
         if unreconciled:
@@ -1683,6 +1688,9 @@ class SQLiteDecisionRepository(ConnectionScoped):
             raise MetadataReportError(
                 "automatic safety state is unavailable"
             ) from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def pause_automatic_safety(
