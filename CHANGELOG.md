@@ -520,6 +520,11 @@ brackets are GitHub issues.
   `/data/private/activity-facts.sqlite`, checked against the database at each
   start. It needs no backup and no rebuild; a damaged or outdated file is
   written again in the background while Activity answers as before (#2108).
+- An Activity page that is not already held in memory no longer takes several
+  seconds on a large library while the Activity facts file is being built
+  after a start or upgrade, or is switched off. It now reads only what the
+  page needs. Pages show what they showed before, and no rebuild is needed
+  (#2507).
 - A schema change to the provider-response, reviewer-answer or cover-download
   database no longer leaves it unused until you move it: the start moves that
   file into `/data/set-aside/` (deleted at a later start once 30 days old),
