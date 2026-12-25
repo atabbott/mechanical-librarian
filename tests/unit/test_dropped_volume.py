@@ -29,11 +29,20 @@ from tests.support.evidence_led_titles import isbn_title_report, publish_title_c
         "Stone Saga, Tome II",
         "Stone Saga, 2. kötet",
         "Stone Saga. Том 2",
+        "Stone Saga I",
+        "Stone Saga Ⅱ",
+        "Stone Saga T. 2",
+        "Stone Saga v2",
+        "Stone Saga, Bk. 2",
+        "Stone Saga, Book Twelve",
+        "Stone Saga, Book 2 of 3",
+        "Stone Saga (Teil 2 von 3)",
     ),
 )
 def test_a_number_after_the_whole_candidate_is_a_dropped_volume(current: str) -> None:
     assert leaves_only_the_series(current, "Stone Saga", ())
-    assert leaves_only_the_series(current, "Stone Saga", ("The Stone Saga",))
+    for series in ("The Stone Saga", "Die Stone-Saga", "Stöne Saga (2)"):
+        assert leaves_only_the_series(current, "Stone Saga", (series,))
     # A series of another name says the candidate is the book's own title.
     assert not leaves_only_the_series(current, "Stone Saga", ("Example Cycle",))
 
@@ -44,6 +53,9 @@ def test_a_number_after_the_whole_candidate_is_a_dropped_volume(current: str) ->
         ("塔の物語 第2巻", "塔の物語"),
         ("塔の物語2", "塔の物語"),
         ("塔の物語（上）", "塔の物語"),
+        ("塔の物語２", "塔の物語"),
+        ("塔の物語（２）", "塔の物語"),
+        ("塔の物語 第２巻", "塔の物語"),
         ("石塔 第二卷", "石塔"),
         ("돌의 탑 제3권", "돌의 탑"),
         ("البرج: الجزء 2", "البرج"),
@@ -54,6 +66,11 @@ def test_a_dropped_volume_is_read_in_other_scripts(
     current: str, candidate: str
 ) -> None:
     assert leaves_only_the_series(current, candidate, ())
+    assert leaves_only_the_series(current, candidate, (candidate,))
+
+
+def test_a_series_name_without_spaces_is_found_inside_a_longer_one() -> None:
+    assert leaves_only_the_series("塔の物語2", "塔の物語", ("塔の物語シリーズ",))
 
 
 @pytest.mark.parametrize(
@@ -75,7 +92,6 @@ def test_a_dropped_volume_is_read_in_other_scripts(
         pytest.param("Stone Saga, Book 2", "Stone Saga, Volume 2", (), id="kept"),
         pytest.param("Stone Saga: A Novel", "Stone Saga", (), id="no_number"),
         pytest.param("Stone Saga 2049", "Stone Saga", (), id="year"),
-        pytest.param("Stone X", "Stone", (), id="one_letter"),
         pytest.param("Fallbuch 3", "Fall", (), id="inside_a_word"),
         pytest.param("Area 51", "Area 5", (), id="inside_a_number"),
     ),
@@ -90,6 +106,8 @@ def test_a_volume_with_its_own_name_is_not_reduced_to_its_series() -> None:
     current = "Stone Saga, Book 2: Stormfall"
 
     assert leaves_only_the_series(current, "Stone Saga", ("Stone Saga",))
+    # A longer word that starts with the series' name does not repeat it.
+    assert leaves_only_the_series("Earth, Book 2: Earthfall", "Earth", ("Earth",))
     # Nothing says "Stone Saga" is a series, so the rest may be a subtitle.
     assert not leaves_only_the_series(current, "Stone Saga", ())
 
@@ -117,6 +135,27 @@ def test_a_volume_with_its_own_name_is_not_reduced_to_its_series() -> None:
             "Stone Saga",
             "isbn_title_material_conflict",
             id="library_names_the_series",
+        ),
+        pytest.param(
+            "塔の物語２",
+            ("塔の物語",),
+            None,
+            "isbn_title_material_conflict",
+            id="full_width_number",
+        ),
+        pytest.param(
+            "Turmsaga, Band 2",
+            ("Turmsaga",),
+            "Die Turmsaga",
+            "isbn_title_material_conflict",
+            id="series_named_with_its_article",
+        ),
+        pytest.param(
+            "Earth, Book 2: Earthfall",
+            ("Earth",),
+            "Earth",
+            "isbn_title_material_conflict",
+            id="series_name_inside_a_longer_word",
         ),
         pytest.param(
             "Stormfall (2)",

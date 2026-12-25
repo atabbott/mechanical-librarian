@@ -42,7 +42,10 @@ from mechanical_librarian.domain.cover_evidence import (
     CoverSourceKind,
     CoverSourceState,
 )
-from mechanical_librarian.domain.dropped_volume import text_after_dropped_volume
+from mechanical_librarian.domain.dropped_volume import (
+    named_within,
+    text_after_dropped_volume,
+)
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
@@ -2941,20 +2944,22 @@ def leaves_only_the_series(
     keeps no name of the book's own (#2768).
 
     The current title must go on from the candidate with a volume number. When
-    the evidence names a series, the candidate is only the series if it has that
-    name and nothing after the number repeats it: "Stormfall: Book 1 of the
-    Stormfall Saga" is the book "Stormfall". When the evidence names no series,
-    a title that ends with the number is not reduced, because nothing says the
-    candidate is a book's own title.
+    the evidence names a series, the candidate is only the series if a series
+    name holds it and nothing after the number repeats it: "Stormfall: Book 1
+    of the Stormfall Saga" is the book "Stormfall". When the evidence names no
+    series, a title that ends with the number is not reduced, because nothing
+    says the candidate is a book's own title.
     """
     beyond = text_after_dropped_volume(current, candidate)
     if beyond is None:
         return False
-    names = {series_name_equivalence_key(name) for name in series_names}
+    names = tuple(series_names)
     if not names:
         return not beyond
     name = series_name_equivalence_key(candidate)
-    return name in names and name not in beyond
+    return any(named_within(name, value) for value in names) and not named_within(
+        name, beyond
+    )
 
 
 def _evidence_led_title_election(

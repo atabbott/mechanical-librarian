@@ -304,17 +304,15 @@ or other marks from the current title is never automatic. Neither is one that
 uses none of the current title's writing systems, such as "Chaika" or "The
 Seagull" for "Чайка". A title with no letters, such as "1984", is unaffected,
 and a title that only adds accents is a replacement. A title withheld for
-either reason still counts as a proposal, so if sources also propose a
-different replacement title, that one is not chosen for you either and you are
-asked to decide. Keeping the current title is unaffected: when sources support
-it, it is kept automatically, even if one source drops its accents.
+either reason still counts as a proposal, so a different replacement title
+beside it is not chosen for you either and you are asked to decide. Keeping the
+current title is unaffected: when sources support it, it is kept automatically,
+even if one source drops its accents.
 
 Ebook automatic title replacement has three qualified operations:
 
 - `isbn_creator_supported`: an ISBN linked to the work plus a complete ordered
-  creator match. Straight and curly apostrophes compare equal. It never takes
-  the volume number off a title that would keep only its series' name, such as
-  "Stone Saga, Book 2".
+  creator match. It never shortens "Stone Saga, Book 2" to its series' name.
 - `provider_consensus_noise`: exactly one local title with one reversible noise
   pattern, the identical clean title from at least two independent sources,
   and no dissent. A colon subtitle is chosen only when its suffix is kept as

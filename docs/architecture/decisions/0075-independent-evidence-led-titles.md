@@ -72,9 +72,15 @@ Issue: #2768. Accepted by the owner on 2026-12-25.
 A provider title that the current title continues with a volume number is a
 material title conflict, however many sources state it, when:
 
-- the library, the file or a source names a series of that name, and no text
-  after the number repeats it; or
+- the library, the file or a source names a series whose name holds that title
+  as whole words, and no text after the number repeats it; or
 - nothing names a series, and nothing follows the number.
+
+Case, accents, punctuation, a leading English article and full-width digits do
+not matter. A volume number is a digit or a Roman numeral, alone or beside a
+volume word in the languages the product knows ("Band 2"), an English number
+word after such a word ("Part Two"), or a counted volume such as "第2巻". Number
+words in other languages ("Band zwei") are not read.
 
 "Stone Saga, Book 2" is then never reduced to "Stone Saga". The title goes to
 the owner with every alternative, as `isbn_title_material_conflict`. A title
