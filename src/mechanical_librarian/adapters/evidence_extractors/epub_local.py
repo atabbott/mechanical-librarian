@@ -596,11 +596,19 @@ def rear_facts(
             eligible_ordinals,
         )
         bibliographic_owners: list[tuple[int, EpubInspectionField, str]] = []
+        # The whole line read before this one, for a format label above an
+        # ISBN anywhere on it.
+        previous_line = ""
         for element in projection.elements:
             if element.ordinal in promotion_exclusions:
                 continue
             is_ancestor = element.ordinal in parents
             value = " ".join(element.exact_text.split())
+            line_before, previous_line = (
+                (previous_line, previous_line)
+                if is_ancestor
+                else (previous_line, value)
+            )
             if not value or len(value) > 280:
                 continue
             try:
@@ -833,6 +841,14 @@ def rear_facts(
                     continue
                 isbn = opening._normal(match.group(0), opening.OpeningField.IDENTIFIER)
                 if len(isbn) in {10, 13} and opening._isbn_valid(isbn):
+                    # The back is not read for which edition a label names, so
+                    # any format named on the line or the one before leaves the
+                    # ISBN ambiguous rather than unlabelled (#2253).
+                    labelled = any(
+                        label.search(text)
+                        for label in (opening._EBOOK_LABEL, opening._PRINT_LABEL)
+                        for text in (value, line_before)
+                    )
                     facts.append(
                         EpubInspectionFact(
                             EpubInspectionField.ISBN,
@@ -841,8 +857,8 @@ def rear_facts(
                             isbn,
                             value,
                             f"valid_isbn_{len(isbn)}",
-                            "unknown",
-                            "unlabelled",
+                            "ambiguous" if labelled else "unknown",
+                            "ambiguous" if labelled else "unlabelled",
                             "opening_matter",
                             rear_provenance=provenance,
                         )

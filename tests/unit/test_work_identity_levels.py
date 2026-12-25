@@ -12,6 +12,7 @@ from mechanical_librarian.domain.work_identity_levels import (
     LevelAdmission,
     WorkIdentityLevel,
     admitting_level,
+    collection_of_volumes,
     level_admission,
     omnibus_against_volume,
     title_and_creator,
@@ -606,6 +607,56 @@ def test_omnibus_against_volume_is_closed_and_directional(
 def test_omnibus_against_volume_refuses_a_non_text_input() -> None:
     with pytest.raises(ValueError):
         omnibus_against_volume(None, "The Synthetic Saga")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    (
+        # A collection word or a number range, naming no one volume.
+        ("The Example Trilogy", True),
+        ("The Example Omnibus", True),
+        ("Example Tales: The Complete Collection", True),
+        ("The Example Saga 1\u20133", True),
+        # A range after a volume cue is still a collection.
+        ("The Example Saga: Books 1-3", True),
+        ("The Example Saga, Volumes 1-3", True),
+        ("The Example Trilogy #1-3", True),
+        ("The Example Trilogy, Book 1 - 3", True),
+        ("The Example Trilogy, Vol. 1\u20133", True),
+        # A cue word with no single position after it names no volume.
+        ("The Example Trilogy, Part of the Saga", True),
+        ("The Example Trilogy: Book of Days", True),
+        ("The Example Trilogy, Book 1234", True),
+        # A collection word beside one volume's position is that volume.
+        ("The Example Trilogy, Book 2", False),
+        ("The Example Trilogy, Vol. 3", False),
+        ("The Example Trilogy, vol 3", False),
+        ("The Example Trilogy, Volume 3", False),
+        ("The Example Trilogy #1", False),
+        ("The Example Trilogy, Book One", False),
+        ("The Example Trilogy, Book Twelve", False),
+        ("The Example Trilogy, Part II", False),
+        ("The Example Trilogy, Part xii", False),
+        ("The Example Trilogy, Book 2: The Example Bridge", False),
+        ("The Example Trilogy, Book 2 - The Example Bridge", False),
+        # No collection mark at all.
+        ("The Example Bridge", False),
+        ("Example Book One", False),
+        ("Example, Book 2", False),
+    ),
+)
+def test_collection_of_volumes_names_no_single_volume(
+    title: str, expected: bool
+) -> None:
+    """#2385: a collection-marked title that names no one of its volumes."""
+    assert collection_of_volumes(title) is expected
+
+
+def test_collection_of_volumes_refuses_a_non_text_input() -> None:
+    with pytest.raises(ValueError):
+        collection_of_volumes(None)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        collection_of_volumes(type("Title", (str,), {})("The Example Trilogy"))
 
 
 _FOLD_CREATORS: tuple[tuple[str, ...], ...] = (

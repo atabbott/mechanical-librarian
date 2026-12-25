@@ -33,8 +33,8 @@ from tests.support.description_advice import (
 from tests.support.proposal_evidence import _report as _proposal_report
 
 REPEATED = (
-    "Every source repeats your current description, so no review is needed. "
-    "You can still keep it or choose the adviser's text."
+    "Every source repeats your current description, so there is nothing to "
+    "decide. You can still keep it or choose the adviser's text."
 )
 _FACT = (
     "SELECT has_owner_decision_actions FROM review_case_field_facts "
