@@ -266,12 +266,14 @@ silently. One lookup never blocks unrelated local evidence or another lookup.
 When Automatic chooses nothing for a field, it records the first reason that
 applies. The reasons are missing evidence, a value for another work, an
 unproved link to this work, no evidence for this edition, an unusable current
-value and an unreadable source. For ISBN the order is unreadable or incomplete
-evidence, conflicting ISBNs, a weak link to the recording, an unreadable
-source, then no ISBN. Library and Evidence show this recorded reason without
-working it out again. When no specific reason was recorded, Library and
-Evidence say so. That never means evidence is missing or the sources conflict.
-A current suspension is said first, in its own sentence.
+value, a current value no source confirms and an unreadable source. For ISBN
+the order is unreadable or incomplete evidence, conflicting ISBNs, a weak link
+to the recording, an unreadable source, then no ISBN. Library and Evidence
+show this recorded reason without working it out again. Where the sources
+disagree, neither shows a reason: the field's note in Library says so
+instead. Otherwise, when no specific reason was recorded, they say so. That
+never means evidence is missing or the sources conflict. A current suspension
+is said first, in its own sentence.
 
 ## Title
 
@@ -377,13 +379,16 @@ is read back and settled like any interrupted write.
 ## Series
 
 Automatic series fills empty fields only and keeps existing memberships. One
-metadata source can tie the series to the work. A missing number stays missing.
+metadata source can tie the series to the work. A missing or blank number stays
+missing.
 Malformed chosen evidence, or a failed lookup it depends on, makes Automatic
 abstain. Unrelated sources cannot veto. When exactly one source's list contains
 each other proposal as a compatible subset, it may be chosen, also in Ask me,
 with its exact order and values. Sources that list the same series with the
 same numbers in different orders give one list, in the order most of them give;
-on a tie, the same order is kept on every read. Other lists are never merged.
+on a tie, the same order is kept on every read. A list that only reorders the
+current series and numbers keeps the current value. Other lists are never
+merged.
 Leading articles and a trailing `Series` or `Trilogy` follow the series name
 rules. Known positions must agree exactly or as unsigned decimals. Names are
 never fuzzy-matched, sources never ranked and numbers never guessed. The

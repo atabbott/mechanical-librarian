@@ -5,17 +5,18 @@ A ProposalSet is the immutable list of proposed values for one exact current
 and passes it to [review-case admission](review-case.md). It proposes; it never
 decides, plans or writes.
 
-The `CreateProposalSet` operation reopens the exact report, revalidates the
-current target, selected media, Audiobookshelf cover and every referenced
-private cover artifact, then evaluates the built-in fixed conservative
-proposal policy. It never contacts a provider or changes the report. Success
-is one canonical ProposalSet JSON document and a newline; failure is one
-value-free diagnostic. The exact ProposalSet schema and policy versions are
-listed under
+The `CreateProposalSet` operation reopens the exact report and evaluates the
+built-in fixed conservative proposal policy. Before publishing, it revalidates
+the current target, selected media, Audiobookshelf cover and every referenced
+private cover artifact except kept originals. It never contacts a provider or
+changes the report. Success is one canonical ProposalSet JSON document; failure
+is one value-free diagnostic. The exact ProposalSet schema and policy versions
+are listed under
 [current versions](../reference/compatibility.md#current-versions).
 Contributors run it through the `proposal-create` and `proposal-inspect`
-[workbench](../development/contributor-workbench.md) scenarios.
-Field-by-field automation rules are in the
+[workbench](../development/contributor-workbench.md) scenarios, which store the
+document as an artifact and return a one-line summary. Field-by-field
+automation rules are in the
 [automation policy](../product/automation-policy.md).
 
 ## Contents
@@ -73,8 +74,8 @@ subtitle and series have no safe combination, which still asks you.
 ### Bibliographic combinations
 
 A separate bibliographic-relationships projection lists the allowed title,
-subtitle and series combinations. It never changes a result, alternative or
-source string.
+subtitle and series combinations. It never changes an alternative or source
+string, and changes a result only in the case the last point below describes.
 
 - Every combination covers all three destinations. A candidate selection
   points to an admitted alternative; a preserve selection binds the exact
@@ -82,14 +83,17 @@ source string.
 - Only structured claims from one source representation are grouped. A clean
   title with at least two independent correlation groups may replace a
   decorated title inside an otherwise coherent tuple.
-- A subtitle or series name contained in the title is vetoed as duplicated
-  text, never split or rewritten.
+- A subtitle, series name or series number contained in the title is vetoed as
+  duplicated text, never split or rewritten, unless the title and that field
+  both keep their current values. An empty series has one more exception, under
+  [Series](#series).
 - Several same-scope titles from one source, or a work title that disagrees
   with the edition title, stay report provenance, not alternatives.
-- If a source has dependent candidates but no complete safe tuple survives,
-  each affected destination with alternatives is `unresolved_choice` with
-  `no_safe_bibliographic_combination`, and review marks all three fields
-  manual.
+- If there are dependent candidates but no complete safe tuple survives from
+  any source, or more than 256 do, each affected destination with alternatives
+  is `unresolved_choice` with `no_safe_bibliographic_combination`, and review
+  marks all three fields manual. A title elected with
+  `isbn_creator_supported_title` stays elected and is not manual.
 
 ## Evaluation rules
 
@@ -134,16 +138,20 @@ AI.
   is dropped, so only the other language is offered
   ([ADR-0065](../architecture/decisions/0065-language-equivalence-classes.md)).
 - **Publisher** and imprint observations bound to the edition are separate
-  acceptable alternatives. A provider observation also needs an `accepted`
-  ISBN relation on the same candidate. Work-scoped, unrelated, malformed and
-  target-only statements give no authority.
-- **ISBN** needs an `accepted` report relationship proving valid,
-  edition-applicable evidence; unresolved applicability defers. ISBN-13 and
-  ASIN values are never manufactured. An empty ISBN may be filled from an
-  exactly bound ebook edition claim without a cover image, given a resolved
-  work, compatible publication and format facts, and exactly one verified ISBN
-  family; the value follows `preserve_exact` or `prefer_isbn13`
+  acceptable alternatives. A provider observation also needs a compatible
+  edition and either an `accepted` ISBN relation on the same candidate or, on
+  an audiobook, a candidate admitted as the recording. Work-scoped, unrelated,
+  malformed and target-only statements give no authority.
+- **ISBN** needs an `accepted` report relationship, or on an audiobook a
+  `recording_associated` one, proving valid, edition-applicable evidence;
+  unresolved applicability defers. ISBN-13 and ASIN values are never
+  manufactured. An empty ISBN may be filled from an exactly bound ebook edition
+  claim without a cover image, given a resolved work, compatible publication
+  and format facts, and exactly one verified ISBN family; the value follows
+  `preserve_exact` or `prefer_isbn13`
   ([ADR-0080](../architecture/decisions/0080-isbn-evidence-without-image.md)).
+  On an audiobook, exactly one ISBN family with its own `recording_associated`
+  relationship can be proposed, for an empty or a populated ISBN.
 - **Explicit** needs direct evidence; absence supports neither `false` nor
   `keep`.
 - **Placeholders**: an `Unknown` package creator is not an author candidate.
@@ -232,12 +240,17 @@ source's evidence and keeps the order given by the most distinct sources, where
 several records from one source count once; a tie takes the list whose canonical
 document sorts first. Numbers are compared as written, so `1` and `1.0` stay
 apart, and a list that names a series twice differs from one that names it once.
-A list that orders the current series differently is still a change. Provider
-series output with no name is not evidence. A named incomplete or unpositioned
-membership, a real competing alternative, or a failed ISBN, WORK or ASIN
-lookup that could have contributed keeps the field abstained, and the reason
-names the failed kind. A series may share its name with a preserved title
-(kept, held or set to Ignore) when it fills an empty series.
+A list with the same memberships as the current value, in any order, is offered
+in the current order, each series as a source spells it, and is never offered as
+a reorder. A different number or a different set of series is still a change.
+Provider series output with no name is not evidence. A blank or whitespace-only
+position from Audible, Audnexus or AudioSilo is read as no number, like a
+position the source leaves out, so the rest of that source's list still counts.
+A named incomplete or unpositioned membership, a real competing alternative, or
+a failed ISBN, WORK or ASIN lookup that could have contributed keeps the field
+abstained, and the reason names the failed kind. A series may share its name
+with a preserved title (kept, held or set to Ignore) when it fills an empty
+series.
 
 ### Covers
 
@@ -266,10 +279,12 @@ Several connections to one authority are one correlation. A provider failure
 is no vote, not absence and not disagreement. `publishedYear` is a fixed
 redundant-context result with no alternatives.
 
-Provider dates vote only if they apply to the manifestation, including the
-matching valid local ISBN family. Wrong-work evidence stays visible but cannot
-vote; unknown work identity neither disqualifies nor supports. Work-first,
-copyright, modification and unknown-event dates never vote.
+An ebook's provider dates vote only if they apply to the manifestation,
+including a matching valid ISBN family that both sides state as ebook or
+unknown, not print. An audiobook's can count through its admitted recording,
+with no ISBN. Wrong-work evidence stays visible but cannot vote; unknown work
+identity neither disqualifies nor supports. Work-first, copyright, modification
+and unknown-event dates never vote.
 
 The candidate takes the finest precision (day, month or year) at which every
 admitted observation agrees, so a local year with two agreeing provider days

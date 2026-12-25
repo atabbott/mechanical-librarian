@@ -678,6 +678,10 @@ describe('when a preparation has read the link', () => {
   it('brings the new options in place, though the owner is idle', async () => {
     const { http, prepared, announce, router } = await open(waiting())
     const pill = await screen.findByRole('button', { name: /Linked, preparing/u })
+    // The row says the same words to a screen reader, as its description.
+    expect(document.querySelector('button.library-work-row')).toHaveAccessibleDescription(
+      /Linked, preparing/u,
+    )
     // The route's own first scroll and focus are done.
     await waitFor(() => expect(document.querySelector('[data-restored-path]')).not.toBeNull())
     pill.focus()
@@ -945,6 +949,7 @@ describe('when no new options come', () => {
       chapters: [],
       evidence: [],
       mediaHealth: [],
+      sidecarsSetAside: [],
       coverPresent: false,
     } as unknown as Awaited<ReturnType<ReviewHttp['getReportDetail']>>
 
@@ -1481,6 +1486,7 @@ describe('when a work opened with no case is linked', () => {
           chapters: [],
           evidence: [],
           mediaHealth: [],
+          sidecarsSetAside: [],
           coverPresent: false,
         }) as unknown as Awaited<ReturnType<ReviewHttp['getReportDetail']>>,
     )

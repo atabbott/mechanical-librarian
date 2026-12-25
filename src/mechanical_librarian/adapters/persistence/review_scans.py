@@ -331,17 +331,22 @@ class SQLiteReviewScanRepository(ConnectionScoped):
         presentation_accepted_at: int | None = None,
         waiting_work: bool = False,
     ) -> PipelineProgress:
-        if trigger is PreparationTrigger.MANUAL_SCAN:
-            make_failed_preparation_work_due(self._connection, connection, library)
-            make_failed_cover_answers_due(
-                self._connection, connection, library, requested_at
-            )
+        # The scan as the owner's request finds it, read before a failed
+        # cover answer is made due: that requeue opens a closed scan to
+        # project its work, and a Scan now of a library at rest is a fresh
+        # scan, not a request for a scan already running past its
+        # rediscoveries (#2062).
         row = self._connection.execute(
             "SELECT scan_id,state,producer_fingerprint,rescan_requested FROM review_preparation_scans "
             "WHERE connection_name=? AND library_name=? "
             "ORDER BY requested_at DESC,scan_id DESC LIMIT 1",
             (connection, library),
         ).fetchone()
+        if trigger is PreparationTrigger.MANUAL_SCAN:
+            make_failed_preparation_work_due(self._connection, connection, library)
+            make_failed_cover_answers_due(
+                self._connection, connection, library, requested_at
+            )
         if (
             row is not None
             and row[1] in {"completed", "completed_with_failures"}
@@ -815,6 +820,7 @@ class SQLiteReviewScanRepository(ConnectionScoped):
             )
         if clear_pause and bool(paused[0]):
             self._request_pending_description_scans(configured, updated_at)
+            self._request_scans_waiting_for_resume(configured, updated_at)
         refresh_preparation_run_state(self._connection, updated_at)
 
     def _request_pending_description_scans(
@@ -840,6 +846,40 @@ class SQLiteReviewScanRepository(ConnectionScoped):
                 first_boot=False,
                 trigger=None,
                 waiting_work=True,
+            )
+
+    def _request_scans_waiting_for_resume(
+        self,
+        configured: dict[tuple[str, str], tuple[str, str]],
+        updated_at: int,
+    ) -> None:
+        """Read in the resume commit the book links changed during a pause (#2259).
+
+        A link, change or withdrawal (by search or an identifiers file) marks
+        its work to be prepared afresh, but the `book_linked` scan it asks for
+        is refused while preparation is paused. Each library holding a linked
+        work still marked is asked for that scan now; a scan already running
+        is asked to look again.
+        """
+        for connection, library in self._connection.execute(
+            "SELECT DISTINCT w.connection_name,w.library_name "
+            "FROM review_preparation_work w WHERE w.refresh_requested=1 "
+            "AND EXISTS(SELECT 1 FROM owner_links link "
+            "WHERE link.connection_name=w.connection_name "
+            "AND link.library_name=w.library_name AND link.item_id=w.item_id) "
+            "ORDER BY 1,2"
+        ).fetchall():
+            if (connection, library) not in configured:
+                continue
+            library_id, fingerprint = configured[(connection, library)]
+            self._request_review_scan_unpaused(
+                connection,
+                library,
+                library_id,
+                fingerprint,
+                updated_at,
+                first_boot=False,
+                trigger=PreparationTrigger.BOOK_LINKED,
             )
 
     @local_operation

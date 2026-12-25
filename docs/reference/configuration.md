@@ -594,8 +594,9 @@ the cover policy, so changing it prepares nothing again; going back to
 that qualification, so today every taste switch is a suggestion (#1372).
 
 An automatic replacement keeps the replaced original so it can be put back.
-The store holds at most 2,000 originals and 2 GiB; while it is full, a
-replacement is suggested instead. See
+A replacement needs room in the store: fewer than 2,000 originals and under
+2 GiB, counting originals that can still be put back, writes in progress and
+removals that ran out of attempts. Without room it is suggested instead. See
 [data privacy](../architecture/data-privacy.md) for how long an original is
 kept.
 
@@ -618,12 +619,12 @@ With `description_automatic_application` off, ordinary description fill
 still applies. With it on, a current `ready` result that passes the
 description floor is admitted through the normal policy and write rules on a
 field that offers the owner a choice, and may replace a populated description.
-The floor is valid plain text with no markup or visible cut-off, not a
-placeholder and not mostly quoted praise. The owner can still choose a result
-below it. A field whose sources all repeat the current description offers the
-result and Keep current while the result is shown, as an optional choice that
-is not in Attention. Automatic may write the result there too, under the same
-rules as any other field (#1905).
+The floor is valid plain text with at least one visible character and no
+markup or visible cut-off. It is not a placeholder and not mostly quoted
+praise. The owner can still choose a result below it. A field whose sources all repeat
+the current description offers the result and Keep current while the result
+is shown, as an optional choice that is not in Attention. Automatic may write
+the result there too, under the same rules as any other field (#1905).
 
 Any description adviser the owner chose may write
 ([ADR-0115](../architecture/decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).

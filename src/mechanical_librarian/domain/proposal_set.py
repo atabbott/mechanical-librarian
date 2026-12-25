@@ -152,7 +152,7 @@ PROPOSAL_SCHEMA = "proposal-set-v8"
 # may be applied, and it is bound into the set's identity rather than derived
 # beside it (#966).
 MEDIA_KINDS = ("ebook", "audiobook")
-POLICY_VERSION = "fixed-conservative-v52"
+POLICY_VERSION = "fixed-conservative-v53"
 # The identifier destinations S25 keeps off owner-link evidence (#1477).
 _IDENTIFIER_DESTINATIONS = frozenset({TargetDestination.ISBN, TargetDestination.ASIN})
 BIBLIOGRAPHIC_RELATIONSHIP_SCHEMA = "bibliographic-relationships-v1"
@@ -6345,6 +6345,53 @@ def _alternatives(
             )
         respelled = False
         if (
+            destination is TargetDestination.SERIES
+            and target.state is TargetFieldState.VALUE
+            and type(target.value) is tuple
+            and _series_memberships(target.value)
+            == _series_memberships(proposal_value.value)
+        ):
+            # A list that holds the current memberships in another order
+            # names the same series, so it is offered in the current order,
+            # each membership as a source spells it: a source that reorders
+            # its list between reads never reopens a written series (#2364).
+            # Every grouped list is put in that order before one is taken, so
+            # which source reordered never decides the spelling. A membership
+            # takes its own spelling first and otherwise the least equivalent
+            # one left, so two spellings of one series never swap places.
+            current_series = cast("tuple[TargetSeries, ...]", target.value)
+            in_current_order: list[ProposalValue] = []
+            for listed in proposal_values:
+                offered = list(cast("tuple[TargetSeries, ...]", listed.value))
+                ordered: list[TargetSeries | None] = [None] * len(current_series)
+                for index, current in enumerate(current_series):
+                    if current in offered:
+                        offered.remove(current)
+                        ordered[index] = current
+                for index, current in enumerate(current_series):
+                    if ordered[index] is None:
+                        match = min(
+                            (
+                                item
+                                for item in offered
+                                if _series_order((item,)) == _series_order((current,))
+                            ),
+                            key=lambda item: (item.name, item.sequence or ""),
+                        )
+                        offered.remove(match)
+                        ordered[index] = match
+                in_current_order.append(
+                    ProposalValue(
+                        ProposalValueKind.SERIES,
+                        tuple(item for item in ordered if item is not None),
+                    )
+                )
+            reordered = min(
+                in_current_order, key=lambda listed: canonical_json(listed.to_data())
+            )
+            respelled = reordered != proposal_value
+            proposal_value = reordered
+        if (
             destination in {TargetDestination.AUTHORS, TargetDestination.NARRATORS}
             and target.state is TargetFieldState.VALUE
             and type(target.value) is tuple
@@ -6538,6 +6585,16 @@ def _series_order(value: object) -> tuple[tuple[str, str | None], ...]:
     )
 
 
+def _series_memberships(value: object) -> tuple[tuple[str, str | None], ...]:
+    """One series list's memberships as compared, whatever their order."""
+    return tuple(
+        sorted(
+            _series_order(value),
+            key=lambda item: (item[0], item[1] is not None, item[1] or ""),
+        )
+    )
+
+
 def _comparison(destination: TargetDestination, value: str) -> str:
     return canonical_text(destination, value)
 
@@ -6604,12 +6661,7 @@ def _observation_key(destination: TargetDestination, value: ProposalValue) -> st
     # value is TargetSeries for the SERIES destination and str everywhere else.
     if destination is TargetDestination.SERIES:
         # The same memberships in another order are the same list (#2216).
-        normalized: object = tuple(
-            sorted(
-                _series_order(value.value),
-                key=lambda item: (item[0], item[1] is not None, item[1] or ""),
-            )
-        )
+        normalized: object = _series_memberships(value.value)
     elif type(value.value) is tuple:
         normalized = tuple(
             _comparison(destination, item)

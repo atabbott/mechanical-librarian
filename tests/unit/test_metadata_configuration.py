@@ -586,6 +586,26 @@ def test_duplicate_reference_unknown_field_and_implicit_old_schema_fail(mutate) 
             load_configuration_file(path)
 
 
+@pytest.mark.parametrize(
+    ("section", "field", "value"),
+    [
+        ("mounts", "read_only", 1),
+        ("mounts", "read_only", 1.0),
+        ("providers", "enabled", 0),
+        ("providers", "cover_enabled", 0.0),
+    ],
+    ids=["read_only_1", "read_only_1.0", "enabled_0", "cover_enabled_0.0"],
+)
+def test_a_number_is_not_one_of_the_schemas_boolean_constants(
+    section: str, field: str, value: object
+) -> None:
+    """The published schema says `const: true` or `false`, and 1 == True."""
+    source = _source(_SYNTHETIC_ROOT)
+    cast("list[dict[str, object]]", source[section])[0][field] = value
+    with pytest.raises(ConfigurationError):
+        load_configuration_document(json.dumps(source).encode())
+
+
 def test_multiple_referenced_cover_providers_share_the_bounded_gallery() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)

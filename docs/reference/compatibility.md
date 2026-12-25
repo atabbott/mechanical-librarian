@@ -26,7 +26,11 @@ when it starts and keeps every row, as the command does. A build that
 changes the ledger is marked
 **Ledger migration**, and the container converts it when it starts, in the
 same run. A
-ledger change that cannot be converted is marked **Clean rebuild required**.
+ledger migration that cannot keep some records names what it resets, and the
+container resets them only after the owner password is entered on its waiting
+page; settings, write permissions, API keys, the owner password and write
+history are always kept. A ledger change that cannot keep those is marked
+**Clean rebuild required**.
 Startup refuses a ledger this build cannot convert. It also refuses one a
 newer build upgraded, and its waiting page says to go back to that build or
 its restore point.
@@ -85,7 +89,7 @@ rule for everything else.
 | Component | Supported |
 | --- | --- |
 | Runtime | The single non-root container built from this repository's `Dockerfile` and `compose.yaml`, as described in [Deployment](../operations/deployment.md). There is no published image. |
-| Container engine | Docker Engine 25 or newer with Compose v2.20 or newer. |
+| Container engine | Docker Engine 25 or newer with Compose v2.24.4 or newer. |
 | Python | 3.13, 3.14 or 3.15. The image ships Python 3.15, and a checkout's `.python-version` pins `uv run` to it. |
 | Audiobookshelf | 2.26.0 or later, with no upper-version promise. Writes are qualified against pinned 2.26.0, 2.36.0, 2.37.1, 2.37.2 and 2.39.0 images. Each write destination is checked for capability on the running server; a version number alone is not proof. |
 | Libraries | Explicitly configured Audiobookshelf book libraries holding ebooks (EPUB) or audiobooks. Media is read through read-only mounts and never written. |
@@ -120,7 +124,7 @@ refused.
 | --- | --- |
 | `metadata-report-v88` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
 | `proposal-set-v8` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
-| `fixed-conservative-v52` | The proposal policy |
+| `fixed-conservative-v53` | The proposal policy |
 | `closed-title-creator-publication-work-identity-v6` | The work-identity comparison |
 | `metadata-policy-profile-v3` | A library's metadata policy profile |
 | `review-case-v3` | A review case built from a proposal set ([Review cases](../operations/review-case.md)) |
@@ -179,8 +183,8 @@ schemas of their own and no separate version string.
 
 The owner API is served under `/api/v1`, and each response names its version
 in `schema_version`. The main ones are `review-session-v1`,
-`review-library-v13`, `review-preparation-v3`, `review-case-detail-v19`,
-`review-case-evidence-v6`, `review-report-detail-v7`, `review-case-history-v10`,
+`review-library-v13`, `review-preparation-v3`, `review-case-detail-v20`,
+`review-case-evidence-v6`, `review-report-detail-v8`, `review-case-history-v11`,
 `review-attention-v2` and `continuous-field-activity-v7`. The generated
 [OpenAPI document](review-openapi-v1.json) pins each of them except
 `review-session-v1`, which the server sets.

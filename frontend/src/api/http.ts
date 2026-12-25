@@ -241,6 +241,12 @@ export interface LibrarySearch {
   /** The Covers tab, and the book whose covers are open in it. */
   tab?: CoversTab
   cover?: string
+  /**
+   * Switched's Show: `taste-<n>` or a measured rule's reason (#2383). The
+   * route names it undefined where it does not apply, so a raw value in the
+   * address cannot survive the router's merge.
+   */
+  show?: string | undefined
   q?: string
   cursor?: string
   attentionCursor?: string
@@ -578,6 +584,10 @@ export interface MediaHealthObservationView {
   observed: string | null
   tracks: readonly number[]
 }
+// One reason Media health gives for setting aside files beside the audio, with
+// the files it applies to in the report's order (#1795).
+export type SidecarSetAsideView =
+  ResponseSchema<'_SidecarSetAside'> | ResponseSchema<'_SidecarsDisagree'>
 export interface PreparationFailureView {
   attempt: number
   // The failure is the work's Book matching check, which gave up (#1355).
@@ -658,6 +668,7 @@ export interface ReportDetailView {
   library: string
   libraryDisplayName?: string
   mediaHealth: readonly MediaHealthObservationView[]
+  sidecarsSetAside: readonly SidecarSetAsideView[]
   mediaKind: MediaKind
   providerSources: readonly ProviderOutcomeView[]
   providerEvidence: readonly ReportProviderEvidenceView[]
@@ -999,6 +1010,7 @@ export interface CaseDetailView {
   authors: readonly string[]
   comparisonNotices: readonly string[]
   mediaHealth: readonly MediaHealthObservationView[]
+  sidecarsSetAside: readonly SidecarSetAsideView[]
   writesConsented: boolean
   // The work waits for its check against a changed Book matching setting:
   // its choices are refused until the check finishes (#1355).
@@ -1106,6 +1118,8 @@ export type HistoryItemView = (
       reviewerStatus: 'completed' | 'failed' | 'unavailable'
       reviewerModel?: string
       supersedesAutomatic: boolean
+      /** The chosen or kept cover's picture, served by its History route (#2276). */
+      pictureUrl?: string
     }
   | { category: 'transition'; outcome: TransitionOutcome; reason: string }
   | {
@@ -1543,7 +1557,7 @@ export interface ReviewHttp {
   /** A Covers tab's page after `cursor`, or only the book `cover` under it. */
   getCovers(
     view: CoverTab,
-    at?: { cursor?: string; cover?: string; q?: string },
+    at?: { cursor?: string; cover?: string; q?: string; show?: string },
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<CoversView>
@@ -2108,7 +2122,7 @@ export class ReviewApiClient implements ReviewHttp {
   }
   async getCovers(
     view: CoverTab,
-    at: { cursor?: string; cover?: string; q?: string } = {},
+    at: { cursor?: string; cover?: string; q?: string; show?: string } = {},
     signal?: AbortSignal,
     workClass: ReadWorkClass = 'foreground',
   ) {
@@ -2116,6 +2130,7 @@ export class ReviewApiClient implements ReviewHttp {
     if (at.cursor) p.set('cursor', at.cursor)
     if (at.cover) p.set('cover', at.cover)
     if (at.q) p.set('q', at.q)
+    if (at.show) p.set('show', at.show)
     return await this.read(`/api/v1/covers?${p}`, signal, workClass)
   }
   async getDuplicates(
@@ -3320,6 +3335,7 @@ export const mapReportDetail = (value: ReportDetailDto): ReportDetailView => ({
   library: value.library,
   libraryDisplayName: value.library_display_name ?? value.library,
   mediaHealth: mapMediaHealth(value.media_health),
+  sidecarsSetAside: value.sidecars_set_aside,
   recordingIdentityBasis: value.recording_identity_basis,
   recordingAdmissionBasis: mapRecordingAdmissionBasis(value.recording_admission_basis),
   audiobookReviewScope: mapAudiobookReviewScope(
@@ -3546,6 +3562,7 @@ export const mapCaseDetail = (value: CaseDetailDto): CaseDetailView => {
     authors: target.authors,
     comparisonNotices: value.comparison_notices,
     mediaHealth: mapMediaHealth(value.media_health),
+    sidecarsSetAside: value.sidecars_set_aside,
     recordingIdentityBasis: value.recording_identity_basis,
     recordingAdmissionBasis: mapRecordingAdmissionBasis(value.recording_admission_basis),
     audiobookReviewScope: mapAudiobookReviewScope(
@@ -3691,6 +3708,22 @@ const mapCoverHistoryItem = (
   // X53: a cover decision is an owner choice or the automatic candidate.
   if (decisionOutcome !== undefined && !ownerOutcome && !automaticOutcome)
     throw new ApiError(502, `invalid_history_item_${String(index)}_decision_outcome`)
+  // A picture is the cover this entry's own choice or keep named, never a
+  // declined change's nor another entry's, as the server's model checks (#2276).
+  const pictureUrl = item.picture_url
+  if (
+    pictureUrl !== null &&
+    ((ownerOutcome !== 'accept' && ownerOutcome !== 'keep_current' && !automaticOutcome) ||
+      (item.kind !== 'selected' && item.kind !== 'kept_incumbent') ||
+      item.decision_id === null ||
+      pictureUrl !==
+        `/api/v1/covers/history-choice?${new URLSearchParams({
+          case: item.review_case_id,
+          consideration: item.consideration_id,
+          decision: item.decision_id,
+        }).toString()}`)
+  )
+    throw new ApiError(502, `invalid_history_item_${String(index)}_picture`)
   const { policy } = consideration
   return {
     category: 'cover',
@@ -3726,6 +3759,7 @@ const mapCoverHistoryItem = (
     reviewerStatus: consideration.reviewer_status,
     supersedesAutomatic:
       decision?.outcome === 'candidate' && decision.supersedes_decision_id !== null,
+    ...(pictureUrl === null ? {} : { pictureUrl }),
   }
 }
 

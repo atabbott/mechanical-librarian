@@ -72,6 +72,7 @@ from mechanical_librarian.domain.activity_records import readable_activity_event
 from mechanical_librarian.domain.automatic_decision import (
     AutomaticDecision,
     AutomaticSafetyState,
+    audiobook_title_subtitle_bundle,
 )
 from mechanical_librarian.domain.cover_evidence import (
     CoverSource,
@@ -90,6 +91,7 @@ from mechanical_librarian.domain.field_effect import (
     FieldEffectNoChange,
     FieldEffectOperation,
     FieldEffectPlan,
+    canonical_json,
     field_hold_seconds,
 )
 from mechanical_librarian.domain.human_decision import HumanDecision
@@ -3816,6 +3818,28 @@ def test_a_refused_recovery_cover_read_is_recorded_as_the_read_before_the_write(
     assert not effects.recovery.exists(cover.plan.plan_id)
 
 
+def test_a_cover_whose_original_cannot_be_kept_is_staled_and_never_sent(
+    effects: _EffectEnvironment,
+) -> None:
+    """A cover is replaced only once its restore point is kept: when the copy
+    cannot be made, the plan is staled durably and nothing is sent."""
+    cover = _plan(effects, "cover", None, "cover_" + "5" * 64, "e")
+
+    def unreadable(_: object) -> bytes:
+        raise OSError("synthetic original unreadable")
+
+    effects.recovery._reader = unreadable
+    result = effects.service.apply(cover.plan.plan_id)
+    assert (result.state, result.failure, result.attempt) == (
+        "stale",
+        "cover_recovery",
+        0,
+    )
+    assert effects.service.status(cover.plan.plan_id) == result
+    assert effects.target.read(cover.plan).value is None
+    assert not effects.recovery.exists(cover.plan.plan_id)
+
+
 def test_final_target_read_persists_typed_connection_unavailability(
     effects: _EffectEnvironment,
 ) -> None:
@@ -4143,6 +4167,23 @@ def test_repository_authority_and_consent_revocation_win_the_claim_race(
         effects.service.apply(consent.plan.plan_id)
     assert effects.service.status(consent.plan.plan_id).state == "superseded"
     assert effects.target.read(consent.plan).value == consent.plan.pre_value
+
+
+def test_a_plan_prepared_before_a_consent_revoke_is_not_recorded(
+    effects: _EffectEnvironment,
+) -> None:
+    granted = _plan(effects, suffix="1")
+    consent = granted.plan.consent
+    # The plan carries the consent as it was granted; the store then revokes it.
+    effects.repository.revoke_field_effect_consent(consent.consent_id, effects.clock())
+
+    with pytest.raises(FieldEffectError, match="consent_conflict"):
+        _plan(effects, suffix="2")
+
+    assert effects.repository._connection.execute(
+        "SELECT plan_id FROM field_effects"
+    ).fetchall() == [(granted.plan.plan_id,)]
+    assert not effects.repository.field_effect_consent_is_current(consent)
 
 
 def test_claim_failures_report_the_repository_code_they_actually_hit(
@@ -5373,6 +5414,37 @@ def test_existing_database_rejects_boolean_action_attempt(
     )
 
 
+@pytest.mark.parametrize("read", ("removed", "completed"), ids=("removed", "completed"))
+def test_existing_database_rejects_a_reconciling_plan_without_its_pending_read(
+    effects: _EffectEnvironment, read: str
+) -> None:
+    operation = _plan(effects, suffix="c")
+    effects.target.after_apply = lambda plan: effects.target.drift(
+        plan, "synthetic-third-value"
+    )
+    assert effects.service.apply(operation.plan.plan_id).state == "reconciling"
+    action_id, document = effects.repository._connection.execute(
+        "SELECT action_id,document FROM field_effect_actions WHERE plan_id=? "
+        "AND kind='targeted_read' AND state='pending'",
+        (operation.plan.plan_id,),
+    ).fetchone()
+    if read == "removed":
+        _corrupt_and_reject(
+            effects,
+            "DELETE FROM field_effect_actions WHERE action_id=?",
+            (action_id,),
+        )
+    else:
+        raw = json.loads(document)
+        raw["state"] = "completed"
+        _corrupt_and_reject(
+            effects,
+            "UPDATE field_effect_actions SET state='completed',document=? "
+            "WHERE action_id=?",
+            (canonical_json(raw), action_id),
+        )
+
+
 def test_existing_database_rejects_boolean_event_sequence(
     effects: _EffectEnvironment,
 ) -> None:
@@ -6570,6 +6642,39 @@ def test_audiobook_pair_recovery_preserves_remaining_guards(audiobook_pair, boun
     ).fetchone() == (0,)
 
 
+@pytest.mark.parametrize(
+    "revoked, expected",
+    [
+        (None, ("retryable", "not_applied")),
+        ("title", ("stale", "retry_exhausted")),
+        ("subtitle", ("stale", "retry_exhausted")),
+    ],
+    ids=["consented", "title_revoked", "subtitle_revoked"],
+)
+def test_an_unwritten_pair_is_retried_only_while_both_consents_hold(
+    audiobook_pair, revoked, expected
+):
+    """A pair whose outcome was unknown and that the service did not take is
+    sent again only while each member's consent is current."""
+    pair = audiobook_pair
+    operation = pair.plan()
+    assert operation.plan.subtitle_companion is not None
+    plan_id = operation.plan.plan_id
+    pair.repo.claim_field_effect(plan_id, "planned", "1" * 64, pair.env.clock())
+    pair.repo.transition_field_effect(plan_id, "claimed", "applying", pair.env.clock())
+    pair.repo.schedule_field_effect_reconciliation(
+        plan_id, "applying", pair.env.clock()
+    )
+    if revoked is not None:
+        consent = pair.repo.current_field_effect_consent("primary", "audio", revoked)
+        pair.repo.revoke_field_effect_consent(consent.consent_id, pair.env.clock())
+
+    result = pair.service.reconcile(plan_id)
+
+    assert (result.state, result.failure) == expected
+    assert pair.patches() == []
+
+
 def test_a_held_subtitle_defers_its_paired_title_until_the_hold_lifts(audiobook_pair):
     """A held field's pending decisions plan once the hold lifts (#2188)."""
     pair = audiobook_pair
@@ -7421,12 +7526,15 @@ def test_pair_checks_one_shared_backup_before_member_guards(audiobook_pair, read
 
 
 @pytest.mark.parametrize(
-    "changed", ["candidate", "citation", "combination", "report", "missing_companion"]
+    "changed",
+    ["candidate", "citation", "combination", "report", "missing_companion"],
+    ids=["candidate", "citation", "combination", "report", "missing_companion"],
 )
 def test_actual_pair_reconstruction_refuses_changed_sources(audiobook_pair, changed):
     from mechanical_librarian.adapters.persistence.field_effect_validation import (
         _automatic_decision_value,
     )
+    from mechanical_librarian.domain import shadow_outcome
     from mechanical_librarian.domain.proposal_set import ProposalSet
     from mechanical_librarian.domain.shadow_outcome import ShadowOutcomeSet
 
@@ -7443,42 +7551,105 @@ def test_actual_pair_reconstruction_refuses_changed_sources(audiobook_pair, chan
         assert _automatic_decision_value(
             source, case, audiobook_pair.report, proposal, outcome
         )
-    with pytest.raises(ValueError):
-        report = audiobook_pair.report
-        members = list(outcome.outcomes)
-        index = next(i for i, x in enumerate(members) if x.destination == "subtitle")
-        member = members[index]
-        if changed == "candidate":
-            members[index] = replace(
-                member, candidate_id=audiobook_pair.decisions["title"].candidate_id
-            )
-        elif changed == "citation":
-            members[index] = replace(member, citation_ids=("wrong-source-citation",))
-        elif changed == "combination":
-            members[index] = replace(member, combination_ids=("wrong-combination",))
-        elif changed == "missing_companion":
-            members.pop(index)
-        else:
-            report = MetadataReport.create(
-                target=replace(
-                    report.target,
-                    fields=tuple(
-                        replace(field, value="Changed source report")
-                        if field.destination.value == "title"
-                        else field
-                        for field in report.target.fields
-                    ),
-                ),
-                file=report.file,
-                local_claims=report.local_claims,
-                local_reasons=report.local_reasons,
-                providers=report.providers,
-                audio=report.audio,
-            )
-        altered = replace(outcome, outcomes=tuple(members))
-        _automatic_decision_value(
-            audiobook_pair.decisions["title"], case, report, proposal, altered
+    report = audiobook_pair.report
+    members = list(outcome.outcomes)
+    index = next(i for i, x in enumerate(members) if x.destination == "subtitle")
+    member = members[index]
+    # Each altered outcome set is well formed, with its identities recomputed, so
+    # it is refused by the pair's binding and not while it is built: a changed
+    # candidate or citation by the member check against the proposal set (the
+    # title decision is rebound to the pair the altered members imply), another
+    # combination by the pair bundle, a changed report by the report binding and
+    # a missing companion by the pair's membership.
+    changes: dict[str, Any] = {
+        "candidate": {"candidate_id": audiobook_pair.decisions["title"].candidate_id},
+        "citation": {"citation_ids": ("wrong_source_citation_" + "0" * 64,)},
+        "combination": {"combination_ids": ("bibliographic_combination_" + "0" * 64,)},
+    }.get(changed, {})
+    if changes:
+        data = {**member._identity_data(), **changes}
+        qualification = "qualification_candidate_" + shadow_outcome._digest(
+            {
+                key: list(data[key]) if isinstance(data[key], tuple) else data[key]
+                for key in (
+                    "action_id",
+                    "candidate_id",
+                    "citation_ids",
+                    "combination_ids",
+                    "rule_id",
+                )
+            }
+            | {"catalogue_sha256": outcome.catalogue_sha256}
         )
+        identity = {
+            key: list(value) if isinstance(value, tuple) else value
+            for key, value in data.items()
+        } | {"qualification_candidate_id": qualification}
+        members[index] = replace(
+            member,
+            **changes,
+            qualification_candidate_id=qualification,
+            outcome_id="shadow_outcome_" + shadow_outcome._digest(identity),
+        )
+    elif changed == "missing_companion":
+        members.pop(index)
+    else:
+        report = MetadataReport.create(
+            target=replace(
+                report.target,
+                fields=tuple(
+                    replace(field, value="Changed source report")
+                    if field.destination.value == "title"
+                    else field
+                    for field in report.target.fields
+                ),
+            ),
+            file=report.file,
+            local_claims=report.local_claims,
+            local_reasons=report.local_reasons,
+            providers=report.providers,
+            audio=report.audio,
+        )
+    altered = replace(
+        outcome,
+        outcomes=tuple(members),
+        outcome_set_id="shadow_outcome_set_"
+        + shadow_outcome._digest(
+            outcome._identity_data()
+            | {"outcomes": [value.to_data() for value in members]}
+        ),
+    )
+    decision = audiobook_pair.decisions["title"]
+    if changed in {"candidate", "citation"}:
+        title = next(value for value in members if value.destination == "title")
+        bundle = audiobook_title_subtitle_bundle((title, members[index]))
+        assert bundle is not None and bundle != decision.bundle_id
+        decision = AutomaticDecision.create(
+            **{
+                field: getattr(decision, field)
+                for field in (
+                    "review_case_id",
+                    "report_id",
+                    "proposal_set_id",
+                    "proposal_id",
+                    "target_fingerprint",
+                    "destination",
+                    "outcome",
+                    "candidate_id",
+                    "resolved_policy_id",
+                    "policy_generation",
+                    "rule_id",
+                    "policy_category",
+                    "policy_option",
+                    "qualification_manifest_sha256",
+                    "source_outcome_id",
+                    "occurred_at",
+                )
+            },
+            bundle_id=bundle,
+        )
+    with pytest.raises(FieldEffectError, match="^authority_binding$"):
+        _automatic_decision_value(decision, case, report, proposal, altered)
     assert not audiobook_pair.patches()
 
 
@@ -7713,6 +7884,10 @@ def test_guarded_audiobook_cover_replacement_boundaries(
             assert len(posts) == int(negative == "none")
             if negative == "none":
                 assert target_case.cover_bytes == state.originals[1]
+            elif negative == "stale_report":
+                # A newer report is current, so the switch waits unsent for
+                # the report's case to be admitted (#2325).
+                assert (result.state, result.failure) == ("planned", None)
             else:
                 assert result.state in ("stale", "superseded", "verified")
             if negative == "changed_dimensions":

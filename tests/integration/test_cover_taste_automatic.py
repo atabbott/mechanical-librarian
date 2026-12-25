@@ -729,6 +729,12 @@ def test_a_taste_switch_writes_reads_back_lists_and_puts_back(
         assert taste["version"] == 1
         assert [rule["number"] for rule in taste["rules"]] == [1, 2]
         assert all(rule["section"] and rule["text"] for rule in taste["rules"])
+        # Show lists the version and keeps the switch under it alone; a
+        # fault-free cover's switch records no reason to list (#2383).
+        assert page["show_options"] == {"reasons": [], "versions": [1]}
+        for show, kept in (("taste-1", [library.cases["keep"]]), ("taste-2", [])):
+            shown = cover_page(library.repository, "switched", None, show=show)
+            assert [row["review_case_id"] for row in shown["items"]] == kept
         # Activity names the version only (K10).
         events = library.repository.field_effect_activity_page(
             search=None,

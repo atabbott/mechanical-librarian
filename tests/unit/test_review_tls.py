@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -49,7 +50,7 @@ from mechanical_librarian.infrastructure.settings_authority import (
     REVIEW_BOOTSTRAP_SCHEMA,
     load_review_bootstrap,
 )
-from mechanical_librarian.interfaces.web.upgrade_waiting import Waiting
+from mechanical_librarian.interfaces.web.upgrade_waiting import ResetPending, Waiting
 from tests.support.ports import ReservedPort
 from tests.support.tls import synthetic_tls_identity
 
@@ -710,3 +711,97 @@ def test_the_waiting_page_serves_on_the_servers_listener(
     assert seen["page"] == (400 if transport == "proxy" else 503)
     assert seen["forwarded"] == (503 if transport == "proxy" else 400)
     assert seen["rebound"] == 400
+
+
+@pytest.mark.parametrize("transport", ["direct", "proxy", "http"])
+@pytest.mark.parametrize("mode", ["file", "store"])
+def test_a_confirmed_reset_stops_the_waiting_server_and_returns_its_digest(
+    tmp_path: Path, mode: str, transport: str
+) -> None:
+    """#2156 over the server's own listener: a wrong password is refused,
+    the owner password from the hash file or the store finishes the
+    upgrade, and the server then stops by itself, handing back the
+    page's digest."""
+    password = "correct horse battery"
+    verifier = PasswordHasher().hash(password)
+    digest = "d" * 64
+    with closing(ReservedPort()) as reservation:
+        port = reservation.number
+        config, bootstrap = _listener_document(tmp_path, mode, transport, port)
+        if mode == "file":
+            (tmp_path / "owner.hash").write_text(verifier, encoding="utf-8")
+            (tmp_path / "owner.hash").chmod(0o600)
+        certificate = tmp_path / "review.crt"
+        origin = ("http" if transport == "http" else "https") + f"://127.0.0.1:{port}"
+        base = f"{'https' if transport == 'direct' else 'http'}://127.0.0.1:{port}"
+        seen: dict[str, object] = {}
+        real_run = uvicorn.Server.run
+
+        def run(server: uvicorn.Server) -> None:
+            reservation.release()
+            thread = threading.Thread(target=real_run, args=(server,), daemon=True)
+            thread.start()
+            try:
+                deadline = time.monotonic() + 10
+                while not server.started and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                assert server.started
+                headers = {"host": f"127.0.0.1:{port}", "origin": origin}
+                if transport == "proxy":
+                    headers |= {
+                        "x-forwarded-host": f"127.0.0.1:{port}",
+                        "x-forwarded-proto": "https",
+                        "x-forwarded-for": "192.0.2.1",
+                    }
+                with httpx.Client(
+                    verify=(
+                        ssl.create_default_context(cafile=str(certificate))
+                        if transport == "direct"
+                        else False
+                    ),
+                    timeout=5,
+                ) as client:
+                    page = client.get(base + "/", headers=headers)
+                    seen["page"] = page.status_code
+                    token = re.search(r'name="token" value="([^"]+)"', page.text)
+                    assert token is not None
+                    form = {"token": token.group(1), "digest": digest}
+                    seen["wrong"] = client.post(
+                        base + "/finish-update",
+                        headers=headers,
+                        data=form | {"password": "wrong"},
+                    ).status_code
+                    finished = client.post(
+                        base + "/finish-update",
+                        headers=headers,
+                        data=form | {"password": password},
+                    )
+                    seen["finished"] = (
+                        finished.status_code,
+                        "Upgrading" in finished.text,
+                    )
+                thread.join(timeout=10)
+                seen["stopped"] = not thread.is_alive()
+            finally:
+                server.should_exit = True
+                thread.join(timeout=10)
+
+        with (
+            patch(
+                "mechanical_librarian.bootstrap.composition.load_review_bootstrap",
+                lambda _path: load_review_bootstrap(bootstrap),
+            ),
+            patch.object(uvicorn.Server, "run", run),
+        ):
+            confirmed = serve_upgrade_waiting(
+                config,
+                "127.0.0.1",
+                port,
+                ResetPending(
+                    ("the test shelf and its labels",),
+                    digest,
+                    owner_verifier=None if mode == "file" else verifier,
+                ),
+            )
+    assert seen == {"page": 503, "wrong": 401, "finished": (200, True), "stopped": True}
+    assert confirmed == digest

@@ -42,6 +42,25 @@ def test_values_match_keeps_a_near_match_actionable() -> None:
 @pytest.mark.parametrize(
     ("current", "candidate", "matches"),
     (
+        (
+            [{"name": "Example Cycle", "sequence": "1"}],
+            [{"name": "EXAMPLE CYCLE", "sequence": "1"}],
+            True,
+        ),
+        ("Example Cycle", "Example Cycle", False),
+        ([{"name": "Example Cycle"}], [{"name": "Example Cycle"}], False),
+    ),
+    ids=("canonical-name", "unreadable-text", "unreadable-member"),
+)
+def test_series_values_match_only_when_both_are_readable(
+    current: object, candidate: object, matches: bool
+) -> None:
+    assert matches is values_match(TargetDestination.SERIES, current, candidate)
+
+
+@pytest.mark.parametrize(
+    ("current", "candidate", "matches"),
+    (
         ("en-US", "eng-GB", True),
         ("en", "eng", True),
         ("zh-Hans-CN", "zho-Hans-TW", True),
