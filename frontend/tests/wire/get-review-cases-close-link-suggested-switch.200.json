@@ -1882,7 +1882,8 @@
     "recording_admission_basis": null,
     "recording_identity_basis": null,
     "review_case_id": "review_case_584c525fbb04105883ec3d33af18db276d01eca5cd1828474694969703525435",
-    "schema_version": "review-case-detail-v19",
+    "schema_version": "review-case-detail-v20",
+    "sidecars_set_aside": [],
     "target": {
       "authors": ["Corin Halloway"],
       "connection": "primary",

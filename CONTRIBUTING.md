@@ -38,12 +38,14 @@ tests/               # unit, integration, architecture, installed, browser and s
 ## Your first pull request
 
 You need [uv](https://docs.astral.sh/uv/), which runs the checkout on the image's
-Python, 3.15, from `.python-version`; 3.13 and 3.14 also work. You need Node
-and npm only for frontend work. Run the formatting, lint, type and fast test commands
-below, open a pull request that closes an issue, and CI does the rest. The
-slice and tracker rules in the process documents govern maintainer delivery;
-for an outside contribution, a clear issue and a focused pull request are
-enough.
+Python, 3.15, from `.python-version`; 3.13 and 3.14 also work. You also need the
+exact Node and npm versions pinned in `frontend/package.json` (`engines`), for
+frontend work and for the fast tests: the fast tier builds the wheel, and the
+wheel build refuses any other version. Run the formatting, lint, type and fast
+test commands below, open a pull request that closes an issue, and CI does the
+rest. The slice and tracker rules in the process documents govern maintainer
+delivery; for an outside contribution, a clear issue and a focused pull request
+are enough.
 
 Some issues quote a "retained snapshot": a private measurement run over the
 maintainer's own library. Issues and pull requests quote such runs only as
@@ -71,10 +73,13 @@ right and the tool is wrong, inline and with a reason:
 result = handler()  # type: ignore[arg-type]  # reason: <why this is sound>
 ```
 
-The fast tier compares two committed references with the code and fails when
-either drifts. After a review API change, regenerate the OpenAPI document from
-the repository root, then rerun the frontend checks, whose API types come from
-it. After a configuration model change, regenerate the configuration schema:
+The fast tier compares three committed references with the code and fails when
+any of them drifts. After a review API change, regenerate the OpenAPI document
+from the repository root, then rerun the frontend checks, whose API types come
+from it. When what the server sends to the browser changes, regenerate the
+browser wire fixtures under `frontend/tests` with
+`ML_WRITE_WIRE_FIXTURES=1 uv run pytest tests/unit/test_browser_wire_fixtures.py`.
+After a configuration model change, regenerate the configuration schema:
 
 ```text
 uv run python scripts/generate_review_openapi.py
@@ -149,11 +154,14 @@ suspected vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
 `.github/workflows/public-gate.yml` is the only gate workflow. It runs every
 `gate` check below on each pull-request head and again on the merged `main`
 commit, except `dependency-review`, which compares a pull request with its base
-and so runs on pull requests only. `.github/workflows/scheduled-audit.yml`
-reruns its dependency audit on `main` each week and gates nothing.
-`maintainer-manual` checks are run by hand or in review. The third column is
-exact text from the workflow for a gate check, and text deliberately absent
-from it for a manual one, so the table can be checked against the workflow.
+and so runs on pull requests only. The `main` branch ruleset also requires three
+CodeQL checks, `Analyze (actions)`, `Analyze (javascript-typescript)` and
+`Analyze (python)`, which GitHub's default code-scanning setup runs with no
+workflow file in the repository. `.github/workflows/scheduled-audit.yml` reruns
+its dependency audit on `main` each week and gates nothing. `maintainer-manual`
+checks are run by hand or in review. The third column is exact text from the
+workflow for a gate check, and text deliberately absent from it for a manual
+one, so the table can be checked against the workflow.
 
 | Check | Enforced by | Command or job |
 | --- | --- | --- |
@@ -161,11 +169,11 @@ from it for a manual one, so the table can be checked against the workflow.
 | Python formatting | gate | `uv run ruff format --check src tests scripts` in `fast-source` |
 | Python lint | gate | `uv run ruff check src tests scripts` in `fast-source` |
 | Python typing | gate | `uv run mypy src tests scripts` in `fast-source` |
-| Documentation reachability, relative links, the ADR index, issue-free headings, the word budget and whole changelog entries | gate | `scripts/verify_documentation_integrity.py` in `fast-source` |
-| Every direct dependency carries an authority grant, and no grant outlives its dependency | gate | `scripts/verify_dependency_authority.py` in `fast-source` |
+| Documentation reachability, relative links, the ADR index, issue-free headings, the word budget, whole changelog entries and current version identifiers on the compatibility page | gate | `scripts/verify_documentation_integrity.py` in `fast-source` |
+| Every direct Python dependency in `pyproject.toml` carries an authority grant, and no grant outlives its dependency | gate | `scripts/verify_dependency_authority.py` in `fast-source` |
 | Frontend typing, lint, formatting and Vitest suite | gate | `npm run typecheck`, `npm run lint`, `npm test`; `npm run lint` is what fails on unformatted source |
 | Frontend licence inventory and dependency advisories | gate | `npm run licenses`, `scripts/verify_npm_advisories.py` (npm audit through the advisory acceptance register) |
-| The exact Node and npm toolchain, in every job that builds the frontend | gate | `test "$(node --version)"` and `test "$(npm --version)"` |
+| The exact Node and npm toolchain, checked in `fast-source` and each browser shard; wheel builds in other jobs refuse other versions through `scripts/build_frontend.py` | gate | `test "$(node --version)"` and `test "$(npm --version)"` in `fast-source` and each browser shard |
 | DTO generation is deterministic | gate | `cmp "$RUNNER_TEMP/a/review-api.d.ts"` in `fast-source` |
 | Decoder generation is deterministic | gate | `cmp "$RUNNER_TEMP/a/review-api-response.d.ts"` and `cmp "$RUNNER_TEMP/a/review-decoders.ts"` in `fast-source` |
 | The asset build is reproducible | gate | `diff -r "$RUNNER_TEMP/frontend-build-a"` in `fast-source` |
@@ -189,6 +197,7 @@ from it for a manual one, so the table can be checked against the workflow.
 | The built container image's lifecycle: an image built from an archive of the exact revision starts, restarts, recovers and completes first-run setup | gate | `scripts/qualify_container_lifecycle.py` in `container-lifecycle` |
 | Audiobookshelf field-effect qualification | maintainer-manual | `scripts/qualify_audiobookshelf_field_effect.py` |
 | Recoverability envelope | maintainer-manual | `scripts/recoverability_evaluator.py` |
+| The release bundle installs on a clean Docker host | maintainer-manual | `scripts/check_fresh_install.py` |
 | Closing reference to an open issue, and the `tracking-exempt` exception | maintainer-manual | the trusted delivery controller, at preflight and again immediately before merge |
 | Documentation, changelog, ADR and security-review requirements | maintainer-manual | review |
 
@@ -200,7 +209,7 @@ pushes nothing.
 The remaining maintainer-manual checks stay out of the gate for these reasons:
 
 - The slow tier takes about 30 minutes on a four-core machine, against about
-  9 for the longest gate job, and its timing budgets measure the host. A
+  10 to 14 for the longest gate job, and its timing budgets measure the host. A
   smaller gate test covers each functional path it exercises
   ([testing strategy](docs/development/testing-strategy.md#slow-tier)).
 - Complete exact-head qualification runs, in one command, gate tiers plus the
@@ -208,9 +217,16 @@ The remaining maintainer-manual checks stay out of the gate for these reasons:
 - Audiobookshelf field-effect qualification asks GitHub for the latest
   Audiobookshelf release and fails when that release is not one it pins, so an
   upstream release would fail every pull request until it is qualified. Its
-  continuous run uses a private batch of rights-verified EPUBs.
+  continuous run uses a private batch of rights-verified EPUBs only when given
+  `--corpus`; without it, it uses generated EPUBs.
 - The recoverability envelope is measured on a private 50-book corpus. The
   evaluator and its public synthetic input are tested in the fast tier.
+- The fresh-install check qualifies a release candidate's image and bundle,
+  so it runs once per candidate, not per pull request; the `container-lifecycle`
+  job already starts and sets up each revision's image. It needs root, a free
+  `127.0.0.1:8080`, Docker's containerd image store and a pull of the pinned
+  Audiobookshelf image. The bundle and the check's own logic are tested in the
+  fast tier.
 
 ## Fixtures and privacy
 

@@ -163,12 +163,10 @@ no credential: Setup's Start sets `ml_first_review`, cleared when the first
 review guide closes; Covers' walkthrough sets `ml_covers_intro=seen`, and its
 Hide `ml_covers_picks=hidden`.
 
-A description's formatting is read in the browser without handing markup
-to the page: a strict reader rebuilds a closed set of tags (bold, italic,
-underline, strikethrough, paragraphs, breaks and lists) as React elements
-with no attributes, and drops any other tag, keeping its words. A refused
-element, an event handler, a link, a comment, unbalanced or over-deep
-markup, or an over-bound value leaves the description shown as written
+Description formatting never reaches the page as markup: a strict reader
+rebuilds bold, italic, underline, strikethrough, paragraphs, breaks and lists
+as attribute-free React elements and keeps other tags' words; anything
+refused shows the description as written
 ([ADR-0106](decisions/0106-show-description-formatting.md)).
 
 ### Responses and caching
@@ -181,17 +179,19 @@ Everything is `private, no-store` except content-hashed assets and
 session-checked cover previews addressed by digest (`private,
 max-age=31536000, immutable`). Logout keeps the browser cache, which
 can show a viewed cover for up to a year. The library cover route serves only
-the preview the current report binds to the item's cover, and the
-earlier-choice route only an asked, unwritten cover answer's,
+the preview the current report binds to the item's cover, the
+earlier-choice route only an asked, unwritten cover answer's, and the
+History route only the cover a History entry chose or kept, each
 digest-verified and never decoded.
 
 The preparation panel's book names (at most five current and eight recent)
 never enter update-stream frames, logs, audit identifiers, diagnostics,
 support bundles or reviewer input. `GET /api/v1/updates` streams
 invalidation, never state: each frame is a sequence, a topic and an optional
-case identity, and the session is re-checked throughout. Only an
-authenticated shell names its stream position, non-secret, granting
-nothing: `after` only picks exact replay or resync.
+case identity, and the session is re-checked throughout. A start whose
+`Sec-Fetch-Site` is present and not `same-origin` is refused, as is Setup's
+library discovery. `after`, a non-secret stream position, only picks exact
+replay or resync.
 
 ### Settings API
 
@@ -252,8 +252,7 @@ refuses a card that names no record, a scope the card lacks, a work
 whose catalogue identity changed, and a link that changed since the search.
 Withdraw is refused unless the row it names is current. The link row and the
 work's fresh mark commit in one transaction. A fault after
-it answers `503 unavailable`, and the browser asks the owner to check the
-link before choosing again.
+it answers `503 unavailable`.
 
 An [identifiers file](../reference/identifiers-file.md) is sent as its own
 `text/plain` bytes and refused above 1 MiB before it is read, then
@@ -369,9 +368,10 @@ an XML or container parser.
   at most 255 characters and 16 creators, refused whole on a forbidden code
   point, used only to decide whether the document belongs to the item, and
   never a claim, persisted, logged or query text.
-- Refusals are closed codes in the report's sidecar manifest only. No sidecar
-  name, path or text reaches an operational event, diagnostic, status or
-  support bundle. A sidecar fault drops that document, never the item.
+- Refusals are closed codes in the report's sidecar manifest. Media health
+  shows each file's reason. No sidecar name, path or text reaches an
+  operational event, diagnostic, status or support bundle. A sidecar fault
+  drops that document, never the item.
 - Currentness re-derives each document's kind, binding and parent-side refusal
   from the listing and the re-read target file list, so an added foreign file
   or an edited refused document makes the report stale.
@@ -479,14 +479,18 @@ credentials, and accepts one bounded description with a closed disposition
 ([AI trust boundary](ai-boundary.md#where-models-are-used),
 [configuration](../reference/configuration.md#description-advice)). An
 attempt is durable before transport; after a crash only an explicit retry
-calls again.
+calls again. Hostile source text can steer a rewrite that Automatic, switched
+on, writes unread.
 
 ## Decision and write authority
 
 Only these project authority, and only into the guarded effect pipeline: an
 owner `accept` or `owner_entered`, an owner `keep_current` as a corrective
-write back to the case target, or a sealed qualified automatic decision
-(`candidate`). Proposals, previews, advice and policy dispositions cannot
+write back to the case target, a sealed qualified automatic decision
+(`candidate`), or, with its switch on, a ready rewrite from the description
+adviser the owner chose
+([ADR-0115](decisions/0115-let-automatic-write-the-chosen-advisers-descriptions.md)).
+Proposals, previews, other advice and policy dispositions cannot
 ([ADR-0037](decisions/0037-origin-neutral-guarded-field-effects.md),
 [ADR-0071](decisions/0071-book-media-guarded-application.md)). Which values a
 field may take, and when automation may decide, is in

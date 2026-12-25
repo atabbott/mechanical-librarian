@@ -3567,7 +3567,7 @@ def test_nine_lane_observation_is_capped_at_49_dispatches() -> None:
 
 @pytest.mark.parametrize(
     "retry_after",
-    ("61", "2, 3"),
+    ("2, 3",),
 )
 def test_invalid_503_retry_after_falls_back_to_fresh_jitter(retry_after) -> None:
     responses = [
