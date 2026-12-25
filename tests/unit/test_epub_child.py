@@ -3705,6 +3705,9 @@ _SPELLED_TITLES = {
     "zero-width-joiner": "Family \U0001f468\u200d\U0001f469\u200d\U0001f467",
     "byte-order-mark": "A\ufeffTitle",
     "word-joiner": "A\u2060Title",
+    "right-to-left-mark": "\u05e1\u05e4\u05e8 2\u200f",
+    "left-to-right-mark": "Book\u200e \u05e1\u05e4\u05e8",
+    "arabic-letter-mark": "\u0643\u062a\u0627\u0628\u061c 2",
 }
 
 _INVISIBLE_TITLES = {
