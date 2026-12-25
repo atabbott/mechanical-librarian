@@ -1388,11 +1388,11 @@ brackets are GitHub issues.
   out of reach, say) and was retried. A database already refused is not
   repaired by this build (#2599).
 - Settings no longer refuses to save, saying the settings are unavailable,
-  when a library removed and then added back while preparation is paused
-  had its books checked again by a Book matching change made in the same
-  moment as the removal. Book matching's check now leaves libraries
-  Settings no longer lists; one added back is checked at Resume. Nothing
-  was lost and the database still opened (#2657).
+  when a library is added back before the app has settled a Book matching
+  change saved while that library was removed. Book matching's check now
+  leaves libraries Settings no longer lists; one added back is checked at
+  Resume, or at the next start if preparation was not paused. Nothing was
+  lost and the database still opened (#2657).
 - Scan now pressed while some of a library's books are being prepared again,
   for example after Resume, is no longer silently dropped when that library
   was scanned three times in an earlier run. The app also no longer reports

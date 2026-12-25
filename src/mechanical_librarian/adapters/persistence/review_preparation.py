@@ -381,11 +381,12 @@ def request_matching_check(
     reconciles it (#1355, amendment 5). ``review_case_id`` checks only that
     case: a refused decision asks for its own case's check again, ahead of
     nothing (amendment 4). ``libraries``, the (connection, library) pairs
-    Settings lists, leaves the works of any other library alone: until the
-    start that follows the save closes a removed library's scan, checking
-    its works would reopen that scan, which the library's addition, if it is
-    added back while paused, then conflicts with (#2657). The library is
-    checked again when it is added back and enrolled.
+    Settings lists, leaves the works of any other library alone: checking a
+    removed library's works reopens its closed scan, which stays open until
+    the next start recovers preparation, and the library's addition, if it
+    is added back before then, conflicts with it (#2657). A
+    library added back is checked when it is enrolled, at Resume or at the
+    next start.
     """
     connection.execute(
         "UPDATE review_preparation_owner_control SET work_identity_level=? WHERE singleton=1",

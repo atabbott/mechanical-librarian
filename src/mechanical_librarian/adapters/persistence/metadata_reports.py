@@ -2383,7 +2383,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         at another level is checked again, so a level changed while the
         server was stopped is reconciled before any owner write. Given the
         configured ``libraries``, it checks only theirs: it runs before
-        preparation recovers, which closes a removed library's scan (#2657).
+        preparation recovers, which would close again the scan of a removed
+        library that checking had reopened (#2657).
         """
         if (
             work_identity_level not in {level.value for level in WorkIdentityLevel}
