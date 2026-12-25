@@ -51,13 +51,13 @@ from tests.support.prepared_library import (
     preview_library as preview_library,  # noqa: F401
 )
 from tests.support.proposal_evidence import _report, consensus_provider_title
+from tests.support.review_cases import _at
 from tests.support.review_cases import _report as _unmatched_report
 from tests.support.review_web_doubles import idle_preparation
 from tests.unit.review_app_fixture import (
     TEST_REACT_BUILD_IDENTITY,
     create_transport_test_app,
 )
-from tests.unit.test_library_progress import _at
 
 _ORIGIN = "https://review.test"
 _PASSWORD = "correct horse"
@@ -309,6 +309,22 @@ def test_failed_books_agree_between_library_status_word_and_bundle(
     assert summary["automatic_recovery"] == 1
 
 
+def test_the_owner_word_is_ok_when_the_only_failed_book_retries_itself(
+    preview_library: Library, tmp_path: Path
+) -> None:
+    """The control for the word above: with only the temporary failure,
+    status and the word both say nothing waits on the owner (ADR-0114)."""
+    repository = preview_library.root
+    _fail(repository, "fiction", "fiction-book", "transient", 1_000)
+    with _served(repository, tmp_path) as client:
+        status = _get(client, "/api/v1/operations/status")
+        word = client.get("/health/owner")
+    summary = cast("dict[str, object]", status["summary"])
+    assert summary["needs_owner"] is False
+    assert summary["automatic_recovery"] == 1
+    assert (word.status_code, word.text) == (200, "ok\n")
+
+
 def test_a_stopped_write_counts_in_activity_status_and_the_word(
     effects: _EffectEnvironment, tmp_path: Path
 ) -> None:
@@ -317,6 +333,14 @@ def test_a_stopped_write_counts_in_activity_status_and_the_word(
     write_stopped incident and the owner word agree."""
     exhausted = _plan(effects, destination="language", suffix="f")
     _current_case(effects, exhausted)
+    # The same composition answers ok before the stop, so the word below
+    # is computed from the stop and not a default.
+    (tmp_path / "before").mkdir()
+    with _served(
+        effects.repository, tmp_path / "before", ("primary", "books")
+    ) as client:
+        before = client.get("/health/owner")
+    assert (before.status_code, before.text) == (200, "ok\n")
     _stop_rounds(effects, exhausted, "retry_exhausted", FIELD_EFFECT_RETRY_ROUNDS)
     with _served(effects.repository, tmp_path, ("primary", "books")) as client:
         activity = _get(client, "/api/v1/activity")
