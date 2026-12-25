@@ -265,7 +265,7 @@ removal. The comparison policy stays `-v6`; the report schema advances to
 
 ## #2452 amendment (2026-12-25)
 
-- Status: proposed (2026-12-25).
+- Status: accepted (accepted by the owner on 2026-12-25, #2452).
 - Now: "`closed-title-creator-publication-work-identity-v6` is the only
   current comparison policy."
 - Becomes: "`closed-title-creator-publication-work-identity-v7` is the only

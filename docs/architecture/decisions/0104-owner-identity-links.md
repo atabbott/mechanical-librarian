@@ -301,7 +301,7 @@ superseded by ADR-0115, which keeps this rule)".
 
 ## Amendment: a stored link to a number that is not an ISBN (#2429, #2452)
 
-Status: proposed (2026-12-25)
+Status: accepted (accepted by the owner on 2026-12-25, #2429)
 
 - Now: "Outcomes are `admitted`, `contradicted`, `unavailable`, `merged`,
   `missing` and `source_disabled`, in that precedence, and `medium_changed`
