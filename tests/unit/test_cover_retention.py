@@ -300,6 +300,52 @@ def test_a_failed_removal_stays_pending_and_restart_recovery_retries_it(
     assert _removals(effects) == [(planned.plan.plan_id, "unverified", "completed", 2)]
 
 
+class _PendingRemovals:
+    """Two pending removals, in the order they are due."""
+
+    def __init__(self) -> None:
+        self.settled: list[tuple[str, str]] = []
+
+    def record_retained_cover(
+        self, plan_id: str, original_digest: str, byte_count: int, retained_at: int
+    ) -> None:
+        raise AssertionError("a removal pass keeps nothing")
+
+    def pending_retained_cover_removals(
+        self, limit: int, now: int
+    ) -> tuple[tuple[str, str, bool], ...]:
+        return ("first", "a" * 64, False), ("second", "b" * 64, False)
+
+    def complete_retained_cover_removal(self, plan_id: str, changed_at: int) -> None:
+        self.settled.append((plan_id, "completed"))
+
+    def fail_retained_cover_removal(self, plan_id: str, changed_at: int) -> None:
+        self.settled.append((plan_id, "failed"))
+
+
+class _FirstStuck:
+    """Kept files whose first original cannot be removed."""
+
+    def __init__(self) -> None:
+        self.removed: list[str] = []
+
+    def keep(self, digest: str, original: bytes) -> None:
+        raise AssertionError("a removal pass keeps nothing")
+
+    def remove(self, digest: str) -> None:
+        if digest == "a" * 64:
+            raise OSError("synthetic removal failure")
+        self.removed.append(digest)
+
+
+def test_an_original_that_cannot_be_removed_does_not_hold_back_the_next() -> None:
+    files, records = _FirstStuck(), _PendingRemovals()
+    retention = CoverRetention(files, records, lambda _plan: None, lambda: 10)
+    assert retention.run_removals() == 1
+    assert files.removed == ["b" * 64]
+    assert records.settled == [("first", "failed"), ("second", "completed")]
+
+
 def test_one_cleanup_pass_counts_recovery_copies_and_kept_originals_together(
     effects: _EffectEnvironment,
 ) -> None:
