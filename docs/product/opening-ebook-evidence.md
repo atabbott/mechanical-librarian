@@ -85,6 +85,14 @@ anthology and navigation structure are recorded as facts about the file's
 structure. They are never used as the title or to say which work the file is.
 They never change the chosen title or your choices.
 
+A soft hyphen in a title or subtitle only marks where a word may break, so
+it is dropped and the title is recorded without it. A title or subtitle
+that holds any other invisible formatting character, such as a zero-width
+joiner, zero-width non-joiner, word joiner or byte-order mark, is left out,
+and the EPUB offers no title or subtitle from that source. The book is
+still read and its other facts are kept. A Persian or Indic title that uses
+a zero-width joiner or non-joiner is therefore not offered from the EPUB.
+
 Coming early does not make a chapter heading the book's title.
 The author role comes only from a whole attribution line, such as "By" or
 "Author:" and the names. A package creator with no stated role keeps no role.
