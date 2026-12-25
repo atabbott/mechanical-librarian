@@ -512,6 +512,52 @@ def test_editions_of_the_companion_book_link_their_asins() -> None:
     ) == (_ASIN,)
 
 
+def test_only_the_companion_books_own_editions_link_their_asins() -> None:
+    """Another book the source found lists its own recording of the same length."""
+    companion = _companion()
+    kept = _hardcover(companion, (_edition(2, _LOCAL_SECONDS, "Nia Narrator"),))
+    identity = "hardcover-work-0000000099"
+    other = ProviderCandidate(
+        identity,
+        identity,
+        _provider_claims(
+            "catalogue", identity, ((ClaimKind.TITLE, "Another Book", None),)
+        ),
+    )
+    listed = replace(
+        _edition(1, _LOCAL_SECONDS, "Nia Narrator", asin="B0LINKED02"),
+        work_identity=identity,
+    )
+    search = "lane_" + "f" * 64
+    found = ProviderLaneObservation(
+        search,
+        ProviderQueryKind.WORK,
+        ProviderStatus.CANDIDATES,
+        kept.lanes[0].input_references,
+        None,
+        (
+            ProviderLaneCandidate(
+                dom.provider_lane_candidate_reference(
+                    "catalogue", search, identity, identity
+                ),
+                identity,
+                identity,
+            ),
+        ),
+    )
+    observation = replace(
+        kept,
+        query_kind=ProviderQueryKind.DISCOVERY,
+        candidates=(*kept.candidates, other),
+        lanes=tuple(sorted((*kept.lanes, found), key=lambda lane: lane.identity)),
+        audio_editions=(listed, *kept.audio_editions),
+    )
+
+    assert companion_linked_asins(
+        (_duration_claim(),), single_track_audio_facts(), (observation,), companion
+    ) == (_ASIN,)
+
+
 def test_an_edition_outside_the_band_links_nothing() -> None:
     companion = _companion()
     observation = _hardcover(

@@ -473,7 +473,10 @@ def _bindings(
     elif table in {"owner_cover_selections", "automatic_cover_selections"}:
         dependency("cover_considerations", row["consideration_id"])
         aliases.add(_key("cover_identity", row["decision_id"]))
-        if table == "automatic_cover_selections":
+        if table == "owner_cover_selections":
+            dependency("human_identity", row["decision_id"])
+            candidate("cover_safeguard", row["selection_id"])
+        else:
             document = json.loads(json.loads(row["document"])["decision_document"])
             for name, field in (
                 ("review_cases", "review_case_id"),

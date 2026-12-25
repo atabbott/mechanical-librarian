@@ -36,6 +36,8 @@ brackets are GitHub issues.
   a crash opens with the write undone, instead of refusing every start (#2202).
 - An ebook evidence batch whose creation was killed at its last step can be
   run, instead of being refused every time (#2539).
+- Activity keeps the row of every cover you chose, kept or left across an
+  upgrade. The rows earlier upgrades dropped come back (#2649).
 - An upgrade no longer waits on a page when Audiobookshelf may have received a
   write the previous build sent. The new build reads that field back first:
   the change is recorded as written or not, as not confirmed if Audiobookshelf
@@ -1486,6 +1488,12 @@ brackets are GitHub issues.
   a later step that failed for a moment (a metadata source or the reviewer
   out of reach, say) and was retried. A database already refused is not
   repaired by this build (#2599).
+- Settings no longer refuses to save, saying the settings are unavailable,
+  when a library is added back before the app has settled a Book matching
+  change saved while that library was removed. Book matching's check now
+  leaves libraries Settings no longer lists; one added back is checked when
+  that save takes effect, or at Resume if preparation is paused. Nothing was
+  lost and the database still opened (#2657).
 - Scan now pressed while some of a library's books are being prepared again,
   for example after Resume, is no longer silently dropped when that library
   was scanned three times in an earlier run. The app also no longer reports
@@ -2023,6 +2031,10 @@ brackets are GitHub issues.
   several recordings of it (#2636). A stray space or line end around a value
   from a source no longer discards the value, so it can support or dispute
   what is written (#2637).
+- On a large library, Library and Settings no longer count again how far Book
+  matching has come each time they are opened. The count is kept until another
+  change is saved; recording that Library was opened does not discard it
+  (#2517).
 
 ## 0.29.2 — Delivery reliability and hygiene
 
