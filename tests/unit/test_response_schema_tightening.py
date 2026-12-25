@@ -545,6 +545,16 @@ KEYWORDS: tuple[tuple[str, str, str, str, object], ...] = (
         "enum",
         TARGETS,
     ),
+    # A History cover choice names only its own picture route (#2276).
+    (
+        "S105",
+        "_HistoryCoverItem",
+        "/properties/picture_url/anyOf/0",
+        "pattern",
+        r"^/api/v1/covers/history-choice\?case=review_case_[0-9a-f]{64}"
+        r"&consideration=cover_consideration_[0-9a-f]{64}"
+        r"&decision=(human|automatic)_decision_[0-9a-f]{64}$",
+    ),
 )
 
 

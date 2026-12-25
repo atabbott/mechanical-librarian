@@ -3,6 +3,7 @@ import { FormattedDescription } from '../descriptionFormatting'
 import { RecordingIdentityBasis } from '../components/RecordingIdentityBasis'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import { useState } from 'react'
 
 import { MediaHealth } from '../components/MediaHealth'
 import type {
@@ -88,6 +89,12 @@ const coverOwnerSentences = {
   accept: 'You chose a proposed cover.',
   keep_current: 'You kept the current cover.',
   reject: 'You declined the cover change.',
+} as const
+// Whose choice the picture is; the entry's own sentence says what happened.
+const coverPictureAlt = {
+  accept: 'The cover you chose',
+  keep_current: 'The cover you kept',
+  automatic: 'The cover Automatic chose',
 } as const
 const coverPolicySentences = {
   recommended: 'The policy recommended a cover.',
@@ -297,8 +304,21 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
         <h3>{transitionLabels[item.outcome]}</h3>
       </article>
     )
-  return (
-    <article className="diagnostic-entry">
+  return <CoverHistoryItem item={item} />
+}
+
+// A cover choice shows the picture of the cover it chose or kept beside its
+// entry; a picture that fails to load is left out, with no frame (#2276).
+function CoverHistoryItem({
+  item,
+}: {
+  item: Extract<HistoryView['items'][number], { category: 'cover' }>
+}) {
+  const [failedPicture, setFailedPicture] = useState<string | null>(null)
+  const picture =
+    item.pictureUrl !== undefined && item.pictureUrl !== failedPicture ? item.pictureUrl : null
+  const entry = (
+    <>
       <h3>{coverHistoryLabels[item.outcome]}</h3>
       <p>
         The cover reviewer
@@ -332,7 +352,32 @@ function HistoryItem({ item }: { item: HistoryView['items'][number] }) {
           ))}
         </ul>
       ) : null}
+    </>
+  )
+  return picture ? (
+    <article className="diagnostic-entry history-cover-entry">
+      <span className="library-cover-image history-cover-picture">
+        <img
+          src={picture}
+          // Only a choice or a keep names a picture (http.ts refuses others).
+          alt={
+            coverPictureAlt[
+              item.automaticOutcome
+                ? 'automatic'
+                : item.ownerOutcome === 'keep_current'
+                  ? 'keep_current'
+                  : 'accept'
+            ]
+          }
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailedPicture(picture)}
+        />
+      </span>
+      <div>{entry}</div>
     </article>
+  ) : (
+    <article className="diagnostic-entry">{entry}</article>
   )
 }
 

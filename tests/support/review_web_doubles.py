@@ -1237,6 +1237,13 @@ class FakeReviewRepository:
         del review_case_id
         return None
 
+    def read_history_cover_choice(
+        self, review_case_id: str, consideration_id: str, decision_id: str
+    ) -> tuple[str, str, str] | None:
+        # No cover comparisons here, so History names no cover picture.
+        del review_case_id, consideration_id, decision_id
+        return None
+
     def read_duplicate_candidates(self) -> DuplicateCandidates:
         # The copies a test sets; a fresh double holds none (#1342).
         return self.duplicate_candidates

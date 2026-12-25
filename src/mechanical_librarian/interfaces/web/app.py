@@ -26,7 +26,7 @@ from typing import (
     TypeVar,
     cast,
 )
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -1611,6 +1611,37 @@ class _HistoryCoverItem(_StoredDocumentCopy):
     ]
     occurred_at: _Instant
     review_case_id: str
+    # The picture of the cover this choice chose or kept, served by
+    # /api/v1/covers/history-choice, or null where none is served (#2276).
+    picture_url: (
+        Annotated[
+            str,
+            Field(
+                pattern=r"^/api/v1/covers/history-choice\?case=review_case_[0-9a-f]{64}"
+                r"&consideration=cover_consideration_[0-9a-f]{64}"
+                r"&decision=(human|automatic)_decision_[0-9a-f]{64}$"
+            ),
+        ]
+        | None
+    )
+
+    @model_validator(mode="after")
+    def _picture_names_this_choice(self) -> _HistoryCoverItem:
+        if self.picture_url is not None and (
+            self.decision is None
+            or self.kind not in {"selected", "kept_incumbent"}
+            or self.picture_url
+            != "/api/v1/covers/history-choice?"
+            + urlencode(
+                {
+                    "case": self.review_case_id,
+                    "consideration": self.consideration_id,
+                    "decision": self.decision_id,
+                }
+            )
+        ):
+            raise ValueError("a picture names only this entry's own cover choice")
+        return self
 
 
 class _HistoryDescriptionItem(_ClosedModel):
@@ -6268,6 +6299,49 @@ def _register_cover_routes(
             # The URL names the case, not the bytes: once the answer is
             # written or asked no more the route has nothing to serve, so
             # this keeps the default no-store rather than caching.
+            headers={
+                "Content-Security-Policy": "default-src 'none'",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.get(
+        "/api/v1/covers/history-choice",
+        response_class=Response,
+        responses={
+            200: {
+                "content": {
+                    "image/png": {"schema": {"type": "string", "format": "binary"}}
+                }
+            },
+            **{status: {"model": _ErrorResponse} for status in (401, 404, 422, 503)},
+        },
+    )
+    def history_cover_choice(
+        case: str = Query(max_length=76),
+        consideration: str = Query(max_length=84),
+        decision: str = Query(max_length=83),
+        ml_session: str | None = Security(session_cookie),
+    ) -> Response:
+        """Read-only: the picture of the cover a History entry chose or kept.
+
+        The request names the case, comparison and decision of one entry. The
+        server serves the cover that decision chose or kept in that
+        comparison while the case is current; anything else is not found
+        (#2276).
+        """
+        _require_session(sessions, ml_session)
+        try:
+            payload = application.history_cover_choice(case, consideration, decision)
+        except (ReviewWebError, ReviewApplicationError) as error:
+            status = 404 if error.code == "missing" else 503
+            code = "not_found" if status == 404 else "unavailable"
+            raise HTTPException(status, detail={"code": code}) from None
+        return Response(
+            content=payload,
+            media_type="image/png",
+            # The URL names a History entry, not the bytes, so this keeps the
+            # default no-store rather than caching.
             headers={
                 "Content-Security-Policy": "default-src 'none'",
                 "X-Content-Type-Options": "nosniff",

@@ -3093,6 +3093,7 @@ def _rich_payload(target: str, *, review_case_id: str | None = None) -> object:
                         "decision_id": None,
                         "kind": "automatic_prepared",
                         "occurred_at": 1_754_858_400,
+                        "picture_url": None,
                         "review_case_id": case_id,
                     }
                 )
