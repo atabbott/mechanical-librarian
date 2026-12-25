@@ -127,7 +127,8 @@ reports from the library but loses history and, in store mode, settings.
 
 ### Session database refused
 
-The session database opens only when absent or at its exact current schema.
+The session database opens only when absent, left empty by an interrupted
+start, or at its exact current schema.
 A container start moves a healthy file of another schema to
 `/data/set-aside/` and creates a fresh one. Anything else stops startup
 without changing the file. To recover:

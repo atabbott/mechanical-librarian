@@ -291,8 +291,8 @@ to change them.
 ## Starting, stopping and restarting
 
 **Startup refuses rather than repairs.** The container starts only from an
-empty volume (kept answers and covers aside), a resumable setup, or
-exact-current stores with complete settings. It stops without changing anything if it finds a
+empty volume (kept answers and covers aside), an interrupted first start, a
+resumable setup, or exact-current stores with complete settings. It stops without changing anything if it finds a
 schema mismatch, missing or incomplete settings, a volume owned by another
 user, an invalid configuration or bootstrap file, or a permission failure. It
 never falls back, imports or repairs. The exceptions are an upgrade that
