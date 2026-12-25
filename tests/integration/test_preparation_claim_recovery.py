@@ -2733,3 +2733,483 @@ def test_only_released_plain_busy_scan_request_skips_and_every_other_failure_lat
         root.close()
     err = capsys.readouterr().err
     assert (_SCAN_REQUEST_CONTENTION_LOG in err) is contended
+
+
+_START_CONTENTION_LOG = (
+    '{"code":"contention","event":"preparation_start_contended","level":"warning"}'
+)
+
+
+@pytest.mark.parametrize("dormant", (False, True), ids=("start", "dormant"))
+@pytest.mark.parametrize("step", ("recover", "drain"))
+@pytest.mark.parametrize("holder", ("writer", "reader"))
+def test_start_step_blocked_by_another_connection_is_tried_again_before_any_claim(
+    root: SQLiteMetadataReportRepository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    holder: str,
+    step: str,
+    dormant: bool,
+) -> None:
+    """#2466: a start step that meets a held lock is tried again, not latched.
+
+    A claim was left running by an earlier process and a library addition was
+    deferred, so start has both an interruption to recover and an addition to
+    take in. From the step's first attempt a second connection holds the
+    database: as a writer (BEGIN IMMEDIATE) the step's own BEGIN IMMEDIATE is
+    plainly busy; as a reader (an open read transaction) the step writes its
+    rows and its commit is busy, so they are rolled back. Plain start and
+    dormant start (whose addition step runs in `admit`) both leave the stored
+    state exactly as it was, keep the start pending without a claim, and once
+    the lock is released recover and take in the addition before the first
+    claim. Negative control: without the catch of
+    ReviewPipelineStartContention in `start`, `admit` and the pending start in
+    `_run`, plain start and `admit` raise and dormant recovery latches
+    `recovery_required`, so this test fails.
+    """
+    import threading
+    import time
+
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPreparationSupervisor,
+    )
+
+    path = tmp_path / "application.sqlite3"
+    # An earlier process claimed the work and stopped before settling it.
+    assert root.claim_review_pipeline_action(4) is not None
+    # A second library was added while preparation was paused, and its addition
+    # is still to be taken in. Each is at the work's own last time; an
+    # addition stamped later is covered by the #2471 tests.
+    root.set_review_pipeline_paused(True, 4)
+    assert (
+        root.request_library_addition("primary", "nonfiction", "lib-2", _PRODUCER, 4)
+        is None
+    )
+    root.set_review_pipeline_paused(False, 4)
+    assert root.deferred_library_additions() == (("primary", "nonfiction"),)
+    assert {
+        state
+        for (state,) in root._connection.execute(
+            "SELECT state FROM review_preparation_work"
+        )
+    } == {"running"}
+    pipeline = _pipeline(root, path)
+    # The added library is configured now.
+    pipeline._libraries[("primary", "nonfiction")] = ("lib-2", _PRODUCER)
+    pipeline._observation_repository_factory = lambda: open_repository(
+        path, authority=root.authority, cross_thread=True
+    )
+    blocker = sqlite3.connect(
+        path, timeout=0, isolation_level=None, check_same_thread=False
+    )
+    observer = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+
+    def stored() -> tuple[object, ...]:
+        # The stored preparation and its deferred additions, read from any lane.
+        return tuple(
+            tuple(observer.execute(f"SELECT * FROM {table} ORDER BY 1"))
+            for table in (
+                "review_preparation_scans",
+                "review_preparation_work",
+                "review_preparation_control",
+                "review_preparation_owner_control",
+                "review_preparation_presentation",
+            )
+        )
+
+    blocking = threading.Lock()
+    attempts = threading.Semaphore(0)
+    events: list[tuple[str, bool, bool]] = []
+    originals: dict[str, Callable[..., object]] = {
+        "recover": SQLiteMetadataReportRepository.recover_review_pipeline,
+        "drain": SQLiteMetadataReportRepository.drain_library_additions,
+    }
+
+    def guarded(name: str) -> Callable[..., object]:
+        original = originals[name]
+
+        def call(repository: SQLiteMetadataReportRepository, *args: object) -> object:
+            with blocking:
+                if name == step and not any(event[0] == step for event in events):
+                    # Another connection takes the database just as the step
+                    # first runs, after any step before it has succeeded.
+                    before.append(stored())
+                    if holder == "writer":
+                        blocker.execute("BEGIN IMMEDIATE")
+                    else:
+                        blocker.execute("BEGIN")
+                        blocker.execute(
+                            "SELECT count(*) FROM review_preparation_scans"
+                        ).fetchone()
+                blocked = blocker.in_transaction
+            connection = repository._connection
+            (timeout,) = connection.execute("PRAGMA busy_timeout").fetchone()
+            # Only an attempt the blocker holds waits 1 ms instead of the
+            # production busy timeout, so it contends at once.
+            if blocked:
+                connection.execute("PRAGMA busy_timeout=1")
+            try:
+                result = original(repository, *args)
+            except BaseException:
+                events.append((name, blocked, False))
+                raise
+            else:
+                events.append((name, blocked, True))
+                return result
+            finally:
+                connection.execute(f"PRAGMA busy_timeout={timeout}")
+                if blocked:
+                    attempts.release()
+
+        return call
+
+    def claim(
+        _repository: SQLiteMetadataReportRepository, _claimed_at: int
+    ) -> PipelineAction | None:
+        events.append(("claim", False, True))
+        return None
+
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "recover_review_pipeline", guarded("recover")
+    )
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "drain_library_additions", guarded("drain")
+    )
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "claim_review_pipeline_action", claim
+    )
+    before: list[object] = []
+    supervisor = ReviewPreparationSupervisor(pipeline)
+    released = False
+    try:
+        if dormant:
+            supervisor.start_dormant()
+            supervisor.admit()
+        else:
+            supervisor.start()
+        # The first attempt and at least one later one both met the lock.
+        for _ in range(2):
+            assert attempts.acquire(timeout=10)
+        assert not pipeline.recovery_required
+        assert pipeline.recovery_incidents == ()
+        with blocking:
+            # Every attempt the blocker held failed, the first being the step.
+            blocked = [event for event in events if event[1]]
+            assert blocked[0] == (step, True, False)
+            assert not any(ok for _, _, ok in blocked)
+            # Nothing was claimed and the failed attempts changed nothing.
+            assert not any(name == "claim" for name, _, _ in events)
+            assert before == [stored()]
+            blocker.execute("ROLLBACK")
+            released = True
+        deadline = time.monotonic() + 10
+        while not any(name == "claim" for name, _, _ in events):
+            assert time.monotonic() < deadline, "preparation never claimed"
+            assert not pipeline.recovery_required
+            time.sleep(0.05)
+        assert not pipeline.recovery_required
+        assert pipeline.recovery_incidents == ()
+        first_claim = next(
+            index for index, (name, _, _) in enumerate(events) if name == "claim"
+        )
+        succeeded = {name for name, _, ok in events[:first_claim] if ok}
+        assert succeeded == {"recover", "drain"}
+        # Recovery returned the interrupted claim and the addition was taken in.
+        assert {
+            state
+            for (state,) in root._connection.execute(
+                "SELECT state FROM review_preparation_work"
+            )
+        } == {"queued"}
+        assert root.deferred_library_additions() == ()
+    finally:
+        if not released:
+            with blocking:
+                if blocker.in_transaction:
+                    blocker.execute("ROLLBACK")
+        supervisor.stop()
+        blocker.close()
+        observer.close()
+    assert any(blocked and not ok for _, blocked, ok in events)
+    lines = capsys.readouterr().err.splitlines()
+    assert lines.count(_START_CONTENTION_LOG) >= 2
+    assert set(lines) <= {_START_CONTENTION_LOG}
+
+
+_START_STEP_FAULTS = (
+    "busy",
+    "busy_snapshot",
+    "locked",
+    "ioerr",
+    "busy_unreleased_scope",
+    "busy_open_connection_transaction",
+)
+
+
+@pytest.mark.parametrize("fault", _START_STEP_FAULTS, ids=_START_STEP_FAULTS)
+@pytest.mark.parametrize("step", ("recover", "question_check", "drain"))
+def test_only_released_plain_busy_start_step_waits_and_every_other_failure_latches(
+    root: SQLiteMetadataReportRepository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    step: str,
+    fault: str,
+) -> None:
+    """#2466: only a released plain SQLITE_BUSY start step is contention.
+
+    The start steps are recovery's reset, the question checks recovery retries
+    one case at a time, and taking in deferred library additions. A released
+    plain busy in any of them keeps the start pending with nothing claimed and
+    nothing changed; every other failure, or one whose rollback cannot be
+    proven released, still stops preparation for recovery at start.
+    Negative control: with the busy case also latching, the ``busy`` cases
+    fail.
+    """
+    import time
+
+    from mechanical_librarian.adapters.persistence import question_check_runner
+    from mechanical_librarian.adapters.persistence.transactions import (
+        TransactionScope,
+    )
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPreparationSupervisor,
+    )
+
+    codes = {
+        "busy_snapshot": sqlite3.SQLITE_BUSY_SNAPSHOT,
+        "locked": sqlite3.SQLITE_LOCKED,
+        "ioerr": sqlite3.SQLITE_IOERR,
+    }
+    savepoints = {
+        "recover": "recover_review_pipeline_",
+        "question_check": "retry_question_check_",
+        "drain": "drain_library_additions_",
+    }
+    contended = fault == "busy"
+    path = tmp_path / "application.sqlite3"
+    pipeline = _pipeline(root, path)
+    pipeline._observation_repository_factory = lambda: open_repository(
+        path, authority=root.authority, cross_thread=True
+    )
+    if step == "question_check":
+        # One case still owes its question check.
+        monkeypatch.setattr(
+            question_check_runner, "retry_cases", lambda *_, **__: ("case-1",)
+        )
+        import mechanical_librarian.adapters.persistence.metadata_reports as reports
+
+        monkeypatch.setattr(reports, "retry_cases", lambda *_, **__: ("case-1",))
+
+    def step_scope(scope: TransactionScope) -> bool:
+        return scope._savepoint.startswith(savepoints[step])
+
+    def failure() -> sqlite3.OperationalError:
+        error = sqlite3.OperationalError("database is locked")
+        error.sqlite_errorcode = codes.get(fault, sqlite3.SQLITE_BUSY)
+        return error
+
+    original_begin = TransactionScope.begin
+    original_started = TransactionScope.started
+    attempts: list[str] = []
+
+    def begin(scope: TransactionScope) -> None:
+        if step_scope(scope):
+            attempts.append(step)
+            if fault == "busy_open_connection_transaction":
+                # The scope never started, but its connection is still inside
+                # a transaction, so the release cannot be proven.
+                scope._connection.execute("BEGIN")
+                raise failure()
+            if fault != "busy_unreleased_scope":
+                raise failure()
+        original_begin(scope)
+
+    original_commit = TransactionScope.commit
+
+    def commit(scope: TransactionScope, **kwargs: object) -> None:
+        if step_scope(scope) and fault == "busy_unreleased_scope":
+            # The commit fails busy and the rollback cannot be shown to have
+            # released the scope.
+            raise failure()
+        original_commit(scope, **kwargs)  # type: ignore[arg-type]
+
+    def unreleased(scope: TransactionScope) -> bool:
+        if step_scope(scope) and fault == "busy_unreleased_scope":
+            return True
+        return original_started.fget(scope)
+
+    claims: list[int] = []
+    original_claim = SQLiteMetadataReportRepository.claim_review_pipeline_action
+
+    def claim(
+        repository: SQLiteMetadataReportRepository, claimed_at: int
+    ) -> PipelineAction | None:
+        claims.append(claimed_at)
+        return original_claim(repository, claimed_at)
+
+    if step == "question_check":
+
+        def current(*_: object) -> None:
+            if fault == "busy_unreleased_scope":
+                # The check fails busy after its scope began, and the
+                # rollback cannot be shown to have released it.
+                raise failure()
+
+        monkeypatch.setattr(
+            SQLiteMetadataReportRepository, "_require_shadow_case_current", current
+        )
+    before = _preparation_rows(root)
+    monkeypatch.setattr(TransactionScope, "begin", begin)
+    monkeypatch.setattr(TransactionScope, "commit", commit)
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "claim_review_pipeline_action", claim
+    )
+    if fault == "busy_unreleased_scope":
+        monkeypatch.setattr(TransactionScope, "started", property(unreleased))
+    supervisor = ReviewPreparationSupervisor(pipeline)
+    try:
+        if contended:
+            supervisor.start()
+            deadline = time.monotonic() + 10
+            while attempts.count(step) < 2:
+                assert time.monotonic() < deadline, "the start step was not retried"
+                time.sleep(0.05)
+            assert claims == []
+        else:
+            with pytest.raises(ReviewPipelineError):
+                supervisor.start()
+        assert pipeline.recovery_required is not contended
+    finally:
+        supervisor.stop()
+        monkeypatch.undo()
+        assert _preparation_rows(root) == before
+    err = capsys.readouterr().err
+    assert (_START_CONTENTION_LOG in err) is contended
+
+
+def test_each_recovery_resets_work_an_earlier_process_left_running(
+    root: SQLiteMetadataReportRepository, tmp_path: Path
+) -> None:
+    """#2466: the reset a contended start skips on its retry is skipped only
+    within that start. A later recovery by the same pipeline, as a supervisor
+    started again after a stop runs, resets work left running since.
+
+    Negative control: with `_recovery_reset` left set once `recover()`
+    completes, the second recovery leaves the work running and this fails."""
+    path = tmp_path / "application.sqlite3"
+    assert root.claim_review_pipeline_action(4) is not None
+    pipeline = _pipeline(root, path)
+    work = "SELECT state FROM review_preparation_work"
+
+    pipeline.recover()
+    assert {state for (state,) in root._connection.execute(work)} == {"queued"}
+
+    # An earlier run of the same pipeline claimed the work and stopped
+    # without settling it.
+    assert root.claim_review_pipeline_action(5) is not None
+    assert {state for (state,) in root._connection.execute(work)} == {"running"}
+    pipeline.recover()
+    assert {state for (state,) in root._connection.execute(work)} == {"queued"}
+
+
+@pytest.mark.parametrize("restart", ("start", "dormant"))
+def test_restart_after_a_stopped_pending_start_resets_work_left_running_since(
+    root: SQLiteMetadataReportRepository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    restart: str,
+) -> None:
+    """#2466: the reset a pending start skips on its retry belongs to that
+    start alone. A start whose question check met plain busy after its reset
+    committed is stopped while still pending; another process then claims the
+    work and dies. The same supervisor started again, plainly or dormant and
+    then admitted, recovers that work to queued before any claim.
+
+    Negative control: without clearing `_recovery_reset` when a new start
+    begins, the restart skips the reset, the first claim sees the work still
+    running, and this fails for both restart paths."""
+    import time
+
+    import mechanical_librarian.adapters.persistence.metadata_reports as reports
+    from mechanical_librarian.adapters.persistence import question_check_runner
+    from mechanical_librarian.adapters.persistence.transactions import (
+        TransactionScope,
+    )
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPreparationSupervisor,
+    )
+
+    path = tmp_path / "application.sqlite3"
+    work = "SELECT state FROM review_preparation_work"
+    # An earlier process claimed the work and stopped before settling it.
+    assert root.claim_review_pipeline_action(4) is not None
+    pipeline = _pipeline(root, path)
+    pipeline._observation_repository_factory = lambda: open_repository(
+        path, authority=root.authority, cross_thread=True
+    )
+    contend = True
+    attempts: list[str] = []
+
+    def owed(*_: object, **__: object) -> tuple[str, ...]:
+        # One case owes its question check while the first start contends.
+        return ("case-1",) if contend else ()
+
+    monkeypatch.setattr(question_check_runner, "retry_cases", owed)
+    monkeypatch.setattr(reports, "retry_cases", owed)
+    original_begin = TransactionScope.begin
+
+    def begin(scope: TransactionScope) -> None:
+        if contend and scope._savepoint.startswith("retry_question_check_"):
+            # Another connection holds the database: plain, released busy.
+            attempts.append("question_check")
+            error = sqlite3.OperationalError("database is locked")
+            error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise error
+        original_begin(scope)
+
+    original_claim = SQLiteMetadataReportRepository.claim_review_pipeline_action
+    claims: list[set[object]] = []
+
+    def claim(
+        repository: SQLiteMetadataReportRepository, _claimed_at: int
+    ) -> PipelineAction | None:
+        # What the work's state is when the supervisor first claims.
+        claims.append({state for (state,) in repository._connection.execute(work)})
+        return None
+
+    monkeypatch.setattr(TransactionScope, "begin", begin)
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "claim_review_pipeline_action", claim
+    )
+    supervisor = ReviewPreparationSupervisor(pipeline)
+    try:
+        supervisor.start()
+        deadline = time.monotonic() + 10
+        while not attempts:
+            assert time.monotonic() < deadline, "the question check never ran"
+            time.sleep(0.05)
+        # The reset committed and the start is pending on its question check.
+        assert {state for (state,) in root._connection.execute(work)} == {"queued"}
+        assert claims == []
+        supervisor.stop()
+        assert not pipeline.recovery_required
+        # Another process claims the work and dies before settling it.
+        contend = False
+        assert original_claim(root, 5) is not None
+        assert {state for (state,) in root._connection.execute(work)} == {"running"}
+        if restart == "dormant":
+            supervisor.start_dormant()
+            supervisor.admit()
+        else:
+            supervisor.start()
+        deadline = time.monotonic() + 10
+        while not claims:
+            assert time.monotonic() < deadline, "preparation never claimed"
+            assert not pipeline.recovery_required
+            time.sleep(0.05)
+        assert claims[0] == {"queued"}
+        assert not pipeline.recovery_required
+    finally:
+        supervisor.stop()
