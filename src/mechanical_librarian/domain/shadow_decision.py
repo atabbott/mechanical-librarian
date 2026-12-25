@@ -32,7 +32,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
 )
 
 DECISION_SET_SCHEMA = "shadow-decision-set-v1"
-DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v29"
+DECISION_POLICY_VERSION = "deterministic-shadow-decision-policy-v30"
 MAX_DECISION_SET_BYTES = 1_048_576
 
 _SUPPORTED_DESTINATIONS = frozenset(
@@ -319,6 +319,7 @@ _RULE_TABLE = {
         "selected_supported_destination": _COMBINATION_SELECTED_DESTINATION,
         "unsupported_witness_destinations": list(_COMBINATION_WITNESS_DESTINATIONS),
         "unanimous_full_policy_action_required": True,
+        "supported_current_title_competes": True,
     },
     "edition_fields": {
         "destinations": ["language", "publisher", "publishedDate"],
@@ -329,6 +330,7 @@ _RULE_TABLE = {
         "evidence_positive_preservation_required": True,
         "evidence_sufficiency": "keep_current",
         "unique_preservation_required": True,
+        "lone_current_title": "keep_when_exactly_bound_else_manual",
     },
     "publication": {
         "destinations": ["publishedDate"],
@@ -931,6 +933,12 @@ def _candidate_is_eligible(
     return True
 
 
+def _preserves_target(proposal: dict[str, object], action: PolicyAction) -> bool:
+    """Whether the action selects a candidate that keeps the current value."""
+    candidate = _candidate_for_action(proposal, action)
+    return candidate is not None and candidate["assessment"] == "preserves_target"
+
+
 def _eligible_actions(
     packet: ShadowReviewPacket,
     catalogue: PolicyActionCatalogue,
@@ -997,25 +1005,21 @@ def _eligible_actions(
             ):
                 actions.append(action)
     if proposal["destination"] == "title" and len(actions) == 1:
+        # The only supported title is the current one, which a source may write
+        # in other letter case. It is kept or left to the owner, and is never a
+        # candidate: a write needs a title that changes (#2635).
         selected = actions[0]
-        candidate = _candidate_for_action(proposal, selected)
-        keep = catalogue.action_for(
-            proposal["proposal_id"], "recommend_keep_current", None
-        )
-        if (
-            selected.recommendation == "recommend_candidate"
-            and candidate is not None
-            and candidate["value"]
-            == {
-                "kind": "text",
-                "value": cast("dict[str, object]", proposal["current"])["value"],
-            }
-            and keep is not None
-            and set(keep.citation_ids) == set(selected.citation_ids)
-            and not keep.combination_ids
-            and not selected.combination_ids
-        ):
-            actions = [keep]
+        if not selected.combination_ids and _preserves_target(proposal, selected):
+            keep = catalogue.action_for(
+                proposal["proposal_id"], "recommend_keep_current", None
+            )
+            actions = []
+            if (
+                keep is not None
+                and set(keep.citation_ids) == set(selected.citation_ids)
+                and not keep.combination_ids
+            ):
+                actions.append(keep)
     return tuple(actions)
 
 
@@ -1186,6 +1190,17 @@ def _combination_selections(
         next(iter(selection.values())) != selected_title for selection in qualifying[1:]
     ):
         return None
+    # A combination that keeps the title cannot qualify above beside one that
+    # changes another field, because eligible actions name candidates. A
+    # supported current title still competes with the one selected, so the
+    # choice is the owner's; otherwise each reading undoes the last (#2634).
+    if selected_title.recommendation == "recommend_candidate":
+        (title,) = proposals_by_destination[_COMBINATION_SELECTED_DESTINATION]
+        if any(
+            action != selected_title and _preserves_target(title, action)
+            for action in eligible_by_proposal[selected_title.proposal_id]
+        ):
+            return None
     return qualifying[0], set(_COMBINATION_DESTINATIONS)
 
 

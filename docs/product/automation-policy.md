@@ -308,8 +308,10 @@ Ebook automatic title replacement has three qualified operations:
 A supported title that stays the same records one Automatic no-change decision
 with no write or plan, so the checks before a write do not apply
 ([ADR-0079](../architecture/decisions/0079-supported-title-preservation-and-recovery.md)).
-When the only eligible title equals the current one, it is kept this way only
-if both cite the same evidence and neither is part of a combination.
+When the only eligible title equals the current one, in any letter case, it is
+kept this way only if both cite the same evidence and neither is part of a
+combination. Otherwise it stays your choice. When the current title and a
+different one each have enough support to be chosen, the title is your choice.
 
 When the ISBN and title explicitly conflict on something material, the title
 stays your choice even if a proposed value equals the current title. Automatic
