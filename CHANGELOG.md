@@ -1766,8 +1766,7 @@ brackets are GitHub issues.
   letters are stored in the other Unicode form from the one you type, as
   titles taken from macOS file names often are. `istanbul` also finds
   `İstanbul`, and `KIZIL` finds `Kızıl`. This holds in Library, Covers,
-  Activity and Duplicates. Other accents still count: `Rauber` does not
-  find `Räuber` (#2556).
+  Activity and Duplicates (#2556).
 - A title ending in an ISBN is now compared without it after a tab or any
   other space too. One like "The FortISBN 978..." is left whole: t, n, r, f
   or v before "ISBN" was taken as a separator (#2667).
@@ -2269,6 +2268,11 @@ brackets are GitHub issues.
   marks, or full-width digits. The author must match too. Your own spelling stays
   and you are not asked about it, though an article is still offered at the front.
   A name or title that spells out one of your letters never replaces it (#2790).
+- **Derived regeneration required.** Search now ignores accents: `Rauber` finds
+  `Räuber`, `lodz` finds `Łódź` and `oeuvres` finds `Œuvres`. Arabic and Hebrew
+  text with vowel marks is found without them. Titles sort with their base
+  letter, so Ä is listed with A, not after Z. This holds in Library, Covers,
+  Attention, Activity and Duplicates. Titles still show as written (#2794).
 - **Derived regeneration required.** Automatic no longer moves an article behind
   a title, as in "Tower, The", because a source lists it that way (#2796).
 - Saving Settings while books are being prepared no longer uses up the attempts

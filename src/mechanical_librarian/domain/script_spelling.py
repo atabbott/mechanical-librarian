@@ -27,10 +27,23 @@ _SPELLED_OUT: Final = str.maketrans(
         "ё": "е",
     }
 )
+# Letters whose mark Unicode does not split off, and what is typed without it.
+PLAIN_LETTERS: Final = {
+    "ł": "l",
+    "ø": "o",
+    "đ": "d",
+    "ı": "i",
+    "ħ": "h",
+    "ŧ": "t",
+    "ß": "ss",
+    "ẞ": "ss",
+    "æ": "ae",
+    "œ": "oe",
+}
 # Arabic vowel marks and the tatweel, and Hebrew points and cantillation: a
 # text is usually written without them. The Hebrew punctuation between the
 # points (maqaf, paseq, sof pasuq, nun hafukha) stays.
-_OPTIONAL_MARKS: Final = dict.fromkeys(
+OPTIONAL_MARKS: Final = dict.fromkeys(
     (
         0x0640,
         *range(0x064B, 0x0653),
@@ -92,7 +105,7 @@ def _plain(value: str) -> str:
 
 def _spelled(value: str) -> str:
     text = unicodedata.normalize("NFC", _plain(value)).translate(_SPELLED_OUT)
-    text = text.translate(_OPTIONAL_MARKS).translate(_INVERTED_MARKS)
+    text = text.translate(OPTIONAL_MARKS).translate(_INVERTED_MARKS)
     for pair, mark in _QUOTATIONS:
         text = pair.sub(rf"{mark}\1{mark}", text)
     for left, right, french, german, mark in _ANGLED:
@@ -172,6 +185,8 @@ def article_behind(title: str, boundary: re.Pattern[str]) -> bool:
 
 
 __all__ = [
+    "OPTIONAL_MARKS",
+    "PLAIN_LETTERS",
     "article_behind",
     "kept_spelling",
     "library_spelling_stands",
