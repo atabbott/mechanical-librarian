@@ -25,6 +25,8 @@ from tests.unit.test_work_identity import _band_replay
         pytest.param("Turmsaga (Bd. 2)", "Turmsaga", id="german_abbreviated"),
         pytest.param("Башня (Кн. 2)", "Башня", id="russian_abbreviated"),
         pytest.param("A torony (2. kötet)", "A torony", id="hungarian_number_first"),
+        pytest.param("Turmsaga (Band, #2)", "Turmsaga", id="german_word_as_name"),
+        pytest.param("Le donjon (Tome, 2)", "Le donjon", id="french_word_as_name"),
     ),
 )
 def test_a_bracketed_volume_is_not_the_bare_title(

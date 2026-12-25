@@ -2309,6 +2309,10 @@ def _ebook_series_decoration(
         any(token in _EBOOK_PART_WORDS for token in tokens)
         # "(Band 2)" and "(第2巻)" are a volume, not a series name (#2562).
         or _BARE_OTHER_LANGUAGE_POSITION.fullmatch(inside) is not None
+        or (
+            position is not None
+            and name.rstrip(".").casefold() in OTHER_LANGUAGE_VOLUME_WORDS
+        )
         or (position is None and tokens[-1].isdigit())
         or (position is None and _ROMAN_NUMERAL.fullmatch(tokens[-1]) is not None)
         or (position is None and tokens[-1] in _NUMBER_WORDS)
