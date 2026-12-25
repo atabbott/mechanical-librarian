@@ -2031,7 +2031,7 @@ dialog.first-review-guide.covers-intro { width:min(34rem,calc(100vw - 2rem)); }
   .library-cover-pinned { grid-template-columns:repeat(4,minmax(0,1fr)); grid-template-rows:auto auto; column-gap:10px; row-gap:7px; }
   .library-cover-gallery { grid-column:2 / -1; grid-row:1 / span 2; grid-template-columns:subgrid; grid-template-rows:subgrid; }
   .library-cover-gallery > header, .library-cover-gallery > div { grid-column:1 / -1; }
-  .library-cover-gallery > div { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  /* The cards keep the gallery's own three columns: a subgrid inside this subgrid gave them uneven heights in Safari (#2591). */
 }
 /* Activity: the six counts in two even rows of three, the status beside them
    from the top, and the recovery box across the section in the page's text

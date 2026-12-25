@@ -1045,6 +1045,27 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Import identifiers in Settings, Libraries now works when the workspace is
+  opened over plain HTTP at a network address. There, in every browser,
+  Preview always ended with "This page couldn't be shown. Try again." The
+  preview, the link and withdrawing an import now work. HTTPS and localhost
+  were not affected (#2589).
+- In Safari, choosing another field of the open work no longer moves the
+  page up. It moved about 300 px on a phone, so the field tabs and the
+  choices jumped away. The page now stays where it was, as it does in Chrome
+  and Firefox (#2590).
+- Three layouts in Safari now match Chrome and Firefox. Cover cards in a
+  cover comparison are level at 1025 px and wider, where they had uneven
+  heights with empty space above Evidence. The "Switching by taste" link in
+  Policy, Curation is its normal height, where it was about 200 px tall.
+  Activity's Details button fits its row at 761 to about 829 px wide, where
+  it was cut off at the card's edge (#2591).
+- In Safari, a page now opens after one of its files fails to download once,
+  for example while the container restarts behind a reverse proxy. The
+  automatic reload never asked for that file again, and the page said
+  "Reloading did not help. Check that the Mechanical Librarian service is
+  running, then reload." The reload now asks for the page's files afresh.
+  Pages load as fast as before (#2596).
 - Text boxes on the sign-in and setup pages have the darker edge the
   workspace's text boxes already have, so their outline is clear in both
   themes. Hint text in search boxes and fields, such as "Search works...", is

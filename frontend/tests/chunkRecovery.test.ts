@@ -185,7 +185,11 @@ describe('reloading after a failed page file', () => {
         `fetch ${new URL(links[1] ?? '', document.baseURI).href}`,
         'reload',
       ])
-      for (const [, init] of fetcher.mock.calls) expect(init?.cache).toBe('reload')
+      for (const [, init] of fetcher.mock.calls) {
+        expect(init?.cache).toBe('reload')
+        // A request that hangs cannot hold the reload.
+        expect(init?.signal).toBeInstanceOf(AbortSignal)
+      }
     } finally {
       document.head.querySelectorAll('link[rel="modulepreload"]').forEach((link) => link.remove())
     }
