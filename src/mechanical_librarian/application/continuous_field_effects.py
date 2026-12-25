@@ -294,6 +294,7 @@ class ContinuousFieldEffectRepository(Protocol):
     ) -> tuple[str, str] | None: ...
     def field_effect_activity_data(self, limit: int) -> dict[str, object]: ...
     def field_effect_activity_summary(self) -> dict[str, object]: ...
+    def field_effect_consent_summary(self) -> dict[str, object]: ...
 
     def field_effect_activity_page(
         self,
@@ -1761,7 +1762,7 @@ class ContinuousGuardedApplication:
 
     def _consent_state(self) -> dict[str, object]:
         permission, waiting, _ = self._consent_projection(
-            self._repository.field_effect_activity_summary()
+            self._repository.field_effect_consent_summary()
         )
         return {
             "backup_ready": None,

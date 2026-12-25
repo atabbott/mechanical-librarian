@@ -1114,6 +1114,12 @@ brackets are GitHub issues.
   unsafe text, in the opening and back pages; and a package identifier
   in non-ASCII digits, such as fullwidth or superscript ones, is never read
   as a valid ISBN, with a labelled one kept as an invalid ISBN (#2439).
+- **Derived regeneration required.** An EPUB whose title or subtitle holds an
+  invisible formatting character no longer ends as "internal failure",
+  "unknown" or "unreadable media", and an audiobook's companion EPUB with such
+  a title is no longer skipped, so its facts now arrive and existing reports
+  are rebuilt. A soft hyphen is dropped; any other such character, as in some
+  Persian or Indic titles, leaves the title out (#2522).
 - Policy and Settings use plainer names. Sixteen Policy options are renamed,
   for example `Main series` and `Keep names as written`, and Activity shows
   the same names. You check an API key and test a model. Messages say
@@ -1350,6 +1356,37 @@ brackets are GitHub issues.
   library's books failed and a later scan in the same run no longer found
   that book because it had been removed from the library. The save was lost
   before and is now kept. The app still started normally afterwards (#2505).
+- The app no longer reports its database as unavailable or incompatible at
+  its next start after Audiobookshelf could not be reached while preparation
+  was listing a library or reading a book, including a book in a library the
+  visible run did not show, or after a later connection check found it
+  reachable again. It now starts normally. A database the next start already
+  refuses is not repaired by this build (#2568).
+- Removing a library in Settings while it was being prepared, pausing
+  preparation, then adding it back, with or without a Book matching change
+  saved in between, no longer leaves a database the next start reports as
+  unavailable or incompatible. The app now starts normally, and Book
+  matching's check of that library's books runs at Resume. A database
+  already refused is not repaired by this build (#2569).
+- Preparation no longer stops until the app is restarted, with the error
+  "review preparation persistence failed", when Audiobookshelf cannot list
+  a library after the sources were changed during preparation. The scan now
+  ends with those books not read again and preparation carries on. The app
+  still started normally afterwards (#2508).
+- Changing the sources in the same second as pressing Scan now while a
+  library is being prepared no longer leaves a database the next start
+  reports as unavailable or incompatible. The app now starts normally. A
+  database already refused is not repaired by this build (#2570).
+- Saving description advice twice in the same second, or pressing Resume
+  after saving it, can no longer be refused with the error "review
+  preparation persistence failed". The save was lost before and is now
+  kept. The app still started normally afterwards (#2509).
+- The app no longer reports its database as unavailable or incompatible at
+  a later start after a book already read was sent back to an earlier
+  step: by a Book matching change and a new listing of its library, or by
+  a later step that failed for a moment (a metadata source or the reviewer
+  out of reach, say) and was retried. A database already refused is not
+  repaired by this build (#2599).
 - Scan now pressed while some of a library's books are being prepared again,
   for example after Resume, is no longer silently dropped when that library
   was scanned three times in an earlier run. The app also no longer reports
@@ -1863,6 +1900,11 @@ brackets are GitHub issues.
   write worker meets an error it did not expect, such as another task holding
   the database. The next pass tries again; a change sent while its record could
   not be saved is read back from Audiobookshelf, never sent twice (#2623).
+- On a large library, Library no longer recounts every prepared change each
+  time it is opened. The check for write permission that it waits for reads
+  only the counts it states, and opening Library no longer discards the count
+  kept from the last time. After any other saved change it still counts again
+  (#2517).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

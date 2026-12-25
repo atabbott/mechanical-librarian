@@ -391,6 +391,13 @@ def request_matching_check(
         "AND w.report_id=c.report_id,c.review_case_id,c.proposal_set_id,c.report_id "
         + _MATCHING_UNCHECKED_SQL
         + "AND w.state IN ('complete','failed','stale') "
+        # A library added back while preparation is paused is enrolled at
+        # Resume, which checks its works then: checking them now would reopen
+        # its old scan before it is enrolled (#2569).
+        + "AND NOT EXISTS(SELECT 1 FROM review_preparation_presentation AS deferred "
+        "WHERE deferred.row_kind='deferred_enrollment' "
+        "AND deferred.connection_name=w.connection_name "
+        "AND deferred.library_name=w.library_name) "
         + ("" if review_case_id is None else "AND c.review_case_id=? ")
         + "ORDER BY w.work_id",
         (work_identity_level, work_identity_level)
