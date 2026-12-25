@@ -1462,6 +1462,12 @@ class ReviewPreparationPipeline:
         with self._claim_lock:
             self._draining.set()
 
+    def begin_start(self) -> None:
+        """Reset afresh at this start's recovery: the skip a contended start's
+        retry takes belongs to that start alone, even one stopped while still
+        pending (#2466)."""
+        self._recovery_reset = False
+
     def resume_claiming(self) -> None:
         with self._claim_lock:
             if not self.recovery_required:
@@ -2054,6 +2060,7 @@ class ReviewPreparationSupervisor:
             resume = getattr(self._pipeline, "resume_claiming", None)
             if resume is not None:
                 resume()
+            self._begin_start()
             self._recover_pending = True
             self._drain_pending = True
             try:
@@ -2117,6 +2124,7 @@ class ReviewPreparationSupervisor:
         self._startup_ready.clear()
         self._dormant_start = True
         self._resume_on_start = True
+        self._begin_start()
         self._recover_pending = True
         self._drain_pending = False
         try:
@@ -2161,6 +2169,12 @@ class ReviewPreparationSupervisor:
                 self._drain_pending = True
             self._admission.set()
             self._wake.set()
+
+    def _begin_start(self) -> None:
+        """Begin a new start, whose recovery resets afresh (#2466)."""
+        begin = getattr(self._pipeline, "begin_start", None)
+        if begin is not None:
+            begin()
 
     def _finish_start_steps(self) -> None:
         """Recover, then take in deferred additions, each until it has succeeded.
