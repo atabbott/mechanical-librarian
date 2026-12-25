@@ -173,9 +173,9 @@ class _Volume:
     now: int = 10
     # The code the reviewer's service refuses every question with, if any.
     refusal: list[OpenRouterFailure | None] = field(default_factory=lambda: [None])
-    # Reviewer access's daily limits, by keyword, where a test sets them
-    # (#2773); each is 5,000 otherwise.
-    limits: dict[str, int] = field(default_factory=dict)
+    # Reviewer access's daily limits on covers and descriptions (#2773).
+    cover_daily_requests: int = 5_000
+    description_daily_requests: int = 5_000
 
     @property
     def database(self) -> Path:
@@ -200,7 +200,8 @@ class _Volume:
                 lambda _key, model: _Reviewer(model, self.counts, refusal=self.refusal),
             ),
             clock=lambda: self.now,
-            **self.limits,
+            cover_daily_requests=self.cover_daily_requests,
+            description_daily_requests=self.description_daily_requests,
         )
         return access
 

@@ -30,7 +30,7 @@ _LIMITED = ("cover_observation", "description_rewrite")
 @pytest.fixture
 def volume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Volume:
     value = prepared_volume(tmp_path, monkeypatch, _Volume)
-    value.limits = {"cover_daily_requests": 1, "description_daily_requests": 1}
+    value.cover_daily_requests = value.description_daily_requests = 1
     value.now = 20_000 * _DAY + 1_000
     monkeypatch.setattr(time, "time", lambda: float(value.now))
     return value
@@ -150,7 +150,7 @@ def test_a_day_at_its_limits_finishes_its_books_and_asks_what_it_left_once_after
 
 def test_without_a_limit_reached_every_question_is_sent(volume: _Volume) -> None:
     """Negative control: at the default limits both works are asked."""
-    volume.limits = {}
+    volume.cover_daily_requests = volume.description_daily_requests = 5_000
     assert _read(volume) == {"cover_observation": 2, "description_rewrite": 2}
     assert _covers(volume) == [
         ("item-1", "completed", None),
