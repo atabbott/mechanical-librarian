@@ -83,7 +83,9 @@ from mechanical_librarian.domain.identifiers import (
 )
 from mechanical_librarian.domain.kindle_inspection import KindleInspection
 
-_ADDRESS_SPACE = 256 * 1024 * 1024
+# Room for one snapshot of the largest archive the settings allow (256 MiB)
+# and for the interpreter and the parse beside it (#2572).
+_ADDRESS_SPACE = 384 * 1024 * 1024
 _CPU_SECONDS = 30
 _OPEN_FILES = 64
 _CONTEXT_LIMIT = 65_536

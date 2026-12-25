@@ -84,8 +84,13 @@ ENTRY_POINTS = {
     # which holds the rebuild's decisions in application: four imports, the
     # server start named as its own function and one call with two lambdas
     # (straight-line wiring; two import lines are shared with #2379).
-    "container.py": 163,
-    "container_health.py": 110,
+    # 166 since #2370 prints a refused compose.yaml variable's own line: one
+    # import and one except clause (straight-line wiring).
+    "container.py": 166,
+    # 115 since the probe reads the store-mode bootstrap from the container's
+    # variables when no file is mounted: two imports, the resolver's import
+    # wrapped over four lines, and one parameter (straight-line wiring).
+    "container_health.py": 115,
 }
 CEILING = {
     "__init__.py": 8,
@@ -185,9 +190,11 @@ CEILING = {
     # the four by-hand commands and #2380 opens review-activity's recovery
     # store read-only: one helper, one keyword (straight-line wiring). Then
     # -15 since #2588 removed _store_first_preparation: the store answers itself.
+    # Then +1 since #2652 passes the pacers' hold reader to a recovery retry:
+    # one keyword (straight-line wiring).
     # Then +4 since #751 composes the Kindle header inspector beside the EPUB
     # one: one import and one keyword.
-    "composition.py": 3291,
+    "composition.py": 3297,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -263,8 +270,9 @@ RESIDUAL: dict[str, int | None] = {
     _C + "create_review_pipeline": 273,
     # Wires recovery to the built pipeline; catches an adapter error type.
     # 96 since #1064 passes the response store to the retry constructor. 97
-    # since #2432 passes each source's Retry-After hold to the activation.
-    _C + "_provider_recovery_wiring": 97,
+    # since #2432 passes each source's Retry-After hold to the activation. 98
+    # since #2652 passes the same reader to the retry resolver: one keyword.
+    _C + "_provider_recovery_wiring": 98,
     # CLI entries: each opens its own stores and adapters for one command and
     # shapes the result for the CLI (the CLI projections A-U4 kept).
     # run_batch also checks its manifest against configuration and catalogue.
@@ -298,7 +306,7 @@ RESIDUAL: dict[str, int | None] = {
     # file alike; all adapter construction (#1700, owner's instruction,
     # 2026-12-24). 230 since #2108 names the Activity facts file when no
     # activation holds one, and that generation owns it: one keyword.
-    _C + "_compose_review_generation": 230,
+    _C + "_compose_review_generation": 235,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file branch reads the configuration file's

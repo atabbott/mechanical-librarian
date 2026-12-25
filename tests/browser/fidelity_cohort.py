@@ -696,6 +696,7 @@ def _case(case_id: str) -> dict[str, object]:
             "schema_version": REVIEW_CASE_DETAIL_SCHEMA,
             "recording_identity_basis": None,
             "recording_admission_basis": None,
+            "recording_match_basis": None,
             "audiobook_review_scope": None,
             "media_health": [],
             "sidecars_set_aside": [],
@@ -1345,6 +1346,7 @@ def _case(case_id: str) -> dict[str, object]:
         "schema_version": REVIEW_CASE_DETAIL_SCHEMA,
         "recording_identity_basis": None,
         "recording_admission_basis": None,
+        "recording_match_basis": None,
         "audiobook_review_scope": None,
         "media_health": [],
         "sidecars_set_aside": [],
@@ -1992,7 +1994,12 @@ def _planned_by_kind(library: str | None = None) -> dict[str, int]:
     for group in _plan_groups():
         if library is None or group["library"] == library:
             counts[cast("str", group["kind"])] += cast("int", group["count"])
-    return {**counts, "total": counts["automatic"] + counts["human"]}
+    # No cohort decision was made under an earlier qualification (#1261).
+    return {
+        **counts,
+        "total": counts["automatic"] + counts["human"],
+        "stale_manifest": 0,
+    }
 
 
 # Each library: (connection, library, state, fields), each field being
@@ -2273,6 +2280,7 @@ def _activity(query: dict[str, list[str]]) -> dict[str, object]:
         "example": None,
         "lapsed_consents": [],
         "last_failure": "readback",
+        "writes_failing": False,
         "ledger": {
             "event_type": query.get("event_type", ["all"])[0],
             "page": int(query.get("page", ["1"])[0]),

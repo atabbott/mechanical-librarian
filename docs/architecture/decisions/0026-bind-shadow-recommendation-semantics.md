@@ -4,7 +4,7 @@
 - Date: 2026-08-01
 - Owners: project maintainers
 - Supersedes: the prompt/profile/result tuple in ADR-0016
-- Superseded by: none
+- Superseded by: ADR-0027 for the exact-current request version
 
 ## Context
 

@@ -217,16 +217,19 @@ def test_snapshot_holds_the_source_once_as_a_read_only_view(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the address-space cap is Linux's")
-def test_an_epub_far_inside_the_archive_limit_is_read_by_the_real_child(
+def test_an_epub_just_inside_the_largest_archive_limit_is_read_by_the_real_child(
     tmp_path: Path,
 ) -> None:
     book = tmp_path / "book.epub"
     book.write_bytes(opening_epub3_landmarks())
     with zipfile.ZipFile(book, "a", zipfile.ZIP_STORED) as archive:
-        for number in range(150):
-            archive.writestr(f"extra/{number:03d}.bin", bytes([number]) * 1_000_000)
+        for number in range(267):
+            archive.writestr(
+                f"extra/{number:03d}.bin", bytes([number % 256]) * 1_000_000
+            )
     limits = EpubOpeningLimits()
-    assert book.stat().st_size < limits.package.source_archive_bytes
+    assert limits.package.source_archive_bytes == 268_435_456
+    assert 267_000_000 < book.stat().st_size < limits.package.source_archive_bytes
     digest = hashlib.sha256(book.read_bytes()).hexdigest()
     with book.open("rb") as file:
         report = run_epub_inspector_child(
@@ -534,6 +537,15 @@ def test_package_facts_projects_only_recognized_valid_isbns_and_normalizes_title
         for fact in facts
         if fact.field.value == "isbn"
     ] == [("unknown", "unlabelled")]
+
+
+def test_a_stated_name_reads_the_same_however_it_is_stored() -> None:
+    """Separate accents and doubled spaces are no other author (#2670)."""
+    creators = "<dc:creator>Zoe\u0301  Ng</dc:creator></metadata>"
+    facts = _package_facts(EPUB3_PACKAGE.replace(b"</metadata>", creators.encode()))
+
+    named = [fact for fact in facts if fact.canonical_value == "Zoé Ng"]
+    assert [fact.observed_value for fact in named] == ["Zoe\u0301  Ng"]
 
 
 def test_package_facts_reject_isbn_shaped_non_isbn_scheme_values() -> None:

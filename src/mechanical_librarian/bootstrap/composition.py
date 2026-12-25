@@ -327,7 +327,7 @@ from mechanical_librarian.infrastructure.security.review_tls import (
 )
 from mechanical_librarian.infrastructure.settings_authority import (
     ReviewBootstrap,
-    load_review_bootstrap,
+    resolve_review_bootstrap,
     store_runtime_configuration,
 )
 from mechanical_librarian.infrastructure.setup_claim_token import (
@@ -1503,6 +1503,7 @@ def _provider_recovery_wiring(
             if pacers.google_books is not None
             else None
         ),
+        retry_after_remaining=pacer_retry_after(pacers),
     )
 
     def retry_observers(
@@ -2610,7 +2611,12 @@ def _compose_review_generation(
                 reviewer_access,
             ),
             align_book_matching=partial(
-                repository.align_book_matching, review.work_identity.value
+                repository.align_book_matching,
+                review.work_identity.value,
+                libraries=tuple(
+                    (library.connection, library.name)
+                    for library in configuration.libraries
+                ),
             ),
             settings_activation=None if activation is None else activation.activate,
             first_boot=first_boot,
@@ -2879,9 +2885,9 @@ def _review_listener(
     ReviewWebConfiguration | ReviewBootstrap,
     AbstractContextManager[ReviewTLSIdentity | None],
 ]:
-    """The configuration file, or else the store-mode bootstrap, with the
-    listener's settings and TLS identity, shared by the server and the
-    upgrade waiting page."""
+    """The configuration file, or else the store-mode bootstrap from its file
+    or the container's variables, with the listener's settings and TLS
+    identity, shared by the server and the upgrade waiting page."""
     bootstrap = None
     try:
         configuration = load_configuration_file(config_path)
@@ -2890,7 +2896,7 @@ def _review_listener(
         listener: ReviewWebConfiguration | ReviewBootstrap = configuration.review
     except FileNotFoundError:
         configuration = None
-        bootstrap = load_review_bootstrap(Path("/run/secrets/review-bootstrap.json"))
+        bootstrap = resolve_review_bootstrap(os.environ)
         listener = bootstrap
     certificate, key = listener.tls_certificate_file, listener.tls_private_key_file
     identity = (

@@ -24,6 +24,7 @@ from mechanical_librarian.adapters.providers.retry_safety import (
     ProviderFailure,
     ProviderRequestPacer,
     _DiscoveryRequestLedger,
+    hold_spent_quota,
     retry_after_seconds,
 )
 from mechanical_librarian.adapters.providers.sdk import (
@@ -39,6 +40,7 @@ from mechanical_librarian.adapters.providers.sdk import (
 )
 from mechanical_librarian.adapters.providers.visible_text import (
     StatedMembers,
+    claim_text,
     stated_description,
     trimmed_text,
 )
@@ -82,7 +84,6 @@ from mechanical_librarian.domain.cover_rules import COVER_FLOOR_SHORT_EDGE
 from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
-    validate_projection_text,
     validate_role_projection,
 )
 from mechanical_librarian.domain.failure_diagnostics import (
@@ -369,6 +370,7 @@ class HardcoverMetadataProvider(SchemaRejections):
             aggregate_ceiling_bytes=MAX_AGGREGATE_RESPONSE_BYTES,
         )
         self._name, self._client = name, client
+        self._pacer = pacer
         self._session = BoundedProviderSession(
             name,
             client,
@@ -543,10 +545,17 @@ class HardcoverMetadataProvider(SchemaRejections):
                 self._edition_covers(
                     observation, lookup, served, fan_out, audio_covers, deadline
                 )
+                attempts = self._session.attempt_records[attempts_before:]
                 diagnostics = owner_link_lane_diagnostics(
                     observation,
-                    provider_attempt_diagnostics(
-                        self._session.attempt_records[attempts_before:],
+                    # A lane the quota hold stopped sent nothing, so it states
+                    # no rate limit of its own beside the exact daily evidence
+                    # of the lane that met it (#2652).
+                    ()
+                    if not attempts
+                    and observation.status is ProviderStatus.RATE_LIMITED
+                    else provider_attempt_diagnostics(
+                        attempts,
                         status=observation.status.value,
                         incomplete_causes=self._session.incomplete_causes[
                             incomplete_causes_before:
@@ -1252,9 +1261,14 @@ class HardcoverMetadataProvider(SchemaRejections):
             },
             deadline=deadline,
             query_retry=query_retry,
-            classify=_classify,
+            classify=self._classify,
             read=_raw,
         )
+
+    def _classify(self, facts: ProviderResponseFacts) -> ProviderFailure:
+        failure = _classify(facts)
+        hold_spent_quota(self._pacer, failure)
+        return failure
 
 
 def _classify(facts: ProviderResponseFacts) -> ProviderFailure:
@@ -1572,12 +1586,15 @@ def _hardcover_throttle(
     standing = headers.get("ratelimit")
     if standing is not None:
         entries = _rate_limit_standing(standing)
-        if entries is None or set(entries) != {"daily", "rate"}:
+        if entries is None or "daily" not in entries:
             return None
         daily = entries["daily"]
-        rate = entries["rate"]
         if daily["r"] == 0 and 1 <= daily["t"] <= 86_400:
             return "quota_exhausted", daily["t"]
+        # Hardcover leaves the plan's own entry out only once the day is spent.
+        rate = entries.get("rate")
+        if rate is None:
+            return None
         if daily["r"] > 0 and rate["r"] == 0 and 1 <= rate["t"] <= 60:
             return "burst_throttled", rate["t"]
         return None
@@ -3248,18 +3265,19 @@ def _work_evidence(book: dict[str, Any]) -> tuple[ProviderEvidence, ...]:
 
 def _contributions_once(contributions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Contributions, with one that only blank space repeats counted once (#2637)."""
-    seen = StatedMembers[tuple[object, ...]]()
-    kept: list[dict[str, Any]] = []
-    for item in contributions:
+    members = StatedMembers[tuple[object, ...]]()
+    for index, item in enumerate(contributions):
         author = item["author"]
-        if type(author) is dict:
+        name = author.get("name") if type(author) is dict else None
+        stated = (item["contribution"], name)
+        if all(type(value) is str for value in stated):
             who = repr(author.get("id"))
-            stated = (item["contribution"], who, author.get("name"))
-            read = (trimmed_text(stated[0]), who, trimmed_text(stated[2]))
-            if all(type(value) is str for value in read) and not seen.add(stated, read):
-                continue
-        kept.append(item)
-    return kept
+            read = tuple(trimmed_text(value) for value in stated)
+            members.add((who, *stated), (who, *read))
+        else:
+            # Nothing readable repeats another, so it is a member of its own.
+            members.add((index,), (index,))
+    return [contributions[index] for index in members.positions]
 
 
 def _contributions(
@@ -3383,7 +3401,7 @@ def _contributions(
 def _author_name(value: object, local: tuple[LocalClaim, ...]) -> object:
     """Read one Hardcover author name in display order (#1497).
 
-    Whitespace runs collapse. A name equal to one of the book's own author
+    Whitespace runs collapse and accents compose. A name equal to one of the book's own author
     names is kept as it is. Otherwise it is reordered only when Hardcover marks
     it inverted, as one personal `Family, Given` comma. A name that is one of
     the book's own only with its words rotated keeps its order here: it stays
@@ -3392,9 +3410,9 @@ def _author_name(value: object, local: tuple[LocalClaim, ...]) -> object:
     """
     if type(value) is not str or len(value) > MAX_SCALAR_CHARACTERS:
         return value
-    name = " ".join(value.split())
+    name = " ".join(unicodedata.normalize("NFC", value).split())
     local_names = {
-        " ".join(claim.canonical.split()).casefold()
+        " ".join(unicodedata.normalize("NFC", claim.canonical).split()).casefold()
         for claim in local
         if claim.kind is ClaimKind.CREATOR
         and claim.role == "author"
@@ -3517,9 +3535,7 @@ def _field(
         ):
             # The guard above admits only exact `Decimal` and `int` values.
             return FieldState.VALID, _position(cast("Decimal | int", value))
-        text = validate_projection_text(
-            trimmed_text(value), "provider claim value", maximum
-        )
+        text = claim_text(kind, value, maximum)
         if kind is ClaimKind.ISBN:
             text = _isbn(text, len(text.replace("-", "").replace(" ", "")))
         if kind is ClaimKind.ASIN:
@@ -3733,6 +3749,9 @@ def _isbn(value: str, length: int) -> str:
     if (
         length not in {10, 13}
         or len(text) != length
+        # `isdigit` also takes full-width and Arabic digits, which the claim
+        # refuses together with the whole answer (#2717).
+        or not text.isascii()
         or any(
             not character.isdigit()
             and not (length == 10 and character == "X" and index == 9)

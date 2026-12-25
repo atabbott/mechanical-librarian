@@ -190,6 +190,7 @@ class ConfiguredProviderRetry:
     adapter: str
     generation: int
     google_burst_remaining: Callable[[], int | None] | None = None
+    quota_remaining: Callable[[], int | None] | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -351,18 +352,26 @@ class GenerateProviderRetrySuccessor:
                 or not 0 <= reading <= MAX_TIMESTAMP
             ):
                 raise ProviderRetrySuccessorError("provider retry clock is invalid")
+
             # The source's own final delay rides only on the decision of its
             # kind: a 429's on a rate limit, a 503's on an unavailable source,
-            # never on an incomplete one (#2432).
+            # never on an incomplete one (#2432). A retry the spent daily quota
+            # held back reads that hold instead (#2652).
+            def held(kind: str) -> int | None:
+                if kind == "quota_exhausted":
+                    reader = live_provider.quota_remaining
+                    return None if reader is None else reader()
+                return (
+                    retry_after[1]
+                    if retry_after is not None and retry_after[0] == kind
+                    else None
+                )
+
             decision = provider_recovery_decision(
                 replacement,
                 now=int(reading),
                 google_burst_remaining=live_provider.google_burst_remaining,
-                retry_after_remaining=lambda kind: (
-                    retry_after[1]
-                    if retry_after is not None and retry_after[0] == kind
-                    else None
-                ),
+                retry_after_remaining=held,
             )
             if decision is not None:
                 failure, scheduled_delay = decision
@@ -1243,6 +1252,7 @@ def resolve_configured_retry(
         [ProviderConnectionConfiguration, tuple[str, ...]], MetadataProvider
     ],
     google_burst_remaining: Callable[[], int | None] | None,
+    retry_after_remaining: Callable[[str, str], int | None] | None = None,
 ) -> ConfiguredProviderRetry | None:
     """Resolve one recorded retry against the current configuration.
 
@@ -1285,6 +1295,11 @@ def resolve_configured_retry(
         generation,
         google_burst_remaining=(
             google_burst_remaining if adapter == "google_books" else None
+        ),
+        quota_remaining=(
+            None
+            if retry_after_remaining is None
+            else partial(retry_after_remaining, adapter, "quota_exhausted")
         ),
     )
 

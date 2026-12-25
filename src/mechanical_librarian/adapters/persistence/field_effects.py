@@ -125,7 +125,7 @@ from mechanical_librarian.domain.field_effect import (
 from mechanical_librarian.domain.field_effect import (
     canonical_json as canonical_effect_json,
 )
-from mechanical_librarian.domain.field_value_comparison import values_match
+from mechanical_librarian.domain.field_value_comparison import value_already_written
 from mechanical_librarian.domain.human_decision import HumanDecision
 from mechanical_librarian.domain.metadata_report import TargetDestination
 
@@ -317,7 +317,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 and source["pre_value"] is None
                 and source["decision_value"] is None
             )
-            if not explicit_absence_preservation and not values_match(
+            if not explicit_absence_preservation and not value_already_written(
                 TargetDestination(decision.destination), source["pre_value"], desired
             ):
                 transaction.commit()
@@ -2598,6 +2598,75 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             self._schedule_field_effect_cleanup(operation, changed_at)
         return len(rows)
 
+    def _keep_sent_for_readback(
+        self, operation: FieldEffectOperation, state: str, changed_at: int
+    ) -> bool:
+        """Keep a waiting plan whose request may have reached Audiobookshelf
+        for read-back instead of closing it unread (#2566).
+
+        A plan with an ``applying`` event moves to ``reconciling``
+        (``restart_readback``) with its targeted read pending, keeping its
+        attempt, claim token and history, as an upgrade run keeps one
+        (ADR-0108, #2200). Its decision's authority, and its subtitle
+        companion's, is then withdrawn, as the upgrade run withdraws every
+        authority after its keep: its case never authorizes it again, so its
+        read alone decides it, a lost connection keeps that read waiting, it
+        is never sent again, and no other plan writes the field before that
+        read settles. Whether it was kept.
+        """
+        if (
+            self._connection.execute(
+                "SELECT 1 FROM field_effect_events WHERE plan_id=? "
+                "AND kind='applying' LIMIT 1",
+                (operation.plan.plan_id,),
+            ).fetchone()
+            is None
+        ):
+            return False
+        kept = operation.transition(
+            "reconciling", at=changed_at, failure="restart_readback"
+        )
+        self._update_field_effect(kept, state)
+        self._record_field_effect_event(kept, "reconciling", kept.updated_at)
+        self._upsert_field_effect_action(
+            kept, "targeted_read", "pending", 0, changed_at
+        )
+        for member in (kept.plan, kept.plan.subtitle_plan()):
+            if member is not None:
+                self._revoke_field_effect_authority_in_transaction(
+                    member.authority.decision_id, changed_at, required=False
+                )
+        return True
+
+    def _withdraw_automatic_cover_in_transaction(
+        self, decision_id: str, changed_at: int
+    ) -> None:
+        """Withdraw an automatic cover choice that another comparison, a
+        changed cover policy or a changed taste replaces.
+
+        Its waiting write closes, unless its request may have reached
+        Audiobookshelf: that one is read back, never closed unread, and the
+        next choice's write waits for the read (#2329, #2566).
+        """
+        for document, state in self._connection.execute(
+            "SELECT document,state FROM field_effects WHERE decision_id=? "
+            "AND (state='retryable' OR (state='stale' "
+            "AND json_extract(document,'$.failure')='connection')) ORDER BY rowid",
+            (decision_id,),
+        ).fetchall():
+            waiting = FieldEffectOperation.from_json(document)
+            # A keep's revocation may already have closed a later row of the
+            # same decision.
+            if self._connection.execute(
+                "SELECT state FROM field_effects WHERE plan_id=?",
+                (waiting.plan.plan_id,),
+            ).fetchone() != (state,):
+                continue
+            self._keep_sent_for_readback(waiting, state, changed_at)
+        self._revoke_field_effect_authority_in_transaction(
+            decision_id, changed_at, required=False
+        )
+
     def _supersede_waiting_consent_plans(
         self, connection: str, library: str, consent_id: str, changed_at: int
     ) -> int:
@@ -2643,8 +2712,10 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
         generation's decision never authorizes again, while an owner's, a cover
         selection's or a description's does. A case an earlier activation
         retired and preparation never readmitted returns only as a new episode,
-        so it passes without ``reactivation`` (#1657). The caller's transaction
-        owns the outcome (#1599).
+        so it passes without ``reactivation`` (#1657). A plan whose request
+        may have reached Audiobookshelf is kept for its read-back instead,
+        never sent again (#2566). The caller's transaction owns the outcome
+        (#1599). The count is of the plans closed.
         """
         statement = (
             _RETIRED_CASE_WAITING_SQL
@@ -2657,7 +2728,19 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                 statement, (connection, library, work_id, review_case_id)
             ).fetchall()
             for document, state in rows:
-                operation = FieldEffectOperation.from_json(document).transition(
+                waiting = FieldEffectOperation.from_json(document)
+                # A keep's revocation may already have closed a later row of
+                # the same decision.
+                if self._connection.execute(
+                    "SELECT state FROM field_effects WHERE plan_id=?",
+                    (waiting.plan.plan_id,),
+                ).fetchone() != (state,):
+                    continue
+                # One that may have reached Audiobookshelf is read back, never
+                # closed unread (#2566).
+                if self._keep_sent_for_readback(waiting, state, changed_at):
+                    continue
+                operation = waiting.transition(
                     "superseded", at=changed_at, failure="authority_superseded"
                 )
                 self._update_field_effect(operation, state)
@@ -2665,7 +2748,7 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
                     operation, "superseded", operation.updated_at
                 )
                 self._schedule_field_effect_cleanup(operation, changed_at)
-            closed += len(rows)
+                closed += 1
         return closed
 
     def _supersede_displaced_case_waiting_plans(

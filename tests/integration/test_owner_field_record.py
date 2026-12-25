@@ -133,6 +133,31 @@ def test_an_automatic_plan_the_record_holds_is_refused_at_authority_time(
     assert_record_recomputes(root._connection)
 
 
+def test_a_store_restarts_after_resume_gives_automatic_its_authority_back(
+    library: Library, tmp_path: Path
+) -> None:
+    """The owner's answer revoked the authority Automatic's plan had recorded,
+    and Resume gives it back. The next start, which refuses a store whose
+    authority documents disagree with their rows, opens it, and Automatic's
+    decision is still the one to write."""
+    root = library.root
+    automatic = library.automatic()
+    root.grant_field_effect_consents("primary", ("ebooks",), ("authors",), 11)
+    library.now[0] = 12
+    applier(library, tmp_path)[0].schedule()
+    root.record_human_decision(
+        accept(library.case(), "authors", "owner-answers-authors", 13)
+    )
+    assert root.field_effect_authority_held(automatic.decision_id) is False
+
+    _resume(library, "authors", 20)
+    library.close()
+    library.reopen()
+
+    assert library.root.field_effect_authority_held(automatic.decision_id) is True
+    assert automatic.decision_id in library.pending()
+
+
 def test_an_owner_cover_keep_revokes_automatics_switch_until_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

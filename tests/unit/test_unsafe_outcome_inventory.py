@@ -54,6 +54,8 @@ COMMON: Row = {
     # `trust_boundary` returns before `call_next` (app.py `_secured_error`).
     (400, "invalid_origin"): "pre-call",
     (403, "origin"): "pre-call",
+    # A body that is not UTF-8, or not a number Python reads (#2580).
+    (400, "request"): "pre-call",
     # `authenticated_session_cookie` and `_require_session`.
     (401, "unauthorized"): "pre-call",
     (403, "csrf"): "pre-call",
@@ -379,6 +381,7 @@ INVENTORY: dict[tuple[str, str], Row] = {
         (422, "policy_activation_is_unqualified"): "pre-commit",
         (409, "policy_activation_is_stale"): "pre-commit",
         (409, "policy_transition_is_processing"): "pre-commit",
+        (404, "policy_draft_is_not_found"): "pre-commit",
         (503, "policy_draft_is_unavailable"): "pre-commit",
         (503, "policy_activation_is_unavailable"): "post-commit",
     },
@@ -393,9 +396,15 @@ INVENTORY: dict[tuple[str, str], Row] = {
         "/api/v1/metadata-policy/transitions/{transition_id}/acknowledge",
     ): {
         (422, "policy_transition_is_invalid"): "pre-commit",
+        # Raised inside the acknowledgement's transaction, which rolls back.
+        (409, "policy_transition_is_stale"): "pre-commit",
+        (409, "policy_transition_is_processing"): "pre-commit",
         (503, "policy_transition_is_unavailable"): "post-commit",
     },
     ("POST", "/api/v1/metadata-policy/preview-mode/enter"): {
+        # Refused by the activation that would reconcile leaving Automatic,
+        # inside its transaction.
+        (409, "policy_transition_is_processing"): "pre-commit",
         (503, "persistence"): "post-commit",
     },
     ("POST", "/api/v1/metadata-policy/preview-mode/confirm-automatic"): {
@@ -418,7 +427,7 @@ INVENTORY: dict[tuple[str, str], Row] = {
         (409, "consent"): "pre-commit",
         (409, "capability"): "pre-commit",
         (503, "backup"): "pre-commit",
-        (503, "not_ready"): "pre-commit",
+        (409, "not_ready"): "pre-commit",
         (503, "*"): "post-commit",
     },
     ("POST", "/api/v1/activity/{connection}/{library}/revoke"): {
@@ -447,8 +456,10 @@ INVENTORY: dict[tuple[str, str], Row] = {
         "/api/v1/review-cases/{review_case_id}/fields/{destination}/return-to-automatic",
     ): {
         **_FIELD_EFFECT,
-        # Raised before the release when the case shows no hold.
-        (503, "manual_hold"): "pre-commit",
+        # Raised before the release when the case shows no hold, or when the
+        # answer changed while the check it asked for was being requested: the
+        # check is a background side effect, and the hold is left as it was.
+        (409, "manual_hold"): "pre-commit",
     },
     # --- review cases --------------------------------------------------------
     ("POST", "/api/v1/review-cases/{review_case_id}/decisions"): _DECISION,

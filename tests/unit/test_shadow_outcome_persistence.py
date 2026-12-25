@@ -4420,6 +4420,7 @@ def test_qualified_cover_automatic_is_reviewerless_replay_safe_and_owner_final(
                 "origin": "automatic",
                 "destination": "cover",
                 "count": 1,
+                "stale_manifest": 0,
             },
         )
         repository.close()
@@ -7206,8 +7207,8 @@ def test_generic_subtitle_preservation_records_only_the_title_no_op() -> None:
         outcome = ShadowOutcomeSet.from_json(persisted)
 
         assert persisted == repository.persist_shadow_outcome(case_id, 4)
-        assert [("title", "keep_current")] == [
-            (value.destination, value.disposition)
+        assert [("title_layout", "title_and_subtitle", "keep_current")] == [
+            (value.policy_category, value.policy_option, value.disposition)
             for value in outcome.outcomes
             if value.destination == "title"
         ]

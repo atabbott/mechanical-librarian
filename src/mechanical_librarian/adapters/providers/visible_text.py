@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import html
 import re
+import unicodedata
 from collections.abc import Hashable
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
@@ -39,6 +40,8 @@ from mechanical_librarian.domain.evidence_bounds import (
     MAX_FORMATTED_DEPTH,
     EvidenceValueError,
     validate_formatted_description,
+    validate_projection_text,
+    validate_source_description,
 )
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
@@ -543,7 +546,15 @@ def projected_description(
             continue
         shown, rendered, formatted, _ = read_description(value)
         if type(shown) is str:
-            return shown, rendered, formatted
+            composed = unicodedata.normalize("NFC", shown)
+            if formatted is not None and composed != shown:
+                # The field projection composes the text, so the copy is read
+                # again from its own composed form, or not kept (#2670).
+                again, _, formatted, _ = read_description(
+                    unicodedata.normalize("NFC", formatted)
+                )
+                formatted = formatted if again == composed else None
+            return composed, rendered, formatted
         if shown is DESCRIPTION_OVERSIZED:
             return "x" * (MAX_DESCRIPTION_CHARACTERS + 1), False, None
         return UNPROJECTABLE_DESCRIPTION, False, None
@@ -593,37 +604,75 @@ _EDGE_SPACE = (
 )
 
 
-def trimmed_text(value: object) -> object:
-    """Read one stated value without the blank space around it (#2637).
+# Blank space inside one line; a line end is never folded into it.
+_INLINE_SPACE = re.compile(
+    f"[{_EDGE_SPACE.replace(chr(13), '').replace(chr(10), '')}]+"
+)
 
-    A stray space at a source says nothing about the book, so it neither
-    loses the value nor hides that the value disagrees with another source.
-    Anything but text, and every character inside it, is returned as stated.
+
+def trimmed_text(value: object) -> object:
+    """Read one stated value in the one form every comparison expects.
+
+    A stray, doubled or no-break space at a source, and an accent it sends as a
+    separate character, say nothing about the book, so they neither lose the value nor
+    change what it agrees with (#2637, #2670). Anything but text is returned as
+    stated, and so is every other character inside it.
     """
-    return value.strip(_EDGE_SPACE) if type(value) is str else value
+    if type(value) is not str:
+        return value
+    composed = unicodedata.normalize("NFC", value.strip(_EDGE_SPACE))
+    return _INLINE_SPACE.sub(" ", composed)
+
+
+# The line ends a source may write in plain text. Any other vertical control
+# stays, for validation to refuse.
+_STATED_LINE_END = re.compile("\r\n|[\r\n\u2028\u2029]")
+
+
+def claim_text(kind: ClaimKind, value: object, maximum: int) -> str:
+    """The text one provider claim states, or a refusal by the shared checks.
+
+    A description keeps its line breaks, each as one line feed (accepted
+    2026-12-25, #2637). Every other claim is one line.
+    """
+    if kind is not ClaimKind.DESCRIPTION or type(value) is not str:
+        return validate_projection_text(
+            trimmed_text(value), "provider claim value", maximum
+        )
+    lines = (str(trimmed_text(line)) for line in _STATED_LINE_END.split(value))
+    return validate_source_description(
+        "\n".join(lines).strip("\n"), "provider claim value", maximum
+    )
 
 
 class StatedMembers[Member: Hashable]:
     """One stated list's members, each counted once however it is spaced.
 
-    A member that repeats another once the blank space around either is
-    dropped is that member again. A repeat with no blank space around either
-    is kept, as stated.
+    Statements of one member that differ only in blank space or accent form are
+    that member once. A member whose every statement is exactly the same is
+    kept each time, as stated. The order they are stated in changes neither.
     """
 
     def __init__(self) -> None:
-        self.values: list[Member] = []
-        self._spaced: set[Member] = set()
+        self._read: list[Member] = []
+        self._forms: dict[Member, set[object]] = {}
 
-    def add(self, stated: object, read: Member) -> bool:
-        """Keep one member as read, and say whether it is a new one."""
-        spaced = stated != read
-        new = read not in self.values or not (spaced or read in self._spaced)
-        if new:
-            self.values.append(read)
-        if spaced:
-            self._spaced.add(read)
-        return new
+    def add(self, stated: object, read: Member) -> None:
+        self._read.append(read)
+        self._forms.setdefault(read, set()).add(stated)
+
+    @property
+    def positions(self) -> tuple[int, ...]:
+        """Where each member that counts was added."""
+        return tuple(
+            index
+            for index, member in enumerate(self._read)
+            if len(self._forms[member]) == 1 or self._read.index(member) == index
+        )
+
+    @property
+    def values(self) -> tuple[Member, ...]:
+        return tuple(self._read[index] for index in self.positions)
 
 
 __all__ = [
@@ -632,6 +681,7 @@ __all__ = [
     "StatedMembers",
     "UNPROJECTABLE_DESCRIPTION",
     "carries_markup",
+    "claim_text",
     "decoded_description",
     "formatted_claim",
     "projected_description",

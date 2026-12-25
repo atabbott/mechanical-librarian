@@ -9,7 +9,6 @@ This is the product contract for the workspace you sign in to.
 - Items stay available in Audiobookshelf while curation runs in the background.
 - Mechanical Librarian settles qualified, non-destructive work without you.
   Attention holds only work your decision can help.
-- Every decision covers one field of one library item and stands alone.
 - Review makes no destructive changes ([PRODUCT.md](../../PRODUCT.md)).
 - The server holds every decision. A refresh, another device, a restart or
   upgrade cannot lose an acknowledged one, barring a clean rebuild or
@@ -30,9 +29,8 @@ A case holds the current metadata and cover, and says when either is missing or
 not loaded. It holds the field proposals, the cover and series choices,
 references to their evidence, the rule-based recommendation and your decision.
 Identical proposed values become one choice that keeps every source and
-disagreement. Evidence alone never adds a row to Attention. A field that needs
-you never holds back a ready field on the same item. Rejected and no-change
-alternatives stay on record and are never written.
+disagreement. A field that needs you never holds back a ready field on the same
+item. Rejected and no-change alternatives stay on record and are never written.
 
 An ebook and its audiobook are separate works with separate cases.
 
@@ -47,9 +45,8 @@ library values and a consistent database, and is read back
 ([ADR-0037](../architecture/decisions/0037-origin-neutral-guarded-field-effects.md)).
 
 For each field you can keep the current value, choose an eligible proposed
-value, [enter your own](#entering-a-value-and-choosing-again) where allowed,
-or leave it undecided. Blocked is a state, not a decision. Source outages and
-retries show as preparation status, never as a metadata choice.
+value, [enter your own](#entering-a-value-and-choosing-again) where allowed, or
+leave it undecided. Blocked is a state, not a decision.
 
 ## First run
 
@@ -138,16 +135,16 @@ unknown review path shows a recovery state, not an error.
 
 ## Preparation and source status
 
-The preparation panel states one run in five counts: "ready
-to browse", "recorded, nothing to decide", "not matched", "could not finish"
-and "in progress". Ready to browse and in progress always show. The others hide
-at zero; an unknown count reads `…`. Counts describe the run's books as
-they stand. Each stage bar counts books that first reached it in this run.
-A book that could not finish stops at its last stage. Bars glide to each new
-count. The status line's wipe plays only when the run's state changes. Recent
-completions record each book's first finish in one row: the title, linked
-into Library, then "Prepared" or "Couldn't
-finish". A rate in works a minute appears only while running.
+The preparation panel states one run in five counts: "ready to browse",
+"recorded, nothing to decide", "not matched", "could not finish" and "in
+progress", which reads "still to prepare" once preparation has stopped. Ready
+to browse and in progress always show. The others hide at zero; an unknown
+count reads `…`. Counts describe the run's books as they stand. Each stage bar
+counts books that first reached it in this run. A book that could not finish
+stops at its last stage. Bars glide to each new count. The status line's wipe
+plays only when the run's state changes. Recent completions record each book's
+first finish in one row: the title, linked into Library, then "Prepared" or
+"Couldn't finish". A rate in works a minute appears only while running.
 
 The masthead's background-work icon fills while libraries are prepared and
 marks what needs you. Its popover shows each library's scan state and works
@@ -190,9 +187,8 @@ or raw source response. Once the catalogue no longer matches, the row reads
 ## Library
 
 Library, the complete work list and the only place you make decisions, opens
-with its write handoff in place, so the notice never moves the works.
-Finished runs show [Library progress](library-progress.md).
-[Duplicates](duplicates.md) lists works held more than once.
+with its write handoff in place, so the notice never moves the works. Finished
+runs show [Library progress](library-progress.md).
 
 ### Counts and lenses
 
@@ -379,16 +375,16 @@ enter Attention alone. A narrator fill enters it only under "Authors and
 narrators: Ask me".
 
 When the evidence supports only the book, Recording match says the exact
-recording is not known and that a book match cannot set its
-identifiers or be used by Automatic. The canvas then offers choices only for series, title,
-description, genre, publication date, cover and an empty Narrators field, never
-subtitle. When the book is the first in its series and shares the series' title,
-the canvas keeps the title and offers the series name and position separately.
-The date offered is the book's first publication. A narrator choice comes from a
-Hardcover audio edition and has its own sentence in Recording match. Each
-evidence row names that edition by number and running time. A description or
-genre that only trims or extends the current value reads Optional, unless the
-current value is a placeholder, has markup, is cut off or lists only formats.
+recording is not known and that a book match cannot set its identifiers or be
+used by Automatic. The canvas then offers choices only for series,
+title, description, genre, publication date, cover and an empty Narrators
+field, never subtitle. When the series field is empty and a series shares the
+book's whole title, the canvas keeps the title and can offer the series name
+and position separately. A narrator choice comes from a Hardcover audio edition
+and has its own sentence in Recording match. Each evidence row names that
+edition by number and running time. A description or genre that only trims or
+extends the current value reads Optional, unless the current value is a
+placeholder, has markup, is cut off or lists only formats.
 
 The cover comparison then holds only the current cover and covers from the
 matched book. Each one you can choose reads "Same book · recording not
@@ -415,8 +411,37 @@ has a Recording source:
   ISBN …, which is stated in the EPUB in this folder."
 
 Each is followed by "Its running time closely matches this audiobook's." (for
-the ISBN, "The matched recording's running time …"). No note appears when the
-audiobook's own title and authors also found the recording.
+the ISBN, "The matched recording's running time …"). No note appears there when
+the audiobook's own title and authors also found the recording.
+
+On the case's Evidence page the same section appears for every recording whose
+stated running time matched. It gives the source's running time and this
+audiobook's and says they are within 90 seconds of each other. When they are
+that close only because the source gives whole minutes, it says so.
+
+When the titles matched only by one of these rules, a sentence before the
+running times names it:
+
+- a series name in brackets is removed, with its number when the brackets held
+  one
+- a series name and its number before the title are removed
+- full stops and spaces in an author's initials are ignored
+- "(Unabridged)" is removed
+- a series name and book number after a colon are removed
+- an author's name at the start is removed and underscores are read as spaces
+- accents are ignored
+- the title is close and the narrator or series position agrees
+
+For a series name, the sentence quotes it and says the source lists the
+recording in that series. Beside a note above, the running times replace its
+last sentence.
+
+When the series name was removed this way and the case offers no Series
+choice, a Title choice without that name says "Choosing this removes “…” from
+the title. Series already has that name." when the work's Series has it, and
+otherwise "Choosing this removes “…” from the title, and no choice here adds
+that name to Series." When the number left the title with the name, both say
+"removes “…” and its number from the title".
 
 ## Covers
 
@@ -440,18 +465,18 @@ an outdated comparison shows the current one.
 
 ### Covers view
 
-Works and Covers, beside Library's title, switch views. Covers groups each
-work with a case by what its cover asks, under four counted tabs. To decide
-lists suggested switches under Switch suggested, then open choices under
-Choose. Kept lists works keeping their cover while you can
-choose another. All is a wall of every cover with title and
-author. A cover you chose that is not yet written shows only under All, as
-Your choice, with the cover Audiobookshelf holds now. It stays your choice
-while each new reading offers the same cover and the cover in Audiobookshelf
-is unchanged. Otherwise it moves to To decide, and your choice is not
-written. While the work's latest reading offers no covers, for example soon
-after the work was written to, it does not show as Your choice. The choice is
-kept, and the next reading that offers covers checks it.
+Works, Covers, [Duplicates](duplicates.md) and [Names](names.md), beside
+Library's title, switch views. Covers groups each work with a case by what its cover asks, under four
+counted tabs. To decide lists suggested switches under Switch suggested, then
+open choices under Choose. Kept lists works keeping their cover while you can
+choose another. All is a wall of every cover with title and author. A cover you
+chose that is not yet written shows only under All, as Your choice, with the
+cover Audiobookshelf holds now. It stays your choice while each new reading
+offers the same cover and the cover in Audiobookshelf is unchanged. Otherwise
+it moves to To decide, and your choice is not written. While the work's latest
+reading offers no covers, for example soon after the work was written to, it
+does not show as Your choice. The choice is kept, and the next reading that
+offers covers checks it.
 
 A suggested switch is a cover the measured cover rules would replace
 ([ADR-0093](../architecture/decisions/0093-measured-cover-rules-and-current-cover-protection.md))
@@ -555,20 +580,29 @@ the new version also writes, until dismissed.
 
 ### Write permission
 
-Review write permissions opens one panel, from Activity or Library's
-write handoff, and opening it grants nothing. Mechanical Librarian then checks
-that its own database is consistent and shows the prepared work, the fields
-each library can write and the [write plan](write-plan.md). You can confirm
-only once that check passes and you include at least one library.
+Review write permissions opens one panel, from Activity or from Library's write
+handoff, and opening it grants nothing. Mechanical Librarian then checks that
+its own database is consistent (the backup check) and shows the prepared work,
+the fields each library can write and the [write plan](write-plan.md). You can
+confirm only once that check passes and you include at least one library.
 
-The libraries you include stay included through page updates and repeat
-checks. A change to the libraries, their fields' write support or permission,
-or the active policy clears your choice and says why. Cancel or leaving
-clears it too. Confirming grants only the libraries you included. If the
-libraries, their fields, the policy or the database check changed since, it
-grants nothing and says so. Library and Activity state a lapsed
-permission, and neither says no action is needed while no library has permission
+The libraries you include stay included through page updates and repeat checks.
+A change to the libraries, their fields' write support or permission, or the
+active policy clears your choice and says why. Cancel or leaving clears it too.
+Confirming grants only the libraries you included. If the libraries, their
+fields, the policy or the backup check changed since, it grants nothing and
+says so. Library and Activity state a lapsed permission, and neither says no
+action is needed while no library has permission
 ([ADR-0039](../architecture/decisions/0039-continuous-guarded-application.md)).
+
+Waiting for permission leaves out an automatic field choice decided under
+rules that a newer version of Mechanical Librarian has since changed.
+Permission never writes one. The permission offer and review leave them out
+of their prepared counts too. Activity counts them per library beside Waiting
+for permission, as Not written because the rules changed, and Events still
+shows each one. An automatic description chosen under description settings
+that have since changed is different: it still counts as waiting for
+permission.
 
 ### Events
 
@@ -587,10 +621,10 @@ says so.
 ## Settings
 
 Settings has seven sections: Audiobookshelf, Libraries, Metadata sources,
-Reviewer, Background work, Access and diagnostics, and Appearance, each its
-own `?group=` URL value. A message naming Settings → Reviewer or Settings →
-Audiobookshelf links there. A section index sits beside the page above 760
-pixels, a selector below.
+Reviewer, Background work, Access and diagnostics, and Appearance, each its own
+`?group=` URL value. A message naming Settings → Reviewer, Audiobookshelf,
+Libraries or Background work links there. A section index sits beside the page
+above 760 pixels, a selector below.
 
 The page edits one draft of all settings; each section counts its changes,
 indirect ones too. While anything is unsaved, a bottom tray shared with Policy
@@ -606,9 +640,10 @@ In a file-managed deployment the page names `/data/config.json` and offers no
 edits ([configuration](../reference/configuration.md),
 [ADR-0058](../architecture/decisions/0058-settings-authority-and-first-boot.md)).
 
-Secrets show only as `Configured · ····xxxx` or `Not configured`. Turning a
-source off keeps its key, turns its covers off and removes it from its
-libraries. On again, its covers turn on, not its libraries.
+Secrets show only as `Configured · ····xxxx` or `Not configured`; a secret
+under eight characters shows none of them. Turning a source off keeps its key,
+turns its covers off and removes it from its libraries. On again, its covers
+turn on, not its libraries.
 
 Each library lists its languages by name, the first marked Preferred, with
 buttons to move or remove each and a picker to add one, up to eight.
@@ -617,8 +652,7 @@ Reviewer key checks and tests apply at once, outside Save settings. Services
 holds one key per service; Remove first names the tasks it turns off. Tasks
 gives each task one model: off, a lab family with its prices, or an OpenRouter
 model with its picker and cost per 1,000 works. Replacing a key keeps every
-choice.
-Reviewer advice allows no write
+choice
 ([ADR-0062](../architecture/decisions/0062-owner-managed-reviewer-access.md)).
 
 In Access and diagnostics, Sign out other browsers and, in store mode, Owner
@@ -632,10 +666,12 @@ in this browser, in a file-managed deployment too.
 ## Words and values
 
 `DESIGN.md` states the voice. Mechanical Librarian refuses an unknown code,
-never sentence-casing it. Acronyms stay capitalised, languages read by name with
-their tag ("English (en)"), and sizes use MB. Times within the past hour are
-relative, others today show the clock time, and other days add the date. A time
-still ahead is never relative.
+never sentence-casing it, though an unknown cover note reads "Another cover
+rule applies" and an unknown Activity state "Recorded". Acronyms stay
+capitalised, languages read by name with their tag ("English (en)"), and sizes
+use MB; Settings adds KB below 1 MB and GB from 1,024 MB. Times within the past
+hour are relative, others today show the clock time, and other days add the
+date. A time still ahead is never relative.
 
 A title, author or offered value takes the direction of its own text, so a
 Hebrew or Arabic one keeps its punctuation and numbers on the correct side.
@@ -671,8 +707,8 @@ of what is typed.
 - No page embeds the whole library. Collections come in pages, and detail,
   evidence and covers load on demand.
 - Signed-in responses are private, and shared caches never store them.
-- A strict content-security policy and React's text rendering stop
-  metadata, source content and URLs from becoming markup; descriptions
-  keep bold, italics, paragraphs and lists, shown and written.
+- A strict content-security policy and React's text rendering stop metadata,
+  source content and URLs from becoming markup; descriptions keep bold,
+  italics, strikethrough, paragraphs and lists, shown and written.
 - Review endpoints never expose raw source responses or copyrighted
   content; Duplicates shows each copy's path.

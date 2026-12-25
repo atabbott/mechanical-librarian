@@ -5,6 +5,13 @@
 - Owners: project maintainers
 - Supersedes: none
 - Superseded by: none
+- Amended by:
+  [ADR-0067](0067-decoration-equivalence-and-compound-admission.md);
+  [ADR-0068](0068-latin-combining-mark-work-identity.md);
+  [ADR-0070](0070-isbn-backed-series-identity.md) (Automatic series
+  applicability only);
+  [ADR-0096](0096-owner-chosen-work-identity-strictness.md) (accepted
+  2026-11-15: work-identity admission behind `review.work_identity`)
 
 ## Context
 
@@ -84,7 +91,10 @@ remainder after the closed separator carries at least one underscore. The
 transformation lineage becomes the ordered families, the derived production
 name, and the local side; a lineage naming a single family, an unenabled
 composition, a mismatched production name, or the provider side is invalid. The
-schema advances to `metadata-report-v36`. The identity floor, the veto
+schema advances to `metadata-report-v36`. (Two later productions record the
+provider side: `provider_associated_series_suffix`, and
+`provider_audiobook_unabridged` for an audiobook's iTunes listing, #2640; both
+are in ADR-0067.) The identity floor, the veto
 vocabulary, and the rule that query shaping never creates admission equivalence
 are unchanged.
 

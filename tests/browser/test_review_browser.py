@@ -353,8 +353,31 @@ def _companion_admission(connection: str, item: str) -> MetadataReport:
     )
 
 
+def _band_admission(item: str) -> MetadataReport:
+    """A recording found once the series name in brackets left its title (#1300).
+
+    The work's Series already names that series, so the case offers no Series
+    choice and the title card says the name is kept there.
+    """
+    from mechanical_librarian.domain.metadata_report import TargetSeries
+    from tests.support.band_admission import band_report
+
+    base = band_report(target_series=(TargetSeries("Example Saga", "1"),))
+    return MetadataReport.create(
+        target=TargetFacts("primary", "ebooks", item, base.target.fields),
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=base.providers,
+        audio=base.audio,
+    )
+
+
 def _publish_audiobook_case(
-    repository: Any, chapter_runtime: bool = False, companion_admission: bool = False
+    repository: Any,
+    chapter_runtime: bool = False,
+    companion_admission: bool = False,
+    band_admission: bool = False,
 ) -> str:
     """Prepare one recording whose work identity is admitted, through to a case.
 
@@ -383,6 +406,8 @@ def _publish_audiobook_case(
         )
     if companion_admission:
         report = _companion_admission("primary", "admission-case-item")
+    if band_admission:
+        report = _band_admission("band-case-item")
     repository.publish(report, lambda: True)
     proposal = evaluate_report(report)
     repository.publish_proposal(proposal)
@@ -616,6 +641,7 @@ def _server(
     audiobook_case: bool = False,
     chapter_runtime: bool = False,
     companion_admission: bool = False,
+    band_admission: bool = False,
     audiobook_tranche: bool = False,
     settings_document: OwnerSettingsDocument | None = _DEFAULT_SETTINGS_DOCUMENT,
     on_app: Callable[[Any], None] | None = None,
@@ -1530,7 +1556,9 @@ def _server(
             repository, chapter_runtime, companion_admission, sidecars_set_aside
         )
     if audiobook_case:
-        _publish_audiobook_case(repository, chapter_runtime, companion_admission)
+        _publish_audiobook_case(
+            repository, chapter_runtime, companion_admission, band_admission
+        )
     listener_port = ReservedPort() if transport_mode == "proxy" else port
     session_store = SQLiteReviewSessionRepository.open(
         database.with_name("review-sessions.sqlite")
@@ -7500,6 +7528,14 @@ _COMPANION_ISBN_SENTENCE = (
     "The matched recording\u2019s running time closely matches this "
     "audiobook\u2019s."
 )
+# On the case the running times themselves stand in for the last sentence
+# (#1300).
+_COMPANION_CASE_SENTENCES = (
+    "Hardcover lists the matched recording as an audio edition of the book "
+    "with ISBN 9780306406157, which is stated in the EPUB in this folder. "
+    "Audnexus gives it a running time of 10 h 26 min, and this audiobook "
+    "runs 10 h 26 min. They are within 90 seconds of each other."
+)
 
 
 def test_a_companion_isbn_admission_is_explained_on_every_surface() -> None:
@@ -7565,7 +7601,7 @@ def test_a_companion_isbn_admission_is_explained_on_every_surface() -> None:
                 page.goto(f"{origin}/review/{preview}")
                 expect(
                     page.get_by_role("region", name="How this recording was matched")
-                ).to_contain_text(_COMPANION_ISBN_SENTENCE)
+                ).to_contain_text(_COMPANION_CASE_SENTENCES)
 
                 page.goto(f"{origin}/library?lens=all&q=Asserted Title")
                 rows = page.get_by_role("button", name=re.compile("^Asserted Title"))
@@ -7584,6 +7620,118 @@ def test_a_companion_isbn_admission_is_explained_on_every_surface() -> None:
                 expect(sources).to_contain_text(
                     "Looked up the book and its audio editions by the EPUB's ISBN."
                 )
+            browser.close()
+        assert errors == []
+
+
+_BAND_EVIDENCE_SENTENCES = (
+    "The matched recording\u2019s title matches this audiobook\u2019s once the "
+    "series name \u201cExample Saga\u201d in brackets is removed, and Audible "
+    "lists the recording in that series. Audible gives it a running time of "
+    "16 h 10 min, and this audiobook runs 16 h 11 min. They are within 90 "
+    "seconds of each other."
+)
+_BAND_TITLE_LINE = (
+    "Choosing this removes \u201cExample Saga\u201d from the title. "
+    "Series already has that name."
+)
+
+
+def test_a_band_admitted_recording_says_why_it_was_accepted() -> None:
+    """The case says which title rule and running times admitted its recording.
+
+    Its Evidence names the series removed from the title and both running
+    times; the Title card that drops that series says the work's Series
+    already holds it. Both read on a phone and at 200% text (#1300).
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        os.chmod(root, 0o700)
+        hash_path = root / "owner.hash"
+        hash_path.write_text(PasswordHasher().hash(_PASSWORD), encoding="utf-8")
+        os.chmod(hash_path, 0o600)
+        certificate, key = _certificate(root)
+        errors: list[str] = []
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True)
+            context = browser.new_context(
+                ignore_https_errors=True,
+                viewport={"width": 1440, "height": 900},
+                reduced_motion="reduce",
+            )
+            page = context.new_page()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on(
+                "console",
+                lambda message: (
+                    errors.append(message.text) if message.type == "error" else None
+                ),
+            )
+            with (
+                closing(ReservedPort()) as reserved_port,
+                _server(
+                    database=root / "review.sqlite3",
+                    hash_path=hash_path,
+                    certificate=certificate,
+                    key=key,
+                    port=reserved_port,
+                    audiobook_case=True,
+                    band_admission=True,
+                ) as (origin, _case_id),
+                _closing_context(context),
+            ):
+                _login(page, origin)
+                page.goto(f"{origin}/library?lens=all&q=Plain Work")
+                page.get_by_role("button", name=re.compile("^Plain Work")).first.click()
+                # The Library's Recording match is as it was: an exact
+                # search found this recording (#1723).
+                expect(
+                    page.get_by_role("region", name="How this recording was matched")
+                ).to_have_count(0)
+                preview = parse_qs(urlparse(page.url).query)["preview"][0]
+
+                page.goto(f"{origin}/library?lens=all&preview={preview}&field=title")
+                line = page.get_by_text(_BAND_TITLE_LINE, exact=True)
+                expect(line).to_have_count(1)
+                # The series name is isolated, as on Evidence, and the card
+                # still reads the whole line to a screen reader.
+                expect(line.locator("bdi")).to_have_text("Example Saga")
+                # Only the card that drops the series describes it; the
+                # current value keeps its series, so it carries no line.
+                line_id = line.get_attribute("id")
+                cards = page.get_by_role("radio", name=re.compile("Plain Work"))
+                expect(cards).to_have_count(2)
+                described = [
+                    (cards.nth(index).get_attribute("aria-describedby") or "").split()
+                    for index in range(2)
+                ]
+                assert [line_id in ids for ids in described].count(True) == 1
+                expect(
+                    page.get_by_role(
+                        "radio", name="Choose proposed value: Plain Work", exact=True
+                    )
+                ).to_have_attribute("aria-describedby", re.compile(rf"\b{line_id}\b"))
+                expect(
+                    page.get_by_role(
+                        "radio", name="Choose proposed value: Plain Work", exact=True
+                    )
+                ).to_have_accessible_description(
+                    re.compile(re.escape(_BAND_TITLE_LINE))
+                )
+
+                page.goto(f"{origin}/review/{preview}?subview=evidence")
+                note = page.get_by_role("region", name="How this recording was matched")
+                expect(note).to_contain_text(_BAND_EVIDENCE_SENTENCES)
+                assert note.get_attribute("aria-live") is None
+
+                for width in (390, 320):
+                    page.set_viewport_size({"width": width, "height": 844})
+                    set_root_text(page, "200%")
+                    expect(note).to_contain_text(_BAND_EVIDENCE_SENTENCES)
+                    assert page.evaluate(
+                        "document.documentElement.scrollWidth <= innerWidth"
+                    )
+                    set_root_text(page, "100%")
             browser.close()
         assert errors == []
 
@@ -9542,7 +9690,7 @@ def test_setup_checks_folders_and_asks_only_for_the_one_not_found() -> None:
                 expect(line).to_have_count(1)
                 expect(line).to_contain_text("Listening Room: Not found")
                 expect(
-                    line.get_by_role(
+                    page.locator("p.mount-remedy").get_by_role(
                         "link", name="Media mounts in the deployment guide"
                     )
                 ).to_have_attribute("rel", "noreferrer")
@@ -10598,12 +10746,20 @@ def test_first_run_installed_semantics_responsiveness_and_handoff() -> None:
                 expect(books_path).to_have_value("/library/books")
                 lines = page.locator(".mount-line")
                 expect(lines).to_have_count(2)
-                expect(lines.first).to_contain_text("Books: Not found")
-                expect(lines.first).to_contain_text(
-                    "Add it to the container as a read-only volume, then check again."
+                expect(lines.first).to_have_text("Books: Not found")
+                remedy = page.locator("p.mount-remedy")
+                expect(remedy).to_have_count(1)
+                expect(remedy).to_contain_text(
+                    "Mechanical Librarian cannot see the folder for Books. In "
+                    "compose.yaml, add it as a read-only volume with an "
+                    "ML_MOUNT_ variable, then run this command "
+                    "and check again."
+                )
+                expect(remedy.locator("code.command")).to_have_text(
+                    "docker compose up -d"
                 )
                 expect(
-                    lines.first.get_by_role(
+                    remedy.get_by_role(
                         "link", name="Media mounts in the deployment guide"
                     )
                 ).to_be_visible()

@@ -51,6 +51,7 @@ from mechanical_librarian.domain.audio_sidecar_association import (
 from mechanical_librarian.domain.audiobook_corroboration import (
     CorroborationOutcome,
     RecordingAdmissionBasis,
+    RecordingMatchBasis,
     _chapter_candidate_support,
     admitted_recording_asin,
     candidate_narrator_disjoint,
@@ -76,6 +77,9 @@ from mechanical_librarian.domain.audiobook_corroboration import (
 )
 from mechanical_librarian.domain.audiobook_corroboration import (
     recording_identity_basis as _domain_recording_identity_basis,
+)
+from mechanical_librarian.domain.audiobook_corroboration import (
+    recording_match_basis as _domain_recording_match_basis,
 )
 from mechanical_librarian.domain.cover_evidence import (
     CoverDesignation,
@@ -2912,8 +2916,9 @@ class ProviderCoverDescriptor:
     redirects: CoverRedirects = CoverRedirects.NONE
     user_agent: str | None = None
     terminal_state: CoverSourceState | None = None
-    # The adapter's order among its own listed-edition covers (#1380), which
-    # the cover observer reads after the designation. Process-local: it is
+    # The adapter's order among its own covers of one designation: Hardcover's
+    # listed editions (#1380) and an audiobook's iTunes listings (#2640). The
+    # cover observer reads it after the designation. Process-local: it is
     # never persisted.
     order: int = 0
 
@@ -4205,7 +4210,14 @@ def qualify_provider_observation(
             (selected,)
             if lookup.title_basis is not None
             else set_admission.candidates
-            if (is_audio and observation.authority != "itunes_search")
+            # An ebook keeps one iTunes listing. An audiobook keeps each that
+            # matches, for its cover (#2640).
+            if (
+                is_audio
+                and (
+                    observation.authority != "itunes_search" or lookup.audio is not None
+                )
+            )
             or (
                 lookup.audio is not None
                 and all(
@@ -6201,6 +6213,7 @@ __all__ = [
     "UnsupportedMediaError",
     "admitted_audiobook_identity",
     "recording_admission_basis",
+    "recording_match_basis",
     "qualify_provider_lane",
     "alternative_work_lane_permitted",
     "asin_fallback_lane",
@@ -6244,3 +6257,9 @@ def admitted_audiobook_identity(report: MetadataReport) -> bool:
     if type(report) is not MetadataReport:
         raise MetadataReportError("provider observation is invalid")
     return _domain_admitted_audiobook_identity(report)
+
+
+def recording_match_basis(report: MetadataReport) -> RecordingMatchBasis | None:
+    if type(report) is not MetadataReport:
+        raise MetadataReportError("provider observation is invalid")
+    return _domain_recording_match_basis(report)

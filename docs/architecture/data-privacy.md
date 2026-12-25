@@ -1,13 +1,31 @@
 # Data privacy
 
-Mechanical Librarian keeps the owner's library metadata and the evidence
-needed to explain and recover every change. All of it is private application
-state under `/data`. There is no retention period, pruning, purge or selective
-export, except that held provider answers past a size ceiling are removed: reports, ProposalSets, cases, decisions and Activity events are
-append-only, and recovery or deletion works on whole databases. Anyone who can read the volume or a backup can read everything,
-including secrets in store mode. Store `/data` and its backups as private,
-owner-only state with encryption at rest
-([backups and recovery](../operations/backups-and-recovery.md)).
+Mechanical Librarian keeps the owner's library metadata and the evidence needed
+to explain and recover every change. All of it is private application state
+under `/data`. Reports, ProposalSets, cases, decisions and Activity events are
+append-only, with no retention period, pruning, purge or selective export. A
+[regeneration](../operations/upgrades.md#upgrading) keeps the owner's
+decisions, every write, every "no change required" row and every value noticed
+as changed in Audiobookshelf, and drops everything
+else in the application database that preparation and Automatic made. Recovery
+or deletion works on whole databases. Anyone who can read the volume or a
+backup can read everything, including secrets in store mode. Store `/data` and
+its backups as private, owner-only state with encryption at rest ([backups and
+recovery](../operations/backups-and-recovery.md)).
+
+These are removed by age, count or size:
+
+- kept provider answers, reviewer answers and cover downloads, past each
+  store's [size ceiling](#what-is-retained);
+- the original an automatic cover switch replaced, once newer switches push it
+  past the most recent 1,000 or past 1.5 GiB ([prior cover
+  bytes](#prior-cover-bytes));
+- the [restore point](../operations/upgrades.md#the-restore-point), 30 days
+  after its newest copy;
+- a store moved to `/data/set-aside/`, at a start 30 days or more after the
+  move;
+- expired sign-in sessions, and failed sign-in attempts older than five
+  minutes.
 
 The security invariants behind these rules are in [security](security.md).
 Where each store lives is in [SQLite topology](sqlite-topology.md).
@@ -154,8 +172,8 @@ No store, log, diagnostic, support bundle or API response contains:
 - the Open Library contact email anywhere except the settings and that
   provider's requests (it is also kept out of every report identity and
   fingerprint);
-- reviewer job files, raw streams, reasoning or auth state outside the
-  reviewer directory;
+- reviewer job files, raw streams, reasoning or auth state, except what an
+  earlier build left in `/data/reviewer`;
 - a [Find this book](../product/find-this-book.md) search's text, results or
   cover previews. They are held only in server memory, for the session that
   searched, for 15 minutes, and a new search, logout or restart discards
@@ -224,14 +242,27 @@ The product sends no telemetry. It contacts only:
   audiobook's title and author once, to find its cover, and only while its
   cover switch is on. Find this book sends the title and authors, ISBN or
   ASIN the owner typed to the one source the owner picked
-  ([provider egress](provider-egress.md#owner-search));
+  ([provider egress](provider-egress.md#owner-search)). When Audible finds no
+  match for an audiobook's title, or the title is only its series' name,
+  Audible is sent one other title for it: its ebook's, its folder's name or its
+  single audio file's own. If Audiobookshelf has no title or author for it,
+  Audible is sent its ebook's. An ASIN written in a folder name is sent to
+  Audible, Audnexus and AudioSilo. While a source's Cover evidence is on, its
+  covers are downloaded from that source's image service: Hardcover's, Open
+  Library's and the Internet Archive's, Inventaire's, Amazon's for Audible, or
+  Apple's for iTunes. These requests carry no title or author. Open Library's
+  carry your contact email;
 - **an AI reviewer**, only if the owner selected one
   ([AI trust boundary](ai-boundary.md)). Cover review sends opaque candidate
   references, re-encoded previews, incumbent state and bounded public provider
   provenance; never a target, library, path, URL, credential, raw provider
-  response or private bibliographic value. Description advice sends only
-  provider-backed description texts and the three cleanup choices. The taste
-  profile sends up to 100 previews of covers the owner chose and passed over,
+  response or private bibliographic value. For each cover, the AI service also
+  receives the ISBN, publisher, publication date, place and country, language
+  and format its source gave, so it can tell which book it is. It receives a
+  small copy of your current cover too. The names you give your sources in
+  `config.json` are sent with cover review requests. Description advice sends
+  only provider-backed description texts and the three cleanup choices. The
+  taste profile sends up to 100 previews of covers the owner chose and passed over,
   as JPEGs, with each cover's size, shape, same-art group and role and the
   book's format, and the rules the owner wrote or edited and the texts the
   owner removed; never a title, author, identifier, path or provider text.
@@ -245,7 +276,10 @@ The product sends no telemetry. It contacts only:
 
 ## What surfaces show
 
-All owner surfaces need a session and are `private, no-store`.
+All owner surfaces need a session and are `private, no-store`, except cover
+previews in Library and in a cover comparison, other than a retained
+original's. Those are `private, max-age=31536000, immutable`, so the browser
+can show a viewed cover for up to a year, also after logout.
 
 - **Library, Attention and review** show the owner's own metadata and evidence.
 - **Library progress** returns counts only: works per lens in total and per

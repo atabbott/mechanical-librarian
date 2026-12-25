@@ -20,6 +20,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 import mechanical_librarian.adapters.persistence.binding as persistence_binding
+import mechanical_librarian.adapters.persistence.database_creation as database_creation
 import mechanical_librarian.adapters.persistence.metadata_reports as persistence_reports
 import mechanical_librarian.adapters.persistence.schema as persistence_schema
 from mechanical_librarian.adapters.persistence.activity_documents import (
@@ -3154,3 +3155,216 @@ def test_a_current_document_with_a_forged_dispatch_record_is_refused(
     )
     with pytest.raises(ReportValueError, match=message):
         MetadataReport.from_json(canonical_json(data))
+
+
+_LEFTOVER = f".metadata-report-creation-{'0' * 32}.sqlite"
+
+
+def _leave_unfinished(folder: Path) -> Path:
+    left = folder / _LEFTOVER
+    left.write_bytes(b"")
+    left.chmod(0o600)
+    return left
+
+
+@pytest.mark.parametrize(
+    ("failure", "raised"),
+    [
+        (sqlite3.OperationalError("disk I/O error"), MetadataReportError),
+        (SystemExit(0), SystemExit),
+    ],
+    ids=["failed", "stopped"],
+)
+def test_a_creation_that_fails_leaves_the_folder_empty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: BaseException,
+    raised: type[BaseException],
+) -> None:
+    def fail(connection: sqlite3.Connection) -> None:
+        # A journal SQLite could not remove either.
+        [scratch] = tmp_path.iterdir()
+        connection.close()
+        Path(f"{scratch}-journal").write_bytes(b"")
+        raise failure
+
+    monkeypatch.setattr(database_creation, "_create_schema", fail)
+    with pytest.raises(raised):
+        open_repository(tmp_path / "application.sqlite3")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("step", ["link", "fsync"])
+def test_a_creation_that_fails_after_the_move_keeps_the_complete_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    path = tmp_path / "application.sqlite3"
+    link = os.link
+
+    def stopped(source: Path, target: Path) -> None:
+        link(source, target)
+        raise SystemExit(0)
+
+    def failed(_descriptor: int) -> None:
+        raise OSError("sync failed")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, step, stopped if step == "link" else failed)
+        with pytest.raises(SystemExit if step == "link" else MetadataReportError):
+            open_repository(path)
+    assert [entry.name for entry in tmp_path.iterdir()] == [path.name]
+    open_repository(path, create=False).close()
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Linux folder lock proof"
+)
+def test_a_creation_in_a_folder_another_process_holds_makes_and_clears_nothing(
+    tmp_path: Path,
+) -> None:
+    import fcntl
+
+    left = _leave_unfinished(tmp_path)
+    holder = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(persistence_binding.DatabaseInUse):
+            open_repository(tmp_path / "application.sqlite3")
+    finally:
+        os.close(holder)
+    assert list(tmp_path.iterdir()) == [left]
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Linux folder lock proof"
+)
+def test_a_creation_holds_the_folder_lock_until_the_database_is_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+
+    held: list[str] = []
+
+    def record(step: str, run: Callable[..., None]) -> Callable[..., None]:
+        def recorded(*arguments: Any) -> None:
+            other = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(other)
+            held.append(step)
+            run(*arguments)
+
+        return recorded
+
+    monkeypatch.setattr(
+        database_creation,
+        "_create_schema",
+        record("schema", database_creation._create_schema),
+    )
+    monkeypatch.setattr(os, "link", record("link", os.link))
+    database_creation.create_database(tmp_path / "application.sqlite3")
+    assert held == ["schema", "link"]
+
+
+def test_a_file_put_at_the_name_during_a_creation_is_not_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "application.sqlite3"
+    create = database_creation._create_schema
+
+    def put(connection: sqlite3.Connection) -> None:
+        create(connection)
+        path.write_bytes(b"put here by hand")
+
+    monkeypatch.setattr(database_creation, "_create_schema", put)
+    with pytest.raises(MetadataReportError, match="pathname changed"):
+        open_repository(path)
+    assert path.read_bytes() == b"put here by hand"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_a_file_put_at_the_name_just_as_the_database_moves_is_not_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file appears after any check the creation could make before the
+    move, whichever call makes the move."""
+    path = tmp_path / "application.sqlite3"
+
+    def first_put(move: Callable[..., None]) -> Callable[..., None]:
+        def put(source: Path, target: Path) -> None:
+            path.write_bytes(b"put here by hand")
+            move(source, target)
+
+        return put
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "link", first_put(os.link))
+        patched.setattr(os, "rename", first_put(os.rename))
+        with pytest.raises(MetadataReportError, match="pathname changed"):
+            database_creation.create_database(path)
+    assert path.read_bytes() == b"put here by hand"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_a_creation_leaves_the_database_another_start_made_first(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "application.sqlite3"
+    path.write_bytes(b"made first")
+    database_creation.create_database(path)
+    assert path.read_bytes() == b"made first"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm"])
+def test_a_recovery_file_without_its_database_refuses_a_creation(
+    tmp_path: Path, suffix: str
+) -> None:
+    beside = tmp_path / f"application.sqlite3{suffix}"
+    beside.write_bytes(b"x")
+    with pytest.raises(MetadataReportError, match="recovery state is unsupported"):
+        open_repository(tmp_path / "application.sqlite3")
+    assert list(tmp_path.iterdir()) == [beside]
+    assert beside.read_bytes() == b"x"
+
+
+def test_only_a_root_that_expects_no_database_makes_one(tmp_path: Path) -> None:
+    root = open_repository(tmp_path / "application.sqlite3")
+    empty = tmp_path / "empty"
+    empty.mkdir(mode=0o700)
+    path = empty / "application.sqlite3"
+    try:
+        for refused in (
+            lambda: open_repository(path, create=False),
+            lambda: open_repository(path, expected_identity=(1, 1)),
+            lambda: open_repository(path, authority=root.authority),
+        ):
+            with pytest.raises(MetadataReportError):
+                refused()
+            assert list(empty.iterdir()) == []
+    finally:
+        root.close()
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="cleared under the Linux folder lock"
+)
+def test_a_creation_clears_what_a_stopped_one_left(tmp_path: Path) -> None:
+    """The command line creates databases without the container's steps."""
+    _leave_unfinished(tmp_path)
+    path = tmp_path / "application.sqlite3"
+    open_repository(path).close()
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_a_creation_without_the_folder_lock_clears_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off Linux another process may still be making the scratch file."""
+    monkeypatch.setattr(database_creation.sys, "platform", "portable-test")
+    left = _leave_unfinished(tmp_path)
+    path = tmp_path / "application.sqlite3"
+    open_repository(path).close()
+    assert sorted(tmp_path.iterdir()) == [left, path]

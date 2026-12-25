@@ -34,6 +34,7 @@ class WorkDispatchRung(StrEnum):
 
 class WorkTitleTransformationFamily(StrEnum):
     LOCAL_AUDIOBOOK_UNABRIDGED = "local_audiobook_unabridged"
+    PROVIDER_AUDIOBOOK_UNABRIDGED = "provider_audiobook_unabridged"
     PROVIDER_ASSOCIATED_SERIES_SUFFIX = "provider_associated_series_suffix"
     FILENAME_UNDERSCORES = "filename_underscores"
     FILENAME_AUTHOR_TITLE_PREFIX = "filename_author_title_prefix"
@@ -167,6 +168,12 @@ class WorkTitleCompoundProduction:
 WORK_TITLE_TRANSFORMATION_RULES = (
     WorkTitleTransformationRule(
         WorkTitleTransformationFamily.LOCAL_AUDIOBOOK_UNABRIDGED,
+        False,
+        False,
+        WorkDispatchRung.NORMALIZED,
+    ),
+    WorkTitleTransformationRule(
+        WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,
         False,
         False,
         WorkDispatchRung.NORMALIZED,
@@ -444,6 +451,11 @@ WORK_TITLE_COMPOUND_PRODUCTIONS = (
         True,
     ),
     WorkTitleCompoundProduction(
+        "provider_audiobook_unabridged",
+        (WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,),
+        True,
+    ),
+    WorkTitleCompoundProduction(
         "provider_associated_series_suffix",
         (WorkTitleTransformationFamily.PROVIDER_ASSOCIATED_SERIES_SUFFIX,),
         True,
@@ -505,9 +517,21 @@ CORROBORATED_TITLE_APPLICATION = WorkTitleTransformationApplication(
 )
 
 
+# The one application an audiobook's iTunes listing records when its closing
+# " (Unabridged)" is ignored (ADR-0061 clause 9, #2640).
+PROVIDER_UNABRIDGED_APPLICATION = WorkTitleTransformationApplication(
+    WorkTitleTransformationFamily.PROVIDER_AUDIOBOOK_UNABRIDGED,
+    WorkTitleTransformationSide.PROVIDER,
+    WorkTitleTransformationField.TITLE,
+    None,
+)
+
+
 def _lineage_production(
     applications: tuple[WorkTitleTransformationApplication, ...],
 ) -> str | None:
+    if applications == (PROVIDER_UNABRIDGED_APPLICATION,):
+        return "provider_audiobook_unabridged"
     if (
         len(applications) == 1
         and applications[0].family
@@ -1020,6 +1044,15 @@ def narrowing_work_query(value: WorkQuery) -> WorkQuery:
     )
 
 
+def without_unabridged_suffix(title: str) -> str | None:
+    """A title without its one closing " (Unabridged)", or None without one."""
+    suffix = " (Unabridged)"
+    if not title.endswith(suffix) or title.count(suffix) != 1:
+        return None
+    bare = title[: -len(suffix)]
+    return bare if _comparison_text(bare) else None
+
+
 def admit_provider_work_identity(
     *,
     local_title: str,
@@ -1078,13 +1111,10 @@ def admit_provider_work_identity(
         and _closed_author_multiset_equal(local_authors, provider_authors)
     ):
         return WorkIdentityAdmission(True)
-    suffix = " (Unabridged)"
+    bare_title = without_unabridged_suffix(local_title) if audiobook else None
     if (
-        audiobook
-        and local_title.endswith(suffix)
-        and local_title.count(suffix) == 1
-        and _comparison_text(local_title[: -len(suffix)])
-        and _closed_equal(local_title[: -len(suffix)], provider_title)
+        bare_title is not None
+        and _closed_equal(bare_title, provider_title)
         and _closed_author_multiset_equal(local_authors, provider_authors)
         and all(
             not _closed_equal(author, other)
@@ -2421,6 +2451,34 @@ def other_language_position(text: str) -> bool:
     )
 
 
+def band_stripped_series(
+    family: WorkTitleTransformationFamily, local_title: str
+) -> tuple[str, Decimal | None] | None:
+    """The series name and position a band title rung strips (#1260).
+
+    An inverted prefix always strips a position. A parenthetical strips one
+    only when it ends in a decimal number; otherwise it is a name alone. A
+    title the family does not decorate strips nothing. The review case names
+    the same series the band corroboration read (#1300).
+    """
+    title = _normalized_query_text(local_title)
+    match: re.Match[str] | None
+    if family is WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME:
+        paren = _PAREN.search(title)
+        inside = "" if paren is None else _clean(paren.group(1))
+        match = _PAREN_SERIES_POSITION.fullmatch(inside)
+        if match is None:
+            return (inside, None) if inside else None
+    elif family is WorkTitleTransformationFamily.ORDER_INVERTED_SERIES_PREFIX:
+        match = _INVERTED_SERIES.fullmatch(title)
+        if match is None:
+            return None
+    else:
+        return None
+    name = _clean(match.group("series"))
+    return (name, Decimal(match.group("sequence"))) if name else None
+
+
 def _band_decoration_corroborated(
     family: WorkTitleTransformationFamily,
     local_title: str,
@@ -2433,22 +2491,11 @@ def _band_decoration_corroborated(
     or a parenthetical ending in one) its position equals that position as a
     decimal number.
     """
-    title = _normalized_query_text(local_title)
-    match: re.Match[str] | None
-    if family is WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME:
-        paren = _PAREN.search(title)
-        inside = "" if paren is None else _clean(paren.group(1))
-        match = _PAREN_SERIES_POSITION.fullmatch(inside)
-        if match is None:
-            name, position = inside, None
-    else:
-        match = _INVERTED_SERIES.fullmatch(title)
-        if match is None:
-            return False
-    if match is not None:
-        name = _clean(match.group("series"))
-        position = Decimal(match.group("sequence"))
-    return bool(name) and any(
+    stripped = band_stripped_series(family, local_title)
+    if stripped is None:
+        return False
+    name, position = stripped
+    return any(
         _closed_equal(stated_name, name)
         and (
             position is None
@@ -2613,6 +2660,7 @@ __all__ = [
     "WorkTitleTransformationRule",
     "WorkTitleTransformationSide",
     "apply_work_title_transformation",
+    "band_stripped_series",
     "admit_provider_work_identity",
     "closed_creator_display_possibility",
     "direct_work_title_election_matches",

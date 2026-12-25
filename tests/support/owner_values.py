@@ -164,7 +164,12 @@ class OwnerStore:
             for name in OPTION_CATALOGUE
         }
         destinations[destination] = "automatic"
-        profile = MetadataPolicyProfile.create("Owner hold", options, destinations)
+        self.activate(
+            MetadataPolicyProfile.create("Owner hold", options, destinations), library
+        )
+
+    def activate(self, profile: MetadataPolicyProfile, library: str) -> None:
+        """Turn automatic writes on under one policy for later publications."""
         self.resolved = resolve_policy(profile, library)
         self.repository.enter_shadow_preview(1, ())
         self.repository.create_metadata_policy_draft(profile.canonical_json)

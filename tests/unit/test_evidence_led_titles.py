@@ -4,9 +4,21 @@ import json
 
 import pytest
 
-from mechanical_librarian.domain.metadata_report import MetadataReport
+from mechanical_librarian.application.metadata_report import (
+    ProviderLaneResult,
+    TargetSnapshot,
+    metadata_discovery_plan,
+    provider_observation,
+)
+from mechanical_librarian.domain.metadata_report import (
+    ClaimKind,
+    MetadataReport,
+    ProviderQueryKind,
+    ProviderStatus,
+)
 from mechanical_librarian.domain.proposal_set import (
     EVIDENCE_LED_TITLE_REASON,
+    ProposalOutcome,
     ProposalSet,
     evaluate_report,
 )
@@ -17,6 +29,7 @@ from mechanical_librarian.domain.shadow_review_actions import (
     compile_shadow_review_actions,
 )
 from tests.support.evidence_led_titles import isbn_title_report
+from tests.support.proposal_evidence import _report
 
 
 @pytest.mark.parametrize(
@@ -305,6 +318,49 @@ def test_title_automatic_admission_respects_pause_and_title_layout_suspension(
         repository.close()
 
 
+@pytest.mark.parametrize("held", (0, 1), ids=("first_isbn", "second_isbn"))
+def test_an_edition_both_isbns_found_supports_the_title_by_the_one_it_states(held):
+    base = isbn_title_report(
+        isbns=(("9780306406157", "ebook"), ("9780140328721", "print"))
+    )
+    plan = metadata_discovery_plan(
+        TargetSnapshot(
+            "ebook", base.target.current_title, (), fields=base.target.fields
+        ),
+        base.local_claims,
+    )
+    lanes = tuple(lane for lane in plan.lanes if lane.kind is ProviderQueryKind.ISBN)
+    edition = next(
+        candidate
+        for candidate in base.providers[0].candidates
+        if any(
+            claim.kind is ClaimKind.ISBN and claim.value == lanes[held].matched_family
+            for claim in candidate.claims
+        )
+    )
+    report = _report(
+        fields=base.target.fields,
+        local_claims=base.local_claims,
+        providers=(
+            provider_observation(
+                "hardcover",
+                tuple(
+                    ProviderLaneResult(lane, ProviderStatus.CANDIDATES, (edition,))
+                    for lane in lanes
+                ),
+                authority="hardcover",
+            ),
+        ),
+    )
+    result = next(
+        value
+        for value in evaluate_report(report).results
+        if value.destination.value == "title"
+    )
+    assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
+    assert result.reasons == (EVIDENCE_LED_TITLE_REASON,)
+
+
 @pytest.mark.parametrize(
     "options",
     [
@@ -486,6 +542,22 @@ def test_local_variant_identity_is_retained_and_only_explicit_disagreement_withh
         )
 
 
+@pytest.mark.parametrize(
+    ("local_role", "outcome"),
+    (("translator", "unresolved_choice"), ("abridger", "propose_change")),
+    ids=("same_role", "another_role"),
+)
+def test_only_people_in_one_role_can_name_another_version(local_role, outcome):
+    # The file's abridger is not a second opinion on who translated the book.
+    report = isbn_title_report(
+        role="translator", local_role=local_role, local_variant="Different Contributor"
+    )
+    result = next(
+        r for r in evaluate_report(report).results if r.destination.value == "title"
+    )
+    assert result.outcome.value == outcome
+
+
 def test_independent_title_keeps_a_meaningful_subtitle_source_association():
     report = isbn_title_report(
         current="Example Title: A Subtitle", subtitle="A Subtitle"
@@ -510,6 +582,13 @@ def test_independent_title_keeps_a_meaningful_subtitle_source_association():
         field["proposal_id"], "recommend_candidate", title_id
     )
     assert action is not None and action.combination_ids == ()
+    # The title needs no companion witness, so the kept association never
+    # holds it back.
+    decision = next(
+        d for d in decide_shadow_packet(packet).decisions if d.destination == "title"
+    )
+    assert decision.recommendation == "recommend_candidate"
+    assert decision.candidate_id == title_id
     assert any(
         c["combination_id"] == association.combination_id
         for c in packet.bibliographic_combinations

@@ -148,7 +148,13 @@ def test_hardcover_payload_author_names_arrive_in_display_order(names, local, ex
         ("Penguin Books, Ltd", (), "Penguin Books, Ltd"),
         ("Example Press, LLC", (), "Example Press, LLC"),
         ("Doe, John & Jane", (), "Doe, John & Jane"),
+        ("Doe, John and Jane", (), "Doe, John and Jane"),
+        ("Example-Smith, Ada", (), "Ada Example-Smith"),
+        ("Sector 7, Ada", (), "Sector 7, Ada"),
+        ("Dogs’, Ada", (), "Dogs’, Ada"),
         ("Smith, John", ("Smith, John",), "Smith, John"),
+        ("Nu\u0301n\u0303ez, Jose\u0301", ("Núñez, José",), "Núñez, José"),
+        ("Núñez, José", ("Nu\u0301n\u0303ez, Jose\u0301",), "Núñez, José"),
     ),
     ids=(
         "whitespace",
@@ -165,7 +171,13 @@ def test_hardcover_payload_author_names_arrive_in_display_order(names, local, ex
         "organisation_ltd",
         "organisation_llc",
         "joined_names",
+        "joined_names_by_word",
+        "hyphenated_family",
+        "number_beside_a_name",
+        "unpaired_quote",
         "exact_package_match",
+        "package_match_from_separate_accents",
+        "package_match_to_separate_accents",
     ),
 )
 def test_an_author_name_is_reordered_only_when_marked_inverted(value, local, expected):
@@ -231,6 +243,29 @@ def test_a_name_that_is_not_a_rotation_is_still_offered():
 
     assert ("Henry Jameson",) in [
         value.value.value for value in results[TargetDestination.AUTHORS].alternatives
+    ]
+
+
+def test_a_name_that_rotates_into_itself_is_still_offered():
+    # The package and the opening pages each name one author; only the
+    # provider lists both, and it states "Example Example" as the package does.
+    report = MetadataReport.from_json(
+        isbn_title_report(
+            titles=("Example Title",),
+            local_authors=("Example Example",),
+            opening_authors=("Bea Writer",),
+            target_authors=("Example Example",),
+            provider_authors=("Example Example", "Bea Writer"),
+        ).to_json()
+    )
+    authors = next(
+        result
+        for result in evaluate_report(report).results
+        if result.destination is TargetDestination.AUTHORS
+    )
+
+    assert ("Example Example", "Bea Writer") in [
+        value.value.value for value in authors.alternatives
     ]
 
 

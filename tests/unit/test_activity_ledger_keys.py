@@ -200,6 +200,44 @@ def _plant(raw: sqlite3.Connection) -> None:
         occurred_at=at + 7,
         document=json.dumps({"decision_document": "{}"}),
     )
+    # A cover the owner chose, closed later, and the same choice carried: the
+    # choice's own row stands for both `selected` events (#2649).
+    for number, carried_from in ((1, None), (2, _id("human_decision_", 79, 51))):
+        decision = _id("human_decision_", 79, 50 + number)
+        _insert(
+            raw,
+            "human_decisions",
+            ordinal=9000 + number,
+            decision_id=decision,
+            review_case_id=case,
+            destination="cover",
+            outcome="accept",
+            occurred_at=at + 40 + number,
+            idempotency_digest=format(200 + number, "064x"),
+            document="{}",
+            carried_from=carried_from,
+        )
+        _insert(
+            raw,
+            "owner_cover_selections",
+            selection_id=_id("cover_selection_", 80, number),
+            decision_id=decision,
+            consideration_id=consideration,
+            occurred_at=at + 40 + number,
+            document="{}",
+        )
+        for index, kind in enumerate(("selected", "stale")):
+            _insert(
+                raw,
+                "cover_consideration_events",
+                event_id=_id("cover_consideration_event_", 90, 10 * number + index),
+                consideration_id=consideration,
+                review_case_id=case,
+                kind=kind,
+                decision_id=decision,
+                occurred_at=at + 40 + number,
+                document="{}",
+            )
     # An attempt with three candidates, and one with none.
     for number in (1, 2):
         attempt = f"description_attempt_{number:032x}"
@@ -412,6 +450,16 @@ def test_the_keys_are_the_whole_union_ranked(planted: _Ledger) -> None:
     covers = {change for kind, change, _, _ in union if kind == "cover_safeguard"}
     assert _id("cover_consideration_event_", 90, 4) not in covers
     assert _id("cover_consideration_event_", 90, 5) in covers
+    assert {
+        change
+        for change in covers
+        if change.startswith("cover_selection_")
+        or change[-2:] in {"0a", "0b", "14", "15"}
+    } == {
+        _id("cover_selection_", 80, 1),
+        _id("cover_consideration_event_", 90, 11),
+        _id("cover_consideration_event_", 90, 21),
+    }
     # One row each for the decision id in both ledgers, the description id
     # in both tables, the attempt with three candidates and the ISBN set.
     assert len(union) == len(set((kind, change) for kind, change, _, _ in union))
