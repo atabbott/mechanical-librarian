@@ -537,6 +537,12 @@ brackets are GitHub issues.
 
 ## 0.35.0 — Library health findings (in progress)
 
+- **Derived regeneration required.** Library has a fourth view, Names. For
+  each library it lists the authors, and separately the narrators, stored
+  under more than one form of a name: forms that differ only in capital
+  letters, spacing, quotation marks, dashes or a "Family, Given" order. Each
+  form lists its works. Nothing is merged or changed, and initials, accents
+  and other spellings are not grouped (#1522).
 - An audiobook's Media health, in Recorded evidence and on its case, names
   each metadata file beside the audio that was not fully used, and says why
   (#1795).
@@ -1073,6 +1079,20 @@ brackets are GitHub issues.
   unsafe text, in the opening and back pages; and a package identifier
   in non-ASCII digits, such as fullwidth or superscript ones, is never read
   as a valid ISBN, with a labelled one kept as an invalid ISBN (#2439).
+- Policy and Settings use plainer names. Sixteen Policy options are renamed,
+  for example `Main series` and `Keep names as written`, and Activity shows
+  the same names. You check an API key and test a model. Messages say
+  `Restart Mechanical Librarian`, and when Automatic stops itself, that is a
+  hold you release (#2426).
+- Activity says what it does in plainer words. Writes are on or off, and you
+  give write permission. A change is written, not applied, and ends `Written
+  and checked`. The list is headed `Events`, a write plan has steps, and what
+  is waiting reads `On hold` (#2425).
+- Library and the review screens now use one set of words. A work that waits
+  on you reads `Needs you`, and one with nothing left reads `Settled`. You
+  make a choice, not a decision. A work is an entry in your library, and a
+  book is the published book it is matched to. Messages spell out `cannot`
+  and `could not` (#2424).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).

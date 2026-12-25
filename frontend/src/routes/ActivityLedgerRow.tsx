@@ -166,12 +166,12 @@ function ActivityTransitions({
     return (
       <div ref={transitionsStatus} tabIndex={-1}>
         {query.isLoading ? (
-          <p>Loading recorded transitions…</p>
+          <p>Loading steps…</p>
         ) : query.error instanceof BuildMismatchError ? (
-          <StaleBuildRead lead="Recorded transitions were not loaded." ref={transitionsRetry} />
+          <StaleBuildRead lead="The steps were not loaded." ref={transitionsRetry} />
         ) : (
           <p role="alert">
-            Recorded transitions could not be loaded.{' '}
+            The steps could not be loaded.{' '}
             <button
               ref={transitionsRetry}
               type="button"
@@ -222,12 +222,7 @@ function ActivityTransitions({
   }
   if (!events.length) return null
   return (
-    <ol
-      className="cm-activity-transitions"
-      aria-label="Recorded transitions"
-      tabIndex={-1}
-      ref={list}
-    >
+    <ol className="cm-activity-transitions" aria-label="Steps" tabIndex={-1} ref={list}>
       {events.map((transition) => (
         // One flow; the no-break space keeps each separator off a line start.
         <li key={transition.event_id} tabIndex={-1}>
@@ -245,13 +240,13 @@ function ActivityTransitions({
             onClick={() => loadMore(false)}
             aria-disabled={more.isPending || undefined}
           >
-            {more.isPending ? 'Loading transitions…' : 'Load more transitions'}
+            {more.isPending ? 'Loading steps…' : 'Load more steps'}
           </button>
           {more.error instanceof BuildMismatchError ? (
-            <StaleBuildRead lead="More recorded transitions were not loaded." ref={moreRetry} />
+            <StaleBuildRead lead="More steps were not loaded." ref={moreRetry} />
           ) : more.isError ? (
             <p role="alert">
-              More recorded transitions could not be loaded.{' '}
+              More steps could not be loaded.{' '}
               <button ref={moreRetry} type="button" onClick={() => loadMore(true)}>
                 Try again
               </button>
@@ -271,7 +266,7 @@ type RetryState =
   | { kind: 'refused'; text: string }
   | { kind: 'unconfirmed' }
   | { kind: 'stale' }
-const cannotRetry = "Mechanical Librarian can't try this change again. Choose the field again."
+const cannotRetry = 'Mechanical Librarian cannot try this change again. Choose the field again.'
 function StoppedWriteRetry({ planId }: { planId: string }) {
   const { http } = useReviewContext()
   const client = useQueryClient()

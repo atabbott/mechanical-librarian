@@ -39,7 +39,7 @@ export const reconciliationKey = (id: string) => ['decision-reconciliation', id]
 // what was recorded, and only a choice among offered values advances (ADR-0085).
 const ownerOutcomes: Readonly<Record<string, string>> = {
   owner_entered: 'Your value is recorded.',
-  withdraw: 'Withdrawn. This field needs a decision again.',
+  withdraw: 'Withdrawn. This field needs your choice again.',
   pin: 'Pinned.',
   unpin: 'Unpinned.',
 }
@@ -104,7 +104,7 @@ const pinFailureCopy = (
         : 'The pin was not recorded.'
 // One sentence for a written decision, shared by the refusal and the note.
 export const writtenRefusal =
-  'This decision has been written to your library, so it can’t be withdrawn.'
+  'This choice has been written to your library, so it cannot be withdrawn.'
 // A choice refused because the work's book link changed since its case was
 // prepared (#1477, Q6): nothing is recorded until a preparation uses the link.
 // While one could not finish, the work's own line says why and what to do
@@ -127,16 +127,16 @@ export const ownerRefusalCopy = (
     // a field that can't be (#1523).
     owner_value_required:
       command?.outcome === 'keep_current' && field
-        ? `The ${destinationPhrase(field.destination)} can’t be emptied. Choose a new value.`
+        ? `The ${destinationPhrase(field.destination)} cannot be emptied. Choose a new value.`
         : field?.destination === 'authors'
           ? 'Enter at least one author.'
           : 'Enter a title.',
     owner_value_invalid:
       field?.destination === 'genres'
-        ? 'These genres can’t be recorded. Choose up to 32 from the list.'
+        ? 'These genres cannot be recorded. Choose up to 32 from the list.'
         : names
-          ? 'These names can’t be recorded. Enter up to 32 different names, one per line, with no links or file paths.'
-          : 'This value can’t be recorded. Use plain text of up to 512 characters, with no links or file paths.',
+          ? 'These names cannot be recorded. Enter up to 32 different names, one per line, with no links or file paths.'
+          : 'This value cannot be recorded. Use plain text of up to 512 characters, with no links or file paths.',
     owner_value_unchanged: isClear(command?.selectedValue)
       ? 'This field is already empty.'
       : names
@@ -144,11 +144,11 @@ export const ownerRefusalCopy = (
         : field?.destination === 'genres'
           ? 'Those are already the current genres.'
           : 'That is already the current value.',
-    nothing_to_withdraw: 'No decision is recorded for this field.',
+    nothing_to_withdraw: 'No choice is recorded for this field.',
     automatic_hold:
-      'You asked to resume automatic handling for this field, so this choice can’t be withdrawn.',
+      'You asked to resume automatic handling for this field, so this choice cannot be withdrawn.',
     decision_written: writtenRefusal,
-    pinned: 'This field is pinned. Unpin it to withdraw the decision.',
+    pinned: 'This field is pinned. Unpin it to withdraw your choice.',
     link_changed: linkChangedNotice,
     // A keep of a description whose formatting can't be written back (#1424).
     restore_unavailable: formattedNoWayBackSentence,
@@ -158,7 +158,7 @@ export const ownerRefusalCopy = (
 // changed since the page showed it, so it asks again in place; or the work
 // waits for its check, which its case line says, so the field adds nothing.
 export const offerChangedNotice =
-  'Not recorded: Book matching changed what this field offers. Choose again.'
+  'Not recorded. Book matching changed what this field offers. Choose again.'
 export const offerChangedCopy = (error: unknown): string | undefined => {
   if (!(error instanceof ApiError) || error.code !== 'offer_changed') return undefined
   return error.reason === 'digest_mismatch' ? offerChangedNotice : ''
@@ -400,7 +400,7 @@ export const useReviewDecisionController = (page: ControllerPage) => {
         lock(
           caseId,
           command.destination,
-          'Your choice was recorded, but this work could not be reloaded. Choose Reload current case before choosing again.',
+          'Your choice was recorded, but this work could not be reloaded. Choose Reload this work before choosing again.',
         )
         announce(caseId, command.destination, '')
         // The optimistic advance is withdrawn: the owner is returned to the
@@ -492,8 +492,8 @@ export const useReviewDecisionController = (page: ControllerPage) => {
           caseId,
           command.destination,
           classifyDecisionFailure(error) === 'uncertain'
-            ? 'No answer came back. Choose Reload current case, then check whether your choice was recorded before choosing again.'
-            : 'This work could not be reloaded after your choice. Choose Reload current case before choosing again.',
+            ? 'No answer came back. Choose Reload this work, then check whether your choice was recorded before choosing again.'
+            : 'This work could not be reloaded after your choice. Choose Reload this work before choosing again.',
         )
         announce(caseId, command.destination, '')
         return
@@ -535,7 +535,7 @@ export const useReviewDecisionController = (page: ControllerPage) => {
         announce(
           caseId,
           command.destination,
-          'This field was already decided. The page shows that decision.',
+          'This field was already decided. The page shows that choice.',
           true,
         )
         return
@@ -548,7 +548,7 @@ export const useReviewDecisionController = (page: ControllerPage) => {
         classifyDecisionFailure(error) === 'uncertain'
           ? 'No answer came back. Check whether your choice was recorded before choosing again.'
           : retryableDecisionFailure(error) && !(error instanceof CsrfRenewedError)
-            ? 'Your choice could not be confirmed. Choose Try the same decision again to send it once more.'
+            ? 'Your choice could not be confirmed. Choose Try the same choice again to send it once more.'
             : refusalCopy(
                 error,
                 ownerRefusalCopy(error, refreshedField, command) ??

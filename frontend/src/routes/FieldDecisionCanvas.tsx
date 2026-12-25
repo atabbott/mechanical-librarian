@@ -74,7 +74,7 @@ export function ReloadCase({
 }) {
   return (
     <button type="button" disabled={reloading} onClick={() => void settle()}>
-      {reloading ? 'Reloading current case…' : 'Reload current case'}
+      {reloading ? 'Reloading this work…' : 'Reload this work'}
     </button>
   )
 }
@@ -184,7 +184,7 @@ export function FieldDecisionCanvas({
   const recovery =
     controller.canRetry && selectedProgress?.phase === 'failed' ? (
       <button ref={retryButton} className="decision-retry" type="button" onClick={controller.retry}>
-        Try the same decision again
+        Try the same choice again
       </button>
     ) : null
   const reload = controller.reloadRequired ? (
@@ -469,7 +469,7 @@ export function FieldDecisionCanvas({
     >
       {inspectingCompletion ? (
         <button type="button" className="decision-back" onClick={backToCompletion}>
-          ← Back to completion
+          Back to completion
         </button>
       ) : null}
       <header>
@@ -504,7 +504,7 @@ export function FieldDecisionCanvas({
               {selected.pin?.state === 'in_force'
                 ? ''
                 : selected.humanDecision === null && selected.manualHold
-                  ? 'Your earlier decision still holds this field. '
+                  ? 'Your earlier choice still holds this field. '
                   : 'The recorded outcome is marked below. '}
               {wayBackSentence ?? ''}
               {wayBackSentence && anotherOffered ? ' ' : ''}
@@ -687,7 +687,7 @@ export function FieldDecisionCanvas({
         />
       ) : null}
       {comparisonNotices(selected).length ? (
-        <aside className="comparison-notice" aria-label="Comparison condition">
+        <aside className="comparison-notice" aria-label="Notice">
           {comparisonNotices(selected).map((notice) => (
             <p key={notice}>{`${noticeText(selected, notice, mediaKind) ?? ''}.`}</p>
           ))}
@@ -706,10 +706,10 @@ export function FieldDecisionCanvas({
       ) : null}
       {choiceFailure ? null : reload}
       {selectedChoiceMode && effect ? (
-        <aside className="field-apply-context" aria-label="Writing to the library">
+        <aside className="field-apply-context" aria-label="Writing to your library">
           <span className="activity-state-mark" aria-hidden="true"></span>
           <span>
-            <small>Writing to the library</small>
+            <small>Writing to your library</small>
             <strong>{effect.state}</strong>
             {effect.detail ? <em>{effect.detail}</em> : null}
           </span>

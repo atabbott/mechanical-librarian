@@ -148,14 +148,14 @@ describe('a choice answered after the owner opened another work', () => {
     {
       name: 'failed',
       failure: new ApiError(503, 'persistence'),
-      said: 'Your choice could not be confirmed. Choose Try the same decision again to send it once more.',
+      said: 'Your choice could not be confirmed. Choose Try the same choice again to send it once more.',
       alert: true,
       retry: true,
     },
     {
       name: 'already decided',
       failure: new ApiError(409, 'already_decided'),
-      said: 'This field was already decided. The page shows that decision.',
+      said: 'This field was already decided. The page shows that choice.',
       alert: true,
       retry: false,
     },
