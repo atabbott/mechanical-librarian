@@ -262,3 +262,15 @@ persisted readback and ProposalSet replay read the one predicate. A stored
 author whom an audiobook listing credits as translator is never proposed for
 removal. The comparison policy stays `-v6`; the report schema advances to
 `metadata-report-v89`.
+
+## #2452 amendment (2026-12-25)
+
+- Status: proposed (2026-12-25).
+- Now: "`closed-title-creator-publication-work-identity-v6` is the only
+  current comparison policy."
+- Becomes: "`closed-title-creator-publication-work-identity-v7` is the only
+  current comparison policy."
+
+A title's trailing explicit identifier is cleaned only when it is a valid
+ISBN, and thirteen digits are an ISBN only when they start 978 or 979 (#2452).
+No other step of the relation changes.
