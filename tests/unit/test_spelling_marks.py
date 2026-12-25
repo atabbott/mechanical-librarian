@@ -374,3 +374,37 @@ def test_a_marked_target_title_is_not_an_explicit_contradiction() -> None:
             )
             is WorkIdentityContradiction.UNAVAILABLE
         ), ascii(title)
+
+
+@pytest.mark.parametrize(
+    "title", ["Foo: \u00ad", "Foo: \u200d\u2060", "\u00ad: Foo", "Foo (\u00ad)"]
+)
+def test_a_title_part_of_marks_alone_is_no_component(title: str) -> None:
+    """A valid title can hold a subtitle or bracket of marks alone; that part
+    is no subtitle segment or series name, so nothing keys it (#2554)."""
+    assert normalize_title(title) == title
+    assert all(
+        match.preserved_component is None
+        or without_spelling_marks(match.preserved_component).strip()
+        for match in work_identity.work_title_election_matches(title, ())
+    )
+    proposal_set.subtitle_segment_evidence(
+        _report(
+            providers=(
+                _provider(
+                    "catalogue",
+                    "edition-1",
+                    (
+                        _claim(
+                            "catalogue",
+                            "edition-1",
+                            ClaimKind.TITLE,
+                            title,
+                            scope=ClaimScope.WORK,
+                        ),
+                    ),
+                ),
+            )
+        ),
+        "foo",
+    )

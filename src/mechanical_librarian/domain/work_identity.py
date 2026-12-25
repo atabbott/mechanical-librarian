@@ -1898,14 +1898,20 @@ def _election_preserved_component(
         WorkTitleTransformationFamily.PARENTHESIZED_YEAR,
     }:
         match = _PAREN.search(title)
-        return None if match is None else _clean(match.group(1)) or None
+        return None if match is None else _shown(match.group(1)) or None
     if family is WorkTitleTransformationFamily.SUBTITLE_SEGMENT:
         # Election deliberately excludes the query ladder's dash splitters.
         if title.count(":") != 1:
             return None
         prefix, suffix = title.split(":", 1)
-        return _clean(suffix) if _clean(prefix) and _clean(suffix) else None
+        return _shown(suffix) if _shown(prefix) and _shown(suffix) else None
     return None
+
+
+def _shown(value: str) -> str:
+    """`value` cleaned, or empty when only spelling marks are left (#2554)."""
+    cleaned = _clean(value)
+    return cleaned if without_spelling_marks(cleaned).strip() else ""
 
 
 def _election_isbn_component(title: str) -> tuple[str, str] | None:
