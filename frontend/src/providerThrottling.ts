@@ -53,7 +53,7 @@ export const throttleLine = (entry: ProviderThrottleEntry, now: Date) => {
 export const remedyLabel = (remedy: NonNullable<ProviderThrottleEntry['remedy']>) =>
   remedy === 'add_api_key' ? 'Add a Google Books API key' : 'Check the source’s API key'
 export const fileManagedRetry =
-  'To retry, raise provider_recovery_generation by one in /data/config.json and restart the service.'
+  'To retry, raise provider_recovery_generation by one in /data/config.json and restart Mechanical Librarian.'
 export const retryPending = 'Every waiting lookup is retrying now.'
 export const retryRefusal = (error: unknown) =>
   error instanceof ApiError && error.code === 'provider_recovery_stale'
@@ -278,7 +278,7 @@ export const workLabel = (data: PreparationView | undefined) =>
       data?.paused || data?.presentation?.state === 'blocked'
       ? 'Preparation paused'
       : data?.actionable
-        ? 'Preparation needs attention'
+        ? 'Preparation needs you'
         : data?.active
           ? 'Preparing libraries'
           : 'Preparation idle'

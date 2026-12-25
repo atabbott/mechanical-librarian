@@ -3250,9 +3250,9 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 page.get_by_text("Activate this reviewed draft?").wait_for()
                 assert page.get_by_role("dialog").count() == 0
                 # The served consent state holds no permission, so the Activate
-                # step says activating grants none rather than nothing (#1370).
+                # step says activating gives none rather than nothing (#1370).
                 page.get_by_text(
-                    "No library has write permission, and activating grants none."
+                    "No library has write permission, and activating gives none."
                 ).wait_for()
                 set_root_text(page, "200%")
                 assert_text_zoom_policy_layout(430)
@@ -3330,11 +3330,11 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 page.locator(".cm-policy-sidebar").evaluate(
                     "node => { node.scrollTop = node.scrollHeight }"
                 )
-                page.get_by_role("button", name="Pause automatic decisions").click()
-                page.get_by_role("button", name="Resume automatic decisions").wait_for()
+                page.get_by_role("button", name="Pause Automatic").click()
+                page.get_by_role("button", name="Resume Automatic").wait_for()
                 assert page.evaluate(covered) == []
-                page.get_by_role("button", name="Resume automatic decisions").click()
-                page.get_by_role("button", name="Pause automatic decisions").wait_for()
+                page.get_by_role("button", name="Resume Automatic").click()
+                page.get_by_role("button", name="Pause Automatic").wait_for()
                 review_activation.click()
                 page.get_by_role("button", name="Back to preview").click()
                 review_activation.wait_for()
@@ -3374,7 +3374,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                 # This harness serves prepared work with no consent yet, and
                 # that is what the panel says. It used to claim "No
                 # intervention needed" directly above its own
-                # `3 Awaiting permission`, which is the claim #639 forbids.
+                # `3 Waiting for permission`, which is the claim #639 forbids.
                 page.get_by_role(
                     "heading", name="Writes are off.", exact=True
                 ).wait_for()
@@ -3382,7 +3382,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     page.get_by_text("Ready for permission", exact=True)
                 ).to_have_count(0)
                 expect(
-                    page.get_by_text("Awaiting permission", exact=True)
+                    page.get_by_text("Waiting for permission", exact=True)
                 ).to_have_count(1)
                 expect(page.locator(".activity-consent-library")).to_have_count(0)
                 page.get_by_role("button", name="Review write permissions").click()
@@ -3397,7 +3397,7 @@ def test_persistent_workspace_direct_entry_navigation_and_safe_decision(
                     page.get_by_text("Ready for permission", exact=True)
                 ).to_have_count(0)
                 expect(
-                    page.get_by_text("Awaiting permission", exact=True)
+                    page.get_by_text("Waiting for permission", exact=True)
                 ).to_have_count(1)
                 expect(
                     page.get_by_role("button", name="Confirm write permissions")
@@ -4235,7 +4235,7 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         handoff = page.locator(".cm-library-handoff h2")
         expect(status).to_have_text("3 works · 1 not matched · 1 could not finish")
         expect(badge).to_have_text("1 work")
-        expect(rail.locator("header p")).to_have_text("1 work needs a decision")
+        expect(rail.locator("header p")).to_have_text("1 work needs you")
         # One work with two open fields is one group with two rows.
         expect(rail.locator(".attention-work-group")).to_have_count(1)
         expect(rail.locator("button.attention-queue-item")).to_have_count(2)
@@ -4247,25 +4247,25 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
         search = page.get_by_role("searchbox")
         search.fill("Retained Terminal")
         expect(page).to_have_url(re.compile(r"q=Retained"))
-        expect(status).to_have_text("Found 0 of 1 work needing attention")
+        expect(status).to_have_text("Found 0 of 1 work needing you")
         expect(rail.locator("header p")).to_have_text(
-            "Matching: 0 of 1 work needing a decision"
+            "Matching: 0 of 1 work needing you"
         )
         expect(rail.locator("button.attention-queue-item")).to_have_count(0)
         # The empty queue says why, beside Clear search (#2224).
         expect(rail.locator(".attention-empty p")).to_have_text(
-            "No works matching “Retained Terminal” need a decision."
+            "No works matching “Retained Terminal” need you."
         )
         expect(rail.get_by_role("button", name="Clear search")).to_be_visible()
         expect(badge).to_have_text("1 work")
         expect(handoff).to_have_text("3 works are in Library. Writes are off.")
         search.fill("zzz-no-match")
-        expect(status).to_have_text("Found 0 of 1 work needing attention")
+        expect(status).to_have_text("Found 0 of 1 work needing you")
         expect(badge).to_have_text("1 work")
         search.fill("")
         expect(page).not_to_have_url(re.compile(r"q="))
         expect(status).to_have_text("3 works · 1 not matched · 1 could not finish")
-        expect(rail.locator("header p")).to_have_text("1 work needs a decision")
+        expect(rail.locator("header p")).to_have_text("1 work needs you")
         expect(badge).to_have_text("1 work")
         expect(handoff).to_have_text("3 works are in Library. Writes are off.")
         summary = [query for query in queries if "lens=all" in query]
@@ -4287,9 +4287,9 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
             # The retained work's latest preparation failed, so it is
             # counted where it could not finish, not as clear (#1413).
             (
-                "No attention needed",
+                "Settled",
                 "Found 0 of 0 works",
-                "Found 0 of 0 works needing no attention",
+                "Found 0 of 0 works settled",
             ),
             (
                 "Could not finish",
@@ -4298,9 +4298,9 @@ def test_library_search_scopes_the_list_and_leaves_global_counts() -> None:
             ),
             ("All", "Found 1 of 3 works", "Found 1 of 3 works"),
             (
-                "Needs attention",
+                "Needs you",
                 "Found 0 of 1 work",
-                "Found 0 of 1 work needing attention",
+                "Found 0 of 1 work needing you",
             ),
         ):
             lenses.get_by_role("link", name=lens, exact=True).click()
@@ -4369,7 +4369,7 @@ def test_activity_checks_open_onto_one_row_per_field() -> None:
                     ":scope > .cm-activity-evidence > ul > li > article"
                 )
                 expect(paired).to_have_count(1)
-                expect(paired.locator(":scope > b")).to_have_text("Automatic decision")
+                expect(paired.locator(":scope > b")).to_have_text("Automatic choice")
                 decision = paired.locator(":scope > button")
                 page.keyboard.press("Tab")
                 expect(decision).to_be_focused()
@@ -4401,7 +4401,7 @@ def test_terminal_preparation_row_is_listed_and_found_by_its_library_title() -> 
         expect(row).not_to_contain_text("Preparation unavailable")
         assert row.evaluate("node => node.tagName") == "ARTICLE"
         assert row.locator("button, a").count() == 0
-        expect(row).to_contain_text("A file of this book could not be read.")
+        expect(row).to_contain_text("One of this work’s files could not be read.")
         page.get_by_role("searchbox").fill("Retained Terminal")
         expect(page).to_have_url(re.compile(r"q=Retained"))
         expect(page.locator(".library-works-heading [role='status']")).to_have_text(
@@ -4584,8 +4584,8 @@ def test_new_lens_is_one_mark_for_every_session_and_moves_at_the_next_visit() ->
 
         rest = [
             "Looks wrong",
-            "Needs attention",
-            "No attention needed",
+            "Needs you",
+            "Settled",
             "Not matched",
             "Could not finish",
         ]
@@ -5442,7 +5442,7 @@ def test_configured_cover_reviewer_keeps_failed_advice_retryable() -> None:
                 _login(page, origin)
                 page.goto(f"{origin}/library?lens=all&preview={case_id}&field=cover")
                 page.get_by_role("button", name="Prepare cover comparison").click()
-                retry = page.get_by_role("button", name="Retry visual review")
+                retry = page.get_by_role("button", name="Retry cover review")
                 expect(retry).to_be_enabled()
                 with page.expect_response(
                     lambda response: response.url.endswith(
@@ -5486,7 +5486,7 @@ def test_configured_cover_reviewer_keeps_failed_advice_retryable() -> None:
                 expect(page.get_by_text(re.compile("remaining ·"))).to_have_count(0)
                 expect(
                     page.get_by_text(
-                        "Your current cover is kept, so no review is needed. "
+                        "Your current cover is kept, so there is nothing to decide. "
                         "You can still choose another cover."
                     )
                 ).to_be_visible()
@@ -7356,7 +7356,7 @@ def test_an_admitted_audiobook_is_decided_like_any_other_case(
                 # and it joins the queue under an ebook's conditions: its
                 # settled Narrators and ASIN fills ask for nothing, yet both
                 # stay choosable in the case below (#1249).
-                expect(row).to_contain_text("No attention needed")
+                expect(row).to_contain_text("Settled")
                 assert page.locator(".library-work-row.is-terminal").count() == 0
 
                 row.click()
@@ -7435,7 +7435,7 @@ def test_an_admitted_audiobook_is_decided_like_any_other_case(
                 canvas = page.locator(".decision-canvas")
                 expect(canvas).to_be_visible()
                 expect(canvas).not_to_contain_text(
-                    re.compile("needs (your )?review", re.IGNORECASE)
+                    re.compile("needs (your )?(review|choice)", re.IGNORECASE)
                 )
                 accept = page.get_by_role(
                     "radio", name=re.compile("^Choose proposed value: ")
@@ -7565,7 +7565,7 @@ def test_a_companion_isbn_admission_is_explained_on_every_surface() -> None:
                 rows = page.get_by_role("button", name=re.compile("^Asserted Title"))
                 expect(rows).to_have_count(2)
                 # The report-only work, published as preparation leaves it.
-                rows.filter(has_not_text="needs attention").click()
+                rows.filter(has_not_text="needs you").click()
                 evidence = page.get_by_role("region", name="Recorded evidence")
                 expect(
                     evidence.get_by_role(
@@ -8825,7 +8825,7 @@ def test_first_review_guide_follows_setup_once_and_opens_the_first_field() -> No
                         page.wait_for_timeout(500)
                         expect(dialog).to_have_count(0)
                         assert (
-                            "How a decision works"
+                            "How a choice works"
                             not in page.locator("body").inner_text()
                         )
                         # A field becomes ready: the guide opens over Library.
@@ -8834,7 +8834,7 @@ def test_first_review_guide_follows_setup_once_and_opens_the_first_field() -> No
                         channels[0].publish("library", None)
                         expect(dialog).to_be_visible()
                         heading = dialog.get_by_role(
-                            "heading", name="How a decision works"
+                            "heading", name="How a choice works"
                         )
                         expect(heading).to_be_focused()
                         assert (
@@ -11812,7 +11812,7 @@ def test_owner_settings_installed_semantics_responsiveness_and_bounds() -> None:
                     lambda route: route.fulfill(status=200, json=current),
                 )
                 page.reload()
-                expect(page.get_by_text("Managed by /data/config.json")).to_be_visible()
+                expect(page.get_by_text("Set in /data/config.json")).to_be_visible()
                 assert page.locator(".settings-sheet input").count() == 0
                 assert page.get_by_role("button", name="Save settings").count() == 0
                 choose_section("Metadata sources")
@@ -11917,7 +11917,7 @@ def test_isbn_title_reaches_real_library_with_retained_sources(mode):
                 ).to_be_visible()
                 if mode == "conflict":
                     # The server names the condition the reason states, so the
-                    # Comparison condition box does not repeat it (#1802).
+                    # Notice box does not repeat it (#1802).
                     expect(
                         page.get_by_text(
                             "The sources disagree about the work or title. Choose the title yourself"
@@ -12087,7 +12087,7 @@ def test_insecure_http_decision_fallback_retries_and_reconciles() -> None:
                 page.get_by_role(
                     "radio", name="Choose current value:", exact=False
                 ).click()
-                retry = page.get_by_role("button", name="Try the same decision again")
+                retry = page.get_by_role("button", name="Try the same choice again")
                 expect(retry).to_be_visible()
                 expect(retry).to_be_focused()
                 # #1584: the failure sits directly under the retry it describes.
@@ -12426,7 +12426,7 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                         expect(select).to_have_attribute("aria-checked", "true")
                         expect(current).to_have_attribute("aria-checked", "false")
                         expect(select).to_contain_text(
-                            "Applied and verified"
+                            "Written to your library and checked."
                             if state == "automatic"
                             else "No change needed"
                         )
@@ -12438,7 +12438,7 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                         _assert_hostile_description_inert(page, select)
                         expect(select).to_be_disabled()
                         expect(select).to_contain_text(
-                            "This advice’s formatting can’t be read safely. "
+                            "This advice’s formatting cannot be read. "
                             "Retry description advice."
                         )
                     else:
@@ -12546,13 +12546,13 @@ def test_description_advice_displays_real_persisted_outcomes(state):
                 if state == "automatic":
                     expect(
                         page.get_by_text(
-                            "Written to the library and checked.", exact=False
+                            "Written to your library and checked.", exact=False
                         )
                     ).to_be_visible()
                 if state == "no_change":
                     expect(
                         page.get_by_text(
-                            "No change needed. The library already had this text.",
+                            "No change needed. Your library already had this text.",
                             exact=False,
                         )
                     ).to_be_visible()
@@ -12961,10 +12961,10 @@ def test_preparation_stop_preserves_browse_and_requires_service_restart(
                     page.get_by_role("heading", name="Preparation stopped", exact=True)
                 ).to_be_visible()
                 expect(page.locator(".preparation-detail")).to_contain_text(
-                    "Restart the Mechanical Librarian service"
+                    "Restart Mechanical Librarian"
                 )
                 expect(page.locator(".preparation-run-state")).to_have_text(
-                    "Restart the Mechanical Librarian service to resume preparation."
+                    "Restart Mechanical Librarian to resume preparation."
                     " Prepared works can still be reviewed."
                 )
                 expect(page.locator(".preparation-detail")).not_to_contain_text(
@@ -13483,7 +13483,7 @@ def test_an_ebook_tags_fill_under_ask_is_an_optional_choice():
         canvas = page.locator(".decision-canvas")
         expect(
             canvas.get_by_text(
-                "No review is needed. You can still keep the current value or "
+                "Nothing to decide. You can still keep the current value or "
                 "choose a proposed one.",
                 exact=True,
             )
@@ -13552,7 +13552,7 @@ def test_owner_chooses_a_genre_subset_then_withdraws_it():
         assert withdrawn.value.status == 200
         expect(
             page.get_by_text(
-                "Withdrawn. This field needs a decision again.", exact=True
+                "Withdrawn. This field needs your choice again.", exact=True
             )
         ).to_be_focused()
         assert "genres" in _attention_destinations(page, case_id)
@@ -13792,7 +13792,7 @@ def test_keyboard_only_triage_journey(width):
         assert withdrawn.value.status == 200
         expect(
             page.get_by_text(
-                "Withdrawn. This field needs a decision again.", exact=True
+                "Withdrawn. This field needs your choice again.", exact=True
             )
         ).to_be_focused()
         assert [sent["outcome"] for sent in decisions] == ["accept", "withdraw"]
@@ -13848,7 +13848,7 @@ def test_keyboard_only_triage_journey(width):
                 press_on("u", page.get_by_role("button", name="Withdraw", exact=True))
             expect(
                 page.get_by_text(
-                    "Withdrawn. This field needs a decision again.", exact=True
+                    "Withdrawn. This field needs your choice again.", exact=True
                 )
             ).to_be_focused()
             # A card above the window is shown by the first press and recorded
@@ -13883,7 +13883,7 @@ def test_keyboard_only_triage_journey(width):
             # withdrawal, and no key acts while a decision records.
             expect(
                 page.get_by_text(
-                    "Withdrawn. This field needs a decision again.", exact=True
+                    "Withdrawn. This field needs your choice again.", exact=True
                 )
             ).to_be_focused()
             page.set_viewport_size({"width": width, "height": height})
@@ -14305,7 +14305,7 @@ def test_the_previous_title_chosen_after_the_library_changed_is_refused():
         moved = page.get_by_role("region", name="Your value for Title")
         expect(
             moved.get_by_text(
-                "Not recorded: the work changed. Review it again.", exact=True
+                "Not recorded. The work changed. Review it again.", exact=True
             )
         ).to_be_visible()
         expect(page.locator(".decision-canvas > header h3")).to_be_focused()
@@ -14541,7 +14541,7 @@ def test_owner_pins_values_and_sees_a_pin_the_library_changed():
 
 
 # Genres is the work's only attention field, so a decision moves it between
-# the Needs attention and No attention needed lenses.
+# the Needs you and Settled lenses.
 _SOLE_GENRES: dict[str, Any] = {
     "genre_fixture": ("Drama", "Fantasy", "Mystery"),
     "genre_current": ("Drama",),
@@ -14577,7 +14577,7 @@ def _record_genres(panel, *names: str, said: str, opener: str = "Change") -> Non
 
 def test_owner_values_keep_the_work_that_leaves_attention_in_view():
     """#1365: a genre subset recorded for the work's last attention field, and
-    then changed, takes the work off the Needs attention page; the work, its
+    then changed, takes the work off the Needs you page; the work, its
     field and the outcome stay on screen with focus on the field's controls."""
     with _owner_page(**_SOLE_GENRES) as (page, origin, case_id):
         page.goto(
@@ -14601,7 +14601,7 @@ def test_owner_values_keep_the_work_that_leaves_attention_in_view():
 
 def test_withdrawing_keeps_the_work_that_leaves_its_lens_in_view():
     """#1365: withdrawing returns the field to Attention, which takes the work
-    off the No attention needed page; the work and field stay on screen."""
+    off the Settled page; the work and field stay on screen."""
     with _owner_page(**_SOLE_GENRES) as (page, origin, case_id):
         page.goto(f"{origin}/library?lens=all&preview={case_id}&field=genres")
         panel = page.get_by_role("region", name="Your value for Genres")
@@ -14617,13 +14617,13 @@ def test_withdrawing_keeps_the_work_that_leaves_its_lens_in_view():
             panel.get_by_role("button", name="Withdraw", exact=True).click()
             expect(
                 panel.get_by_text(
-                    "Withdrawn. This field needs a decision again.", exact=True
+                    "Withdrawn. This field needs your choice again.", exact=True
                 )
             ).to_be_visible()
         _work_stays_in_view(page)
         expect(
             panel.get_by_text(
-                "Withdrawn. This field needs a decision again.", exact=True
+                "Withdrawn. This field needs your choice again.", exact=True
             )
         ).to_be_focused()
 
@@ -14653,7 +14653,7 @@ def test_withdrawing_at_compact_width_focuses_its_outcome_in_place(width):
         before = page.evaluate("scrollY")
         withdraw.click()
         outcome = panel.get_by_text(
-            "Withdrawn. This field needs a decision again.", exact=True
+            "Withdrawn. This field needs your choice again.", exact=True
         )
         expect(outcome).to_be_focused()
         # Still so once the confirmed case and Library reads have painted.
@@ -14844,14 +14844,12 @@ def test_a_prepared_work_route_cover_keeps_the_case_readable():
                 expect(
                     page.get_by_text("Selected work could not be loaded")
                 ).to_have_count(0)
-                expect(
-                    page.get_by_role("region", name="Book-level evidence")
-                ).to_contain_text("The exact recording is not known.")
+                expect(page.get_by_role("region", name="Book match")).to_contain_text(
+                    "The exact recording is not known."
+                )
                 page.reload()
             page.goto(f"{origin}/review/{case_id}")
-            expect(
-                page.get_by_text("The review case could not be opened")
-            ).to_have_count(0)
+            expect(page.get_by_text("The review could not be opened")).to_have_count(0)
             expect(
                 page.get_by_text("First published (book): 1999-05-01").first
             ).to_be_visible()
@@ -14883,24 +14881,21 @@ def test_audiobook_work_owner_journey():
         ):
             _login(page, origin)
             page.goto(f"{origin}/library?lens=all&preview={case_id}&field=description")
-            expect(
-                page.get_by_role("region", name="Book-level evidence")
-            ).to_contain_text("The exact recording is not known.")
+            expect(page.get_by_role("region", name="Book match")).to_contain_text(
+                "The exact recording is not known."
+            )
             # The note names only what the rail offers here, Description and
             # Genres, never every field the case carries (#1286 X3).
-            expect(
-                page.get_by_role("region", name="Book-level evidence")
-            ).to_contain_text(
-                "Book-level evidence supports description and genre choices. "
+            expect(page.get_by_role("region", name="Book match")).to_contain_text(
+                "The sources matched this work’s book, which supports description "
+                "and genre choices. "
                 "The exact recording is not known."
             )
             # Covers may be chosen on this route now, so the note names only
             # what stays unavailable (#1642).
-            expect(
-                page.get_by_role("region", name="Book-level evidence")
-            ).to_contain_text(
-                "This evidence cannot set recording identifiers or make "
-                "automatic changes."
+            expect(page.get_by_role("region", name="Book match")).to_contain_text(
+                "A book match cannot set this recording’s identifiers, and "
+                "Automatic does not use it."
             )
             # A title the evidence only restates is no choice: the case shows
             # the same rows as before #1253.
@@ -14928,9 +14923,7 @@ def test_audiobook_work_owner_journey():
             page.reload()
             expect(choice).to_have_attribute("aria-checked", "true")
             page.get_by_role("link", name="Evidence", exact=True).click()
-            expect(
-                page.get_by_role("region", name="Book-level evidence")
-            ).to_be_visible()
+            expect(page.get_by_role("region", name="Book match")).to_be_visible()
             page.get_by_role("link", name="History", exact=True).click()
             expect(
                 page.get_by_text("To A voyage reveals a hidden city.", exact=True)
@@ -14973,11 +14966,9 @@ def test_audiobook_work_series_title_owner_journey():
         ):
             _login(page, origin)
             page.goto(f"{origin}/library?lens=all&preview={case_id}&field=series")
-            expect(
-                page.get_by_role("region", name="Book-level evidence")
-            ).to_contain_text(
-                "Book-level evidence supports series, title, description, and genre "
-                "choices. The exact recording is not known."
+            expect(page.get_by_role("region", name="Book match")).to_contain_text(
+                "The sources matched this work’s book, which supports series, "
+                "title, description, and genre choices. The exact recording is not known."
             )
             series = page.get_by_role(
                 "radio", name=re.compile(r"^Choose proposed value: Example Saga")
@@ -15053,9 +15044,7 @@ def test_audiobook_work_series_title_owner_journey():
             expect(
                 page.get_by_text("Audnexus · Confirms this value").first
             ).to_be_visible()
-            expect(
-                page.get_by_role("region", name="Book-level evidence")
-            ).to_be_visible()
+            expect(page.get_by_role("region", name="Book match")).to_be_visible()
             expect(
                 page.get_by_role("region", name="How this recording was matched")
             ).to_have_count(0)
@@ -16316,7 +16305,7 @@ def test_completed_work_remains_browsable_during_explained_provider_waits(
                     "Prepared synthetic work 0000"
                 )
                 page.goto(origin + "/activity")
-                recovery = page.get_by_role("region", name="Source recovery")
+                recovery = page.get_by_role("region", name="Source retries")
                 expect(recovery).to_contain_text(
                     "Too many requests at once; Request quota used up; Did not answer"
                 )
@@ -16937,11 +16926,9 @@ def test_an_activation_keeps_each_library_write_permission():
         apps[0].state.review_application._field_application.begin_drain()
         _schedule_accepted_title(stored["repository"], Path(stored["path"]).parent)
         page.goto(f"{origin}/library")
-        expect(page.locator(".cm-library-handoff")).to_contain_text(
-            "Writes are enabled."
-        )
+        expect(page.locator(".cm-library-handoff")).to_contain_text("Writes are on.")
         page.get_by_role("link", name="Activity", exact=True).click()
-        page.locator(".cm-activity-calm").get_by_text("Writes enabled").wait_for()
+        page.locator(".cm-activity-calm").get_by_text("Writes on").wait_for()
         for phrase in ("Writes are off", "lapsed"):
             expect(page.locator("main")).not_to_contain_text(phrase)
 
@@ -16962,8 +16949,8 @@ def test_a_lapsed_write_permission_is_stated_by_its_settings_name(lapsed):
         expect(notice).to_contain_text(sentence)
         expect(notice).not_to_contain_text("papers")
         if lapsed == ("papers",):
-            # Writes are enabled only for the library that kept permission.
-            expect(notice).to_contain_text("Writes are enabled for Reading Room.")
+            # Writes are on only for the library that kept permission.
+            expect(notice).to_contain_text("Writes are on for Reading Room.")
             expect(
                 notice.get_by_role("link", name="Review write permissions", exact=True)
             ).to_be_visible()
@@ -17110,8 +17097,8 @@ def test_works_that_look_wrong_have_their_own_lens_after_all(
                     [
                         "All",
                         "Looks wrong",
-                        "Needs attention",
-                        "No attention needed",
+                        "Needs you",
+                        "Settled",
                         "Not matched",
                         "Could not finish",
                     ]
@@ -17156,7 +17143,7 @@ def test_works_that_look_wrong_have_their_own_lens_after_all(
 
 
 # A kept cover's classification lead, which a suggestion never shows (M1).
-_KEPT_COVER_LEAD = "Your current cover is kept, so no review is needed."
+_KEPT_COVER_LEAD = "Your current cover is kept, so there is nothing to decide."
 
 
 # A tab is in its sideways row with room for its focus ring: 3 px with a 3 px
@@ -17299,7 +17286,7 @@ def test_measured_cover_rules_keep_or_suggest_through_covers(
 ) -> None:
     """#1363 J1, J4 and J6 over the real server and its measured rules.
 
-    J4: the kept cover is listed in Kept, not in Library's Needs attention,
+    J4: the kept cover is listed in Kept, not in Library's Needs you,
     and its alternatives stay choosable; choosing the current cover keeps it.
     J1/J6: the suggestion is To decide as "Switch suggested" with its fault,
     still not Library's attention, and one tap on it records the choice.
@@ -17782,7 +17769,7 @@ def test_a_pin_taken_back_in_preview_reads_decided_with_its_hold_line(field_name
             ).to_have_accessible_name(re.compile(r"Decided$"))
             expect(
                 canvas.get_by_text(
-                    "Your earlier decision still holds this field, so turning on "
+                    "Your earlier choice still holds this field, so turning on "
                     "Automatic leaves it as it is.",
                     exact=True,
                 )
@@ -17850,7 +17837,7 @@ def test_a_pin_taken_back_in_preview_shows_the_hold_once_automatic_is_on():
             repository.persist_shadow_outcome(case_id, 1_201)
             page.goto(field)
             expect(
-                canvas.get_by_text("Your earlier decision still holds this field.")
+                canvas.get_by_text("Your earlier choice still holds this field.")
             ).to_be_visible()
             expect(
                 canvas.get_by_role("radio", name="Choose proposed value: Fantasy")
@@ -17933,7 +17920,7 @@ def test_withdrawing_an_answer_given_before_leaving_automatic():
                 canvas.get_by_role("button", name="Withdraw", exact=True).click()
             assert withdrawn.value.status == 200
             expect(page.get_by_text("Withdrawn.", exact=True)).to_be_focused()
-            expect(page.get_by_text("needs a decision again")).to_have_count(0)
+            expect(page.get_by_text("needs your choice again")).to_have_count(0)
             assert "genres" not in _attention_destinations(page, case_id)
             # Automatic stays off the answered field, so Preview doesn't say
             # turning it on decides the field again.

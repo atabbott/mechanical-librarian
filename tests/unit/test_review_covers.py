@@ -465,7 +465,7 @@ def test_an_unreadable_current_cover_with_a_candidate_is_suggested(
     ) as library:
         decide = _page(library.repository, "decide", None)
         kept = _page(library.repository, "kept", None)
-        # A suggestion is To decide, never Library's Needs attention (#1363, S9).
+        # A suggestion is To decide, never Library's Needs you (#1363, S9).
         assert (
             library.repository.read_review_library(
                 None, 25, 0, "needs_attention"

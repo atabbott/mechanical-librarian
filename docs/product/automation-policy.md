@@ -124,8 +124,8 @@ suspended, work that would be automatic waits in Attention. If recording
 automatic decisions fails for one category, only that category is suspended
 (`automatic_admission_failed`). Any other recording failure causes a global
 suspension (`automatic_authority_failed`), which stops Automatic for every
-field. You recover a suspension in Policy, and recovering applies nothing by
-itself ([review case operation](../operations/review-case.md)).
+field. In Policy, Release the hold on Automatic or on one category ends it,
+which writes nothing by itself ([review case operation](../operations/review-case.md)).
 
 ### Policy preview
 

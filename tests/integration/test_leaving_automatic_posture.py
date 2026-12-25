@@ -1107,7 +1107,7 @@ def _owner(library: _Library, outcome: str, at: int) -> HumanDecision:
 
 _NOTHING_TO_DECIDE = "Nothing to decide for this field."
 _HELD = (
-    "Your earlier decision still holds this field, so turning on Automatic "
+    "Your earlier choice still holds this field, so turning on Automatic "
     "leaves it as it is."
 )
 
