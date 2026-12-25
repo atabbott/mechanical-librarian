@@ -57,7 +57,7 @@
   (#2367, accepted 2026-12-24); [restore points and set-aside folders count
   from when they reached the
   volume](#amendment-restore-points-and-set-aside-folders-count-from-when-they-reached-the-volume-2769)
-  (#2769, proposed)
+  (#2769, accepted 2026-12-25)
 
 ## Owner answers this record rests on
 
@@ -2104,7 +2104,7 @@ owner decision was found on record before 2026-12-24.
 
 ## Amendment: restore points and set-aside folders count from when they reached the volume (#2769)
 
-- Status: proposed (2026-12-25)
+- Status: accepted (2026-12-25, the owner's own answer), as drafted.
 
 This amends decision 1 of the amendment on deleting the restore point after
 30 days (#2187), "A copy's time is the later of the time its list records and
