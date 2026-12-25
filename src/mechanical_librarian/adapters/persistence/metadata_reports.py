@@ -70,6 +70,9 @@ from mechanical_librarian.adapters.persistence.level_reconciliation import (
     case_level_unreconciled,
     reconcile_case_level_in_transaction,
 )
+from mechanical_librarian.adapters.persistence.library_edits import (
+    notice_library_edits,
+)
 from mechanical_librarian.adapters.persistence.library_visit import (
     record_library_visit,
 )
@@ -137,7 +140,6 @@ from mechanical_librarian.adapters.persistence.review_cases import (
 from mechanical_librarian.adapters.persistence.review_preparation import (
     SQLiteReviewPreparationRepository,
     cover_answer_due,
-    matching_check_counts,
     request_cover_comparison,
     request_matching_check,
 )
@@ -427,7 +429,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             ),
         )
         self._owner_settings = OwnerSettingsStore(
-            connection, self._setup_serialization_lock, book_matching=True
+            connection,
+            self._setup_serialization_lock,
+            binding=binding,
+            book_matching=True,
         )
         self._reviewer_access = ReviewerAccessStore(
             connection, self._setup_serialization_lock
@@ -997,10 +1002,14 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._field_effect_activity.field_effect_authority_is_current(authority)
 
     def previous_field_values(
-        self, connection: str, library: str, work_id: str
+        self,
+        connection: str,
+        library: str,
+        work_id: str,
+        reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]:
         return self._field_effect_activity.previous_field_values(
-            connection, library, work_id
+            connection, library, work_id, reading
         )
 
     def written_field_values(
@@ -1248,6 +1257,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_activity_summary(self) -> dict[str, object]:
         return self._field_effect_activity.field_effect_activity_summary()
 
+    def field_effect_consent_summary(self) -> dict[str, object]:
+        return self._field_effect_activity.field_effect_consent_summary()
+
     def field_effect_activity_data(
         self, limit: int = 50, *, include_events: bool = True
     ) -> dict[str, object]:
@@ -1379,6 +1391,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def revive_due_field_effect_retries(self, now: int, limit: int = 100) -> int:
         return self._field_effects.revive_due_field_effect_retries(now, limit)
 
+    def next_refused_field_effect_writes(
+        self,
+        libraries: tuple[tuple[str, str], ...],
+        after: Mapping[tuple[str, str], str],
+    ) -> tuple[tuple[str, str, str, str, str], ...]:
+        return self._field_effects.next_refused_field_effect_writes(libraries, after)
+
     def retry_stopped_field_effect(
         self, plan_id: str, changed_at: int
     ) -> FieldEffectOperation:
@@ -1421,6 +1440,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             if isinstance(error, FieldEffectError):
                 raise
             raise FieldEffectError("persistence") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _revoke_field_effect_authority_in_transaction(
         self,
@@ -1490,9 +1512,15 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         return self._field_effects.pending_field_effect_cleanups(limit)
 
     def pending_field_effect_plan_ids(
-        self, limit: int, *, served: frozenset[tuple[str, str]] | None = None
+        self,
+        limit: int,
+        *,
+        served: frozenset[tuple[str, str]] | None = None,
+        interrupted: bool = False,
     ) -> tuple[str, ...]:
-        return self._field_effects.pending_field_effect_plan_ids(limit, served=served)
+        return self._field_effects.pending_field_effect_plan_ids(
+            limit, served=served, interrupted=interrupted
+        )
 
     def complete_field_effect_cleanup(self, plan_id: str, changed_at: int) -> None:
         self._field_effects.complete_field_effect_cleanup(plan_id, changed_at)
@@ -1621,10 +1649,23 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     @local_operation
     def record_library_visit(self, listing: ListingPositions | None, now: int) -> bool:
         transaction = self._transaction("record_library_visit")
+        binding = self._binding
+        stored = "SELECT * FROM library_visit"
         try:
             transaction.begin()
+            before = None if binding is None else binding.committed_state()
+            held = self._connection.execute(stored).fetchall()
+            # This may write `library_visit` alone: Activity and settings keep
+            # their counts across this commit, and never read it (#2517).
             moved = record_library_visit(self._connection, listing, now)
-            transaction.commit()
+            # A visit that leaves its row as it was does not move the file, so
+            # a commit just after it could pass for the visit's own.
+            changed = self._connection.execute(stored).fetchall() != held
+            transaction.commit(
+                after_commit=(lambda: binding.record_library_visit(before))
+                if binding is not None and changed
+                else None
+            )
             return moved
         except BaseException as error:
             transaction.rollback()
@@ -1755,6 +1796,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     def provider_retry_awaits_discovery(self, work_id: str) -> bool:
         return self._review_preparation.provider_retry_awaits_discovery(work_id)
+
+    def provider_retry_awaits_target(self, work_id: str) -> bool:
+        return self._review_preparation.provider_retry_awaits_target(work_id)
 
     def completed_provider_retry_successor(self, source_report_id: str) -> str | None:
         return self._review_preparation.completed_provider_retry_successor(
@@ -2329,36 +2373,65 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 self._binding.require_current()
             transaction.commit()
             return "reconciled"
-        except MetadataReportError:
-            transaction.rollback()
-            raise
         except (sqlite3.Error, FieldEffectError, ReviewCaseValueError) as error:
             transaction.rollback()
             raise MetadataReportError("level reconciliation failed") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
-    def align_book_matching(self, work_identity_level: str, aligned_at: int) -> None:
+    def align_book_matching(
+        self,
+        work_identity_level: str,
+        aligned_at: int,
+        *,
+        libraries: tuple[tuple[str, str], ...] | None = None,
+    ) -> None:
         """Make the configured Book matching level the one every case follows.
 
         Startup calls this in both modes (#1355, amendment 5): the level is
         written where the gates read it and every case reconciled or compared
         at another level is checked again, so a level changed while the
-        server was stopped is reconciled before any owner write.
+        server was stopped is reconciled before any owner write. Given the
+        configured ``libraries``, it checks only theirs: it runs before
+        preparation recovers, which would close again the scan of a removed
+        library that checking had reopened (#2657).
         """
-        if work_identity_level not in {level.value for level in WorkIdentityLevel} or (
-            type(aligned_at) is not int or aligned_at < 0
+        if (
+            work_identity_level not in {level.value for level in WorkIdentityLevel}
+            or type(aligned_at) is not int
+            or aligned_at < 0
+            or (
+                libraries is not None
+                and (
+                    type(libraries) is not tuple
+                    or any(
+                        type(pair) is not tuple
+                        or len(pair) != 2
+                        or any(type(part) is not str for part in pair)
+                        for pair in libraries
+                    )
+                )
+            )
         ):
             raise MetadataReportError("book matching alignment request is invalid")
         transaction = self._transaction("align_book_matching")
         try:
             transaction.begin()
             request_matching_check(
-                self._connection, work_identity_level, updated_at=aligned_at
+                self._connection,
+                work_identity_level,
+                updated_at=aligned_at,
+                libraries=libraries,
             )
             transaction.commit()
         except sqlite3.Error as error:
             transaction.rollback()
             raise MetadataReportError("book matching alignment failed") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     @local_operation
     def request_cover_comparison(
@@ -2393,18 +2466,16 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def require_reconciled_case(self, review_case_id: str, refused_at: int) -> None:
         self._decisions.require_reconciled_case(review_case_id, refused_at)
 
+    @local_operation
     def matching_check(self, work_identity_level: str) -> MatchingCheck:
         """How far current works follow ``work_identity_level`` (Policy's counts).
 
         File mode reads it here; a store reads it with its settings (#1355).
         """
         try:
-            current, checking, failed = matching_check_counts(
-                self._connection, work_identity_level
-            )
+            return self._owner_settings.matching_check(work_identity_level)
         except sqlite3.Error as error:
             raise MetadataReportError("matching check is unavailable") from error
-        return MatchingCheck(current_works=current, checking=checking, failed=failed)
 
     def _persisted_shadow_packet_source(
         self,
@@ -2603,6 +2674,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                         serialized,
                     ),
                 )
+            # A value changed in Audiobookshelf since the product left it is
+            # noticed before Automatic decides, so its decision never writes
+            # over it (ADR-0085, Amendment 7).
+            notice_library_edits(self._connection, case, evaluated_at)
             # Preview remains an immutable observation even once it has become
             # the input to decision-only automatic handling.  Decisions are
             # derived inside this same exact-current transaction, never by a
@@ -2614,6 +2689,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                     admission.begin()
                     try:
                         self._record_automatic_outcomes(outcome, evaluated_at)
+                        admission.commit()
+                        break
                     except AutomaticDecisionError as error:
                         # Keep the outer report/case/outcome projection intact.
                         # A category defect is suspended, then unaffected
@@ -2646,9 +2723,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                             )
                             self._set_automatic_safety_state(safety, evaluated_at)
                         break
-                    else:
-                        admission.commit()
-                        break
+                    except BaseException:
+                        admission.rollback()
+                        raise
             # After the automatic block, so mint and carry commit together.
             self._check_record_answers(case, evaluated_at)
             if self._binding is not None:
@@ -2668,6 +2745,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 raise MetadataReportError(
                     "shadow outcome persistence failed"
                 ) from error
+            except BaseException:
+                transaction.rollback()
+                raise
         except (
             sqlite3.Error,
             MetadataReportError,
@@ -2679,6 +2759,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             if isinstance(error, MetadataReportError):
                 raise
             raise MetadataReportError("shadow outcome persistence failed") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def _require_shadow_projection_current(
         self, review_case_id: str, staged_action: PipelineAction | None
@@ -2786,6 +2869,9 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
                 if at_start and released_plain_busy(error, transaction):
                     raise ReviewPipelineStartContention() from error
                 raise MetadataReportError("question check retry failed") from error
+            except BaseException:
+                transaction.rollback()
+                raise
             if now_final > final:
                 settled(review_case_id, now_asked > asked)
         return checked
@@ -3570,7 +3656,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
 
     @local_operation
     def has_first_boot_preparation(self) -> bool:
-        """Read explicit setup-origin scan identities without inferring store history."""
+        """Read whether setup's first preparation is still the one to show.
+
+        A scan setup started says so by its identity. A store with no scan at
+        all has not started one: a stop between saving setup and recording the
+        first scan leaves it so (#2588). A regeneration removes scans too, so
+        a store that has had one is not read that way.
+        """
         acknowledged = self._connection.execute(
             "SELECT first_boot_acknowledged FROM review_preparation_owner_control WHERE singleton=1"
         ).fetchone()
@@ -3579,6 +3671,13 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
         rows = self._connection.execute(
             "SELECT scan_id,connection_name,library_name FROM review_preparation_scans"
         ).fetchall()
+        if not rows:
+            return (
+                self._connection.execute(
+                    "SELECT 1 FROM derived_regenerations LIMIT 1"
+                ).fetchone()
+                is None
+            )
         return any(
             is_first_boot_scan_id(scan_id, connection, library)
             for scan_id, connection, library in rows
@@ -3706,9 +3805,6 @@ class SQLiteShadowPreviewRepository:
             transaction.commit()
             self._require_current()
             return packet
-        except MetadataReportError:
-            transaction.rollback()
-            raise
         except (
             sqlite3.Error,
             ReviewCaseValueError,
@@ -3716,6 +3812,9 @@ class SQLiteShadowPreviewRepository:
         ) as error:
             transaction.rollback()
             raise MetadataReportError("shadow decision preview failed") from error
+        except BaseException:
+            transaction.rollback()
+            raise
 
     def close(self) -> None:
         if self._closed:
@@ -3983,7 +4082,7 @@ def open_repository(
         connection = None
         binding = None
         return repository
-    except MetadataReportError:
+    except BaseException as error:
         if connection is not None:
             connection.close()
         if binding is not None:
@@ -3993,17 +4092,8 @@ def open_repository(
                 pass
         if created and created_identity is not None:
             _unlink_created(path, created_identity)
-        raise
-    except (OSError, sqlite3.Error) as error:
-        if connection is not None:
-            connection.close()
-        if binding is not None:
-            try:
-                binding.close()
-            except MetadataReportError:
-                pass
-        if created and created_identity is not None:
-            _unlink_created(path, created_identity)
+        if not isinstance(error, (OSError, sqlite3.Error)):
+            raise
         raise MetadataReportError("database is unavailable or incompatible") from error
     finally:
         if descriptor >= 0:

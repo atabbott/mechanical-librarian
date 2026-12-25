@@ -57,7 +57,8 @@ ENTRY_POINTS = {
     # confinement moved into adapters/child_confinement.py; the cover child
     # shrank because its own network filter moved there.
     "audio_child.py": 269,
-    "cover_child.py": 116,
+    # Three lines answer pixels past the address-space limit as oversized.
+    "cover_child.py": 119,
     "epub_child.py": 653,
     "probe_shim.py": 70,
     # 107 since #2040 wired regenerate-derived, its upgrade notice and the
@@ -72,7 +73,15 @@ ENTRY_POINTS = {
     # the upgrade and the waiting page to wait_for_upgrade, which gives a
     # reset's confirmation one more attempt: one import, the store named once
     # and two lambdas (straight-line wiring).
-    "container.py": 121,
+    # 145 since #2379 prints one line instead of a traceback for unreadable
+    # settings, an unrecognised volume and a /data the container's user does
+    # not own: imports, four except clauses, one exception class and the
+    # volume check's try (the lines live in interfaces/cli/regenerate.py).
+    # 163 since #2462 also starts the server through start_rebuilding_refused,
+    # which holds the rebuild's decisions in application: four imports, the
+    # server start named as its own function and one call with two lambdas
+    # (straight-line wiring; two import lines are shared with #2379).
+    "container.py": 163,
     "container_health.py": 110,
 }
 CEILING = {
@@ -169,7 +178,11 @@ CEILING = {
     # directory and closes it where it is owned: the activation's close, the
     # generation's own file when no activation holds one, and store mode's
     # close once served.
-    "composition.py": 3290,
+    # Then +12 since #2386's _file_mode_configuration names a missing file for
+    # the four by-hand commands and #2380 opens review-activity's recovery
+    # store read-only: one helper, one keyword (straight-line wiring). Then
+    # -15 since #2588 removed _store_first_preparation: the store answers itself.
+    "composition.py": 3292,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -186,6 +199,8 @@ DEF_COUNT = {
     # description identity to application. 103 since #1700 shared one
     # generation builder between the store and file modes. 104 since #2108's
     # _StoreRuntimeActivation.close, which closes the Activity facts file.
+    # 105 since #2386's _file_mode_configuration, a one-call helper; 104 since
+    # #2588 removed one.
     "composition.py": 104,
 }
 # Set to the measured size only by an owner review; lowered by a refactor
@@ -270,14 +285,15 @@ RESIDUAL: dict[str, int | None] = {
     # the restore point after 30 days: one keyword. 281 since #2208 hands
     # status the provider recovery rows: one keyword. 97 since #1700 moved
     # the generation's body to _compose_review_generation, shared with file
-    # mode: what stays opens the store and reads its settings.
-    _C + "compose_store_runtime_generation": 97,
+    # mode: what stays opens the store and reads its settings. 93 since
+    # #2588 asks the store itself whether this is the first preparation.
+    _C + "compose_store_runtime_generation": 93,
     # One generation's pipeline, guarded writes, Activity readers and review
     # application over an open repository, for the store and the configuration
     # file alike; all adapter construction (#1700, owner's instruction,
     # 2026-12-24). 230 since #2108 names the Activity facts file when no
     # activation holds one, and that generation owns it: one keyword.
-    _C + "_compose_review_generation": 230,
+    _C + "_compose_review_generation": 235,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file branch reads the configuration file's

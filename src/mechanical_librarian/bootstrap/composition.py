@@ -156,6 +156,7 @@ from mechanical_librarian.application.catalogue import (
 )
 from mechanical_librarian.application.configuration import (
     ConfigurationError,
+    ConfigurationFileRequired,
     MediaMountConfiguration,
     ProviderConnectionConfiguration,
     ReviewWebConfiguration,
@@ -2380,11 +2381,7 @@ def compose_store_runtime_generation(
         review = configuration.review
         if review is None:
             raise ConfigurationError("review configuration is unavailable")
-        first_boot = first_boot or _store_first_preparation(
-            "store",
-            tuple(settings_view.document.pending_restart),
-            repository.has_first_boot_preparation(),
-        )
+        first_boot = first_boot or repository.has_first_boot_preparation()
         owner_password = (
             StoreOwnerPassword(settings_store)
             if activation is None
@@ -2609,7 +2606,12 @@ def _compose_review_generation(
                 reviewer_access,
             ),
             align_book_matching=partial(
-                repository.align_book_matching, review.work_identity.value
+                repository.align_book_matching,
+                review.work_identity.value,
+                libraries=tuple(
+                    (library.connection, library.name)
+                    for library in configuration.libraries
+                ),
             ),
             settings_activation=None if activation is None else activation.activate,
             first_boot=first_boot,
@@ -3075,9 +3077,7 @@ def run_review_server(
                 ),
                 password_change=None,
                 retry="managed_by_file",
-                first_boot=_store_first_preparation(
-                    "file", (), repository.has_first_boot_preparation()
-                ),
+                first_boot=False,
                 acknowledge_first_boot=None,
                 activation=None,
                 activity_documents=documents,
@@ -3128,17 +3128,6 @@ def run_review_server(
             except Exception as shutdown_error:
                 error.add_note(f"further shutdown failure: {shutdown_error!r}")
             raise
-
-
-def _store_first_preparation(
-    authority: str,
-    pending_restart: tuple[str, ...],
-    marked_preparation: bool,
-) -> bool:
-    """Keep the setup-started presentation across normal-process restarts."""
-    return authority == "store" and (
-        "setup_complete" in pending_restart or marked_preparation
-    )
 
 
 def _bind_description_authority(
@@ -3365,6 +3354,18 @@ class _OfflineSessionStore:
         raise self._unavailable()
 
 
+def _file_mode_configuration(config_path: Path) -> ApplicationConfiguration:
+    """The configuration file a by-hand command reads its settings from.
+
+    These commands have no path for settings saved in the app, so a missing
+    file is named for what it is (#2386); any other failure is unchanged.
+    """
+    try:
+        return load_configuration_file(config_path)
+    except FileNotFoundError:
+        raise ConfigurationFileRequired(config_path) from None
+
+
 def run_cover_review(
     config_path: Path,
     database_path: Path,
@@ -3377,7 +3378,7 @@ def run_cover_review(
     confirm_unverified_match: bool = False,
 ) -> dict[str, object]:
     """Project or record one cover outcome through the installed application seams."""
-    configuration = load_configuration_file(config_path)
+    configuration = _file_mode_configuration(config_path)
     if configuration.review is None:
         raise ConfigurationError("review configuration is unavailable")
     repository = open_repository(database_path, create=False)
@@ -3474,7 +3475,7 @@ def run_review_activity(
     database_path: Path,
 ) -> dict[str, object]:
     """Read installed guarded application and recovery history through CLI."""
-    configuration = load_configuration_file(config_path)
+    configuration = _file_mode_configuration(config_path)
     if configuration.review is None:
         raise ConfigurationError("review configuration is unavailable")
     repository = open_repository(database_path, create=False)
@@ -3482,7 +3483,12 @@ def run_review_activity(
     try:
         recovery_path = database_path.parent / "private" / "provider-recovery.sqlite"
         if recovery_path.is_file():
-            provider_recovery = SQLiteProviderRecoveryStore.open(recovery_path)
+            # Read-only: this command composes no recovery-writer authority
+            # (ADR-0050), and a read-write open would make the store's
+            # tables in a file that holds none (#2380).
+            provider_recovery = SQLiteProviderRecoveryStore.open(
+                recovery_path, read_only=True
+            )
             projection = compose_field_effect_activity_projection(
                 configuration, repository, provider_recovery
             )
@@ -3504,7 +3510,7 @@ def run_provider_recovery_once(
     artifact_store_path: Path,
 ) -> None:
     """Run the same one-claim recovery path used by the preparation supervisor."""
-    configuration = load_configuration_file(config_path)
+    configuration = _file_mode_configuration(config_path)
     if configuration.review is None:
         raise ConfigurationError("review configuration is unavailable")
     private_root = _private_root(database_path)
@@ -3534,7 +3540,7 @@ def run_policy_preview(
 ) -> dict[str, object]:
     """Compose the existing read-only policy notebook for one CLI preview."""
 
-    configuration = load_configuration_file(config_path)
+    configuration = _file_mode_configuration(config_path)
     repository = open_shadow_preview_repository(database_path)
     try:
         # ``SQLiteShadowPreviewRepository`` implements the read-only policy

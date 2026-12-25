@@ -926,25 +926,32 @@ def test_authors_without_local_need_two_independent_provider_correlations(
 
 
 @pytest.mark.parametrize(
-    "variant",
+    ("variant", "expected"),
     (
-        "changed",
-        "missing_keep",
-        "citations",
-        "candidate_combination",
-        "keep_combination",
-        "nonunique",
+        ("exact", ["recommend_keep_current"]),
+        ("other_letter_case", ["recommend_keep_current"]),
+        ("missing_keep", []),
+        ("citations", []),
+        ("keep_combination", []),
+        ("candidate_combination", []),
+        ("nonunique", ["recommend_candidate", "recommend_candidate"]),
     ),
 )
-def test_scalar_incumbent_selection_requires_exact_compiled_keep(variant):
+def test_a_lone_title_equal_to_the_current_one_is_kept_or_left_to_the_owner(
+    variant: str, expected: list[str]
+) -> None:
+    """It is never a candidate, whose empty bundle suspends titles (#2635)."""
     data = json.loads(
         _packet(candidate_count=2 if variant == "nonunique" else 1).to_json()
     )
     proposal = data["proposals"][0]
-    proposal["current"] = {"state": "value", "value": "Synthetic title"}
+    proposal["current"] = {
+        "state": "value",
+        "value": "SYNTHETIC TITLE"
+        if variant == "other_letter_case"
+        else "Synthetic title",
+    }
     proposal["candidates"][0]["assessment"] = "preserves_target"
-    if variant == "changed":
-        proposal["current"]["value"] = "Other title"
     packet = _rebuild(data)
     catalogue = compile_shadow_review_actions(packet)
     assert any(
@@ -970,10 +977,7 @@ def test_scalar_incumbent_selection_requires_exact_compiled_keep(variant):
     eligible = shadow_decision_module._eligible_actions(
         packet, catalogue, packet.proposals[0]
     )
-    assert len(eligible) == (
-        2 if variant == "nonunique" else 0 if variant == "candidate_combination" else 1
-    )
-    assert all(action.recommendation == "recommend_candidate" for action in eligible)
+    assert [action.recommendation for action in eligible] == expected
 
 
 @pytest.mark.parametrize(

@@ -354,15 +354,18 @@ def test_an_order_row_missing_its_document_or_search_is_damage(
         "WHERE kind=? AND identity=?",
         "UPDATE facts_order SET occurred_at=occurred_at+86400 "
         "WHERE kind=? AND identity=?",
+        "DELETE FROM facts_order WHERE kind=? AND identity=?",
     ],
-    ids=["search-text", "order-row"],
+    ids=["search-text", "order-row", "order-row-removed"],
 )
-def test_a_changed_search_text_or_order_row_is_found_within_one_lap(
+def test_a_changed_or_removed_part_of_a_fact_is_found_within_one_lap(
     ledger: _Ledger,  # noqa: F811
     change: str,
 ) -> None:
-    """ADR-0117 decision 3: the sweep's 16-fact re-render finds a fact
-    changed in the file outside the product within one lap."""
+    """ADR-0117 decision 3: the sweep renders 16 candidates again at a time,
+    so a fact changed in the file outside the product is found within one lap,
+    and so is one whose order row is gone, which no page or count can show
+    (#2514)."""
     store = ledger.store
     facts = store._path
     tampered = _newest(facts)
@@ -371,9 +374,14 @@ def test_a_changed_search_text_or_order_row_is_found_within_one_lap(
     contents = store.contents()
     assert contents is not None
     candidate = (tampered[0].decode(), tampered[1].decode())
-    assert contents.facts[candidate] != _full_rendered(ledger, candidate)
+    assert contents.facts.get(candidate) != _full_rendered(ledger, candidate)
     queries = (*QUERIES, ("zzz-tampered", "all", 90, 1, 25))
-    lap = math.ceil(len(contents.facts) / activity_facts._RERENDER_FACTS) + 1
+    with _raw(facts) as raw:
+        (candidates,) = raw.execute(
+            "SELECT count(*) FROM (SELECT DISTINCT kind,identity "
+            "FROM witness_candidates)"
+        ).fetchone()
+    lap = math.ceil(candidates / activity_facts._RERENDER_FACTS) + 1
     for _ in range(lap):
         ledger.read()
     after = store.contents()

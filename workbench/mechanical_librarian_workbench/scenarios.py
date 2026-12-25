@@ -427,12 +427,19 @@ def _execute(
             )
             admitted_manifest = admitted_additional[0]
             events: list[dict[str, object]] = []
-            completed = selected.run_batch(
-                admitted_config, context.path(request.catalogue), admitted_manifest,
-                request.manifest_id,
-                context.path(request.database), context.path(request.artifacts),
-                events.append,
-            )
+            try:
+                completed = selected.run_batch(
+                    admitted_config, context.path(request.catalogue),
+                    admitted_manifest, request.manifest_id,
+                    context.path(request.database), context.path(request.artifacts),
+                    events.append,
+                )
+            except KeyboardInterrupt:
+                # A run interrupted under way ended with its summary: keep it,
+                # with the reports it published, as a stopped run's (#2541).
+                if not events:
+                    raise
+                completed = False
             if type(completed) is not bool:
                 raise ValueError("batch operation returned an invalid completion state")
             raw = json.dumps(

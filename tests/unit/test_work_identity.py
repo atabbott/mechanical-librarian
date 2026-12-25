@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 from mechanical_librarian.domain.audio_inspection import AudioPerformanceType
@@ -29,6 +31,7 @@ from mechanical_librarian.domain.work_identity import (
     apply_work_title_transformation,
     closed_creator_display_possibility,
     comparison_author,
+    direct_work_title_election_matches,
     discovery_title_candidate,
     hardcover_query_spellings,
     initials_folded_name,
@@ -60,6 +63,8 @@ from mechanical_librarian.domain.work_identity import (
         ),
         (("Anaïs Example",), ("Anai\u0308s J. Example",)),
         (("Ada Éclair",), ("Ada L E\u0301clair",)),
+        (("Al Example",), ("Al L Example",)),
+        (("Ada Li",), ("Ada L Li",)),
     ),
     ids=(
         "target_omits_middle",
@@ -69,6 +74,8 @@ from mechanical_librarian.domain.work_identity import (
         "ambiguous_complete_pairings",
         "nfc_accented_given",
         "nfc_accented_family",
+        "two_letter_given",
+        "two_letter_family",
     ),
 )
 def test_closed_creator_display_possibility_accepts_only_complete_pairings(
@@ -102,6 +109,8 @@ def test_closed_creator_display_possibility_accepts_only_complete_pairings(
         (("Ada B. E..",), ("Ada E..",)),
         (("Ada É Example",), ("Ada Example",)),
         (("Ada Example",), ("Ada É Example",)),
+        (("Ada Example", "Bea Example"), ("Ada L Example", "Ada M Example")),
+        (("",), ("",)),
     ),
     ids=(
         "unequal_initials",
@@ -126,6 +135,8 @@ def test_closed_creator_display_possibility_accepts_only_complete_pairings(
         "malformed_punctuation_family_right",
         "non_ascii_initial_left",
         "non_ascii_initial_right",
+        "one_creator_for_two",
+        "empty_creator",
     ),
 )
 def test_closed_creator_display_possibility_rejects_outside_shapes(
@@ -173,6 +184,26 @@ def test_closed_creator_display_possibility_rejects_outside_shapes(
             "Plain Work",
             "9780306406157",
         ),
+        pytest.param(
+            "Plain Work ISBN 080442957X",
+            WorkTitleTransformationFamily.EXPLICIT_IDENTIFIER,
+            "Plain Work",
+            "080442957X",
+            id="isbn_10_check_letter",
+        ),
+        # Any whitespace separates the ISBN, as a space does (#2667).
+        (
+            "Plain Work\tISBN 9780306406157",
+            WorkTitleTransformationFamily.EXPLICIT_IDENTIFIER,
+            "Plain Work",
+            "9780306406157",
+        ),
+        (
+            "Plain Work ISBN\t9780306406157\n",
+            WorkTitleTransformationFamily.EXPLICIT_IDENTIFIER,
+            "Plain Work",
+            "9780306406157",
+        ),
         (
             "Plain Work: A subtitle",
             WorkTitleTransformationFamily.SUBTITLE_SEGMENT,
@@ -199,10 +230,14 @@ def test_consensus_election_grammar_returns_closed_reversible_matches(
         "Plain Work ASIN B012345678",
         "Plain Work ISBN 9780306406158",
         "Plain Work 9780306406157",
+        # No letter separates or ends the ISBN (#2667).
+        "The FortISBN 9780306406157",
+        "Plain Work ISBN 9780306406157 rn",
         "Plain Work [Illustrated Edition]",
         "Plain Work [RETAIL]",
         "Plain Work - A subtitle",
         "Plain Work: First: Second",
+        pytest.param("Plain Work:", id="colon_without_a_subtitle"),
     ),
 )
 def test_consensus_election_grammar_abstains_outside_or_stacked_patterns(
@@ -211,8 +246,32 @@ def test_consensus_election_grammar_abstains_outside_or_stacked_patterns(
     assert () == work_title_election_matches(title, ())
 
 
-def test_consensus_election_grammar_returns_each_stacked_pattern() -> None:
-    assert 2 == len(work_title_election_matches("Plain Work (2) [retail]", ()))
+@pytest.mark.parametrize(
+    "authors", ((), ("Ada Example",)), ids=("no_authors", "one_author")
+)
+def test_consensus_election_grammar_returns_each_stacked_pattern(
+    authors: tuple[str, ...],
+) -> None:
+    matches = work_title_election_matches("Plain Work (2) [retail]", authors)
+
+    assert 2 == len(matches)
+
+
+@pytest.mark.parametrize(
+    ("title", "authors"),
+    ((["Plain Work"], ()), ("Plain Work", ["Ada Example"])),
+    ids=("title_list", "author_list"),
+)
+@pytest.mark.parametrize(
+    "matches",
+    (work_title_election_matches, direct_work_title_election_matches),
+    ids=("every_step", "one_step"),
+)
+def test_consensus_election_grammar_refuses_malformed_input(
+    matches: Callable[..., object], title: object, authors: object
+) -> None:
+    with pytest.raises(ValueError, match="work title election input is invalid"):
+        matches(title, authors)
 
 
 def test_closed_rule_table_has_one_independent_row_per_family() -> None:
@@ -263,6 +322,20 @@ def test_closed_rule_table_has_one_independent_row_per_family() -> None:
             WorkTitleTransformationFamily.EXPLICIT_IDENTIFIER,
             "Plain Work",
         ),
+        *(
+            pytest.param(
+                f"Plain Work {identifier}",
+                ("Ada Example",),
+                WorkTitleTransformationFamily.EXPLICIT_IDENTIFIER,
+                "Plain Work",
+                id=name,
+            )
+            for name, identifier in (
+                ("asin", "ASIN B0TEST0001"),
+                ("hyphenated_isbn_13", "ISBN 978-0-306-40615-7"),
+                ("isbn_10_check_letter", "ISBN 080442957X"),
+            )
+        ),
         (
             "Plain Work: 2nd Edition",
             ("Ada Example",),
@@ -305,11 +378,25 @@ def test_closed_rule_table_has_one_independent_row_per_family() -> None:
             WorkTitleTransformationFamily.SUBTITLE_SEGMENT,
             "Plain Work",
         ),
+        pytest.param(
+            "Plain Work - Notes - More",
+            ("Ada Example",),
+            WorkTitleTransformationFamily.SUBTITLE_SEGMENT,
+            "Plain Work",
+            id="two_spaced_dashes",
+        ),
         (
             "Plain & Work",
             ("Ada Example",),
             WorkTitleTransformationFamily.PUNCTUATION_AMPERSAND_FOLD,
             "Plain and Work",
+        ),
+        pytest.param(
+            "Plain, and Work",
+            ("Ada Example",),
+            WorkTitleTransformationFamily.PUNCTUATION_AMPERSAND_FOLD,
+            "Plain and Work",
+            id="spelled_and",
         ),
         (
             "Caf\N{LATIN SMALL LETTER E WITH ACUTE}",
@@ -340,6 +427,52 @@ def test_each_rule_shapes_one_bounded_query_rung(
     assert len(ladder) <= 3
 
 
+@pytest.mark.parametrize(
+    "title",
+    ("Plain Work ISBN 9780306406158", "Plain Work ISBN 0306406153"),
+    ids=("isbn_13", "isbn_10"),
+)
+def test_an_identifier_with_a_wrong_check_digit_stays_in_the_title(title: str) -> None:
+    assert title == work_query_ladder(title, ("Ada Example",))[0].title
+
+
+@pytest.mark.parametrize(
+    ("title", "asked"),
+    (
+        ("‘Plain’ Work", "'Plain' Work"),
+        ("Plain “Work", "Plain “Work"),
+        ("Plain\N{NON-BREAKING HYPHEN}Work", "Plain-Work"),
+        ("Plain Work X", "Plain Work X"),
+    ),
+    ids=(
+        "paired_single_quotes",
+        "lone_opening_quote",
+        "non_breaking_hyphen",
+        "trailing_letter",
+    ),
+)
+def test_the_first_rung_asks_plain_punctuation_and_every_word(
+    title: str, asked: str
+) -> None:
+    assert asked == work_query_ladder(title, ("Ada Example",))[0].title
+
+
+def test_a_title_outside_latin_script_still_gets_its_punctuation_rung() -> None:
+    ladder = work_query_ladder("Война, мир", ("Ada Example",))
+
+    assert ["Война, мир", "Война мир"] == [query.title for query in ladder]
+
+
+def test_a_work_without_authors_has_no_query() -> None:
+    with pytest.raises(ValueError, match="work query input is invalid"):
+        work_query_ladder("(2012)", ())
+
+
+def test_a_query_ladder_refuses_a_flag_that_is_not_a_boolean() -> None:
+    with pytest.raises(ValueError, match="work query input is invalid"):
+        work_query_ladder("Plain Work", ("Ada Example",), audiobook=1)  # type: ignore[arg-type]
+
+
 def test_parenthesized_bare_number_excludes_year_family() -> None:
     query = work_query_ladder("Plain Work (2012)", ("Ada Example",))[0]
 
@@ -364,6 +497,9 @@ def test_ladder_deduplicates_and_narrowing_preserves_base_lineage() -> None:
     )
     assert narrowed.candidate_limit_narrowing_retry
     assert WorkDispatchLineage.from_query(narrowed).candidate_limit_narrowing_retry
+    # One narrowing retry per rung: a narrowed query is never narrowed again.
+    with pytest.raises(ValueError, match="narrowing retry is invalid"):
+        narrowing_work_query(narrowed)
 
 
 def test_latin_combining_marks_fold_is_bounded_and_records_exact_applications() -> None:
@@ -595,6 +731,45 @@ def test_author_prefix_then_underscores_admits_as_one_closed_production(
         )
     )
     assert decision.transformation.production == "author_prefix_then_underscores"
+
+
+@pytest.mark.parametrize(
+    ("authors", "admitted"),
+    ((("Ada Example", "Bo Sample"), True), (("Ada Example", "Ada Example"), False)),
+    ids=("two_authors", "one_author_twice"),
+)
+def test_an_unabridged_title_is_admitted_only_with_distinct_authors(
+    authors: tuple[str, ...], admitted: bool
+) -> None:
+    decision = admit_provider_work_identity(
+        local_title="Plain Work (Unabridged)",
+        local_authors=authors,
+        provider_title="Plain Work",
+        provider_authors=authors,
+        provider_work_identity="work-1",
+        audiobook=True,
+    )
+
+    assert decision.admitted is admitted
+
+
+@pytest.mark.parametrize(
+    ("local_title", "admitted"),
+    (("Ada_O’Example_-_Plain_Work", True), ("Ada_’Example_-_Plain_Work", False)),
+    ids=("between_letters", "unpaired"),
+)
+def test_an_author_prefix_is_read_with_the_closed_apostrophe(
+    local_title: str, admitted: bool
+) -> None:
+    decision = admit_provider_work_identity(
+        local_title=local_title,
+        local_authors=("Ada O'Example",),
+        provider_title="Plain Work",
+        provider_authors=("Ada O'Example",),
+        provider_work_identity="work-1",
+    )
+
+    assert admitted is decision.admitted
 
 
 def test_first_author_prefix_admits_only_with_exact_ordered_authors() -> None:
@@ -878,6 +1053,8 @@ def test_equal_concealed_variant_marker_cannot_take_exact_admission_path(
         ("Work-", "Work"),
         (":Work", "Work"),
         ("-Work", "Work"),
+        ("Plain “Work", 'Plain "Work'),
+        ("Plain ”Work“", 'Plain "Work"'),
     ),
     ids=(
         "trailing_colon",
@@ -885,6 +1062,8 @@ def test_equal_concealed_variant_marker_cannot_take_exact_admission_path(
         "trailing_hyphen",
         "leading_colon",
         "leading_hyphen",
+        "lone_opening_quote",
+        "reversed_quotes",
     ),
 )
 def test_admission_preserves_title_punctuation_collisions(
@@ -1091,6 +1270,47 @@ def test_lineage_readback_rejects_unknown_malformed_and_query_only_admission() -
                 ),
             )
         )
+
+
+def _stored_marks(*places: tuple[str, str, int | None]) -> dict[str, object]:
+    return {
+        "applications": [
+            {
+                "family": "latin_combining_marks",
+                "field": field,
+                "ordinal": ordinal,
+                "side": side,
+            }
+            for side, field, ordinal in places
+        ],
+        "production": "latin_combining_marks",
+    }
+
+
+_FIRST_AUTHOR, _SECOND_AUTHOR = ("local", "authors", 0), ("local", "authors", 1)
+_PROVIDER_TITLE = ("provider", "title", None)
+
+
+def test_a_stored_lineage_lists_local_values_first_and_authors_in_order() -> None:
+    stored = _stored_marks(_FIRST_AUTHOR, _SECOND_AUTHOR, _PROVIDER_TITLE)
+
+    lineage = work_title_transformation_lineage_from_data(stored)
+    assert stored == lineage.to_data()
+
+
+@pytest.mark.parametrize(
+    "places",
+    (
+        (_PROVIDER_TITLE, _FIRST_AUTHOR, _SECOND_AUTHOR),
+        (_SECOND_AUTHOR, _FIRST_AUTHOR, _PROVIDER_TITLE),
+    ),
+    ids=("provider_before_local", "second_author_first"),
+)
+def test_a_stored_lineage_in_another_order_is_refused(
+    places: tuple[tuple[str, str, int | None], ...],
+) -> None:
+    with pytest.raises(ValueError, match="lineage is invalid"):
+        work_title_transformation_lineage_from_data(_stored_marks(*places))
 
 
 @pytest.mark.parametrize("applications", (("malformed",), ({},)))
@@ -1362,6 +1582,7 @@ def test_audiobook_families_leave_other_titles_unchanged(title: str) -> None:
         ("Plain   Work  Two", "Plain Work Two"),
         ("Cafe\u0301 Work", "Caf\u00e9 Work"),
         ("Plain Work - J. R. Example", "Plain Work"),
+        ("Plain Work - Xan Example", "Plain Work"),
         ("Plain Work - A. Example", "Plain Work - A. Example"),
         ("Plain Work - Ada Example - Bob Example", "Plain Work - Ada Example"),
         ("Plain Work - The Saga", "Plain Work - The Saga"),
@@ -1434,6 +1655,7 @@ def test_discovery_title_candidate_is_bounded_on_adversarial_shapes(
         ("The Lantern Cycle Book 1", True),
         ("Book 2", True),
         ("#4", True),
+        ("12", True),
         ("Unabridged", False),
         ("A Tale of Courage", False),
         ("Saltmarsh Chronicles", False),
@@ -1574,6 +1796,11 @@ _RECORDING_FORMAT_TERMS = (
             "Plain Work",
             {"family": WorkTitleTransformationFamily.TRAILING_SERIES_SEQUENCE},
         ),
+        (
+            "Plain Work: Notes",
+            "Plain Work",
+            {"family": WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME},
+        ),
     ),
     ids=(
         "two_families",
@@ -1593,6 +1820,7 @@ _RECORDING_FORMAT_TERMS = (
         "translated",
         "provider_variant_marker",
         "lineage_the_ladder_never_emits",
+        "lineage_of_a_title_without_a_bracket",
     ),
 )
 def test_band_title_production_refusals(
@@ -1636,6 +1864,12 @@ def test_band_title_production_refusals(
             "Plain Work (Example Saga)",
             "Plain Work",
             {"family": WorkTitleTransformationFamily.TRAILING_SERIES_SEQUENCE},
+            False,
+        ),
+        (
+            "Plain Work: Notes",
+            "Plain Work",
+            {"family": WorkTitleTransformationFamily.PARENTHESIZED_SERIES_NAME},
             False,
         ),
         ("Example Saga Book 2 - Plain Work", "Plain Work", {}, False),
@@ -1708,6 +1942,7 @@ def test_band_title_production_refusals(
         "provider_variant_marker",
         "different_title",
         "lineage_the_ladder_never_emits",
+        "lineage_of_a_title_without_a_bracket",
         "order_inverted_prefix",
         "translated",
         "abridged",
@@ -1955,6 +2190,7 @@ def test_initials_fold_admits_closed_equal_title_inside_the_band(
         ("J.R.R. Example", "J. R. R. Example", {"provider_title": "Other Work"}),
         ("J.R.R. Example", "J. R. R. Example", {"runtime_tight": False}),
         ("J.R.R. Example", "J. R. R. Example", {"audiobook": False}),
+        ("J.R.R. Example", "J. R. R. Example", {"audiobook": 1}),
     ),
     ids=(
         "undotted_run",
@@ -1966,6 +2202,7 @@ def test_initials_fold_admits_closed_equal_title_inside_the_band(
         "title_differs",
         "band_off",
         "ebook",
+        "flag_of_another_type",
     ),
 )
 def test_initials_fold_refusals(
@@ -1990,6 +2227,7 @@ def test_initials_fold_refusals(
         ("R. F. Example", "r f example"),
         ("R.F. Example", "r f example"),
         ("J.R.R. Example", "j r r example"),
+        ("R. F. Li", "r f li"),
         ("R.\u00a0F. Example", "r f example"),
         ("R F Example", None),
         ("Jane\u2009Example", None),
@@ -2005,6 +2243,7 @@ def test_initials_fold_refusals(
         "spaced",
         "joined",
         "three_initials",
+        "two_letter_family",
         "no_break_space",
         "undotted",
         "thin_space_without_initials",
@@ -2116,6 +2355,18 @@ def test_initials_fold_refuses_a_translator_credited_as_an_author() -> None:
             ],
             "production": "band_parenthesized_series_name",
         },
+        {
+            "applications": [
+                {
+                    "family": family,
+                    "field": "title",
+                    "ordinal": None,
+                    "side": "local",
+                }
+                for family in ("filename_underscores", "latin_combining_marks")
+            ],
+            "production": "latin_combining_marks",
+        },
     ),
     ids=(
         "provider_side",
@@ -2124,6 +2375,7 @@ def test_initials_fold_refuses_a_translator_credited_as_an_author() -> None:
         "initials_on_title",
         "trailing_sequence_not_a_production",
         "composed",
+        "two_families_on_one_title",
     ),
 )
 def test_band_lineage_readback_rejects_forged_shapes(data: dict[str, object]) -> None:
@@ -2205,6 +2457,12 @@ def test_a_title_case_form_over_512_characters_is_dropped_not_cut() -> None:
     # Lower-casing the dotted capital I doubles its length, so both forms
     # that lower the rest of the title pass 512 characters and are left out.
     assert (title, "A" + "\u0130" * 511) == titles
+
+
+def test_an_author_form_of_exactly_512_characters_is_sent() -> None:
+    stored = "Example, " + "a" * 504
+
+    assert (stored, "a" * 504 + " Example") == _spellings("Title", stored)[1]
 
 
 @pytest.mark.parametrize(

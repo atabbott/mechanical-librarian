@@ -216,6 +216,7 @@ def test_triggers_writing_derived_state_are_derived_and_ledger_triggers_read_led
         "owner_cover_pointers",
         "owner_field_answers",
         "owner_field_events",
+        "owner_library_edits",
     }
 
 

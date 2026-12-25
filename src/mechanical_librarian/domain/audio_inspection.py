@@ -64,6 +64,14 @@ MAX_FACTS = 256
 MAX_OBSERVED_CHARACTERS = 280
 MAX_DESCRIPTION_CHARACTERS = 512
 MAX_CANONICAL_CHARACTERS = 512
+# `LocalClaim` reads an observation of exactly this shape as the marker left
+# where source text was withheld, and refuses one that is not in the marker's
+# own state.  No audio surface withholds text that way, so a value shaped like
+# the marker is text a file chose and, for the same reason as the widths above,
+# is not admitted as a fact.
+_WITHHELD_TEXT_MARKER = re.compile(
+    r"(?:unsafe|oversized)-source-text-sha256:[0-9a-f]{64}"
+)
 # One day is already far past any published single-file audiobook; the bound
 # exists so a hostile container cannot state a duration no arithmetic below
 # can hold, not to judge a recording.
@@ -1166,6 +1174,8 @@ class AudioInspectionFact:
             raise ValueError("audio inspection fact is malformed") from error
         if not self.observed_value or not self.supporting_context:
             raise ValueError("audio inspection fact is malformed")
+        if _WITHHELD_TEXT_MARKER.fullmatch(self.observed_value) is not None:
+            raise ValueError("audio inspection fact is malformed")
         if self.observed_value not in self.supporting_context:
             raise ValueError("audio inspection support does not carry its observation")
         if self.role is not None and (
@@ -1758,7 +1768,9 @@ class AudioInspection:
                 tuple(value["creators"]),
                 sidecars,
             )
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, RecursionError, TypeError, ValueError):
+            # An answer nested past what the decoder will follow is as far
+            # outside the protocol as one it cannot parse.
             raise ValueError("audio inspection protocol is invalid") from None
         if result.to_json() != serialized:
             raise ValueError("audio inspection protocol is not canonical")

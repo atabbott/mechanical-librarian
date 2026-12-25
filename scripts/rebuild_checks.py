@@ -15,6 +15,8 @@ saved under a fixed name in a new owner-only folder:
 
 - ``cold-start-report.json`` from ``cold_start_report.py``, with ``--config``
   when the copies hold ``config.json``, otherwise ``--bootstrap``;
+- ``settled-library-report.json`` from ``settled_library_report.py``, with the
+  same arguments;
 - ``work-route-measurement.json`` and ``work-route-provenance.json`` from
   ``work_route_measurement.py``, plain and with ``--provenance``;
 - ``match-dropout-measurement.json`` from ``match_dropout_measurement.py``;
@@ -62,12 +64,14 @@ try:
         cold_start_report,
         hardcover_series_sample,
         match_dropout_measurement,
+        settled_library_report,
         work_route_measurement,
     )
 except ImportError:  # pragma: no cover - direct `python scripts/...` execution
     import cold_start_report  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
     import hardcover_series_sample  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
     import match_dropout_measurement  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
+    import settled_library_report  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
     import work_route_measurement  # type: ignore[no-redef,import-not-found]  # reason: same module under both execution styles; only resolvable when scripts/ is sys.path[0]
 
 _DESCRIPTION = (
@@ -76,6 +80,7 @@ _DESCRIPTION = (
 )
 
 COLD_START_FILE = "cold-start-report.json"
+SETTLED_FILE = "settled-library-report.json"
 WORK_ROUTE_FILE = "work-route-measurement.json"
 PROVENANCE_FILE = "work-route-provenance.json"
 MATCH_DROPOUT_FILE = "match-dropout-measurement.json"
@@ -261,6 +266,7 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
 
     if settings is None:
         report(f"Did not write {COLD_START_FILE}: {no_settings}", failure=True)
+        report(f"Did not write {SETTLED_FILE}: {no_settings}", failure=True)
     else:
         cold_start = [
             "--database",
@@ -276,6 +282,12 @@ def main(argv: list[str] | None = None, stdout: TextIO | None = None) -> int:
         for value in arguments.mount_root:
             cold_start += ["--mount-root", value]
         check(cold_start_report.main, cold_start, COLD_START_FILE, "cold_start_report")
+        check(
+            settled_library_report.main,
+            cold_start,
+            SETTLED_FILE,
+            "settled_library_report",
+        )
 
     check(
         work_route_measurement.main,

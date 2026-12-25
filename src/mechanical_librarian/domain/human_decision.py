@@ -80,6 +80,12 @@ _OUTCOMES = {
     "unpin",
 }
 VALUE_OUTCOMES = frozenset({"accept", "owner_entered"})
+# What each answer about a cover did, as its event and its Activity row say it.
+OWNER_COVER_EVENT_KINDS: Final = {
+    "accept": "selected",
+    "keep_current": "kept_incumbent",
+    "reject": "no_action",
+}
 # The owner may type a value only for these, and choose a genre subset; every
 # other destination keeps the proposal-only choices (ADR-0085).
 OWNER_TEXT_DESTINATIONS = ("title", "subtitle", "publisher")
