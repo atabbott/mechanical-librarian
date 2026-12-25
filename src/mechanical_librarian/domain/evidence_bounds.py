@@ -14,11 +14,10 @@ MAX_WARNINGS = 32
 # value it was read from survives without the codepoint doing.
 REPLACEMENT_CHARACTER = "\ufffd"
 
+# The embeddings, overrides and isolates: each can reverse or reorder a run
+# of text, so none is ever admitted.
 _BIDI_CONTROLS = frozenset(
     {
-        0x061C,
-        0x200E,
-        0x200F,
         0x202A,
         0x202B,
         0x202C,
@@ -30,18 +29,28 @@ _BIDI_CONTROLS = frozenset(
         0x2069,
     }
 )
+# The left-to-right, right-to-left and Arabic letter marks: each is one
+# invisible character that only says which way the text beside it runs, so it
+# cannot reorder a run of text as an override can.
+DIRECTION_MARKS = frozenset("\u200e\u200f\u061c")
 # Invisible characters spelling uses (#2554, #2581, ADR-0018): Persian,
-# Hindi and Sinhala need the joiners, and a soft hyphen or word joiner only
-# says where a word may or may not break. A title or name keeps them as its
-# source spells them, and every comparison removes them. Every other format
-# character stays refused.
-SPELLING_MARKS = frozenset("\u00ad\u200c\u200d\u2060\ufeff")
+# Hindi and Sinhala need the joiners, Hebrew and Arabic the direction marks,
+# and a soft hyphen or word joiner only says where a word may or may not
+# break. A title or name keeps them as its source spells them, every
+# comparison removes them, and every screen shows such a value isolated.
+# Every other format character stays refused.
+SPELLING_MARKS = frozenset("\u00ad\u200c\u200d\u2060\ufeff") | DIRECTION_MARKS
 _SPELLING_MARK_TRANSLATION = str.maketrans(dict.fromkeys(SPELLING_MARKS))
-_FORBIDDEN_CODEPOINTS = re.compile(
-    "[\x00-\x1f\x7f-\x9f\ud800-\udfff\u2028\u2029\ufdd0-\ufdef"
+_FORBIDDEN_CLASS = (
+    "\x00-\x1f\x7f-\x9f\ud800-\udfff\u2028\u2029\ufdd0-\ufdef"
     + "".join(map(chr, sorted(_BIDI_CONTROLS)))
     + "".join(chr(plane << 16 | low) for plane in range(17) for low in (0xFFFE, 0xFFFF))
-    + "]"
+)
+_FORBIDDEN_CODEPOINTS = re.compile(f"[{_FORBIDDEN_CLASS}]")
+# Text that is not a title or name refuses the direction marks too: a path,
+# copied as one line, a description, and the audio tag text a child reads.
+_FORBIDDEN_STRICT_CODEPOINTS = re.compile(
+    f"[{_FORBIDDEN_CLASS}{''.join(sorted(DIRECTION_MARKS))}]"
 )
 # The same set's ASCII members: for ASCII text it decides exactly what the
 # whole class does, at a fraction of the scan (#1202).
@@ -127,9 +136,11 @@ def without_spelling_marks(value: str) -> str:
 
 
 def has_forbidden_codepoints(value: str) -> bool:
-    """Whether `value` holds a control, bidirectional or other codepoint that
-    `validate_text` refuses."""
-    pattern = _FORBIDDEN_ASCII_CODEPOINTS if value.isascii() else _FORBIDDEN_CODEPOINTS
+    """Whether the path `value` holds a control, bidirectional or other
+    codepoint that `validate_text` refuses, or a direction mark."""
+    pattern = (
+        _FORBIDDEN_ASCII_CODEPOINTS if value.isascii() else _FORBIDDEN_STRICT_CODEPOINTS
+    )
     return pattern.search(value) is not None
 
 
@@ -167,7 +178,7 @@ def validate_incumbent_description(value: object, label: str, maximum: int) -> s
         if mojibake:
             controls = _C1_CONTROLS.sub(REPLACEMENT_CHARACTER, controls)
     controls = controls.strip(" \t\n")
-    if controls != controls.strip() or _FORBIDDEN_CODEPOINTS.search(
+    if controls != controls.strip() or _FORBIDDEN_STRICT_CODEPOINTS.search(
         controls.replace("\n", " ")
     ):
         raise EvidenceValueError(f"{label} contains forbidden control or Unicode text")
@@ -372,7 +383,8 @@ def _validate_projection_safety(text: str, label: str, *, markup: bool = False) 
 
 
 def replace_forbidden_codepoints(value: str) -> str:
-    """Substitute U+FFFD for every codepoint the validators above refuse.
+    """Substitute U+FFFD for every codepoint the validators above refuse,
+    direction marks included.
 
     The refusal set is this module's, so a caller that has to keep a value the
     validators would reject asks for the substitution here rather than
@@ -381,7 +393,7 @@ def replace_forbidden_codepoints(value: str) -> str:
     still refuses it whole if anything else about it is inadmissible.
     """
 
-    return _FORBIDDEN_CODEPOINTS.sub(REPLACEMENT_CHARACTER, value)
+    return _FORBIDDEN_STRICT_CODEPOINTS.sub(REPLACEMENT_CHARACTER, value)
 
 
 def is_source_text_sentinel(value: str) -> bool:

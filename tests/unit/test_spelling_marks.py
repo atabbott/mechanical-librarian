@@ -75,6 +75,19 @@ _SPELLED = (
     pytest.param("Donau\u00addampf\u00adschiff", "Donaudampfschiff", id="soft_hyphen"),
     pytest.param("Turm\u2060saga", "Turmsaga", id="word_joiner"),
     pytest.param("\ufeffTurmsaga", "Turmsaga", id="byte_order_mark"),
+    pytest.param(
+        "\u05e1\u05e4\u05e8 2\u200f", "\u05e1\u05e4\u05e8 2", id="right_to_left_mark"
+    ),
+    pytest.param(
+        "Book\u200e \u05e1\u05e4\u05e8",
+        "Book \u05e1\u05e4\u05e8",
+        id="left_to_right_mark",
+    ),
+    pytest.param(
+        "\u0643\u062a\u0627\u0628\u061c 2",
+        "\u0643\u062a\u0627\u0628 2",
+        id="arabic_letter_mark",
+    ),
 )
 
 _MOUNT = MediaMountConfiguration("books", "/library", "/media", True)
@@ -101,7 +114,16 @@ _LIBRARY = LibraryConfiguration("books", "primary", "library-1", "ebook", "books
 
 
 def test_the_marks_are_the_five_spelling_characters() -> None:
-    assert sorted(SPELLING_MARKS) == ["\u00ad", "\u200c", "\u200d", "\u2060", "\ufeff"]
+    assert sorted(SPELLING_MARKS) == [
+        "\u00ad",
+        "\u061c",
+        "\u200c",
+        "\u200d",
+        "\u200e",
+        "\u200f",
+        "\u2060",
+        "\ufeff",
+    ]
     assert all(unicodedata.category(mark) == "Cf" for mark in SPELLING_MARKS)
 
 
@@ -114,7 +136,9 @@ def test_a_spelled_title_is_kept_and_keys_as_the_plain_one(
     assert title_key(spelled.upper()) == title_key(plain.lower())
 
 
-@pytest.mark.parametrize("value", ["\u200d", "\u00ad\u2060", " \u200c ", "\ufeff"])
+@pytest.mark.parametrize(
+    "value", ["\u200d", "\u00ad\u2060", " \u200c ", "\ufeff", "\u200f", "\u200e\u061c"]
+)
 def test_marks_alone_show_nothing_and_are_refused(value: str) -> None:
     with pytest.raises(ReportValueError):
         normalize_title(value)
