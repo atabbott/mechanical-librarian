@@ -265,3 +265,39 @@ persisted readback and ProposalSet replay read the one predicate. A stored
 author whom an audiobook listing credits as translator is never proposed for
 removal. The comparison policy stays `-v6`; the report schema advances to
 `metadata-report-v89`.
+
+## Spelling marks amendment (#2554, #2581)
+
+- Status: accepted (2026-12-25, by the owner)
+
+Eight invisible marks are part of how a name is spelled in several scripts:
+the soft hyphen, zero-width non-joiner, zero-width joiner, word joiner and
+byte order mark (U+00AD, U+200C, U+200D, U+2060, U+FEFF), and the
+left-to-right, right-to-left and Arabic letter marks (U+200E, U+200F,
+U+061C) that Hebrew and Arabic titles use. They are kept in a title, subtitle
+or name (author, narrator, genre, series) exactly as the library or a source
+spells it. A value made only of these marks shows nothing and is refused like
+an empty one.
+
+The marks are admitted on three conditions:
+
+- They compare equal everywhere. Step 3 removes them, so "Turmsaga" written
+  with a soft hyphen agrees with "Turmsaga" without one. The same removal
+  applies wherever a title or name is compared or keyed: work-identity
+  admission, title matching, duplicate and owner-link checks, and the owner's
+  Library search.
+- Every screen shows a library or source value isolated from the text around
+  it, so a mark cannot move nearby punctuation or words.
+- A mark is written back to the library only as the source spelled it. A
+  value the owner types still cannot hold a format character.
+
+A title or subtitle read from an EPUB file drops a soft hyphen, which only
+says where a word may break, and keeps the other seven marks as spelled, like
+a library or source title. One that holds any other invisible formatting
+character is left out, and the book is still read.
+
+The embeddings, overrides and isolates (U+202A to U+202E, U+2066 to U+2069)
+can reorder a run of text and stay refused, as does every other format
+character. A path, a description and an audio track's file name also still
+refuse the three direction marks. Because step 3 now calls more values
+agreement, the comparison policy moves from `-v6` to `-v7`.

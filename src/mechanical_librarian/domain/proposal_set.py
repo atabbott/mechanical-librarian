@@ -46,6 +46,7 @@ from mechanical_librarian.domain.epub_inspection import DateEvent, DatePrecision
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.field_outcomes import (
     language_canonical_name,
@@ -138,6 +139,7 @@ from mechanical_librarian.domain.metadata_report import (
     report_work_identity_context,
     searched_name,
     target_work_identity_context,
+    title_key,
     work_discovery_lane_payloads,
 )
 from mechanical_librarian.domain.provider_value_language import (
@@ -1577,10 +1579,12 @@ _UNDECOMPOSED_MARKS: Final = {
 def _mark_clusters(text: str) -> list[tuple[str, list[str]]]:
     """Each NFD base character with the combining marks that follow it.
 
-    Blank space reads as single spaces, so it never hides a dropped mark (#2670).
+    Blank space reads as single spaces, so it never hides a dropped mark (#2670),
+    and a spelling mark is not there at all, so it never splits a word.
     """
     clusters: list[tuple[str, list[str]]] = []
-    for character in unicodedata.normalize("NFD", " ".join(text.split())):
+    unmarked = " ".join(without_spelling_marks(text).split())
+    for character in unicodedata.normalize("NFD", unmarked):
         if not unicodedata.category(character).startswith("M"):
             lower = character.lower()
             plain = _UNDECOMPOSED_MARKS.get(lower)
@@ -2282,7 +2286,7 @@ def _unoffered_references(
     if destination is not TargetDestination.AUTHORS:
         return frozenset()
     local = {
-        " ".join(claim.canonical.split()).casefold()
+        " ".join(without_spelling_marks(claim.canonical).split()).casefold()
         for claim in report.local_claims
         if claim.kind is ClaimKind.CREATOR
         and claim.role == "author"
@@ -2312,7 +2316,8 @@ def _unoffered_references(
                 and all(type(name) is str for name in names)
                 and any(_rotated_local_author(cast(str, name), local) for name in names)
                 and all(
-                    " ".join(cast(str, name).casefold().split()) in local
+                    " ".join(without_spelling_marks(cast(str, name)).casefold().split())
+                    in local
                     or _rotated_local_author(cast(str, name), local)
                     for name in names
                 )
@@ -2322,7 +2327,7 @@ def _unoffered_references(
 
 
 def _rotated_local_author(value: str, local: set[str]) -> bool:
-    words = value.casefold().split()
+    words = without_spelling_marks(value).casefold().split()
     return (
         len(words) <= 16
         and " ".join(words) not in local
@@ -2738,7 +2743,7 @@ def subtitle_segment_evidence(
     report: MetadataReport, value: str | None = None
 ) -> tuple[SubtitleSegmentEvidence, ...]:
     """Return every colon segment of a WORK title claim, local or provider."""
-    sought = None if value is None else normalize_title(value).casefold()
+    sought = None if value is None else title_key(value)
     segments: list[SubtitleSegmentEvidence] = []
     sources: list[tuple[str, str, str | None]] = [
         (
@@ -2770,7 +2775,7 @@ def subtitle_segment_evidence(
             ):
                 continue
             component = match.preserved_component
-            if sought is not None and normalize_title(component).casefold() != sought:
+            if sought is not None and title_key(component) != sought:
                 continue
             segments.append(
                 SubtitleSegmentEvidence(
@@ -2868,7 +2873,7 @@ def _segment_corroborated_subtitle(
     it only names the corroboration guard that closed the choice.
     """
     attested = {
-        normalize_title(observed).casefold()
+        title_key(observed)
         for claim in report.local_claims
         if claim.kind is ClaimKind.SUBTITLE
         and claim.state is FieldState.VALID
@@ -2876,8 +2881,7 @@ def _segment_corroborated_subtitle(
         and observed
     }
     attested.update(
-        normalize_title(segment.value).casefold()
-        for segment in subtitle_segment_evidence(report)
+        title_key(segment.value) for segment in subtitle_segment_evidence(report)
     )
     if not attested:
         return None, None
@@ -2886,11 +2890,10 @@ def _segment_corroborated_subtitle(
         for alternative in alternatives
         if alternative.value.kind is ProposalValueKind.TEXT
         and type(alternative.value.value) is str
-        and normalize_title(alternative.value.value).casefold() in attested
+        and title_key(alternative.value.value) in attested
     )
     distinct = {
-        normalize_title(cast(str, alternative.value.value)).casefold()
-        for alternative in matching
+        title_key(cast(str, alternative.value.value)) for alternative in matching
     }
     if len(distinct) != 1:
         return None, None
@@ -2920,7 +2923,7 @@ def _segment_corroborated_subtitle(
 
 def _explicit_subtitle_references(report: MetadataReport, value: str) -> frozenset[str]:
     """Return local subtitle claims that independently attest one value."""
-    sought = normalize_title(value).casefold()
+    sought = title_key(value)
     return frozenset(
         claim.reference
         for claim in report.local_claims
@@ -2928,7 +2931,7 @@ def _explicit_subtitle_references(report: MetadataReport, value: str) -> frozens
         and claim.state is FieldState.VALID
         and type(observed := claim.canonical or claim.observed) is str
         and observed
-        and normalize_title(observed).casefold() == sought
+        and title_key(observed) == sought
     )
 
 
@@ -3790,18 +3793,20 @@ def _series_component_is_preserved(
 ) -> bool:
     if component is None:
         return False
+    # A component of a valid title can be marks alone, which `title_key`
+    # refuses; it then matches no series name (#2554).
+    key = " ".join(without_spelling_marks(component).split()).casefold()
     target = targets[TargetDestination.SERIES]
     if target.state is TargetFieldState.VALUE and type(target.value) is tuple:
         if any(
-            type(value) is TargetSeries
-            and normalize_title(value.name).casefold() == component.casefold()
+            type(value) is TargetSeries and title_key(value.name) == key
             for value in target.value
         ):
             return True
     return any(
         observed.value.kind is ProposalValueKind.SERIES
         and any(
-            normalize_title(value.name).casefold() == component.casefold()
+            title_key(value.name) == key
             for value in cast("tuple[TargetSeries, ...]", observed.value.value)
         )
         for observed in _series_observations(report)
@@ -4342,7 +4347,7 @@ def _target_backed_lookup_contains(
         and all(type(value) is str for value in authors.value)
         and len(
             {
-                normalize_title(comparison_author(value)).casefold()
+                title_key(comparison_author(value))
                 for value in cast("tuple[str, ...]", authors.value)
             }
         )
@@ -4363,7 +4368,7 @@ def _target_backed_lookup_contains(
             and claim.basis == "target_metadata"
             and claim.state is FieldState.VALID
             and type(claim.canonical) is str
-            and normalize_title(claim.canonical).casefold() == expected_title.casefold()
+            and title_key(claim.canonical) == title_key(expected_title)
             for reference in target_title_references
         )
         if expected_title is not None
@@ -7145,7 +7150,7 @@ def series_name_equivalence_key(value: str) -> str:
 
 _TRAILING_SERIES_POSITION = re.compile(
     r"[\t\n\r\f\v ,:-]*(?:(?:book|volume|vol\.?|part|no\.?)[\t\n\r\f\v ]*)?#?"
-    r"[\t\n\r\f\v ]*[0-9]{1,3}(?:\.[0-9]{1,2})?[\t\n\r\f\v ]*$",
+    r"[\t\n\r\f\v ]*[0-9]{1,3}(?:\.[0-9]{1,2})?[\t\n\r\f\v \u00ad\u061c\u200c-\u200f\u2060\ufeff]*$",
     re.IGNORECASE,
 )
 
@@ -7392,10 +7397,12 @@ _RESTATEMENT_LEADING_ARTICLE = re.compile(
 )
 _RESTATEMENT_ARTICLE_ONLY = re.compile(r"^(?:an?|the) ", re.IGNORECASE)
 _RESTATEMENT_TRAILING_NOUN = re.compile(
-    r" (?:novel|novella|novelette|story|book)$", re.IGNORECASE
+    r" (?:novel|novella|novelette|story|book)$",
+    re.IGNORECASE,
 )
 _RESTATEMENT_TRAILING_POSITION = re.compile(
-    rf"[ ,:-]{{1,3}}(?:{_SERIES_POSITION_WORD} ?)?#? ?{_SERIES_NUMBER}$", re.IGNORECASE
+    rf"[ ,:-]{{1,3}}(?:{_SERIES_POSITION_WORD} ?)?#? ?{_SERIES_NUMBER}$",
+    re.IGNORECASE,
 )
 
 
@@ -7415,7 +7422,8 @@ def subtitle_restates_series(value: object, series_names: tuple[str, ...]) -> bo
     """
     if type(value) is not str:
         return False
-    text = " ".join(value.split()).strip(" ,:;-")
+    # A spelling mark never stops a value from restating the series (#2554).
+    text = " ".join(without_spelling_marks(value).split()).strip(" ,:;-")
     if not text:
         return False
     if series_label_segment(text):
@@ -8359,7 +8367,10 @@ def _selected_bibliographic_value(
 
 def _bibliographic_tokens(value: str) -> tuple[str, ...]:
     return tuple(
-        token.casefold() for token in re.findall(r"[^\W_]+", normalize_title(value))
+        token.casefold()
+        for token in re.findall(
+            r"[^\W_]+", without_spelling_marks(normalize_title(value))
+        )
     )
 
 

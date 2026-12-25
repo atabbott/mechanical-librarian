@@ -138,6 +138,10 @@ def test_punctuation_and_spacing_never_hide_a_dropped_mark(
         # A one-letter word alone is another language's word, not a lost mark.
         ("Voyage à Paris", "A Journey to Paris", False),
         ("À la recherche", "A la recherche", True),
+        # A spelling mark inside the word neither splits it nor hides the loss.
+        ("Die R\u00e4u\u00adber", "Die Rauber: Ein Schauspiel", True),
+        ("Die R\u00e4u\u200dber", "Die Rauber", True),
+        ("Die R\u00e4u\u00adber", "Die R\u00e4uber: Ein Schauspiel", False),
     ),
 )
 def test_a_label_number_or_article_never_hides_a_dropped_mark(

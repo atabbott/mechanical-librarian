@@ -1348,8 +1348,14 @@ brackets are GitHub issues.
   invisible formatting character no longer ends as "internal failure",
   "unknown" or "unreadable media", and an audiobook's companion EPUB with such
   a title is no longer skipped, so its facts now arrive and existing reports
-  are rebuilt. A soft hyphen is dropped; any other such character, as in some
-  Persian or Indic titles, leaves the title out (#2522).
+  are rebuilt. A soft hyphen is dropped; any other invisible character that is
+  not a spelling mark leaves the title out (#2522).
+- **Derived regeneration required.** A book whose title, author, narrator,
+  genre or series name holds an invisible spelling mark (a soft hyphen, a
+  Persian or Indic joiner, a Hebrew or Arabic direction mark) is now listed and
+  prepared. The name is kept as spelled, matched and searched without the mark,
+  and shown so it cannot rearrange nearby text. EPUB titles keep these marks,
+  bar the soft hyphen. Other invisible characters are refused (#2554, #2581).
 - Policy and Settings use plainer names. Sixteen Policy options are renamed,
   for example `Main series` and `Keep names as written`, and Activity shows
   the same names. You check an API key and test a model. Messages say

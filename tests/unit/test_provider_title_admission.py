@@ -49,7 +49,9 @@ ADAPTER_FIELDS = (
         ("title \x1f", FieldState.MALFORMED),
         ("Example\u200b Book", FieldState.MALFORMED),
         ("\u200b", FieldState.MALFORMED),
-        ("Example\u2060Book", FieldState.MALFORMED),
+        # A spelling mark is kept as spelled; marks alone show nothing (#2581).
+        ("\u2060", FieldState.MALFORMED),
+        ("\u200d\u00ad", FieldState.MALFORMED),
         ("Example\x00\u200bBook", FieldState.MALFORMED),
         ("/home/person/private\u200b", FieldState.MALFORMED),
         ("Bearer secret\u200b", FieldState.MALFORMED),
@@ -58,6 +60,9 @@ ADAPTER_FIELDS = (
         ("Café — 日本語!", FieldState.VALID),
         ("Cafe\u0301", FieldState.VALID),
         ("Different Title", FieldState.VALID),
+        ("Example\u2060Book", FieldState.VALID),
+        ("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", FieldState.VALID),
+        ("Donau\u00addampf\u00adschiff", FieldState.VALID),
     ],
 )
 def test_provider_title_ingress_precedence(
