@@ -12,7 +12,10 @@
   link](#amendment-a-search-reads-the-current-book-link-2246) (#2246, accepted);
   [a failed search is compared source by
   source](#amendment-a-failed-search-is-compared-source-by-source-2357) (#2357,
-  accepted by the owner on 2026-12-25)
+  accepted by the owner on 2026-12-25); [any reading in which a source cannot
+  answer keeps
+  everything](#amendment-any-reading-in-which-a-source-cannot-answer-keeps-everything-2713)
+  (#2713, proposed)
 
 ## Context
 
@@ -249,3 +252,41 @@ had failed as a whole or was not in the report, and over a candidate limit.
 book no longer admitted beside an ISBN lane that is down at both searches, or
 beside a search answered with a maintenance page, fails anew, though its
 edition is still listed in the first.
+
+## Amendment: any reading in which a source cannot answer keeps everything (#2713)
+
+The #2357 rule covered only the searches decision 5 covers. Any other reading
+of a finished book reuses held answers
+([ADR-0101](0101-reuse-stored-provider-answers.md)) and asks a source live
+only when its request changed or nothing is held: after an upgrade that
+changes an adapter's revision or sets the held answers aside, or after the
+owner edits a title or author in the library. When a source that had answered
+could not answer then, the new report lacked what it said: Automatic could
+write a field two sources disagreed on, and a question the owner had answered
+was asked again. The owner chose to keep the old report.
+
+The failed-search rule of the #2357 amendment now applies to every reading of
+the same file under the same book link, not only to a scheduled search. When a
+source fails anew, compared with the current report as that amendment
+compares it, the current report, its case and its decisions stay, the new
+report is history only, and the mark is a week on. The other rules of decision
+5 (the same proposals, the weekly search of an unmatched audiobook, and a
+search that identifies nothing) stay the scheduled search's alone. A changed
+file or a changed book link still prepares the book afresh.
+
+This replaces two sentences of the #2357 amendment: "an ordinary re-read is
+unchanged", and "or until a requested refresh or another fresh start prepares
+the book again". A requested refresh, an upgrade's reading or a library edit
+read while the source is still down keeps everything too. The hold ends at the
+first reading, scheduled or not, in which the source answers. A failed answer
+is never held (ADR-0101), so every later reading asks that source live. While
+the hold lasts, the new report and any value the owner changed in the library
+wait, a week at a time. As for a kept scheduled search, no package is
+published, so provider recovery queues nothing for a kept reading, and a
+policy transition item waiting on the book fails as stale
+([ADR-0034](0034-atomic-policy-generation-cutover.md)). The owner's waiting choice stays queued. No schema, version or rebuild changes.
+
+Validation. `tests/integration/test_scheduled_search_outage.py`: each case of
+a source that cannot answer, or answers unreadably, also as an ordinary
+reading; an answered question that is not asked again; and a kept reading
+compared with the report from before the outage at the next weekly search.

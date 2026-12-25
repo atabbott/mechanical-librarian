@@ -2818,9 +2818,12 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         evidence_only: bool,
         recording_unmatched: bool,
     ) -> bool:
-        """Keep what a scheduled search did not change (#1451, ADR-0102).
+        """Keep what a scheduled search did not change (#1451, ADR-0102), and
+        what any reading of the same file read while a source was down.
 
-        Only a claim that holds a fired mark is considered, and only while the
+        A claim that holds a fired mark is a scheduled search; any other claim
+        keeps only when a source could not answer (#2713), and every other rule
+        below is the scheduled search's alone. Either is considered only while the
         item's current package and case lineage agree on a report of this file
         that the publication just replaced. Everything stays, and the new report
         is history only, when the search proposes what the package's proposal
@@ -2839,9 +2842,11 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
             "WHERE work_id=? AND stage='extraction' AND state='running' AND attempt=?",
             (action.action_id, action.attempt),
         ).fetchone()
-        # Only a mark that has fired makes this a scheduled search.
-        if marked is None or marked[0] is None or marked[0] > completed_at:
+        if marked is None:
             return False
+        # Only a mark that has fired makes this a scheduled search. Any other
+        # reading of the same file keeps only when a source could not answer.
+        scheduled = marked[0] is not None and marked[0] <= completed_at
         package = self._connection.execute(
             "SELECT p.proposal_set_id,p.report_id,p.review_case_id,p.outcome,"
             "l.proposal_set_id,l.report_id,l.review_case_id,l.outcome "
@@ -2880,18 +2885,26 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
         if read != kept:
             return False
         failed = _newly_failed(new_report, kept_report)
-        slot_search = _slot_passed(action.action_id, marked[0], completed_at)
+        if not scheduled:
+            if not failed:
+                return False
+            slot_search = False
+        else:
+            slot_search = _slot_passed(action.action_id, marked[0], completed_at)
         # A weekly search of an audiobook that still admits no recording keeps
         # its case (ADR-0089), and a search of any kind that now identifies
         # nothing never takes a case away (ADR-0102).
-        case_kept = review_case_id is not None and (
-            evidence_only or (recording_unmatched and not slot_search)
+        case_kept = (
+            scheduled
+            and review_case_id is not None
+            and (evidence_only or (recording_unmatched and not slot_search))
         )
         if not (
             failed
             or case_kept
             or (
-                not evidence_only
+                scheduled
+                and not evidence_only
                 and proposal_set_id is not None
                 and self._proposes_the_same(new_report, kept_report_id, proposal_set_id)
             )
