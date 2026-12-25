@@ -129,6 +129,8 @@ class RaceService:
         self.sent: list[tuple[str, bytes]] = []
         # Why each turn of the write lane stopped short, as its loop records it.
         self.stopped_short: list[str] = []
+        # The runtimes whose one write thread is taking a turn.
+        self._writing: list[object] = []
         self._bootstrap = ReviewBootstrap(
             schema_version=REVIEW_BOOTSTRAP_SCHEMA,
             canonical_origin=origin,
@@ -317,28 +319,38 @@ class RaceService:
         return next(item for item in self.applications if item.admit == admit)
 
     def run_writes(self) -> None:
-        """One turn of the write lane, as its own thread takes it."""
+        """One turn of the write lane, as its own thread takes it.
+
+        A runtime has one such thread, so a second turn waits for the first.
+        """
         lane = self.application._field_application
         assert isinstance(lane, ContinuousGuardedApplication)
         admission = lane._operation_admission
         assert admission is not None
-        with admission.workers("writes", lane, lane._stop.is_set) as taken:
-            if taken and lane._dormant_start:
-                lane._dormant_start = False
-                lane._recover_startup()
-            if taken:
-                try:
+        wait_until(lambda: lane not in self._writing)
+        self._writing.append(lane)
+        try:
+            with (
+                admission.workers("writes", lane, lane._stop.is_set) as taken,
+                admission.classify("background"),
+            ):
+                if taken and lane._dormant_start:
+                    lane._dormant_start = False
+                    lane._recover_startup()
+                if taken:
                     lane._run_until_idle()
-                except (FieldEffectError, GuardedApplicationError, ValueError) as error:
-                    self.stopped_short.append(str(error))
+        except (FieldEffectError, GuardedApplicationError, ValueError) as error:
+            self.stopped_short.append(str(error))
+        finally:
+            self._writing.remove(lane)
 
     def run_preparation(self) -> None:
-        """Every preparation step now due.
+        """Every preparation step now due, as the first lane takes them.
 
-        As in the lanes' own loop, one lane takes the start steps while the
-        other waits for them. A failure the loop would record is raised. The
-        recovery wake and the owner-requested checks, which the loop also
-        runs, stay closed.
+        One turn takes the start steps while another waits for them. What the
+        loop would record or, for a busy database, try again is raised here.
+        The lanes' other work, provider recovery and what the owner asked to
+        run in the background, stays closed.
         """
         lane = self.application._preparation
         assert lane is not None
@@ -359,7 +371,9 @@ class RaceService:
                             lane._dormant_start = False
             if taken and not lane._stop.is_set():
                 lane._schedule_due()
-                while lane._pipeline.run_next():
+                advanced = True
+                while advanced and not lane._stop.is_set():
+                    advanced = lane._pipeline.run_next()
                     lane._schedule_due()
                     lane._check_connection_due()
 

@@ -96,8 +96,8 @@ class _Races:
                     name: _answer(outcome.error or outcome.value)
                     for name, outcome in run.outcomes.items()
                 }
-                assert set(service.stopped_short) <= _HARMLESS, run.schedule()
                 for _ in range(3):
+                    assert set(service.stopped_short) <= _HARMLESS, run.schedule()
                     service.stopped_short.clear()
                     service.run_preparation()
                     service.run_writes()
