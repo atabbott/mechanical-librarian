@@ -198,6 +198,17 @@ def test_writes_that_keep_failing_need_the_owner_until_a_pass_completes(
             raise RuntimeError("unexpected")
         return cleanups(limit)
 
+    # The clock reading of each pass whose failure accounting has finished.
+    counted: list[float] = []
+    count_pass = worker._count_pass  # noqa: SLF001
+
+    def counting(unexpected: bool, *, completed: bool = False) -> None:
+        at = clock.now
+        count_pass(unexpected, completed=completed)
+        counted.append(at)
+
+    worker._count_pass = counting  # type: ignore[method-assign]  # noqa: SLF001  # reason: observes the worker under test.
+
     def writes_failing(client: TestClient) -> object:
         answer = client.get("/api/v1/activity")
         assert answer.status_code == 200, answer.text
@@ -220,9 +231,13 @@ def test_writes_that_keep_failing_need_the_owner_until_a_pass_completes(
         deadline = time.monotonic() + 10
         while worker._failing_since is None and time.monotonic() < deadline:  # noqa: SLF001
             time.sleep(0.02)
-        # Short of 30 minutes nothing is said.
+        # Short of 30 minutes nothing is said, once a pass has counted its
+        # failure at that time and the owner word has had a refresh since.
         clock.now = 1799.0
-        time.sleep(0.3)
+        while 1799.0 not in counted and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert 1799.0 in counted
+        time.sleep(operations.OWNER_WORD_REFRESH_SECONDS * 5)
         assert _word(client, "ok") == "ok"
         assert writes_failing(client) is False
         clock.now = 1800.0
