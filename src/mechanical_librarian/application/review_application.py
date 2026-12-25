@@ -2425,7 +2425,11 @@ class ReviewApplication:
         if self._reviewer_access is None:
             return ()
         try:
-            return self._reviewer_access.paused_services()
+            return self._reviewer_access.paused_services(
+                None
+                if self._preparation is None
+                else tuple(row[:2] for row in self._preparation.libraries)
+            )
         except Exception:  # noqa: BLE001 - the preparation answer stands
             return ()
 

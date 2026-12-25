@@ -18,7 +18,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -53,9 +53,11 @@ from mechanical_librarian.domain.metadata_policy import (
     MetadataPolicyProfile,
     resolve_policy,
 )
+from mechanical_librarian.domain.metadata_report import MetadataReport, TargetFacts
 from mechanical_librarian.domain.preparation_presentation import PreparationTrigger
 from mechanical_librarian.domain.proposal_set import ProposalSet, ProposalValueError
 from mechanical_librarian.domain.review_case import ReviewCase
+from tests.support import reviewer_answer_volume
 from tests.support.preparation_pipeline import _pipeline_configuration
 from tests.support.reviewer_answer_volume import (
     ITEMS,
@@ -1715,3 +1717,81 @@ def test_a_paused_cover_service_shows_its_next_check_only_while_a_cover_waits(
     for report in library.reports.values():
         _kept(monkeypatch, report.report_id)
     assert _pauses(library) == ({**pause, "next_check_at": None},)
+
+
+def test_a_removed_librarys_cover_never_holds_the_check_of_a_listed_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2279: a library removed from Settings keeps its works and failed
+    covers in the store, and no discovery reaches them. While its cover is
+    the oldest refused, the listed library's cover is still the check of its
+    own discovery, so the pause ends without the owner once credit is back.
+
+    Negative control: with the oldest answer of the whole store the check,
+    ten daily reads send no question and the pause stays for good."""
+    pipeline = reviewer_answer_volume.ReviewPreparationPipeline
+    listed = [("primary", "ebooks", "lib-1", PRODUCER)]
+    libraries = [*listed, ("primary", "old", "lib-0", PRODUCER)]
+
+    def with_libraries(**kwargs: Any) -> Any:
+        """The volume's pipeline, with its first book in the library `old`."""
+        discover = kwargs["discover"]
+
+        def discovered(*args: Any) -> Any:
+            generation, fingerprint, entries = discover(*args)
+            return (
+                generation,
+                fingerprint,
+                tuple(
+                    replace(entry, library="old", library_id="lib-0")
+                    if entry.item_id == ITEMS[0]
+                    else entry
+                    for entry in entries
+                ),
+            )
+
+        kwargs.update(libraries=tuple(libraries), discover=discovered)
+        return pipeline(**kwargs)
+
+    class _TwoLibraries(_Library):
+        def _pipeline(self, repository: Any, supervisor: Any) -> Any:
+            built = super()._pipeline(repository, supervisor)
+            if len(libraries) == 2:
+                built.request("primary", "old")
+            return built
+
+    monkeypatch.setattr(
+        reviewer_answer_volume, "ReviewPreparationPipeline", with_libraries
+    )
+    library = prepared_volume(tmp_path, monkeypatch, _TwoLibraries)
+    report = library.reports[ITEMS[0]]
+    library.reports[ITEMS[0]] = MetadataReport.create(
+        target=TargetFacts("primary", "old", ITEMS[0], report.target.fields),
+        file=report.file,
+        local_claims=report.local_claims,
+        local_reasons=report.local_reasons,
+        providers=report.providers,
+        cover_sources=report.cover_sources,
+    )
+    monkeypatch.setattr(
+        composition, "time", SimpleNamespace(time=lambda: float(library.now))
+    )
+    library.read()
+    assert library.asked() == 2
+    library.save(api_key=KEY, model=_OTHER_MODEL, task="cover_observation")
+    library.taken()
+    library.refusal[0] = "quota_exhausted"
+    library.read(saved=True)
+    assert len(_held(library)) == 1
+    # The listed library's cover is refused again at the first check, so the
+    # removed library's is the older of the two from then on.
+    libraries[:] = listed
+    library.now += _HOUR
+    library.read()
+    assert [refusals for _engine, _reason, refusals, _at in _held(library)] == [2]
+    library.refusal[0] = None
+    library.taken()
+    library.now += 24 * _HOUR
+    library.read()
+    assert library.taken()["cover_observation"] == 1
+    assert _held(library) == []

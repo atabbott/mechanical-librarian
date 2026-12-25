@@ -619,13 +619,16 @@ def _proposal_actionable(
 # The failed answers a paused cover service's check may ask (#2279): each
 # current case's, whichever service gave it, that the owner has not decided
 # and whose work discovery or a reviewer save projects again
-# (`_COVER_COMPARISON_WORK_SQL`) or is projecting now, oldest first.
+# (`_COVER_COMPARISON_WORK_SQL`) or is projecting now, oldest first. A work
+# whose projection failed is left out until discovery retries it (#2198).
 _PAUSED_ANSWERS_SQL = (
-    "SELECT consideration.consideration_id,w.proposal_set_id "
+    "SELECT consideration.consideration_id,w.proposal_set_id,"
+    "w.connection_name,w.library_name "
     + _CURRENT_COVER_WORK_SQL
     + "WHERE ("
     + _COVER_COMPARISON_WORK_CONDITION_SQL
-    + "OR (w.stage='projection' AND w.state IN ('queued','running'))) AND "
+    + "OR (w.stage='projection' AND w.state IN ('queued','running'))) "
+    "AND (w.state!='failed' OR w.failed_retry_at<=:now) AND "
     + _FAILED_ANSWER_SQL
     + " ORDER BY consideration.occurred_at,consideration.consideration_id"
 )
@@ -639,16 +642,22 @@ def _reviewer_parameters(ready_reviewer: tuple[int, str] | None) -> dict[str, ob
 
 
 def paused_service_check(
-    connection: sqlite3.Connection, ready_reviewer: tuple[int, str] | None
+    connection: sqlite3.Connection,
+    ready_reviewer: tuple[int, str] | None,
+    now: int,
+    libraries: Collection[tuple[str, str]] | None = None,
 ) -> str | None:
     """The failed answer the paused cover service's check asks (#2279):
     while the service the ready cover reviewer (`_reviewer_parameters`) runs
     on is paused at its revision, the oldest failed answer a projection will
     reach (`_PAUSED_ANSWERS_SQL`, of a case whose ProposalSet has anything
     actionable), so an answer of a case no longer current, or kept, never
-    holds the check. None with no such pause, or with no cover to drive its
-    next question. Read once for a discovery pass, a reviewer save or a
-    projection, not once per comparison."""
+    holds the check. ``libraries`` are the (connection, library) pairs it may
+    come from: a discovery or projection names its own, so a library no
+    discovery reaches, removed or unanswered, never holds the check of
+    another. `claim_hold` still lets one question through. None with no such
+    pause, or with no cover to drive its next question. Read once for a
+    discovery pass, a reviewer save or a projection, not once per comparison."""
     if (
         ready_reviewer is None
         or connection.execute(
@@ -658,10 +667,12 @@ def paused_service_check(
         is None
     ):
         return None
-    for consideration_id, proposal_set_id in connection.execute(
-        _PAUSED_ANSWERS_SQL
+    for consideration_id, proposal_set_id, *library in connection.execute(
+        _PAUSED_ANSWERS_SQL, {"now": now}
     ).fetchall():
-        if _proposal_actionable(connection, proposal_set_id):
+        if (libraries is None or tuple(library) in libraries) and _proposal_actionable(
+            connection, proposal_set_id
+        ):
             return str(consideration_id)
     return None
 
@@ -720,7 +731,7 @@ def request_cover_comparison(
             "replay": replay_reference,
             **_reviewer_parameters(ready_reviewer),
             "now": updated_at,
-            "check": paused_service_check(connection, ready_reviewer),
+            "check": paused_service_check(connection, ready_reviewer, updated_at),
         },
         updated_at,
         PreparationTrigger.REVIEWER_CHANGED,
@@ -800,7 +811,16 @@ def cover_answer_due(
         ).fetchone()
         is not None
     ):
-        parameters["check"] = paused_service_check(connection, ready_reviewer)
+        parameters["check"] = paused_service_check(
+            connection,
+            ready_reviewer,
+            now,
+            connection.execute(
+                "SELECT connection_name,library_name FROM review_preparation_work "
+                "WHERE work_id=?",
+                (work_id,),
+            ).fetchall(),
+        )
     row = connection.execute(
         "SELECT w.cover_reask=1 OR EXISTS (SELECT 1 "
         "FROM current_cover_considerations pointer "
@@ -1858,7 +1878,12 @@ class SQLiteReviewPreparationRepository(ConnectionScoped):
                             "WHERE scan_id=? AND item_id=?",
                             (action.scan_id, candidate[0]),
                         )
-            check = paused_service_check(self._connection, cover_ready_reviewer)
+            check = paused_service_check(
+                self._connection,
+                cover_ready_reviewer,
+                completed_at,
+                ((action.connection, action.library),),
+            )
             for ordinal, entry in enumerate(
                 sorted(eligible, key=lambda value: value.item_id)
             ):
