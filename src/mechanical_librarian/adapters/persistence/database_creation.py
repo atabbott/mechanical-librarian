@@ -1,10 +1,11 @@
 """Create the application database under a scratch name, and move it into
 place once it is complete.
 
-The scratch file sits beside the configured name and is renamed to it only
-after its schema is committed and its connection closed. So a file under the
-configured name is never half made, and one under a scratch name was never
-opened as the application database. On Linux, making, moving and clearing all
+The scratch file sits beside the configured name and is moved to it only after
+its schema is committed and its connection closed. So a file under the
+configured name is never half made. The move is a hard link and then the
+scratch name's removal, because a link, unlike a rename, never replaces a file
+someone else put there. On Linux, making, moving and clearing all
 hold the exclusive folder lock that every root open takes, so a scratch file
 found under that lock was left by a start that stopped.
 """
@@ -77,7 +78,7 @@ def create_database(path: Path) -> None:
         if sys.platform.startswith("linux"):
             # Without the lock, a scratch file may be one a live process is
             # still making.
-            clear_unfinished_databases(folder)
+            clear_unfinished_databases(target)
         scratch = folder / f".metadata-report-creation-{secrets.token_hex(16)}.sqlite"
         descriptor = os.open(
             scratch,
@@ -90,18 +91,21 @@ def create_database(path: Path) -> None:
                 _register_casefold(connection)
                 connection.execute("PRAGMA foreign_keys=ON")
                 connection.execute("PRAGMA journal_mode=DELETE")
-                # The bytes are on disk before the rename gives them the name.
+                # The bytes are on disk before the link gives them the name.
                 connection.execute("PRAGMA synchronous=FULL")
                 _create_schema(connection)
             finally:
                 connection.close()
             # Another start cannot have made it under the lock; a person could.
-            if os.path.lexists(target):
-                raise MetadataReportError("database pathname changed while opening")
-            os.rename(scratch, target)
+            try:
+                os.link(scratch, target)
+            except FileExistsError as error:
+                raise MetadataReportError(
+                    "database pathname changed while opening"
+                ) from error
+            os.unlink(scratch)
         except BaseException:
-            # After the rename the scratch name is gone, so this never removes
-            # the moved database.
+            # Only scratch names: a database already linked into place stays.
             for name in (f"{scratch}-journal", scratch):
                 with suppress(OSError):
                     os.unlink(name)
@@ -117,10 +121,16 @@ def create_database(path: Path) -> None:
             os.close(parent)
 
 
-def clear_unfinished_databases(folder: Path) -> None:
-    """Remove what a stopped creation left in `folder`. The caller holds the
-    folder's lock. Only a file exactly as creation makes it is removed; any
-    other stays, and first boot refuses it."""
+def clear_unfinished_databases(database: Path) -> None:
+    """Remove what a stopped creation of `database` left beside it. The caller
+    holds the folder's lock. Only a file exactly as creation makes it, or a
+    second name of `database` itself, is removed; any other stays, and first
+    boot refuses it."""
+    folder = database.parent
+    try:
+        made: os.stat_result | None = os.lstat(database)
+    except FileNotFoundError:
+        made = None
     for entry in os.listdir(folder):
         if _UNFINISHED.fullmatch(entry) is None:
             continue
@@ -129,6 +139,9 @@ def clear_unfinished_databases(folder: Path) -> None:
             stat.S_ISREG(information.st_mode)
             and stat.S_IMODE(information.st_mode) == 0o600
             and information.st_uid == os.geteuid()
-            and information.st_nlink == 1
+            and (
+                information.st_nlink == 1
+                or (made is not None and os.path.samestat(information, made))
+            )
         ):
             os.unlink(folder / entry)

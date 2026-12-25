@@ -157,14 +157,18 @@ claim would imply.
 
 **The application database is made aside.** It is made under a scratch name
 beside its own, `.metadata-report-creation-<32 hex digits>.sqlite`, and
-renamed to `application.sqlite3` once its schema is committed and its
-connection closed, all under the exclusive lock on its folder. A start stopped
-before the rename leaves no application database, only scratch files.
+moved to `application.sqlite3` once its schema is committed and its
+connection closed, all under the exclusive lock on its folder. The move never
+replaces a file: one that someone puts at that name meanwhile stays, and the
+start fails. A start stopped before the move leaves no application database,
+only scratch files. One stopped during it leaves the complete database, perhaps
+still under its scratch name as well.
 
 The next start removes them under that lock before it classifies the volume,
 so such a volume counts as empty. It removes only a file with exactly that
 name, or that name with `-journal`, that is the runtime user's own regular
-`0600` file with no other link. Anything else stays, and a volume that is not
+`0600` file, and only when it has no other link or is a second name of
+`application.sqlite3` itself. Anything else stays, and a volume that is not
 empty still fails closed.
 
 **Start preparation can be pressed again.** It makes the runtime's stores and

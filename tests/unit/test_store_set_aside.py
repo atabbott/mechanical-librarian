@@ -1348,6 +1348,19 @@ def test_clearing_an_unfinished_database_leaves_the_real_one_unchanged(
     assert sorted(os.listdir(data)) == [path.name, "private"]
 
 
+def test_the_second_name_a_stopped_move_left_on_the_real_one_is_removed(
+    tmp_path: Path,
+) -> None:
+    data = _volume(tmp_path)
+    path = data / "application.sqlite3"
+    open_repository(path).close()
+    before = (path.stat().st_ino, path.read_bytes())
+    os.link(path, data / _UNFINISHED)
+    assert set_aside_stores(data, clock=lambda: NOW) is None
+    assert (path.stat().st_ino, path.read_bytes()) == before
+    assert sorted(os.listdir(data)) == [path.name, "private"]
+
+
 def test_the_journal_applied_copy_decides_not_the_live_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

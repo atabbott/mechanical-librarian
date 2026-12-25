@@ -68,11 +68,15 @@ from mechanical_librarian.adapters.persistence import (
 )
 real = database_creation._create_schema
 database_creation._create_schema = lambda connection: real(Stopping(connection))
-rename = os.rename
-def renamed(*names):
-    reached("rename")
-    rename(*names)
-os.rename = renamed
+link = os.link
+def linked(source, target, **options):
+    moving = Path(target).name == Path(sys.argv[1]).name
+    if moving:
+        reached("link")
+    link(source, target, **options)
+    if moving:
+        reached("linked")
+os.link = linked
 metadata_reports.open_repository(Path(sys.argv[1])).close()
 """
 )
@@ -116,8 +120,8 @@ def _not_asked() -> bool:
 
 # Before the first statement the file holds no bytes; before the creation's
 # transaction it holds the tables made ahead of it; before the commit it holds
-# those and an open transaction; before the rename it is complete.
-_MOMENTS = ["first", "BEGIN IMMEDIATE", "COMMIT", "rename"]
+# those and an open transaction; before the link it is complete.
+_MOMENTS = ["first", "BEGIN IMMEDIATE", "COMMIT", "link"]
 _MOMENT_IDS = [
     "empty",
     "before-the-transaction",
@@ -163,6 +167,33 @@ def test_a_first_start_stopped_while_it_creates_the_application_database_starts_
     open_repository(path, recover_stale_bindings=True).close()
     assert _objects(path) == _objects(fresh)
     assert sorted(entry.name for entry in root.iterdir()) == [path.name]
+
+
+@pytest.mark.parametrize("how", ["kill", "stop"], ids=["killed", "stopped"])
+def test_a_first_start_stopped_as_the_database_gets_its_name_keeps_it(
+    tmp_path: Path, how: str
+) -> None:
+    root = tmp_path / "data"
+    root.mkdir(mode=0o700)
+    path = root / "application.sqlite3"
+
+    _child(_APPLICATION, path, how, "linked")
+
+    # A kill here leaves the database under both of its names.
+    made = path.stat()
+    assert made.st_nlink == (2 if how == "kill" else 1)
+    store = SQLiteRegenerationStore(path, lambda: 1_800_000_000)
+    waiting = upgrade_on_start(
+        store,
+        configuration=_no_configuration,  # type: ignore[arg-type]
+        grace_seconds=0,
+    )
+    assert waiting is None
+    assert set_aside_stores(root) is None
+    assert list(root.iterdir()) == [path]
+    open_repository(path, create=False, recover_stale_bindings=True).close()
+    assert (path.stat().st_ino, path.stat().st_nlink) == (made.st_ino, 1)
+    assert list(root.iterdir()) == [path]
 
 
 _SESSION_MOMENTS = ["BEGIN IMMEDIATE", "COMMIT"]

@@ -3192,23 +3192,23 @@ def test_a_creation_that_fails_leaves_the_folder_empty(
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize("step", ["rename", "fsync"])
+@pytest.mark.parametrize("step", ["link", "fsync"])
 def test_a_creation_that_fails_after_the_move_keeps_the_complete_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
     path = tmp_path / "application.sqlite3"
-    rename = os.rename
+    link = os.link
 
     def stopped(source: Path, target: Path) -> None:
-        rename(source, target)
+        link(source, target)
         raise SystemExit(0)
 
     def failed(_descriptor: int) -> None:
         raise OSError("sync failed")
 
     with monkeypatch.context() as patched:
-        patched.setattr(os, step, stopped if step == "rename" else failed)
-        with pytest.raises(SystemExit if step == "rename" else MetadataReportError):
+        patched.setattr(os, step, stopped if step == "link" else failed)
+        with pytest.raises(SystemExit if step == "link" else MetadataReportError):
             open_repository(path)
     assert [entry.name for entry in tmp_path.iterdir()] == [path.name]
     open_repository(path, create=False).close()
@@ -3261,9 +3261,9 @@ def test_a_creation_holds_the_folder_lock_until_the_database_is_in_place(
         "_create_schema",
         record("schema", database_creation._create_schema),
     )
-    monkeypatch.setattr(os, "rename", record("rename", os.rename))
-    open_repository(tmp_path / "application.sqlite3").close()
-    assert held == ["schema", "rename"]
+    monkeypatch.setattr(os, "link", record("link", os.link))
+    database_creation.create_database(tmp_path / "application.sqlite3")
+    assert held == ["schema", "link"]
 
 
 def test_a_file_put_at_the_name_during_a_creation_is_not_replaced(
@@ -3279,6 +3279,29 @@ def test_a_file_put_at_the_name_during_a_creation_is_not_replaced(
     monkeypatch.setattr(database_creation, "_create_schema", put)
     with pytest.raises(MetadataReportError, match="pathname changed"):
         open_repository(path)
+    assert path.read_bytes() == b"put here by hand"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_a_file_put_at_the_name_just_as_the_database_moves_is_not_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file appears after any check the creation could make before the
+    move, whichever call makes the move."""
+    path = tmp_path / "application.sqlite3"
+
+    def first_put(move: Callable[..., None]) -> Callable[..., None]:
+        def put(source: Path, target: Path) -> None:
+            path.write_bytes(b"put here by hand")
+            move(source, target)
+
+        return put
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "link", first_put(os.link))
+        patched.setattr(os, "rename", first_put(os.rename))
+        with pytest.raises(MetadataReportError, match="pathname changed"):
+            database_creation.create_database(path)
     assert path.read_bytes() == b"put here by hand"
     assert list(tmp_path.iterdir()) == [path]
 

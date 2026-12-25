@@ -264,7 +264,7 @@ def _set_aside(data: Path, now: float) -> None:
         check = data / entry
         if _CHECK.fullmatch(entry) and _private(check.lstat()):
             shutil.rmtree(check)
-    clear_unfinished_databases(data)
+    clear_unfinished_databases(data / "application.sqlite3")
     if information is not None:
         if not _private(information):
             # Not the folder this makes: nothing moves, and first boot and

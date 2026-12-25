@@ -492,10 +492,12 @@ undo their last commit, and what it held is asked for or worked out again.
 
 The application database is made as
 `.metadata-report-creation-<32 hex>.sqlite` beside its own name, under the
-exclusive parent lock, and renamed once its schema is committed and its
-connection closed. A stop before the rename leaves at most that file and its
-`-journal`. The next container start, or the next creation on Linux, removes
-each that is the runtime user's own regular `0600` file with one link.
+exclusive parent lock, and moved once its schema is committed and its
+connection closed. The move links the file to its own name, which fails if
+anything is there, then removes the scratch name. A stop leaves at most that
+name and its `-journal`. The next container start, or the next creation on
+Linux, removes each that is the runtime user's own regular `0600` file with
+one link, or a second link to the application database.
 Anything else under such a name stays.
 
 ### Crash recovery
