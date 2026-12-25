@@ -58,16 +58,18 @@ the product sends nothing.
      for no more tries, a description whose formatting can't be written, or a
      cover whose write failed, waits for Try again in Activity or for the
      field to be chosen again (#2245);
-   - the write worker's passes have failed for 30 minutes on an error that is not an Audiobookshelf outage or retry, in practice a database or disk Mechanical Librarian can't use: the worker still tries every few seconds and the first pass that succeeds clears it, but a fault that has lasted that long is treated as the owner's to fix (#2711);
+   - the write worker's passes have failed for 30 minutes on an error the worker does not expect, never an Audiobookshelf outage or retry, in practice a database or disk Mechanical Librarian can't use: the worker still tries every few seconds and the first pass that succeeds clears it, but a fault that has lasted that long is treated as the owner's to fix (#2711);
    - the upgrade waiting page, whatever its reason.
 
    Not counted: anything that retries by itself (outages, throttling,
    server errors, books and sources on a backoff, writes still being tried
-   again, except the write worker fault above once it has lasted 30 minutes); the owner's own choices
+   again); the owner's own choices
    (preparation, writes or Automatic paused, Automatic suspended by the
    owner, consent not given, fields held by the owner); and review work (books and fields waiting for
    the owner's decision, including a field asked again because its value
    changed). The signed-in status and the endpoint below use the same rule.
+   The write worker fault above is the one exception: it retries by itself,
+   but once it has lasted 30 minutes it counts until a pass completes (#2711).
 
 2. **`GET /health/owner`.** Credential-free, exempt from the origin check
    like `/health/live` and `/health/ready`, not in the API schema. It

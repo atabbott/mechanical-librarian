@@ -1277,13 +1277,18 @@ class ContinuousGuardedApplication:
             self._last_failure = code
             self._announce("activity", None)
 
-    def _count_pass(self, unexpected: bool) -> None:
-        """Time a run of passes that fail unexpectedly; anything else ends it."""
-        if not unexpected:
+    def _count_pass(self, unexpected: bool, *, completed: bool = False) -> None:
+        """Time a run of passes that fail unexpectedly. An expected failure
+        ends a run not yet reported; only a completed pass clears a report."""
+        if completed:
             self._failing_since = None
             if self._writes_failing:
                 self._writes_failing = False
                 self._announce("activity", None)
+            return
+        if not unexpected:
+            if not self._writes_failing:
+                self._failing_since = None
             return
         now = self._monotonic()
         if self._failing_since is None:
@@ -2838,7 +2843,7 @@ class ContinuousGuardedApplication:
                     self._count_pass(_unexpected(error) is not None)
                 else:
                     reported = None
-                    self._count_pass(False)
+                    self._count_pass(False, completed=True)
                     # A completed poll recovers a transient worker/storage fault,
                     # not a rejected decision still pending behind the cursor.
                     self._set_last_failure(

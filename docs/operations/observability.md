@@ -147,7 +147,7 @@ failed pass left half done by the rules a start uses: a change claimed but not
 sent goes back to wait its turn, and one sent whose outcome was not recorded is
 read back from Audiobookshelf rather than sent again. A failure the worker does
 not expect logs `field_application_pass_failed` once, and again only if the
-next failure is of another kind. `field_application_pass_failed` also names a storage failure that counts, with the innermost unexpected exception type in `error`. After 30 minutes in which every pass failed this way and none completed, `/health/owner` answers `needs_owner` and Activity says writes are failing; the first pass that completes clears both. An Audiobookshelf outage does not count. Only a closing database ends the worker.
+next failure is of another kind. `field_application_pass_failed` also names a storage failure that counts, with the first unexpected exception type under the store's own errors in `error`. After 30 minutes in which every pass failed this way and none completed, `/health/owner` answers `needs_owner` and Activity says writes are failing; the first pass that completes clears both. An Audiobookshelf outage does not count. Only a closing database ends the worker.
 
 ## Log lines
 

@@ -533,7 +533,7 @@ def test_a_lock_that_clears_before_30_minutes_stays_quiet(
         with _held(effects, "BEGIN EXCLUSIVE"):
             service.wake()
             _until(lambda: service._failing_since == 1799.0)  # noqa: SLF001
-            # 30 minutes since the first fault began, not since this one.
+            # 30 minutes since this fault began, not since the first one.
             clock.now = 3598.0
             time.sleep(0.5)
             assert not service.writes_failing
@@ -624,6 +624,43 @@ def test_an_expected_failure_never_counts_and_ends_a_run(
         "RuntimeError",
         *logged,
     ]
+
+
+def test_a_report_stays_until_a_pass_completes(
+    effects: _EffectEnvironment,  # noqa: F811
+) -> None:
+    """An expected failure ends a run not yet reported, but only a completed
+    pass clears a report already made (#2711)."""
+    clock = _Clock()
+    raised: list[Exception] = []
+    failure: list[Exception] = []
+    cleanups = effects.repository.pending_field_effect_cleanups
+
+    def fail(limit: int) -> tuple[str, ...]:
+        if failure:
+            raised.append(failure[0])
+            raise failure[0]
+        return cleanups(limit)
+
+    service = _service(effects, clock)
+    with patch.object(effects.repository, "pending_field_effect_cleanups", fail):
+        try:
+            service.start()
+            failure.append(RuntimeError("unexpected"))
+            service.wake()
+            _until(lambda: service._failing_since == 0.0)  # noqa: SLF001
+            clock.now = 1800.0
+            _until(lambda: service.writes_failing)
+            expected = FieldEffectError("authority_binding")
+            failure[0] = expected
+            count = len(raised)
+            _until(lambda: raised[-1] is expected and len(raised) >= count + 3)
+            assert service.writes_failing
+            failure.clear()
+            _until(lambda: not service.writes_failing)
+            assert service._failing_since is None  # noqa: SLF001
+        finally:
+            service.begin_drain()
 
 
 def test_an_audiobookshelf_outage_never_counts(

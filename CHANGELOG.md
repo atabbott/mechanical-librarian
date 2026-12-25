@@ -2017,11 +2017,6 @@ brackets are GitHub issues.
   reached again. It is read back once Audiobookshelf answers, recorded as
   written when it landed, and never sent again, so you are not asked the same
   question about a value Audiobookshelf already holds (#2566).
-- [PLACEHOLDER] Writes that keep failing are now reported. After 30 minutes in
-  which the write worker could not complete a pass, such as while another
-  process holds the database, /health/owner answers needs_owner and Activity
-  says writes are failing. The first pass that completes clears both; shorter
-  faults and Audiobookshelf outages stay quiet (#2711).
 - Writes that keep failing are now reported. When the write worker's passes
   have failed for 30 minutes on a fault that is not an Audiobookshelf outage,
   such as a full or failing disk or a database another process keeps locked,
