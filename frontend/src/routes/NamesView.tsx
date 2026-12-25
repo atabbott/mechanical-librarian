@@ -10,10 +10,12 @@ import type {
   NameWork,
 } from '../api/http'
 import { Dropdown } from '../components/Dropdown'
+import { Isolates } from '../components/Isolates'
 import { LibraryViewSwitch } from '../components/LibraryViewSwitch'
 import { ListPager } from '../components/ListControls'
 import { SegmentedControl } from '../components/SegmentedControl'
 import { bookSearch } from '../coverDecision'
+import { isolated } from '../labels'
 import { boundedSearchName, workCount } from '../libraryWork'
 import { queryWorkClass, useRequiredQuery as useQuery, useRetainedQuery } from '../queryWork'
 import { routeFailureCopy } from '../routeFailure'
@@ -58,7 +60,7 @@ const copy = {
   same: 'Looks the same as another form',
   notListed: (n: number) =>
     n === 1 ? '1 more form is not listed' : `${number(n)} more forms are not listed`,
-  worksUnder: (form: string) => `Works under ${form}`,
+  worksUnder: (form: string) => `Works under ${isolated(form)}`,
   chooseGroup: 'Choose a group to see its forms.',
   chooseForm: 'Choose a form to see its works.',
   empty: 'No author or narrator appears under more than one form.',
@@ -107,7 +109,7 @@ function GroupRow({ group }: { group: NameGroup }) {
       <span className="names-row-forms">
         {group.forms.slice(0, 2).map((form) => (
           <span key={form.token} className="names-row-form">
-            {form.form}
+            <bdi>{form.form}</bdi>
           </span>
         ))}{' '}
         {more > 0 ? <span className="names-row-more">{copy.more(more)}</span> : null}
@@ -176,7 +178,9 @@ function FormWorks(props: {
       : work.authors
   return (
     <section ref={section} className="names-works" aria-labelledby={headingId}>
-      <h2 id={headingId}>{copy.worksUnder(props.form.form)}</h2>
+      <h2 id={headingId}>
+        <Isolates text={copy.worksUnder(props.form.form)} />
+      </h2>
       {read.isPending ? (
         <p role="status">{copy.loading}</p>
       ) : read.isError ? (
@@ -191,12 +195,14 @@ function FormWorks(props: {
               return (
                 <li key={work.work_id}>
                   <Link to="/library" search={workSearch(work)}>
-                    {work.title}
+                    <bdi>{work.title}</bdi>
                   </Link>
                   {authors.length ? (
                     <ul className="names-work-authors">
                       {authors.map((author, i) => (
-                        <li key={`${author}-${String(i)}`}>{author}</li>
+                        <li key={`${author}-${String(i)}`}>
+                          <bdi>{author}</bdi>
+                        </li>
                       ))}
                     </ul>
                   ) : null}
@@ -241,7 +247,9 @@ function GroupDetail(props: {
               aria-current={form.token === chosen?.token ? 'true' : undefined}
               onClick={() => props.onForm(form.token)}
             >
-              <span className="names-form-text">{form.form}</span>{' '}
+              <span className="names-form-text">
+                <bdi>{form.form}</bdi>
+              </span>{' '}
               <span className="names-form-works">{workCount(form.works)}</span>
               {form.composition_only ? (
                 <>

@@ -164,6 +164,7 @@ from mechanical_librarian.domain.proposal_set import (
 )
 from mechanical_librarian.domain.review_case import LEVEL_OFFER_SCHEMA, ReviewCase
 from mechanical_librarian.domain.reviewer_access import REVIEWER_ACCESS_SCHEMA
+from mechanical_librarian.domain.search_fold import search_fold
 from mechanical_librarian.domain.shadow_decision import (
     DECISION_POLICY_SHA256,
     DECISION_POLICY_VERSION,
@@ -410,7 +411,7 @@ _REPORT_BROWSE_FACTS_INSERT_SQL = (
 
 
 # The fold collapses each run of whitespace to one space and trims the ends,
-# as a typed search is (#2238), then applies `str.casefold`; both read the
+# as a typed search is (#2238), then applies `search_fold`; both read the
 # interpreter's Unicode database, so the facts are bound to the version they
 # were folded under. Open refuses any other version: a clean rebuild
 # re-derives them (#1199). The value flags are bound the same way to the rule
@@ -427,7 +428,7 @@ _BROWSE_FACT_IDENTITY_SQL = (
 def _review_casefold(value: object) -> str:
     if type(value) is not str:
         raise ValueError("review search value is invalid")
-    return " ".join(value.split()).casefold()
+    return search_fold(" ".join(value.split()))
 
 
 def _review_value_flags(target: object, providers: object) -> str:
@@ -2559,7 +2560,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 8
-DERIVED_VERSION = 33
+DERIVED_VERSION = 35
 
 
 def _whole(column: str, minimum: int) -> str:
