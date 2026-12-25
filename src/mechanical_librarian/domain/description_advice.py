@@ -216,9 +216,11 @@ _QUOTING = "'*`{|~\"("
 # runs straight on from it: a source may be HTML (`book</p>`) or have no
 # space before the next word (`book\u3078`).
 _SOURCE_ADDRESS_END = re.compile(r"""[<>"]|[^\x00-\x7f]""")
-_SCHEMES = re.compile(r"(?<![a-z0-9+.\-])[a-z][a-z0-9+.\-]*(?=://)")
+# A scheme, which starts at its first letter: a dot, dash or plus sign before
+# it is the sentence's.
+_SCHEMES = re.compile(r"(?<![a-z0-9+.\-])[+.\-]*+([a-z][a-z0-9+.\-]*)(?=://)")
 _BARE_SCHEMES = re.compile(
-    r"(?<![a-z0-9+.\-])(?:javascript|vbscript|data|file|mailto|tel|sms):"
+    r"(?<![a-z0-9+.\-])[+.\-]*+((?:javascript|vbscript|data|file|mailto|tel|sms):)"
 )
 _LINK_OPENINGS = ("](", "]:")
 # Four numbers that may be an IPv4 address with other text beside it.
@@ -289,11 +291,12 @@ _TAIL_ON = re.compile(
     r"|\.xn--[a-z0-9\-]*+(?=_)"
 )
 # One in ASCII with any other character after it, before NFKC joins the two:
-# some link finders end the address there, as in `example.comé1`. Read in a
-# rewrite only, since a browser reads the longer name.
+# some link finders end the address there, as in `example.comé1`, unless a
+# further label follows, as in `www.straße.de`. Read in a rewrite only, since a
+# browser reads the longer name.
 _ASCII_ON = re.compile(
-    r"[.\u3002\uff0e\uff61](?:xn--[a-z0-9\-]++|[a-z]{2,}+)(?=[^\x00-\x7f])",
-    re.IGNORECASE | re.ASCII,
+    r"[.\u3002\uff0e\uff61](?:[Xx][Nn]--[A-Za-z0-9\-]++|[A-Za-z]{2,}+)"
+    rf"(?=[^\x00-\x7f])(?![\w\-{_MARKS}]*+[.\u3002\uff0e\uff61][^\W\d_]{{2}})"
 )
 
 
@@ -359,6 +362,13 @@ def _signs_parted(text: str, *, by_letter_style: bool) -> str:
             style, was_digit = this_style or "letters", digit
         parted.append(character)
     return "".join(parted)
+
+
+def _cut_readings(text: str) -> tuple[str, str]:
+    """A rewrite's readings that end a name early, where some link finders do.
+    A source is not read so: its longer name does not hold the shorter."""
+    cut = _signs_parted(text, by_letter_style=True)
+    return cut, _ASCII_ON.sub(r"\g<0> ", cut)
 
 
 def _parted(shown: str, *, as_source: bool) -> str:
@@ -492,7 +502,7 @@ def _word_addresses(
     whole: int | None = None
     scheme = _SCHEMES.search(word)
     if scheme is not None:
-        whole = scheme.start()
+        whole = scheme.start(1)
     runs = list(_RUNS.finditer(word))
     # An email address is a name that starts right after an `@`, with the
     # local part read back from the `@` over atext; the `@` before it stops
@@ -580,7 +590,7 @@ def _source_forms(address: str) -> set[str]:
     scheme on, as a link the source passes on."""
     forms = {address}
     for inner in islice(_SCHEMES.finditer(address, 1), _INNER_ADDRESSES):
-        forms.add(address[inner.start() :])
+        forms.add(address[inner.start(1) :])
     path = address.find("/", address.find("://") + 3 if "://" in address else 0)
     if path != -1:
         end = _SOURCE_ADDRESS_END.search(address, path)
@@ -603,10 +613,7 @@ def _addresses(text: str, *, as_source: bool = False) -> set[str]:
         for reading in {
             stated,
             _signs_parted(stated, by_letter_style=False),
-            # A source's name is not cut inside its letters.
-            stated
-            if as_source
-            else _ASCII_ON.sub(r"\g<0> ", _signs_parted(stated, by_letter_style=True)),
+            *(() if as_source else _cut_readings(stated)),
         }
         for decoded in (False, True)
     }
