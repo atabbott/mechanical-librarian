@@ -390,6 +390,73 @@ def test_a_row_the_union_cannot_read_refuses_every_page(
         )
 
 
+def _jsonb_damaged_past(
+    connection: sqlite3.Connection, document: str, last: str
+) -> bytes:
+    """``document`` as JSONB with the element holding ``last`` made unreadable.
+
+    SQLite reads a BLOB as JSONB and walks only the path it is asked for, so
+    every path but the one reaching ``last`` still reads.
+    """
+    encoded = bytearray(
+        connection.execute("SELECT jsonb(?)", (document,)).fetchone()[0]
+    )
+    at = bytes(encoded).rindex(last.encode()) - 1
+    encoded[at] = 0xFF
+    return bytes(encoded)
+
+
+@pytest.mark.skipif(
+    sqlite3.sqlite_version_info < (3, 45), reason="SQLite reads JSONB from 3.45"
+)
+@pytest.mark.parametrize(
+    ("table", "document", "last"),
+    (
+        (
+            "metadata_reports",
+            json.dumps(
+                {
+                    "target": {
+                        "connection": "primary",
+                        "library": "books",
+                        "item": "planted-item",
+                        "fields": [{"value": "Planted title"}],
+                    }
+                }
+            ),
+            "Planted title",
+        ),
+        (
+            "owner_authored_descriptions",
+            json.dumps({"occurred_at": SEED_NOW + 60, "origin": "planted-origin"}),
+            "planted-origin",
+        ),
+    ),
+)
+def test_a_binary_document_unreadable_at_one_path_refuses_every_page(
+    planted: _Ledger, table: str, document: str, last: str
+) -> None:
+    """Each path the union reads is read, not one standing for all."""
+    connection = planted.canonical._field_effect_activity._connection
+    damaged = _jsonb_damaged_past(connection, document, last)
+    # The path before the damaged element still reads.
+    readable = "$.target.connection" if table == "metadata_reports" else "$.occurred_at"
+    assert connection.execute(
+        "SELECT json_extract(?,?) IS NOT NULL", (damaged, readable)
+    ).fetchone() == (1,)
+
+    def change(raw: sqlite3.Connection) -> None:
+        raw.execute("PRAGMA ignore_check_constraints=ON")
+        assert raw.execute(f"UPDATE {table} SET document=?", (damaged,)).rowcount
+
+    _bypassing_triggers(planted.path, change)
+    for predicate, parameters in PREDICATES:
+        refused = _outcome(partial(_union_keys, connection, predicate, parameters))
+        assert isinstance(refused, tuple) and refused[0] is sqlite3.OperationalError
+        assert _outcome(partial(_keys, connection, predicate, parameters)) == refused
+        assert _page(planted, predicate, parameters, 2, 5) == refused
+
+
 @pytest.mark.parametrize(
     ("damage", "refused"),
     (
@@ -412,6 +479,14 @@ def test_a_row_the_union_cannot_read_refuses_every_page(
         (
             "UPDATE field_effect_events SET occurred_at='soon',document='{damaged' "
             "WHERE sequence=1",
+            False,
+        ),
+        # A plan's latest event is its highest sequence in SQLite's order,
+        # whatever the sequence's type: text and BLOB above every number.
+        ("UPDATE field_effect_events SET sequence='late' WHERE sequence=1", False),
+        ("UPDATE field_effect_events SET sequence=x'01' WHERE sequence=2", False),
+        (
+            "UPDATE field_effect_events SET sequence=sequence+0.5 WHERE sequence=1",
             False,
         ),
     ),

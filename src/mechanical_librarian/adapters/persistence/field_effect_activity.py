@@ -1375,10 +1375,17 @@ def _read_with(read: str, value: str) -> str:
 # first: (plan, sequence) is unique, so its latest event is exactly the row
 # of the plan's highest sequence. The whole union reads every row's columns,
 # so a document it cannot read refuses the ledger wherever its row falls; an
-# arm whose columns read such a document evaluates the same read in its
-# time and its type, which every key reads, and so refuses the same rows.
+# arm whose columns read such a document evaluates the same reads in its
+# time, which every key reads, and in its type where a type predicate could
+# be tested first, and so refuses the same rows.
+# A report document is read at each path the arms read: SQLite reads a BLOB
+# document as JSONB and walks only the path it is asked for.
+_REPORT_READ = "+".join(
+    f"(json_extract(report.document,'$.target.{path}') IS NULL)"
+    for path in ("connection", "library", "item", "fields[0].value")
+)
 _ATTEMPT_READ = (
-    "(json_extract(report.document,'$.target.connection') IS NULL)+(json_object("
+    _REPORT_READ + "+(json_object("
     "'attempt_id',attempt.attempt_id,'engine',attempt.engine,'model',attempt.model,"
     "'state',attempt.state,'failure',attempt.failure,'updated_at',attempt.updated_at)"
     " IS NULL)"
@@ -1395,7 +1402,9 @@ _IMPORT_READ = (
     "json_object('kind',event.kind,'import_id',event.import_id,'rows',held.row_count,"
     "'linked',held.will_link,'affected',event.affected)"
 )
-_DESCRIPTION_REPORT_READ = "json_extract(report.document,'$.target.connection')"
+_DESCRIPTION_READ = (
+    _REPORT_READ + "+(json_extract(decision.document,'$.origin') IS NULL)"
+)
 _ACTIVITY_SINGLE_KEYS = (
     (
         "field_effect",
@@ -1499,7 +1508,7 @@ _ACTIVITY_RANKED_KEYS = (
         "description_decision",
         f"""
             SELECT decision.decision_id AS event_id,
-                   {_read_with(_DESCRIPTION_REPORT_READ, "json_extract(decision.document,'$.occurred_at')")} AS occurred_at,
+                   {_read_with(_DESCRIPTION_READ, "json_extract(decision.document,'$.occurred_at')")} AS occurred_at,
                    CASE json_extract(decision.document,'$.origin') WHEN 'human' THEN 'review' ELSE 'metadata' END AS event_type,
                    0 AS source_tiebreak
               FROM owner_authored_descriptions decision
@@ -1509,7 +1518,7 @@ _ACTIVITY_RANKED_KEYS = (
                     WHERE question.decision_id=decision.decision_id AND question.carried_from IS NOT NULL)
             UNION ALL
             SELECT decision.decision_id,
-                   {_read_with(_DESCRIPTION_REPORT_READ, "json_extract(decision.document,'$.occurred_at')")},
+                   {_read_with(_DESCRIPTION_READ, "json_extract(decision.document,'$.occurred_at')")},
                    CASE json_extract(decision.document,'$.origin') WHEN 'human' THEN 'review' ELSE 'metadata' END, 0
               FROM automatic_description_decisions decision
               JOIN description_advice_candidates candidate ON candidate.candidate_id=decision.candidate_id
@@ -6459,7 +6468,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ) -> tuple[list[tuple[Any, ...]], int, int, int, int | None]:
         """Select one non-search page with its total and oldest included time.
 
-        One pass over the numbered keys finds the count, the oldest time and
+        One window over the ordered keys finds the count, the oldest time and
         the page's identities. An out-of-range page is a rare second pass:
         only the total says which page is the last.
         """
