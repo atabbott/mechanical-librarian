@@ -349,6 +349,11 @@ PINS: tuple[tuple[str, str, str], ...] = (
     ),
     ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA", "cold-start-report-v10"),
     (
+        "scripts.settled_library_report",
+        "SETTLED_LIBRARY_REPORT_SCHEMA",
+        "settled-library-report-v1",
+    ),
+    (
         "scripts.qualify_exact_artifact",
         "EXACT_ARTIFACT_EVIDENCE_SCHEMA",
         "exact-artifact-evidence-v4",

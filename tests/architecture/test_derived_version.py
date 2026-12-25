@@ -186,6 +186,7 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
         ("mechanical_librarian.adapters.persistence.catalogue", "CATALOGUE_SCHEMA"),
         (_APPLICATION + "operations", "OPERATIONAL_STATUS_SCHEMA"),
         ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA"),
+        ("scripts.settled_library_report", "SETTLED_LIBRARY_REPORT_SCHEMA"),
         ("scripts.qualify_exact_artifact", "EXACT_ARTIFACT_EVIDENCE_SCHEMA"),
         ("scripts.recoverability_evaluator", "INPUT_SCHEMA"),
         ("scripts.recoverability_evaluator", "OUTPUT_SCHEMA"),

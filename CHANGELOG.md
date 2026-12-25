@@ -1089,6 +1089,12 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- Tooling: a read-only workbench script says whether a copied install has
+  finished its work and whether anything waits for you. It also counts, per
+  library and medium, the questions asked per 100 books, the automatic
+  decisions by what they did, the abstentions, the extraction failures and how
+  each provider's lookups ended. Rebuild checks saves it as
+  `settled-library-report.json` (#2340).
 - Import identifiers in Settings, Libraries now works when the workspace is
   opened over plain HTTP at a network address. There, in every browser,
   Preview always ended with "This page couldn't be shown. Try again." The
