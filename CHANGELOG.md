@@ -1639,6 +1639,17 @@ brackets are GitHub issues.
   given to one of them. Inventaire doesn't say which series the number counts
   in, so the number is left out and no series is proposed from it. The names
   still help to match the book (#2530).
+- One Audiobookshelf item whose details hold broken text, such as half of an
+  emoji, no longer stops the scan of its whole library. Its broken values are
+  left out, and only an item whose authors can't be read is recorded as
+  unreadable. A field that now holds a value Mechanical Librarian can't write
+  is treated as changed, instead of as a write with an unknown outcome (#2582).
+- A redirect to an address that can't be used is now an ordinary failed answer
+  from a source, a reviewer or Audiobookshelf, and a source that gave one is
+  tried again. Until now it ended in an unexpected error (#2583).
+- An OpenAI, Anthropic or OpenRouter reply that is nested too deeply, has a
+  part of no named type or holds broken text is recorded as a reply that could
+  not be used, instead of as a fault or an unavailable reviewer (#2584).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

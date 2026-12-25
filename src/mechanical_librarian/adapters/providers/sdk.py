@@ -600,7 +600,9 @@ class BoundedProviderSession:
                     retryable=True,
                 ) from None
             raise ProviderFailure(ProviderStatus.UNAVAILABLE) from None
-        except (OSError, ValueError):
+        except (httpx.InvalidURL, OSError, ValueError):
+            # `InvalidURL` is a redirect that names no address (#2583); httpx
+            # keeps it outside `HTTPError`.
             raise ProviderFailure(ProviderStatus.UNAVAILABLE) from None
         value = read(payload)
         if self._responses is not None:

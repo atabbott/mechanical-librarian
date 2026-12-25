@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, TypeGuard, cast
 from urllib.parse import quote
 
 import httpx
@@ -134,7 +134,7 @@ class AudiobookshelfCatalogueReader:
                     # A row with no item identity names nothing to record, so
                     # it stays a condition of the whole list (#2013).
                     if any(
-                        type(row) is not dict or type(row.get("id")) is not str
+                        type(row) is not dict or not _is_text(row.get("id"))
                         for row in rows
                     ):
                         raise CatalogueLibraryError("response_unreadable")
@@ -157,7 +157,7 @@ class AudiobookshelfCatalogueReader:
             # httpx keeps certificate verification enabled in the configured
             # target client.  Classifying the outcome must not weaken it.
             raise TargetConnectionError(target_connection_code(error)) from None
-        except (httpx.HTTPError, OSError):
+        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError, OSError):
             raise TargetConnectionError("unavailable") from None
 
     def _read_item(
@@ -572,8 +572,17 @@ def _source_fingerprint(
                     **({} if companion is None else {"companion": companion}),
                 },
             }
-        ).encode("utf-8")
+            # Half of a surrogate pair in one value still moves the fingerprint,
+            # and no longer stops the library (#2582).
+        ).encode("utf-8", "surrogatepass")
     ).hexdigest()
+
+
+def _is_text(value: object) -> TypeGuard[str]:
+    """Whether a value is text a store can keep: no half of a surrogate pair."""
+    return type(value) is str and not any(
+        "\ud800" <= character <= "\udfff" for character in value
+    )
 
 
 def _author_names(metadata: dict[str, Any]) -> tuple[str, ...] | None:
@@ -589,7 +598,7 @@ def _author_names(metadata: dict[str, Any]) -> tuple[str, ...] | None:
         else None
         for value in authors
     )
-    if any(type(value) is not str or not 1 <= len(value) <= 256 for value in names):
+    if any(not _is_text(value) or not 1 <= len(value) <= 256 for value in names):
         return None
     return cast("tuple[str, ...]", names)
 

@@ -33,6 +33,7 @@ from mechanical_librarian.application.field_effects import (
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.domain.field_effect import (
     LIST_DESTINATIONS,
+    FieldEffectError,
     FieldEffectPlan,
     field_value_version,
 )
@@ -94,7 +95,7 @@ class AudiobookshelfFieldEffectCapabilities:
         with client:
             try:
                 me = _json_response(client, "GET", self._endpoint + "/api/me", None, self._maximum_response_bytes)
-            except (httpx.HTTPError, OSError, ValueError):
+            except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
                 return self._result(plan.destination, "connection_unavailable", False, False)
             user = me.get("user", me) if type(me) is dict else None
             permissions = user.get("permissions") if type(user) is dict else None
@@ -112,7 +113,7 @@ class AudiobookshelfFieldEffectCapabilities:
             except _ResponseStatusError as error:
                 refused = 400 <= error.status < 500 and error.status not in {408, 429}
                 return self._result(plan.destination, "connection_unavailable", False, False, reached=usable and refused)
-            except (httpx.HTTPError, OSError, ValueError):
+            except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
                 return self._result(plan.destination, "connection_unavailable", False, False)
         item_matches = type(detail) is dict and detail.get("id") == plan.work_id and detail.get("libraryId") == self._library_id and detail.get("mediaType") == "book"
         update = type(permissions) is dict and permissions.get("update") is True
@@ -186,7 +187,7 @@ class AudiobookshelfFieldEffectTarget:
             and not carries_markup(shown)
             and decoded_description(shown) == shown
         )
-        return TargetObservation(value, field_value_version(plan.destination, value), subtitle, landed)
+        return TargetObservation(value, _observed_version(plan.destination, value), subtitle, landed)
 
     def read_cover_bytes(self, plan: FieldEffectPlan) -> bytes | None:
         """Read the exact pre-write cover for private recovery composition."""
@@ -271,7 +272,7 @@ class AudiobookshelfFieldEffectTarget:
             return TargetEffectResult(
                 "ambiguous", "connection", "connection_unavailable"
             )
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             return TargetEffectResult(
                 "ambiguous", "destination", "unexpected_effect_behavior"
             )
@@ -317,7 +318,7 @@ class AudiobookshelfFieldEffectTarget:
             raise TargetServiceUnavailable(
                 "connection", "connection_unavailable"
             ) from error
-        except httpx.HTTPError as error:
+        except (httpx.HTTPError, httpx.InvalidURL) as error:
             raise TargetServiceUnavailable(
                 "destination", "unexpected_effect_behavior"
             ) from error
@@ -337,7 +338,7 @@ class AudiobookshelfFieldEffectTarget:
                 raise TargetServiceUnavailable(
                     "connection", "connection_unavailable"
                 ) from error
-            except httpx.HTTPError as error:
+            except (httpx.HTTPError, httpx.InvalidURL) as error:
                 raise TargetServiceUnavailable(
                     "destination", "unexpected_effect_behavior"
                 ) from error
@@ -406,6 +407,19 @@ class AudiobookshelfFieldEffectTarget:
             visible = visible_stored_description(value)
             return visible if type(visible) is str else value
         return value
+
+
+def _observed_version(destination: str, value: object) -> str:
+    """The version of what the item holds now, or one that matches no plan.
+
+    The service can hold a value no plan carries, such as one past the write
+    bound or text with half of a surrogate pair. Nothing was sent, so it reads
+    as a changed value instead of an unknown outcome (#2582).
+    """
+    try:
+        return field_value_version(destination, value)
+    except (FieldEffectError, UnicodeEncodeError):
+        return ""
 
 
 def _bytes_response(client: httpx.Client, url: str, params: dict[str, str], maximum: int) -> tuple[int, dict[str, str], bytes]:
