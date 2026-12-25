@@ -229,10 +229,16 @@ class _LinuxDatabaseBinding:
         # belongs to, for the next opted-in open to roll back.
         self.keep_journal = False
         # On the root binding: the committed state a full consistency check
-        # passed at, moved on by this process's own commits alone, and when
-        # that check started (#2654). None whenever that is not proved, and
-        # the next write then checks in full. `_checking` is the check that
-        # started last and has not finished: only that one may be kept.
+        # passed at, moved on over this process's own commits, and when that
+        # check started (#2654). No other SQLite commit moves it on. An edit in
+        # place that another program makes outside SQLite can show by its new
+        # time stamp alone. So one made during our commit (its stamp is taken
+        # as the commit's), one made through a memory map onto an already dirty
+        # page (it gets none) and one whose stamp is put back are not seen
+        # until the next full check, at most 15 minutes later. None whenever no
+        # check answers, and the next write then checks in full. `_checking` is
+        # the check that started last and has not finished: only that one may
+        # be kept.
         self._checked: tuple[DatabaseState, float] | None = None
         self._checking: tuple[DatabaseState, float] | None = None
         self._check_lock = threading.Lock()
@@ -486,7 +492,8 @@ class _LinuxDatabaseBinding:
         `before` is the state the commit was made on. `alone` says that no
         other connection has committed since that state was read. It is asked
         after the new state is read, so another program's commit is never
-        taken as part of this one. The check keeps its own start time.
+        taken as part of this one. Bytes written into the file outside SQLite
+        since `before` are. The check keeps its own start time.
         """
         after = self.committed_state()
         if after is None or after == before or not alone():

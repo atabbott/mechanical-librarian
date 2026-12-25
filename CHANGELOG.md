@@ -2561,11 +2561,11 @@ brackets are GitHub issues.
   over 10,000 waiting changes after a start fell from about 138 to 103 seconds
   of processor time, a quarter less. Every answer is the same (#2829).
 - On a large library, changes reach Audiobookshelf sooner. Mechanical
-  Librarian read its whole database twice before each write, about 2.5 seconds
-  at 1.75 GB. It now reads it before the first write after a start, after
-  another program changes the file, and when the last check is 15 minutes old.
-  A disk that fails without an error can go unnoticed for up to 15 minutes
-  (#2654).
+  Librarian read its whole database twice before each write. It now reads it
+  before the first write after a start, when another program's change shows,
+  and when the last check is 15 minutes old. For that long it can miss damage
+  from a silently failing disk, or from a program that writes into the file
+  during a save (#2654).
 
 ## 0.29.2 — Delivery reliability and hygiene
 

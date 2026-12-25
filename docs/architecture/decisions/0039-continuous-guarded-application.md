@@ -416,17 +416,18 @@ retain their fresh checks" (#2654). Confirmation and the permission disclosure
 still run the full check each time.
 
 A write needs a full check that passed, started less than 15 minutes ago, and
-since which only the server's own saves have changed the database file. When
-that cannot be shown, the write runs the full check first. So it runs before
-the first write after a start, after another program's change to the file, and
-after a save the server did not follow. Both runs of the guards still ask for
-backup readiness, in the same place as before. The second takes the first's
-answer, so a write runs the full check at most once unless the file is touched
-in between or those 15 minutes end in between.
+since which the database file shows only the server's own saves. When that
+cannot be shown, the write runs the full check first. So it runs before the
+first write after a start, after a change by another program that the server
+can see, and after a save the server did not follow. Both runs of the guards
+still ask for backup readiness, in the same place as before. The second takes
+the first's answer, so a write runs the full check at most once unless the file
+is touched in between or those 15 minutes end in between.
 
 The server knows the file by its change counter, device, inode, size and
-modification time. Each save moves the expected state on by its own commit
-alone; any other difference costs one full check.
+modification time. Each save it follows moves the expected state on to the file
+as it is when the save ends. Any other difference in these facts costs one full
+check.
 
 The check reads the whole database, and ran twice before each write: about 2.5
 seconds at 1.75 GB. The owner chose "When touched, or every 15 min". The card
@@ -434,3 +435,19 @@ said: "Writes go out without delay; a silently failing disk could go unnoticed
 for 15 minutes." and "A file changed by another program still stops the very
 next write." So damage that leaves no trace on the file can go unnoticed for
 up to 15 minutes. Before, the next write found it.
+
+The card's last sentence does not hold for every change. A change that another
+program makes through SQLite is always seen. Bytes that another program writes
+into the file in any other way can show by their new time stamp alone. They are
+not seen when:
+
+- it writes them while the server is saving: their new time stamp is taken as
+  the save's;
+- it writes them through a memory map onto a page already marked changed: they
+  get no new time stamp; or
+- it puts the old time stamp back.
+
+Until the next full check, writes can then go out on a damaged database. That
+check finds the damage, at most 15 minutes later: no write goes out on a check
+that is 15 minutes old. The owner was told of the first case on 2026-12-25,
+after choosing. The choice stands unless the owner says otherwise.

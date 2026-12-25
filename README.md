@@ -49,8 +49,9 @@ What works today:
   Mechanical Librarian records every outcome in History.
 - Writes to Audiobookshelf. Before each write, Mechanical Librarian checks
   that the planned change still matches the library. It checks its whole
-  database for damage before the first write after a start, when another
-  program has changed the file, and when the last check is 15 minutes old.
+  database for damage before the first write after a start, when it sees that
+  another program has changed the file, and when the last check is 15 minutes
+  old.
 - An optional AI cover reviewer and optional description advice, from an
   Anthropic, OpenAI or OpenRouter model. Reviewers are advisory only and never
   receive library credentials.
