@@ -1904,7 +1904,9 @@ link as a plain `GET`, and the two pages without a form.
 
 ## Amendment: a value changed in Audiobookshelf holds its field (#2367, ADR-0085 Amendment 7)
 
-- Status: proposed (awaiting the owner's answer).
+- Status: accepted (accepted by the owner on 2026-12-24; the clause on the
+  `field_effect_no_changes` index, added after review, was accepted by a
+  decision card on 2026-12-25).
 
 It amends "One record of the owner's answer" ("every automatic path reads
 it"), the ledger classification, Attention and its table of situations.
