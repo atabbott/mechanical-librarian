@@ -108,6 +108,17 @@ def test_an_isbn_election_elects_the_form_with_the_article():
     assert "Example Title" not in {value.value.value for value in result.alternatives}
 
 
+def test_the_packages_own_article_does_not_dissent_from_an_isbn_election():
+    # The package's title is what the election corrects, so only a source or
+    # the book's opening pages can state a second article.
+    result = _isbn_title("A Example Title", ("The Example Title",))
+
+    assert (ProposalOutcome.PROPOSE_CHANGE, (EVIDENCE_LED_TITLE_REASON,)) == (
+        result.outcome,
+        result.reasons,
+    )
+
+
 @pytest.mark.parametrize(
     "other",
     (
@@ -129,21 +140,26 @@ def test_a_title_differing_in_anything_else_still_conflicts(other):
     assert other in {value.value.value for value in result.alternatives}
 
 
-def test_the_bare_form_is_never_offered_as_a_replacement_for_the_article():
+@pytest.mark.parametrize(
+    ("current", "bare"),
+    (("The Plain Work", "Plain Work"), ("An Island Work", "Island Work")),
+    ids=("the", "an"),
+)
+def test_the_bare_form_is_never_offered_as_a_replacement_for_the_article(current, bare):
     # Only the current title carries the article: the bare provider form names
     # the same title and preserves it.
     result = _title_result(
-        current="The Plain Work",
-        local="Plain Work",
+        current=current,
+        local=bare,
         providers=(
-            consensus_provider_title("open_library", "Plain Work"),
-            consensus_provider_title("hardcover", "Plain Work"),
+            consensus_provider_title("open_library", bare),
+            consensus_provider_title("hardcover", bare),
         ),
     )
 
     assert ProposalOutcome.KEEP is result.outcome
     (kept,) = result.alternatives
-    assert ("The Plain Work", ProposalAssessment.PRESERVES_TARGET) == (
+    assert (current, ProposalAssessment.PRESERVES_TARGET) == (
         kept.value.value,
         kept.assessment,
     )

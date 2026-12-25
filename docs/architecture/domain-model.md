@@ -2,7 +2,9 @@
 
 The domain layer (`src/mechanical_librarian/domain/`) holds the records the
 product reasons about and the pure rules over them. It performs no I/O. This
-page names each record, what it binds and what it may never do. Field-level
+page names the main records, what each binds and what it may never do. The
+catalogue entry, the cover consideration and the batch manifest are defined in
+the application layer (`src/mechanical_librarian/application/`). Field-level
 rules live in the operations guides it links to; the order the records are
 produced in is in the [architecture overview](overview.md#data-flow).
 
@@ -10,10 +12,12 @@ The evidence and decision records follow these rules:
 
 - **Closed vocabularies.** Every state, outcome, reason and kind is a fixed
   enumeration. An unknown value is refused, never mapped to a default.
-- **Content-addressed identity.** A report, ProposalSet, case or decision ID
-  is a digest of its canonical JSON (compact, key-sorted UTF-8). Replaying
-  the same inputs gives the same bytes and the same ID, so there is no
-  separate idempotency mechanism.
+- **Content-addressed identity.** A report, ProposalSet or case ID is a
+  digest of its canonical JSON (compact, key-sorted UTF-8). Replaying the
+  same inputs gives the same bytes and the same ID, so these records need no
+  separate idempotency mechanism. A decision's ID is also a digest, but it
+  covers the time the decision was made, so each decision carries its own
+  idempotency digest, which recognises a repeat.
 - **Immutable records, small mutable state.** Reports, ProposalSets, cases and
   decisions never change. Mutable state is limited to current pointers,
   settings and policy, preparation progress, field-effect operations and
@@ -78,14 +82,16 @@ What each media pass admits is in
 [opening audio evidence](../product/opening-audio-evidence.md).
 
 **Provider observations.** Each enabled provider contributes one aggregate
-observation built from its lanes (ISBN family, ASIN or work). A lane ends in
-one closed status: `disabled`, `insufficient_input`, `candidates`,
-`no_match`, `authentication`, `authorization`, `rate_limited`, `unavailable`,
-`incomplete`, `malformed`, `oversized`, `candidate_limit_exceeded`,
-`query_limit_exceeded` or `not_needed`. Candidates keep a provider-local work identity
-separate from their edition identity. Their claims record `agreement`,
-`disagreement`, `incompatible` or `not_comparable` against local claims, with
-a named comparison method. Extra provider facts are limited to the closed
+observation built from its lanes: ISBN family, ASIN, work, an owner link's
+record (`link`) or a carried record (`record`), as
+[owner links](provider-egress.md#owner-links) describes. A lane ends in one
+closed status: `disabled`, `insufficient_input`, `candidates`, `no_match`,
+`authentication`, `authorization`, `rate_limited`, `unavailable`, `incomplete`,
+`malformed`, `oversized`, `candidate_limit_exceeded`, `query_limit_exceeded` or
+`not_needed`. Candidates keep a provider-local work identity separate from
+their edition identity. Their claims record `agreement`, `disagreement`,
+`incompatible` or `not_comparable` against local claims, with a named
+comparison method. Extra provider facts are limited to the closed
 `ProviderEvidenceKind` list. No candidate is a winner, and lanes of one
 provider that reach the same work count as one source, never as independent
 corroboration.
@@ -206,11 +212,11 @@ pinned
 
 ### Policy and automatic decisions
 
-A `MetadataPolicyProfile` states the owner's intent per field: an option and
-a destination (Automatic, Ask me or Ignore). It evaluates nothing and grants
-nothing by itself. Activating a draft is atomic and retires the current
-cohort, so older proposals become stale
-([ADR-0034](decisions/0034-atomic-policy-generation-cutover.md)).
+A `MetadataPolicyProfile` states the owner's intent per field: an option and a
+destination (Automatic, Ask me, Ignore, or `unsupported`, the built-in
+destination of `explicit`). It evaluates nothing and grants nothing by itself.
+Activating a draft is atomic and retires the current cohort, so older proposals
+become stale ([ADR-0034](decisions/0034-atomic-policy-generation-cutover.md)).
 
 An `AutomaticDecision` is decision-only: it records a candidate for one
 field, bound to the qualification that allowed that exact option
@@ -265,19 +271,41 @@ A `FieldEffectOperation` moves through a closed state machine:
 | `applying` | `verified`, `reconciling`, `retryable`, `stale` |
 | `reconciling` | `verified`, `retryable`, `stale` |
 | `retryable` | `claimed`; `verified` when a pre-read shows the value already landed; `superseded` when authority or consent is withdrawn; `stale`; `abandoned`; `reconciling` (`restart_readback`) when a regeneration keeps a sent write for read-back |
-| `stale` | `superseded`, only for a plan staled by an unavailable connection; `reconciling` (`restart_readback`) when a regeneration keeps such a plan, sent, for read-back |
+| `stale` | `superseded`, only for a plan staled by an unavailable connection; `reconciling` (`restart_readback`) when a regeneration keeps such a plan, sent, for read-back, or when an activation or preparation retires or displaces its case after its request may have been sent |
 
-`verified`, `superseded` and `abandoned` are terminal. `stale` is terminal
-too, except that a plan staled by an unavailable connection becomes
+In this table `verified`, `superseded` and `abandoned` are terminal. `stale`
+is terminal too, except that a plan staled by an unavailable connection becomes
 `superseded` if its authority or consent is withdrawn, or `reconciling` when a
-regeneration keeps it, sent, for read-back. Such a plan is planned
-again after a healthy probe, at most three times per decision. A plan kept for
-read-back is reconciled with its authority withdrawn: its read alone decides
-it, and a lost connection keeps it waiting, unread, with no attempt limit
-([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-a-write-of-unknown-outcome-is-read-back-after-the-run-2200)). An operation
-makes at most three attempts. Each transition is recorded as an append-only
-event that Activity reads. The guards each claim rechecks are in
-[security](security.md#consent-and-guarded-effects); rationale is in
+regeneration keeps it, sent, for read-back. An activation or preparation that
+retires or displaces its case also moves it to `reconciling` instead of
+`superseded` once its history reached `applying`, so a request that may have
+reached Audiobookshelf is read back before anything else writes the field
+(#2566). The store also puts some ended
+plans back to work outside the table, and each meets every guard again before
+anything is sent:
+
+- A plan staled by an unavailable connection returns to `planned` or
+  `retryable` after a healthy probe, at most three times per decision.
+- Any other write that stopped as `stale` with `authority`, `backup`,
+  `capability`, `circuit_open`, `connection_exhausted` or `retry_exhausted`
+  returns to `retryable` for one more send per round, while its decision and
+  case are current. After 12 stops it waits for the owner. A cover is not tried
+  again in this way. The waits between rounds, and what the owner can then do,
+  are in
+  [ADR-0039](decisions/0039-continuous-guarded-application.md#writes-that-stopped).
+- A `superseded` or `abandoned` plan of an automatic decision returns to
+  `planned` when that decision is planned again with current authority, unless
+  a request of the plan may have been sent or one of its cleanups is still
+  pending.
+
+A plan kept for read-back is reconciled with its authority withdrawn: its read
+alone decides it, and a lost connection keeps it waiting, unread, with no
+attempt limit
+([ADR-0108](decisions/0108-ledger-and-derived-state.md#amendment-a-write-of-unknown-outcome-is-read-back-after-the-run-2200)).
+An operation makes at most three attempts before it first stops. Each
+transition is recorded as an append-only event that Activity reads. The guards
+each claim rechecks are in [security](security.md#consent-and-guarded-effects);
+rationale is in
 [ADR-0037](decisions/0037-origin-neutral-guarded-field-effects.md) and
 [ADR-0071](decisions/0071-book-media-guarded-application.md).
 
