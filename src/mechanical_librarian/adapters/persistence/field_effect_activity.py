@@ -1484,13 +1484,16 @@ _ACTIVITY_SINGLE_KEYS = (
              WHERE {_COVER_SAFEGUARD_UNCHOSEN}
                AND NOT {_COVER_SAFEGUARD_UNASKED}""",
     ),
+    # The owner's cover choices share their kind with the events above; their
+    # ids have another prefix. CROSS JOIN keeps SQLite from reading every
+    # decision to find them.
     (
         "cover_safeguard",
         """
             SELECT selection.selection_id, decision.occurred_at,
                    selection.selection_id, 'review'
               FROM owner_cover_selections selection
-              JOIN human_decisions decision ON decision.decision_id=selection.decision_id
+        CROSS JOIN human_decisions decision ON decision.decision_id=selection.decision_id
              WHERE decision.carried_from IS NULL""",
     ),
     (
