@@ -633,10 +633,12 @@ seven days of being prepared
 ([ADR-0102](../architecture/decisions/0102-search-every-finished-book-again.md)).
 A search whose proposals equal the current ones keeps the case, its answers
 and its report; one whose proposals differ is prepared again.
-A search in which a provider could not answer, as
-[provider recovery](provider-recovery.md) counts it, never replaces a report
-in which every provider answered, or its case, and is tried again within the
-week. A search that now identifies nothing does not take a case away. If the
+Providers are compared
+[query by query](../architecture/decisions/0102-search-every-finished-book-again.md#amendment-a-failed-search-is-compared-source-by-source-2357).
+If one that answered in the kept report fails by
+[provider recovery](provider-recovery.md)'s count or answers unreadably, the
+search keeps that report and case and retries within the week.
+A search that now identifies nothing does not take a case away. If the
 owner changed the book link while a search was queued, the book is prepared
 afresh. Hardcover, Open Library and Inventaire read a matched record their
 search dropped on a `record` lane, kept only if it still matches exactly

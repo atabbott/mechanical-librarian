@@ -1099,6 +1099,11 @@ brackets are GitHub issues.
   make a choice, not a decision. A work is an entry in your library, and a
   book is the published book it is matched to. Messages spell out `cannot`
   and `could not` (#2424).
+- When a source could not answer as a book was searched again, Automatic could
+  write a field that source disagreed on, and questions you had answered were
+  asked again. This happened if another source had already failed at the
+  earlier search. Such a search now changes nothing and is tried again within
+  the week (#2357).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).

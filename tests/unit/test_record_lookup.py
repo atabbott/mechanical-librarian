@@ -28,7 +28,7 @@ from mechanical_librarian.adapters.persistence.owner_links import (
 )
 from mechanical_librarian.adapters.persistence.review_preparation import (
     SQLiteReviewPreparationRepository,
-    _report_failed,
+    _newly_failed,
 )
 from mechanical_librarian.adapters.providers.hardcover_metadata import (
     HardcoverMetadataProvider,
@@ -70,6 +70,7 @@ from mechanical_librarian.domain.metadata_report import (
     PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
     CarriedRecord,
     ClaimKind,
+    ClaimScope,
     LocalClaim,
     MetadataReport,
     ProviderQueryKind,
@@ -113,6 +114,20 @@ ITEM = "item-1"
 HARDCOVER = "hardcover-work-0000004321"
 OPEN_LIBRARY = "open-library-edition-OL9M"
 INVENTAIRE = "inventaire-work-wd-Q100"
+SECOND_ISBN = "9781861972712"
+
+
+def _second_isbn_claim() -> LocalClaim:
+    return LocalClaim.create(
+        kind=ClaimKind.ISBN,
+        observed=SECOND_ISBN,
+        canonical=SECOND_ISBN,
+        excerpt=f"eBook ISBN: {SECOND_ISBN}",
+        applicability="ebook",
+        checksum="valid_isbn_13",
+        applicability_basis="ebook",
+        scope=ClaimScope.EDITION,
+    )
 
 
 def _json(value: object, status: int = 200) -> httpx.Response:
@@ -695,6 +710,79 @@ def test_a_vetoed_sibling_edition_of_the_carried_book_still_asks(
     assert admitted_source_records(again) == carry
 
 
+def test_a_carried_book_no_longer_admitted_beside_a_repeated_outage_keeps_the_case(
+    tmp_path: Path,
+) -> None:
+    """The second ISBN lane is down at both searches. The first lists edition
+    77 of the carried book, then 77 beside a sibling the variant veto refuses,
+    so the report no longer admits the book. The failed lane stops the lookup
+    that would have checked it, so the search fails anew and keeps the case,
+    though 77 is still listed (ADR-0102 decision 5, #2357)."""
+
+    class _SecondIsbnDown(_Hardcover):
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            if SECOND_ISBN in json.dumps(json.loads(request.content)["variables"]):
+                return _json({}, 503)
+            return super().handle(request)
+
+    path = _store(tmp_path)
+    claims = (isbn_claim(), _second_isbn_claim())
+    edition = {"id": 77, "book_id": 4321, "isbn_13": "9780306406157"}
+    sibling = {**edition, "id": 78, "title": f"{TITLE} (Abridged)"}
+    prior = _prepare(
+        path, _SecondIsbnDown([], editions=[edition]).binding(), claims=claims
+    )
+    carry = (CarriedRecord("hardcover", "hardcover", HARDCOVER),)
+    assert admitted_source_records(prior) == carry
+    endpoint = _SecondIsbnDown([], [_hc_book()], editions=[edition, sibling])
+    again = _prepare(path, endpoint.binding(), research=True, claims=claims)
+    assert endpoint.lookups == 0 and _record_lane(again, "hardcover") is None
+    assert again.carried_records == carry
+    assert admitted_source_records(again) == ()
+    # The failing lane failed at both searches, and edition 77 is listed both
+    # times; only the record comparison sees the book go unchecked.
+    lanes = [
+        [lane.status for lane in provider.lanes if lane.kind is ProviderQueryKind.ISBN]
+        for report in (prior, again)
+        for provider in report.providers
+    ]
+    assert lanes == [[ProviderStatus.CANDIDATES, ProviderStatus.UNAVAILABLE]] * 2
+    assert _newly_failed(again, prior)
+    assert not _same(path, prior, again)
+
+
+def test_a_carried_book_beside_an_unreadable_search_keeps_the_case(
+    tmp_path: Path,
+) -> None:
+    """Hardcover's title search answers with a maintenance page (status 200,
+    text/html). The unreadable lane stops the lookup that would have checked
+    the carried book, and an unreadable answer is no evidence the book is
+    gone, so the search fails anew and keeps the case (ADR-0102 decision 5,
+    #2357)."""
+
+    class _Maintenance(_Hardcover):
+        def handle(self, request: httpx.Request) -> httpx.Response:
+            if json.loads(request.content)["operationName"] == "BooksByTitleAuthor":
+                return httpx.Response(
+                    200,
+                    content=b"<html>maintenance</html>",
+                    headers={"content-type": "text/html"},
+                )
+            return super().handle(request)
+
+    path = _store(tmp_path)
+    prior = _prepare(path, _Hardcover([_hc_book()]).binding())
+    assert admitted_source_records(prior)
+    endpoint = _Maintenance([], [_hc_book()])
+    again = _prepare(path, endpoint.binding(), research=True)
+    hardcover = next(p for p in again.providers if p.provider == "hardcover")
+    assert hardcover.status is ProviderStatus.MALFORMED
+    assert endpoint.lookups == 0 and _record_lane(again, "hardcover") is None
+    assert admitted_source_records(again) == ()
+    assert _newly_failed(again, prior)
+    assert not _same(path, prior, again)
+
+
 def test_a_carried_edition_beside_a_sibling_is_carried_again(tmp_path: Path) -> None:
     """The search lists another edition of the work and the lookup keeps the
     carried one: the record this report carried is carried again."""
@@ -779,7 +867,7 @@ def test_a_search_that_still_lists_the_record_asks_nothing_more(
 
 def test_a_failed_search_asks_nothing_more(tmp_path: Path) -> None:
     path = _store(tmp_path)
-    _prepare(path, _Hardcover([_hc_book()]).binding())
+    prior = _prepare(path, _Hardcover([_hc_book()]).binding())
 
     class _Failing(_Hardcover):
         def handle(self, request: httpx.Request) -> httpx.Response:
@@ -792,7 +880,7 @@ def test_a_failed_search_asks_nothing_more(tmp_path: Path) -> None:
     assert endpoint.lookups == 0
     lane = _record_lane(again, "hardcover")
     assert lane is None
-    assert _report_failed(again)
+    assert _newly_failed(again, prior)
 
 
 def test_a_disabled_source_asks_nothing(tmp_path: Path) -> None:
@@ -880,7 +968,7 @@ def test_a_record_merged_into_another_is_changed_and_leaves_the_search_answer(
     assert lane is not None and lane.status is ProviderStatus.NO_MATCH
     assert lane.candidates == ()
     assert OWNER_LINK_MERGED_DIAGNOSTIC in lane.diagnostics
-    assert not _report_failed(merged)
+    assert not _newly_failed(merged, prior)
     assert not _same(path, prior, merged)
 
 
@@ -892,7 +980,7 @@ def test_a_record_whose_admission_is_refused_is_changed(tmp_path: Path) -> None:
     assert lane.candidates == ()
     assert OWNER_LINK_MERGED_DIAGNOSTIC in lane.diagnostics
     assert OWNER_LINK_MERGED_DIAGNOSTIC.category is FailureCategory.IDENTITY
-    assert not _report_failed(changed)
+    assert not _newly_failed(changed, prior)
     assert not _same(path, prior, changed)
 
 
@@ -906,7 +994,7 @@ def test_a_record_that_is_gone_leaves_the_search_answer(tmp_path: Path) -> None:
     assert all(
         value.category is not FailureCategory.IDENTITY for value in lane.diagnostics
     )
-    assert not _report_failed(gone)
+    assert not _newly_failed(gone, prior)
     assert not _same(path, prior, gone)
 
 
@@ -919,7 +1007,7 @@ def test_a_failed_lookup_enrols_in_provider_recovery(tmp_path: Path) -> None:
     assert lane is not None
     assert lane.status in PROVIDER_RECOVERY_ELIGIBLE_STATUSES
     assert not adapter_faulted(lane)
-    assert _report_failed(failed) and not _report_failed(prior)
+    assert _newly_failed(failed, prior)
 
 
 # ------------------------------- acceptance 6: replay, refusal, successor
@@ -1034,5 +1122,5 @@ def test_provider_recovery_rebuilds_a_failed_lookup(tmp_path: Path) -> None:
     rebuilt = _record_lane(successor, "hardcover")
     assert rebuilt is not None and rebuilt.status is ProviderStatus.CANDIDATES
     assert [member.edition_identity for member in rebuilt.candidates] == [HARDCOVER]
-    assert not _report_failed(successor)
+    assert not _newly_failed(successor, prior)
     assert _same(path, prior, successor)
