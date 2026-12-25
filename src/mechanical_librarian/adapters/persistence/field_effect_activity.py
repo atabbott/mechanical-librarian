@@ -64,7 +64,10 @@ from mechanical_librarian.adapters.persistence.activity_facts import (
     Candidate,
     Version,
 )
-from mechanical_librarian.adapters.persistence.binding import _LinuxDatabaseBinding
+from mechanical_librarian.adapters.persistence.binding import (
+    DatabaseState,
+    _LinuxDatabaseBinding,
+)
 from mechanical_librarian.adapters.persistence.cover_consideration_documents import (
     expand_cover_consideration,
 )
@@ -267,7 +270,9 @@ _ACTIVITY_REQUEST_STEP_SECONDS = 0.25
 _ACTIVITY_PAGE_CACHE_MAX_BYTES = MAX_REPORT_BYTES
 _ActivityRead = TypeVar("_ActivityRead")
 _ActivityDatabaseIdentity = tuple[int, int, int, int]
-_ActivityStamp = tuple[tuple[int, int], _ActivityDatabaseIdentity]
+# The revision, the file identity and, inside a read transaction over a bound
+# file, the committed state that transaction reads.
+_ActivityStamp = tuple[tuple[int, int], _ActivityDatabaseIdentity, DatabaseState | None]
 
 # A decision retained from before audiobook writes existed is history, not
 # pending work: it must not be offered for consent, counted as prepared, or
@@ -2036,8 +2041,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         # Set, under the page cache lock, while a pending refresh may abandon
         # its read for bounded catch-up and a retry (#1225).
         self._activity_fact_retry = False
-        # A configured reader's pending counts and readiness example, each with
-        # the revision and file identity it was read at (#1223).
+        # A configured reader's pending counts, readiness example and count of
+        # stopped writes to retry, each with the stamp it was read at (#1223).
         self._pending_reads: dict[str, tuple[_ActivityStamp, object]] | None = None
         # What each exact report, case, proposal and outcome text validated
         # as (#1231, #2115). Keyed by the exact text, it maps what the current
@@ -3085,9 +3090,13 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
 
     @local_operation
     def previous_field_values(
-        self, connection: str, library: str, work_id: str
+        self,
+        connection: str,
+        library: str,
+        work_id: str,
+        reading: Mapping[str, object] | None = None,
     ) -> tuple[tuple[str, object], ...]:
-        return self._previous_field_values(connection, library, work_id)
+        return self._previous_field_values(connection, library, work_id, reading)
 
     def _previous_field_values(
         self,
@@ -3498,35 +3507,58 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ) -> _ActivityRead:
         """Serve a configured reader's ``read`` once per exact stamp (#1223).
 
-        An entry holds a value with the revision and file identity sampled
-        both before and after it was read, and is served only while both are
-        unchanged, so a lost race costs a recomputation and never a stale
-        answer. A refusal raises out of ``read`` and is never stored, and a
-        stamp that cannot be sampled leaves the read exactly as it was.
+        An entry holds a value with the stamp sampled both before and after it
+        was read. It is served while the revision and file identity are
+        unchanged, or when Library visits alone are proved to have committed
+        since (#2517): no ``read`` given here may read ``library_visit``. So a
+        lost race costs a recomputation and never a stale answer. A refusal
+        raises out of ``read`` and is never stored, and a stamp that cannot be
+        sampled leaves the read exactly as it was.
         """
         entries = self._pending_reads
         if entries is None:
             return read()
         try:
-            stamp = (
-                self._activity_projection_revision(),
-                self._activity_database_identity(),
-            )
+            stamp = self._pending_stamp()
         except FieldEffectError:
             return read()
         entry = entries.get(kind)
-        if entry is not None and entry[0] == stamp:
-            return cast("_ActivityRead", entry[1])
+        if entry is not None:
+            kept, value = entry
+            if kept[:2] == stamp[:2]:
+                return cast("_ActivityRead", value)
+            if (
+                self._binding is not None
+                # This connection's own writes are never a visit.
+                and kept[0][1] == stamp[0][1]
+                and self._binding.only_library_visits_between(kept[2], stamp[2])
+            ):
+                entries[kind] = stamp, value
+                return cast("_ActivityRead", value)
         value = read()
         try:
-            if stamp == (
-                self._activity_projection_revision(),
-                self._activity_database_identity(),
-            ):
+            if stamp == self._pending_stamp():
                 entries[kind] = stamp, value
         except FieldEffectError:
             pass
         return value
+
+    def _pending_stamp(self) -> _ActivityStamp:
+        """Sample what this connection reads now.
+
+        Reading the revision takes the shared lock, which an open read
+        transaction keeps until it ends. No commit can reach the file while it
+        is held, so the state read after it is the state the transaction reads.
+        Outside a transaction nothing holds the file, so no state is claimed.
+        """
+        revision = self._activity_projection_revision()
+        return (
+            revision,
+            self._activity_database_identity(),
+            self._binding.committed_state()
+            if self._binding is not None and self._connection.in_transaction
+            else None,
+        )
 
     def _pending_field_effect_decision_documents(
         self,
@@ -4091,8 +4123,24 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         return self.field_effect_activity_data(1, include_events=False)
 
     @local_operation
+    def field_effect_consent_summary(self) -> dict[str, object]:
+        """Read only the status the consent read states (#2517).
+
+        Its counts hold the waiting states alone, through the index that lists
+        them, and it leaves out the changes that need an owner action. Every
+        other read is the summary's own.
+        """
+        return self.field_effect_activity_data(
+            1, include_events=False, waiting_only=True
+        )
+
+    @local_operation
     def field_effect_activity_data(
-        self, limit: int = 50, *, include_events: bool = True
+        self,
+        limit: int = 50,
+        *,
+        include_events: bool = True,
+        waiting_only: bool = False,
     ) -> dict[str, object]:
         """Project a bounded value-free status and chronological audit ledger."""
         if (
@@ -4181,6 +4229,11 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 state: count
                 for state, count in self._connection.execute(
                     "SELECT state,count(*) FROM field_effects effect WHERE "
+                    + (
+                        f"effect.state IN {_FIELD_EFFECT_WAITING_STATES_SQL} AND "
+                        if waiting_only
+                        else ""
+                    )
                     + _FIELD_EFFECT_NOT_DEFERRED_SQL
                     # A read-back waiting for its lost connection is not
                     # applying: the connection's suspension counts it as held
@@ -4193,20 +4246,31 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # A stopped write tried again on its own once its wait has passed
             # waits to retry, as its row's note says; one that nothing may
             # try, or that stopped trying, does not (#2245).
-            retry_waiting = self._connection.execute(
-                "SELECT count(*) FROM field_effects effect WHERE "
-                + _RETRIED_STALE_SQL
-                + " AND "
-                + _STOPPED_WRITE_CURRENT_SQL
-                + " AND "
-                + _RETRY_ROUNDS_SQL
-                + "<? AND "
-                + _RETRY_ROOM_SQL
-                + " AND NOT "
-                + _STOPPED_WRITE_WAITING_SQL,
-                (FIELD_EFFECT_RETRY_ROUNDS,),
-            ).fetchone()[0]
-            owner_action = self._connection.execute(_OWNER_ACTION_COUNT_SQL).fetchone()
+            retry_waiting = self._pending_read(
+                "retry",
+                lambda: self._connection.execute(
+                    "SELECT count(*) FROM field_effects effect WHERE "
+                    + _RETRIED_STALE_SQL
+                    + " AND "
+                    + _STOPPED_WRITE_CURRENT_SQL
+                    + " AND "
+                    + _RETRY_ROUNDS_SQL
+                    + "<? AND "
+                    + _RETRY_ROOM_SQL
+                    + " AND NOT "
+                    + _STOPPED_WRITE_WAITING_SQL,
+                    (FIELD_EFFECT_RETRY_ROUNDS,),
+                ).fetchone()[0],
+            )
+            owner_action = (
+                {}
+                if waiting_only
+                else {
+                    "owner_action_required": self._connection.execute(
+                        _OWNER_ACTION_COUNT_SQL
+                    ).fetchone()[0]
+                }
+            )
             # A retained original's removal is a cleanup too, and one that ran
             # out of attempts holds a place in the bounded store (#1363).
             cleanup = self._connection.execute(
@@ -4295,7 +4359,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 ],
                 "counts": counts,
                 "retry_waiting": retry_waiting,
-                "owner_action_required": owner_action[0],
+                **owner_action,
                 "cleanup": {"pending": cleanup[0], "exhausted": cleanup[1]},
                 "events": events,
                 "report_documents": report_documents,

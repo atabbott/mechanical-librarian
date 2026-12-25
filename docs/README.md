@@ -79,6 +79,7 @@ How the pipeline prepares each work, stage by stage:
 - [Work management](development/work-management.md)
 - [Delivery and merging](development/slice-delivery.md)
 - [Release engineering](development/release-engineering.md)
+- [Soak: simulated weeks of unattended running](development/soak.md)
 - [Contributor workbench](development/contributor-workbench.md) and the
   maintainer runbooks:
   - [Cold-start report](operations/cold-start-report.md)

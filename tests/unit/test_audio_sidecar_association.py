@@ -526,6 +526,14 @@ def test_a_collection_beside_one_of_its_volumes_is_collection() -> None:
     assert outcome.facts == ()
 
 
+def test_a_volume_naming_its_series_position_belongs() -> None:
+    """#2545: the series is called a trilogy; the document is its first volume."""
+    outcome = _one(
+        _reading("metadata.opf", _OPF, title=f"{_TITLE} (Synth Trilogy, #1)")
+    )
+    assert outcome.refusals == ()
+
+
 def test_a_collection_failing_the_predicate_is_other_book() -> None:
     outcome = _one(
         _reading(

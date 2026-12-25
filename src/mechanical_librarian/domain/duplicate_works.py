@@ -38,6 +38,7 @@ from mechanical_librarian.domain.field_outcomes import (
 from mechanical_librarian.domain.metadata_report import (
     creator_comparison_key,
     creator_list_relation,
+    isbn_family,
 )
 from mechanical_librarian.domain.validation import bounded_integer, optional, text
 from mechanical_librarian.domain.work_identity import (
@@ -386,6 +387,12 @@ def _identifier(value: str | None) -> str | None:
     return None if folded is None else folded.replace("-", "").replace(" ", "")
 
 
+def _isbn(value: str | None) -> str | None:
+    """One ISBN in either length; a value that is no ISBN compares as text."""
+    compact = _identifier(value)
+    return None if compact is None else isbn_family(compact) or compact
+
+
 def _canonical_tag(value: str) -> str:
     # BCP 47 tags are case-insensitive; the closed parser reads canonical case
     # ("EN-us" is "en-US"), so a tag is recased before it is read.
@@ -443,8 +450,10 @@ def tier_of(members: tuple[WorkCopy, ...]) -> DuplicateTier:
     if None not in digests and len(digests) == 1:
         return DuplicateTier.SAME_FILE
     if len(_stated_languages(members)) <= 1:
-        for field in ("isbn", "asin"):
-            values = {_identifier(getattr(member, field)) for member in members}
+        for values in (
+            {_isbn(member.isbn) for member in members},
+            {_identifier(member.asin) for member in members},
+        ):
             if None not in values and len(values) == 1:
                 return DuplicateTier.SAME_EDITION
         editions = {
