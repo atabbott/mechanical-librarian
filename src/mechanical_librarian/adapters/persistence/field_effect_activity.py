@@ -92,6 +92,7 @@ from mechanical_librarian.adapters.persistence.field_effects import (
 from mechanical_librarian.adapters.persistence.level_reconciliation import (
     stored_level_offer_documents,
 )
+from mechanical_librarian.adapters.persistence.level_sql import _LEVEL_OFFERS_TABLE
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     BUNDLE_ANSWERED_SQL,
     case_record_sql,
@@ -299,6 +300,64 @@ _RECORDED_ONLY_EXCLUDED_SQL = (
 _FIELD_EFFECT_HOLDS_DECISION_SQL = (
     "state NOT IN ('superseded','abandoned') AND NOT (state='stale' "
     "AND json_extract(document,'$.failure') IN ('connection','consent'))"
+)
+
+# What a waiting decision's evaluation reads while no write permission is given
+# (#2653): the pending query, the no-change record and the authority check, up
+# to the consent they end at. `assert_stamp_lists_what_evaluation_reads` keeps
+# both lists complete. An append-only table refuses update and delete, so its
+# highest rowid names everything in it.
+_WAITING_STAMP_APPENDED = (
+    "automatic_cover_selections",
+    "automatic_decisions",
+    "automatic_description_decisions",
+    "cover_consideration_events",
+    "cover_considerations",
+    "cover_taste_verdicts",
+    "description_advice_candidates",
+    "field_effect_events",
+    "human_decisions",
+    "metadata_reports",
+    "owner_authored_description_questions",
+    "owner_authored_descriptions",
+    "owner_cover_selections",
+    "owner_field_events",
+    "owner_links",
+    "proposal_sets",
+    _LEVEL_OFFERS_TABLE,
+    "review_case_transitions",
+    "review_cases",
+    "shadow_decision_outcomes",
+)
+# Each changeable table and what is hashed of its rows. An effect's document is
+# left out for its size: its plan never changes, and its failure, the one other
+# value read, moves with an appended event. So is an authority's, never read.
+_WAITING_STAMP_ROWS = {
+    "automatic_cover_pointers": "*",
+    "automatic_safety_state": "*",
+    "current_cover_considerations": "*",
+    "current_description_decisions": "*",
+    "current_metadata_report_lineages": "*",
+    "current_review_case_lineages": "*",
+    "current_review_packages": "*",
+    "field_effect_authorities": "decision_id,current,updated_at",
+    "field_effects": "plan_id,decision_id,connection_name,library_name,work_id,"
+    "destination,state,attempt,updated_at",
+    "ledger_meta": "*",
+    "metadata_policy_resolutions": "*",
+    "metadata_policy_state": "*",
+    "owner_cover_pointers": "*",
+    "owner_field_answers": "*",
+    "owner_settings": "*",
+    "review_case_episodes": "*",
+    "review_case_field_facts": "*",
+    "reviewer_access": "*",
+}
+_WAITING_STAMP_SQL = (
+    "SELECT "
+    + ",".join(f"(SELECT max(rowid) FROM {t})" for t in _WAITING_STAMP_APPENDED)
+    # Append-only too, but without a rowid.
+    + ",(SELECT count(*) FROM field_effect_no_changes)"
 )
 
 # A change stopped on one of these waits for the owner: it keeps its decision,
@@ -787,70 +846,167 @@ _COVER_UNANSWERED_SQL = (
 )
 
 
-_PENDING_PREPARED_SQL = (
-    "WITH pending AS ("
-    "SELECT human.decision_id,human.review_case_id,human.destination,'human' origin,"
-    "NULL qualification "
-    "FROM human_decisions human WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
+# The owner decisions that plan, before the tests of what is current. Only these
+# terms of the owner arm read a document: the decision's own and, for a
+# corrective keep, its case's. One SQLite cannot read refuses the statement.
+_OWNER_PLANS_SQL = (
+    "NOT EXISTS (SELECT 1 FROM current_description_decisions authored "
     "WHERE authored.review_case_id=human.review_case_id AND human.destination='description') AND (human.outcome IN ('accept','owner_entered') OR ("
     + _CORRECTIVE_KEEP_CURRENT_SQL
     + ")) AND "
     + _RECORDED_ONLY_EXCLUDED_SQL
-    + "CASE WHEN human.review_case_id IN (SELECT review_case_id FROM current_review_case_lineages) "
-    "THEN human.ordinal=(SELECT MAX(current.ordinal) FROM human_decisions current "
-    "WHERE current.review_case_id=human.review_case_id AND "
-    "current.destination=human.destination "
-    "AND current.outcome NOT IN ('pin','unpin')) END AND "
-    + _episode_decision_sql("human")
-    + " AND "
-    + _RECORD_NAMES_HUMAN_SQL
-    + " UNION ALL "
-    "SELECT automatic.decision_id,automatic.review_case_id,automatic.destination,'automatic' origin,"
-    # What `qualification_manifest_is_current` reads, so the counts can say
-    # which decisions an earlier version's qualification made (#1261).
-    "json_array(json_extract(automatic.document,'$.policy_category'),"
-    "json_extract(automatic.document,'$.policy_option'),"
-    "json_extract(automatic.document,'$.qualification_manifest_sha256')) "
-    "FROM automatic_decisions automatic WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
-    "json_extract(automatic.document,'$.outcome')='candidate' AND "
-    "+automatic.review_case_id IN (SELECT lineage.review_case_id FROM current_review_case_lineages lineage JOIN "
-    "current_review_packages package ON package.connection_name=lineage.connection_name "
-    "AND package.library_name=lineage.library_name AND package.item_id=lineage.item_id "
-    "AND package.proposal_set_id=lineage.proposal_set_id AND package.report_id=lineage.report_id "
-    "AND package.review_case_id=lineage.review_case_id AND package.checkpoint=lineage.checkpoint)"
-    " AND "
-    + _AUTOMATIC_UNANSWERED_SQL
-    + " AND "
-    # Only the active generation's decision is pending (#1573).
-    + _active_generation_automatic_sql("automatic")
-    + " AND "
-    + _AUTOMATIC_POSTURE_SQL
-    + " UNION ALL "
-    "SELECT selection.decision_id,consideration.review_case_id,'cover','automatic',NULL "
-    "FROM automatic_cover_pointers current "
-    "JOIN automatic_cover_selections selection "
-    "ON selection.selection_id=current.selection_id "
-    "JOIN cover_considerations consideration "
-    "ON consideration.consideration_id=selection.consideration_id "
-    "JOIN current_cover_considerations current_consideration "
-    "ON current_consideration.consideration_id=consideration.consideration_id "
-    "JOIN current_review_case_lineages lineage "
-    "ON lineage.review_case_id=consideration.review_case_id "
-    "WHERE "
-    + _COVER_UNANSWERED_SQL
-    + " AND "
-    + _AUTOMATIC_POSTURE_SQL
-    + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','human',NULL FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id"
-    " WHERE "
-    + _DESCRIPTION_NOT_SETTLED_SQL
-    + _RECORD_NAMES_AUTHORED_SQL
-    + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','automatic',NULL FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id"
-    " WHERE "
-    + _DESCRIPTION_UNANSWERED_SQL
-    + " AND "
-    + _AUTOMATIC_POSTURE_SQL
-    + _ACTIVE_GENERATION_DESCRIPTION_SQL
+)
+
+
+def _write_open_sql(decision: str) -> str:
+    """False only where a write of `decision` holds it and none of its writes
+    stopped, so that `_PREPARED_UNWRITTEN_SQL` would drop it without reading a
+    write's document. Testing this early in an arm therefore drops no row and
+    hides no refusal (#2699)."""
+    return (
+        "COALESCE((SELECT MAX(CASE state WHEN 'stale' THEN 2 "
+        "WHEN 'superseded' THEN 0 WHEN 'abandoned' THEN 0 ELSE 1 END) "
+        f"FROM field_effects WHERE decision_id={decision}),0)<>1 AND "
+    )
+
+
+def _prepared_relation_sql(owner_arm: str, published: str, open_automatic: str) -> str:
+    """The `pending` relation: `owner_arm`, then every other arm, the
+    automatic one over the cases `published` lists."""
+    return (
+        "pending AS ("
+        "SELECT human.decision_id,human.review_case_id,human.destination,'human' origin,"
+        "NULL qualification " + owner_arm + " UNION ALL "
+        "SELECT automatic.decision_id,automatic.review_case_id,automatic.destination,'automatic' origin,"
+        # What `qualification_manifest_is_current` reads, so the counts can say
+        # which decisions an earlier version's qualification made (#1261).
+        "json_array(json_extract(automatic.document,'$.policy_category'),"
+        "json_extract(automatic.document,'$.policy_option'),"
+        "json_extract(automatic.document,'$.qualification_manifest_sha256')) "
+        "FROM automatic_decisions automatic WHERE NOT EXISTS (SELECT 1 FROM current_description_decisions authored WHERE authored.review_case_id=automatic.review_case_id AND automatic.destination='description') AND "
+        "json_extract(automatic.document,'$.outcome')='candidate' AND "
+        "+automatic.review_case_id IN ("
+        + published
+        + ") AND "
+        + open_automatic
+        + _AUTOMATIC_UNANSWERED_SQL
+        + " AND "
+        # Only the active generation's decision is pending (#1573).
+        + _active_generation_automatic_sql("automatic")
+        + " AND "
+        + _AUTOMATIC_POSTURE_SQL
+        + " UNION ALL "
+        "SELECT selection.decision_id,consideration.review_case_id,'cover','automatic',NULL "
+        "FROM automatic_cover_pointers current "
+        "JOIN automatic_cover_selections selection "
+        "ON selection.selection_id=current.selection_id "
+        "JOIN cover_considerations consideration "
+        "ON consideration.consideration_id=selection.consideration_id "
+        "JOIN current_cover_considerations current_consideration "
+        "ON current_consideration.consideration_id=consideration.consideration_id "
+        "JOIN current_review_case_lineages lineage "
+        "ON lineage.review_case_id=consideration.review_case_id "
+        "WHERE "
+        + _COVER_UNANSWERED_SQL
+        + " AND "
+        + _AUTOMATIC_POSTURE_SQL
+        + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','human',NULL FROM current_description_decisions p JOIN owner_authored_descriptions d ON d.decision_id=p.decision_id"
+        " WHERE "
+        + _DESCRIPTION_NOT_SETTLED_SQL
+        + _RECORD_NAMES_AUTHORED_SQL
+        + " UNION ALL SELECT d.decision_id,d.review_case_id,'description','automatic',NULL FROM current_description_decisions p JOIN automatic_description_decisions d ON d.decision_id=p.decision_id"
+        " WHERE "
+        + _DESCRIPTION_UNANSWERED_SQL
+        + " AND "
+        + _AUTOMATIC_POSTURE_SQL
+        + _ACTIVE_GENERATION_DESCRIPTION_SQL
+        + ") "
+    )
+
+
+# A prepared change is one no write holds: neither a write of its own nor one
+# of the title it travels with, nor a recorded no-change.
+_PREPARED_UNWRITTEN_SQL = (
+    "WHERE NOT EXISTS (SELECT 1 FROM field_effects WHERE decision_id=pending.decision_id "
+    "AND "
+    + _FIELD_EFFECT_HOLDS_DECISION_SQL
+    + ") AND NOT EXISTS (SELECT 1 FROM field_effects WHERE "
+    + _FIELD_EFFECT_COMPANION_DECISION_SQL
+    + "=pending.decision_id AND "
+    + _FIELD_EFFECT_HOLDS_DECISION_SQL
+    + ") AND NOT EXISTS (SELECT 1 FROM field_effect_no_changes no_change WHERE no_change.decision_id=pending.decision_id) "
+)
+
+# Every prepared change (#2699). In a large library nearly every decision is
+# already written, so the two decision arms drop those first, and the owner's
+# starts from the record, which names each answer once. The published cases
+# are read once.
+_PENDING_PREPARED_SQL = (
+    "WITH "
+    + _prepared_relation_sql(
+        "FROM owner_field_answers answer CROSS JOIN human_decisions human "
+        "ON human.decision_id=answer.answer_id WHERE answer.source='human' AND "
+        + _write_open_sql("answer.answer_id")
+        + _OWNER_PLANS_SQL
+        + "human.review_case_id IN (SELECT review_case_id FROM published) "
+        "AND NOT EXISTS (SELECT 1 FROM human_decisions later "
+        "WHERE later.review_case_id=human.review_case_id AND "
+        "later.destination=human.destination AND later.ordinal>human.ordinal "
+        "AND later.outcome NOT IN ('pin','unpin')) AND "
+        + _episode_decision_sql("human"),
+        "SELECT review_case_id FROM published",
+        _write_open_sql("automatic.decision_id"),
+    )
+    + ",published AS MATERIALIZED (SELECT lineage.review_case_id,"
+    "lineage.connection_name,lineage.library_name,lineage.item_id FROM "
+    + _PUBLISHED_JOIN_SQL
     + ") "
+)
+# The owner arm above reads only the documents of decisions still open, but a
+# damaged document of any owner decision refuses the counts, whether or not it
+# would be counted. `readable` keeps that: it counts the rows `_OWNER_PLANS_SQL`
+# admits, so SQLite has to test every owner decision. The CROSS JOINs fix the
+# order: with no published case nothing is read or refused, and a change's
+# writes are read only once its case is known to be published.
+_PENDING_PREPARED_FROM_SQL = (
+    "FROM published lineage CROSS JOIN (SELECT 1 WHERE (SELECT count(*) "
+    "FROM human_decisions human WHERE "
+    + _OWNER_PLANS_SQL.removesuffix(" AND ")
+    + ")>=0) readable CROSS JOIN pending "
+    "ON pending.review_case_id=lineage.review_case_id " + _PREPARED_UNWRITTEN_SQL
+)
+
+# The same changes among decisions the caller lists. SQLite carries the list
+# into every arm, so this reads and refuses the listed decisions alone; the
+# statement above, which has to test every owner decision, would not.
+_LISTED_PREPARED_SQL = (
+    "WITH "
+    + _prepared_relation_sql(
+        # SQLite tests an uncorrelated term before every term holding a
+        # correlated subquery, so as a term of its own the IN would turn a
+        # caseless decision away before its corrective keep reads the case's
+        # document, and a malformed one would not be refused (#1205).
+        "FROM human_decisions human WHERE "
+        + _OWNER_PLANS_SQL
+        + "CASE WHEN human.review_case_id IN (SELECT review_case_id FROM current_review_case_lineages) "
+        "THEN human.ordinal=(SELECT MAX(current.ordinal) FROM human_decisions current "
+        "WHERE current.review_case_id=human.review_case_id AND "
+        "current.destination=human.destination "
+        "AND current.outcome NOT IN ('pin','unpin')) END AND "
+        + _episode_decision_sql("human")
+        + " AND "
+        + _RECORD_NAMES_HUMAN_SQL,
+        _PUBLISHED_CASES_SQL,
+        "",
+    )
+    + "SELECT pending.decision_id FROM pending JOIN current_review_case_lineages lineage "
+    "ON lineage.review_case_id=pending.review_case_id JOIN current_review_packages package "
+    "ON package.connection_name=lineage.connection_name AND package.library_name=lineage.library_name "
+    "AND package.item_id=lineage.item_id AND package.proposal_set_id=lineage.proposal_set_id "
+    "AND package.report_id=lineage.report_id AND package.review_case_id=lineage.review_case_id "
+    "AND package.checkpoint=lineage.checkpoint "
+    + _PREPARED_UNWRITTEN_SQL
+    + "AND pending.decision_id IN "
 )
 
 # The record's answer Activity notes against an automatic choice: one the
@@ -939,24 +1095,6 @@ _HELD_AUTOMATIC_NOTE_SQL = (
 _PLAN_DESTINATION_ORDER = json.dumps(
     [destination.value for destination in TargetDestination]
 )
-
-_PENDING_PREPARED_FROM_SQL = (
-    "FROM pending JOIN current_review_case_lineages lineage "
-    "ON lineage.review_case_id=pending.review_case_id JOIN current_review_packages package "
-    "ON package.connection_name=lineage.connection_name AND package.library_name=lineage.library_name "
-    "AND package.item_id=lineage.item_id AND package.proposal_set_id=lineage.proposal_set_id "
-    "AND package.report_id=lineage.report_id AND package.review_case_id=lineage.review_case_id "
-    "AND package.checkpoint=lineage.checkpoint "
-    "WHERE NOT EXISTS (SELECT 1 FROM field_effects WHERE decision_id=pending.decision_id "
-    "AND "
-    + _FIELD_EFFECT_HOLDS_DECISION_SQL
-    + ") AND NOT EXISTS (SELECT 1 FROM field_effects WHERE "
-    + _FIELD_EFFECT_COMPANION_DECISION_SQL
-    + "=pending.decision_id AND "
-    + _FIELD_EFFECT_HOLDS_DECISION_SQL
-    + ") AND NOT EXISTS (SELECT 1 FROM field_effect_no_changes no_change WHERE no_change.decision_id=pending.decision_id) "
-)
-
 
 # The plan lists the (connection, library) pairs configured in Settings before
 # it groups or limits; a NULL keeps every library's (#2605).
@@ -3707,6 +3845,46 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         """The database revision, which moves with any committed change."""
         return self._activity_projection_revision()
 
+    @local_operation
+    def field_effect_waiting_stamp(self) -> str | None:
+        """What evaluating the waiting decisions reads here, as one digest.
+
+        Two equal stamps say that no decision evaluated at the first would be
+        answered otherwise at the second, but for what evaluation reads outside
+        the database, which the caller checks itself (#2653). ``None`` claims
+        nothing: a write permission is current, past which evaluation asks the
+        library, or the store could not be read.
+        """
+        digest = hashlib.sha256()
+        transaction = self._transaction("field_effect_waiting_stamp", deferred=True)
+        try:
+            transaction.begin()
+            if self._connection.execute(
+                "SELECT EXISTS (SELECT 1 FROM field_effect_consents WHERE current=1)"
+            ).fetchone() != (0,):
+                return None
+            digest.update(
+                repr(self._connection.execute(_WAITING_STAMP_SQL).fetchone()).encode()
+            )
+            for table, columns in _WAITING_STAMP_ROWS.items():
+                digest.update(table.encode())
+                # The description's facts alone are read, of a table that holds
+                # a row for each field of each case.
+                for row in self._connection.execute(
+                    f"SELECT {columns} FROM {table}"
+                    + (
+                        " WHERE destination='description'"
+                        if table == "review_case_field_facts"
+                        else ""
+                    )
+                ):
+                    digest.update(repr(row).encode())
+            return digest.hexdigest()
+        except sqlite3.Error:
+            return None
+        finally:
+            transaction.rollback()
+
     def _pending_read(
         self, kind: str, read: Callable[[], _ActivityRead]
     ) -> _ActivityRead:
@@ -3934,17 +4112,6 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         prepared, but no consent can apply them (#1261).
         """
         try:
-            # Each arm's lineage list is built once, as in the documents
-            # statement (#1205); older SQLite, the shipped image's among them,
-            # serves the owner arm's correlated lineage EXISTS by scanning
-            # every lineage per decision. SQLite tests an uncorrelated term
-            # before every term holding a correlated subquery, so as a term of
-            # its own the owner arm's IN would turn a caseless decision away
-            # before its corrective keep_current test reads the review
-            # document, and a malformed one would no longer be refused. Inside
-            # the current-decision term it is tested where the EXISTS was:
-            # after that test, before the ordinal, and only as a test, never as
-            # the arm's access path. NULL and false reject a row alike.
             # Each group is split once more by the automatic field decision's
             # qualification, so the same execution says how many of its
             # decisions an earlier version's qualification made (#1261).
@@ -3996,10 +4163,10 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         after them), then work, field in canonical order, and an owner's
         choice before an automatic one. The relation and its filters are the
         counts statement's own, so a group lists exactly the decisions its
-        count counts; ``per_group`` keeps the first of each group by decision id.
-        ``configured`` keeps the (connection, library) pairs configured in
-        Settings, before any group or limit is applied (#2605); None keeps
-        every library's.
+        count counts; ``per_group`` keeps the first of each group by decision id,
+        then by work where one case is current for two. ``configured`` keeps the
+        (connection, library) pairs configured in Settings, before any group or
+        limit is applied (#2605); None keeps every library's.
         """
         if (
             (
@@ -4018,7 +4185,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             "pending.origin,pending.destination,pending.decision_id,lineage.item_id,"
             "ROW_NUMBER() OVER (PARTITION BY lineage.connection_name,"
             "lineage.library_name,pending.origin,pending.destination "
-            "ORDER BY pending.decision_id) ordinal "
+            "ORDER BY pending.decision_id,lineage.item_id) ordinal "
             + _PENDING_PREPARED_FROM_SQL
             + _PLAN_CONFIGURED_SQL
             + ") SELECT connection_name,library_name,origin,destination,decision_id,"
@@ -4098,8 +4265,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
     ) -> frozenset[str]:
         """Return which of up to 100 decisions are prepared changes now.
 
-        The relation and its filters are the counts statement's own, so a plan
-        file lists a row only while the snapshot that reads it still counts it.
+        It answers as the counts statement does, so a plan file lists a row only
+        while the snapshot that reads it still counts it.
         """
         if (
             type(decision_ids) is not tuple
@@ -4113,10 +4280,7 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             return frozenset(
                 row[0]
                 for row in self._connection.execute(
-                    _PENDING_PREPARED_SQL
-                    + "SELECT pending.decision_id "
-                    + _PENDING_PREPARED_FROM_SQL
-                    + f"AND pending.decision_id IN ({','.join('?' * len(decision_ids))})",
+                    _LISTED_PREPARED_SQL + f"({','.join('?' * len(decision_ids))})",
                     decision_ids,
                 )
             )
@@ -4509,11 +4673,12 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             }
             # A stopped write tried again on its own once its wait has passed
             # waits to retry, as its row's note says; one that nothing may
-            # try, or that stopped trying, does not (#2245). Its rounds are read
-            # before its currentness: the owner-action count reads the rounds
-            # of every write stopped on a retried failure, so a damaged history
-            # refuses the consent read, which leaves that count out, too
-            # (#2517).
+            # try, or that stopped trying, does not (#2245), nor does one that
+            # waits for its work to be prepared again (#2346). Its rounds are
+            # read before its currentness: the owner-action count reads the
+            # rounds of every write stopped on a retried failure, so a damaged
+            # history refuses the consent read, which leaves that count out,
+            # too (#2517).
             retry_waiting = self._connection.execute(
                 "SELECT count(*) FROM field_effects effect WHERE "
                 + _RETRIED_STALE_SQL
@@ -4524,7 +4689,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + " AND "
                 + _RETRY_ROOM_SQL
                 + " AND NOT "
-                + _STOPPED_WRITE_WAITING_SQL,
+                + _STOPPED_WRITE_WAITING_SQL
+                + " AND NOT "
+                + _READING_REPLACED_EFFECT_SQL,
                 (FIELD_EFFECT_RETRY_ROUNDS,),
             ).fetchone()[0]
             owner_action = (
@@ -6019,6 +6186,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
         posture is not Automatic; a planned owner write waits while its case
         waits for its Book matching check (#1355); any unsent write waits
         while its case has not read the work's current book link (#2246); an
+        automatic one waits while its work's newer reading is not prepared
+        (#2346); an
         automatic choice an owner hold keeps unwritten waits for Resume
         (ADR-0085); a stopped write is tried again, or stopped trying and
         waits for Try again, and a stopped cover waits to be chosen again,
@@ -6167,15 +6336,19 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 notes.update((event_id, "held_back") for event_id in planned)
         if unsent:
             # A row names its plan or one of the plan's events; the note holds
-            # while the plan is ready and its case waits for the check, or for
-            # its work to be read with the current link. The link's note wins
-            # over the others: the next read replaces the case they are about.
+            # while the plan is ready and its case waits for the check, for its
+            # work to be read with the current link, or for the work's newer
+            # reading to be prepared (#2346). The link's note wins over the
+            # others: the next read replaces the case they are about.
             rows = self._connection.execute(
                 "SELECT candidate.event_id,CASE WHEN "
                 + _LINK_UNREAD_EFFECT_SQL
                 + " THEN 'waiting_for_link' WHEN "
                 + _UNRECONCILED_OWNER_EFFECT_SQL
-                + " THEN 'waiting_for_check' END FROM (SELECT value AS event_id "
+                + " THEN 'waiting_for_check' WHEN "
+                + _READING_REPLACED_EFFECT_SQL
+                + " THEN 'waiting_for_preparation' END "
+                "FROM (SELECT value AS event_id "
                 "FROM json_each(?)) candidate JOIN field_effects effect "
                 "ON effect.plan_id=COALESCE((SELECT recorded.plan_id "
                 "FROM field_effect_events recorded "
@@ -6184,7 +6357,14 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 "AND json_valid(effect.document)",
                 (json.dumps(list(unsent)),),
             ).fetchall()
-            notes.update((row[0], row[1]) for row in rows if row[1] is not None)
+            # While Automatic is off nothing here is written until the owner
+            # turns it on, so that note stays over preparation's (#2346).
+            notes.update(
+                (row[0], row[1])
+                for row in rows
+                if row[1] is not None
+                and not (row[1] == "waiting_for_preparation" and row[0] in notes)
+            )
         if automatic:
             rows = self._connection.execute(
                 _HELD_AUTOMATIC_NOTE_SQL, (json.dumps(list(automatic)),) * 2
@@ -6195,7 +6375,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             # waits for the owner's Try again, and a stopped cover that it
             # waits to be chosen again, while its decision and case are
             # current (#2245). The book link's note wins, as it does on an
-            # unsent write: the next read replaces the case (#2246).
+            # unsent write: the next read replaces the case (#2246). A write
+            # that would be tried again waits for preparation instead while
+            # its work's newer reading is not prepared (#2346).
             rows = self._connection.execute(
                 "SELECT candidate.event_id,"
                 + _RETRY_ROUNDS_SQL
@@ -6205,6 +6387,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _RETRY_ROOM_SQL
                 + ","
                 + _LINK_UNREAD_EFFECT_SQL
+                + ","
+                + _READING_REPLACED_EFFECT_SQL
                 + " FROM (SELECT value AS event_id FROM json_each(?)) candidate "
                 "JOIN field_effects effect ON effect.plan_id=COALESCE((SELECT "
                 "recorded.plan_id FROM field_effect_events recorded "
@@ -6235,6 +6419,8 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                     if not row[4]
                     else "retry_stopped"
                     if row[1] >= FIELD_EFFECT_RETRY_ROUNDS
+                    else "waiting_for_preparation"
+                    if row[6]
                     else "retry_waiting",
                 )
                 for row in rows

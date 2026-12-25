@@ -78,6 +78,29 @@ describe('choice radio group', () => {
     expect(onClick).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['ArrowDown', 'Third'],
+    ['ArrowRight', 'Third'],
+    ['ArrowUp', 'First'],
+    ['ArrowLeft', 'First'],
+  ])('moves %s from the second of three choices to the %s', (key, name) => {
+    const radio = (label: string) =>
+      createElement('button', { type: 'button', role: 'radio', 'aria-label': label })
+    render(
+      createElement(
+        'div',
+        { role: 'radiogroup', onKeyDown: moveChoiceFocus },
+        radio('First'),
+        radio('Second'),
+        radio('Third'),
+      ),
+    )
+    const second = screen.getByRole('radio', { name: 'Second' })
+    second.focus()
+    fireEvent.keyDown(second, { key })
+    expect(screen.getByRole('radio', { name })).toHaveFocus()
+  })
+
   it('consumes the arrows it handles and leaves other keys to the page', () => {
     render(
       createElement(

@@ -44,10 +44,14 @@ the two parts and the command, and
 rule for everything else.
 
 - **Absent or exact.** Each store opens only when it is absent or at its exact
-  current schema. A kept-answer store also treats an empty `0600` file, which a
-  crash before its first commit leaves, as absent. An absent store is created
+  current schema. A kept-answer store and the session database also treat an
+  empty `0600` file, which a crash before the first commit leaves, as absent.
+  An absent store is created
   fresh; in store mode the application database is created only by first-run
-  setup, on an empty `/data` volume or one that holds only kept answers. An earlier
+  setup, on an empty `/data` volume or one that holds only kept answers. The
+  application database is made under a scratch name and moved into place once
+  complete, so a start stopped meanwhile leaves only a scratch file, which the
+  next start removes. An earlier
   or later schema, an extra object, altered SQL, an unknown vocabulary member
   or a failed integrity check is refused without touching the file;
   [Upgrades](../operations/upgrades.md#rebuilding-one-store) says which
@@ -122,7 +126,7 @@ refused.
 
 | Identifier | What it is |
 | --- | --- |
-| `metadata-report-v89` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
+| `metadata-report-v90` | The evidence report for one item ([Metadata report](../operations/metadata-report.md)) |
 | `proposal-set-v8` | Proposed values for one report ([Proposal sets](../operations/proposal-set.md)) |
 | `fixed-conservative-v55` | The proposal policy |
 | `closed-title-creator-publication-work-identity-v6` | The work-identity comparison |
@@ -133,8 +137,8 @@ refused.
 | `bibliographic-relationships-v1` | The allowed title, subtitle and series combinations inside a proposal set and review case |
 | `google-books-html-visible-text-v1` | The inert visible-text projection of Google Books descriptions |
 | `shadow-review-packet-v10` | The deterministic decision packet |
-| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v30` |
-| `deterministic-shadow-decision-policy-v30` | The shadow decision policy |
+| `shadow-decision-set-v1` | Decisions under `deterministic-shadow-decision-policy-v31` |
+| `deterministic-shadow-decision-policy-v31` | The shadow decision policy |
 | `shadow-review-action-policy-v5` | Which actions a decision may take |
 | `shadow-outcome-set-v12` | Automatic outcomes; action identities embed the qualification digest ([ADR-0087](../architecture/decisions/0087-operation-bound-qualification-authority.md)) |
 | `value-flag-rules-v1` | The Looks wrong rules: which titles, authors and narrators the Library flags as probably wrong, stored beside each report |
@@ -167,8 +171,9 @@ refused.
 | `audio-inspection-v6` | The isolated audio inspection protocol |
 | `epub-inspection-v3` | The isolated EPUB inspection protocol |
 | `batch-manifest-v5` | Source-only foreground evidence batches ([Ebook evidence batches](../operations/ebook-evidence-batches.md)) |
-| `cold-start-report-v10` | The read-only [cold-start report](../operations/cold-start-report.md) |
+| `cold-start-report-v11` | The read-only [cold-start report](../operations/cold-start-report.md) |
 | `settled-library-report-v1` | The read-only [settled-library report](../operations/settled-library-report.md) |
+| `owner-latency-report-v1` | The [page speed probe](../operations/settled-library-report.md#how-fast-the-pages-answer)'s report |
 | `work-route-measurement-v1` | The read-only [work-route measurement](../operations/work-route-measurement.md) |
 | `match-dropout-measurement-v1` | The read-only [match-dropout measurement](../operations/match-dropout-measurement.md) |
 | `review-react-assets-v1` | The browser bundle identity manifest |
@@ -189,7 +194,7 @@ The owner API is served under `/api/v1`, and each response names its version
 in `schema_version`. The main ones are `review-session-v1`,
 `review-library-v13`, `review-preparation-v3`, `review-case-detail-v21`,
 `review-case-evidence-v6`, `review-report-detail-v9`, `review-case-history-v11`,
-`review-attention-v2` and `continuous-field-activity-v7`. The generated
+`review-attention-v2` and `continuous-field-activity-v8`. The generated
 [OpenAPI document](review-openapi-v1.json) pins each of them except
 `review-session-v1`, which the server sets.
 
@@ -199,7 +204,7 @@ The container serves one React bundle. Its content-derived build identity must
 match the identity packaged with the application. A missing, extra, stale,
 corrupt or source-map-bearing bundle is not served; the page shows only an
 owner rebuild message. An open page must send the exact identity in the
-`x-ml-build-identity` header on every unsafe API request. A missing or
+`x-ml-build-identity` header on every unsafe `/api/v1` request except sign-in. A missing or
 different identity is refused before any change, so a page left open across an
 upgrade must be reloaded.
 
@@ -238,5 +243,8 @@ records are evidence formats and cannot be loaded as application state.
 ## After the first release
 
 A public release will publish its own compatibility, migration and restore
-promises before anyone depends on them. Post-release migration and restore is
-tracked in [#57](https://github.com/atabbott/mechanical-librarian/issues/57).
+promises before anyone depends on them. Until then, an upgrade carries the
+owner's state through ledger migrations and regeneration, with a restore point
+([ADR-0108](../architecture/decisions/0108-ledger-and-derived-state.md)),
+except after a change marked **Clean rebuild required**.
+[Upgrades](../operations/upgrades.md) says what an owner does.

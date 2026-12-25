@@ -31,7 +31,8 @@ time.
 
 Usage:
     uv run python scripts/settled_library_report.py \
-        (--config /copy/config.json | --bootstrap /copy/review-bootstrap.json) \
+        (--config /copy/config.json | --environment /copy/environment.txt \
+         | --bootstrap /copy/review-bootstrap.json) \
         --database /copy/application.sqlite3 \
         --catalogue /copy/catalogue.sqlite3 \
         [--mount-root books=/host/path/to/mount ...] \
@@ -319,10 +320,8 @@ _DECISIONS_SQL = (
     "SELECT ml.connection_name,ml.library_name,decision.destination,"
     "json_extract(decision.document,'$.outcome'),"
     "json_extract(decision.document,'$.candidate_id'),"
-    "decision.policy_generation=(SELECT MAX(later.policy_generation) "
-    "FROM automatic_decisions later "
-    "WHERE later.review_case_id=decision.review_case_id "
-    "AND later.destination=decision.destination) AS latest,"
+    + cold_start.LATEST_AUTOMATIC_DECISION_SQL
+    + " AS latest,"
     "CASE WHEN json_extract(decision.document,'$.outcome')='candidate' "
     "THEN mr.document END,"
     "CASE WHEN json_extract(decision.document,'$.outcome')='candidate' "

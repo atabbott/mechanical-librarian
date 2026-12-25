@@ -470,7 +470,10 @@ class FakeReviewRepository:
         return self.case_ready_at
 
     def capture_policy_preview(
-        self, libraries: tuple[str, ...], limit: int
+        self,
+        libraries: tuple[str, ...],
+        limit: int,
+        drafts: tuple[ResolvedMetadataPolicy, ...] = (),
     ) -> PolicyPreviewCapture:
         return PolicyPreviewCapture(
             MetadataPolicyProfile.from_data(json.loads(self.active_metadata_policy())),
@@ -1579,6 +1582,7 @@ class FakeActivityApplication(ContinuousGuardedApplication):
             "example": None,
             "lapsed_consents": [],
             "last_failure": None,
+            "writes_failing": False,
             "paused": self.paused,
             "ledger": projected["ledger"],
             "current_waiting": None,

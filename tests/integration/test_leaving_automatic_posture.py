@@ -37,6 +37,10 @@ from mechanical_librarian.application.continuous_field_effects import (
 from mechanical_librarian.application.field_effects import (
     GuardedApplicationError,
 )
+from mechanical_librarian.application.metadata_policy import (
+    MetadataPolicyApplicationError,
+    PolicyNotebook,
+)
 from mechanical_librarian.application.metadata_report import MetadataReportError
 from mechanical_librarian.application.review_web import (
     InspectCurrentReviewCase,
@@ -76,6 +80,7 @@ from tests.support.prepared_library import PRODUCER as _PRODUCER
 from tests.support.prepared_library import Library as _Library
 from tests.support.prepared_library import accept as _accept
 from tests.support.prepared_library import applier as _applier
+from tests.support.prepared_library import changed_policy as _changed_policy
 from tests.support.prepared_library import library as library
 from tests.support.prepared_library import planned as _planned
 from tests.support.prepared_library import prepared as _prepared
@@ -149,6 +154,24 @@ def test_leaving_automatic_with_an_unchanged_policy_keeps_the_review_case(
         connection.execute("SELECT count(*) FROM review_case_transitions").fetchone()
         == transitions
     )
+
+
+def test_leaving_automatic_while_a_policy_change_runs_is_refused_as_running(
+    library: _Library,
+) -> None:
+    """Nothing changes, and the refusal names the change under way (#2715)."""
+    _changed_policy(library, 15)
+    notebook = PolicyNotebook(library.root, ("ebooks",), {})
+
+    with pytest.raises(
+        MetadataPolicyApplicationError, match="^policy transition is processing$"
+    ):
+        notebook.enter_preview(20)
+    assert library.root.shadow_posture() == "automatic"
+
+    library.now[0] = 30
+    library.drain()
+    assert notebook.enter_preview(31)["posture"] == "preview"
 
 
 def test_owner_answers_from_before_leaving_automatic_are_kept(

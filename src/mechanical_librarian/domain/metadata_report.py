@@ -74,6 +74,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     validate_incumbent_description,
     validate_projection_text,
     validate_role_projection,
+    validate_source_description,
 )
 from mechanical_librarian.domain.failure_diagnostics import (
     FailureCategory,
@@ -93,6 +94,7 @@ from mechanical_librarian.domain.work_identity import (
     CORROBORATED_TITLE_APPLICATION,
     CORROBORATED_TITLE_PRODUCTION,
     PRODUCER_CREDIT_SUFFIXES,
+    PROVIDER_UNABRIDGED_APPLICATION,
     WorkDispatchLineage,
     WorkDispatchRung,
     WorkIdentityAdmission,
@@ -110,6 +112,7 @@ from mechanical_librarian.domain.work_identity import (
     narrowing_work_query,
     replay_provider_work_identity_admission,
     split_credit_suffix,
+    without_unabridged_suffix,
     work_dispatch_lineage_from_data,
     work_query_ladder,
     work_title_has_variant_marker,
@@ -127,8 +130,10 @@ if TYPE_CHECKING:
 # current (#2218). v88: an owner link says whether the owner saw both running
 # times when they chose it (`runtime_confirmed`, #2220). v89: a translator a
 # source lists inside its authors is a translator claim keeping the credit as
-# listed (`listed_credit`), no longer an author (#1878).
-REPORT_SCHEMA = "metadata-report-v89"
+# listed (`listed_credit`), no longer an author (#1878). v90: an audiobook's
+# iTunes lane keeps every listing that matches, where v89 refused a page of
+# several, so a set v89 kept as refused no longer replays (#2640).
+REPORT_SCHEMA = "metadata-report-v90"
 COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v6"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
@@ -2121,13 +2126,14 @@ class ProviderClaim:
         if self.state is FieldState.VALID:
             if self.value is None:
                 raise ReportValueError("valid provider claim has no value")
-            _projection_text(
-                self.value,
-                "provider claim value",
-                MAX_DESCRIPTION_CHARACTERS
-                if self.kind is ClaimKind.DESCRIPTION
-                else MAX_SCALAR_CHARACTERS,
-            )
+            if self.kind is ClaimKind.DESCRIPTION:
+                _description_text(
+                    self.value, "provider claim value", MAX_DESCRIPTION_CHARACTERS
+                )
+            else:
+                _projection_text(
+                    self.value, "provider claim value", MAX_SCALAR_CHARACTERS
+                )
         elif self.value is not None:
             raise ReportValueError("nonvalid provider claim has a value")
         if (
@@ -2408,9 +2414,14 @@ class ProviderEvidence:
             )
         ):
             raise ReportValueError("provider rich evidence source ordinal is invalid")
-        _projection_text(
-            self.value, "provider rich evidence value", MAX_SCALAR_CHARACTERS
-        )
+        if self.kind is ProviderEvidenceKind.EDITION_DESCRIPTION:
+            _description_text(
+                self.value, "provider rich evidence value", MAX_SCALAR_CHARACTERS
+            )
+        else:
+            _projection_text(
+                self.value, "provider rich evidence value", MAX_SCALAR_CHARACTERS
+            )
         if self.kind is ProviderEvidenceKind.TAXONOMY:
             _projection_text(
                 self.taxonomy_type, "provider taxonomy type", MAX_SCALAR_CHARACTERS
@@ -3505,6 +3516,12 @@ class ProviderObservation:
             or any(type(value) is not ProviderCandidate for value in self.candidates)
         ):
             raise ReportValueError("provider candidates are invalid")
+        # The iTunes work rules read a listing by its identity, and only this
+        # authority's listings are kept out of an audiobook's fields (#2640).
+        if self.authority != "itunes_search" and any(
+            value.identity.startswith("itunes-collection-") for value in self.candidates
+        ):
+            raise ReportValueError("provider candidate names another source")
         identities = tuple(value.identity for value in self.candidates)
         if identities != tuple(sorted(set(identities))):
             raise ReportValueError(
@@ -4169,6 +4186,42 @@ def listed_reading_admission(
     )
 
 
+def _unabridged_listing_admission(
+    local_title: str,
+    local_authors: tuple[str, ...],
+    listed_title: str,
+    listed_authors: tuple[str, ...],
+    work_identity: str,
+    variant_excluded: bool,
+    dispatch_lineage: WorkDispatchLineage | None,
+) -> WorkIdentityAdmission:
+    """An audiobook's iTunes listing read without its closing " (Unabridged)".
+
+    The rest of the title and the complete authors must match exactly, on a
+    dispatch the local title's own ladder can emit, as every replay requires.
+    The listing's title claim keeps what the store sent, and the lineage
+    records the ending as ignored (ADR-0061 clause 9, #2640).
+    """
+    bare = without_unabridged_suffix(listed_title)
+    if bare is None:
+        return WorkIdentityAdmission(False)
+    exact = replay_provider_work_identity_admission(
+        local_title=local_title,
+        local_authors=local_authors,
+        provider_title=bare,
+        provider_authors=listed_authors,
+        provider_work_identity=work_identity,
+        dispatch_lineage=dispatch_lineage,
+        variant_excluded=variant_excluded,
+        audiobook=True,
+    )
+    if not exact.admitted or exact.transformation is not None:
+        return WorkIdentityAdmission(False)
+    return WorkIdentityAdmission(
+        True, WorkTitleTransformationLineage((PROVIDER_UNABRIDGED_APPLICATION,))
+    )
+
+
 def _work_identity_reading(
     candidate: ProviderCandidate,
     local_title: str,
@@ -4258,6 +4311,16 @@ def _work_identity_reading(
         runtime_tight=runtime_tight,
         leading_number=leading_number,
     )
+    if not admission.admitted and audiobook and _store_listings((candidate,)):
+        return _unabridged_listing_admission(
+            local_title,
+            local_authors,
+            title,
+            authors,
+            work_identity,
+            variant_excluded,
+            dispatch_lineage,
+        )
     if (
         admission.transformation is not None
         and admission.transformation.production in BAND_TITLE_PRODUCTIONS
@@ -5938,6 +6001,15 @@ def provider_candidate_set_exact_work_identity_admission(
     )
 
 
+def _store_listings(candidates: tuple[ProviderCandidate, ...]) -> bool:
+    """Whether every candidate is an iTunes listing, which names no work."""
+    return all(
+        candidate.work_identity == "unresolved"
+        and re.fullmatch(r"itunes-collection-[0-9]{1,13}", candidate.identity)
+        for candidate in candidates
+    )
+
+
 def _provider_candidate_set_work_identity_admission(
     candidates: tuple[ProviderCandidate, ...],
     admit_candidate: Callable[[ProviderCandidate], WorkIdentityAdmission],
@@ -5949,6 +6021,11 @@ def _provider_candidate_set_work_identity_admission(
 
     A product `lifted` holds does not block its work identity for a
     translator its source listed inside its authors (#1878).
+
+    An audiobook's iTunes listings supply covers alone, and the store names no
+    work, so several matching listings are several covers of the one book, not
+    several works (ADR-0061 clause 9, #2640). Their lineage names the one
+    production that any of them needed.
     """
     if type(candidates) is not tuple or any(
         type(candidate) is not ProviderCandidate for candidate in candidates
@@ -5997,6 +6074,14 @@ def _provider_candidate_set_work_identity_admission(
         for values in qualified.values()
         for _candidate, transformation in values
     }
+    if audiobook and qualified and _store_listings(candidates):
+        kept = tuple(value for values in qualified.values() for value, _ in values)
+        productions = lineages - {None}
+        if len(kept) > MAX_CANDIDATES or len(productions) > 1:
+            return ProviderWorkIdentitySetAdmission(False)
+        return ProviderWorkIdentitySetAdmission(
+            True, kept, transformation=next(iter(productions), None)
+        )
     if len(qualified) != 1 or len(lineages) != 1:
         return ProviderWorkIdentitySetAdmission(False)
     work_identity, values = next(iter(qualified.items()))
@@ -9471,7 +9556,7 @@ def _comparison_value(kind: ClaimKind, value: str) -> str:
             return instant.astimezone(timezone.utc).isoformat()
         return normalized
     if kind is ClaimKind.DESCRIPTION:
-        _projection_text(value, "comparison description", MAX_DESCRIPTION_CHARACTERS)
+        _description_text(value, "comparison description", MAX_DESCRIPTION_CHARACTERS)
         return " ".join(unicodedata.normalize("NFC", value).split()).casefold()
     if kind in {ClaimKind.DURATION, ClaimKind.PERFORMANCE_TYPE}:
         # Both already arrive in exactly one canonical spelling -- a
@@ -10507,6 +10592,14 @@ def _text(value: object, label: str, maximum: int) -> None:
 def _projection_text(value: object, label: str, maximum: int) -> None:
     try:
         validate_projection_text(value, label, maximum)
+    except EvidenceValueError as error:
+        raise ReportValueError(f"{label} is invalid") from error
+
+
+def _description_text(value: object, label: str, maximum: int) -> None:
+    """Admit a source's plain-text description with its line breaks (#2637)."""
+    try:
+        validate_source_description(value, label, maximum)
     except EvidenceValueError as error:
         raise ReportValueError(f"{label} is invalid") from error
 

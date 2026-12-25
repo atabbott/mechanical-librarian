@@ -1692,11 +1692,10 @@ def _same_policy_retirement_sql(connection: str, library: str, item: str) -> str
     """Whether the active generation reactivated the unchanged policy over a work.
 
     Reactivating the unchanged policy, as leaving Automatic does, retires each
-    current case only for the same case to return (#1568). An activation adds
-    a cohort item only for work that had a current case, so this holds for a
-    work retired by the active generation, and not for one still retired by an
-    earlier change of policy. The arguments are SQL expressions naming the
-    work.
+    current case only for the same case to return (#1568). It adds a cohort item
+    only for work that had a current case, so this holds for a work retired by
+    the active generation, and not for one still retired by an earlier change of
+    policy. The arguments are SQL expressions naming the work.
     """
     return (
         "EXISTS (SELECT 1 FROM metadata_policy_state policy_state "
@@ -1735,10 +1734,14 @@ _FIELD_EFFECT_TARGET_BUSY_SQL = (
 # An owner's field choice on a case still reconciled at another Book matching
 # level waits for the check, which may ask the field again (#1355, S10). Cover
 # and automatic or consent-pending effects never wait on it.
+_LEVEL_CHECKED_DESTINATIONS_SQL = (
+    "('title','subtitle','authors','description','genres','tags','series')"
+)
 _UNRECONCILED_OWNER_EFFECT_SQL = (
     "(json_extract(effect.document,'$.plan.authority.origin')='human' "
     "AND effect.destination IN "
-    "('title','subtitle','authors','description','genres','tags','series') AND "
+    + _LEVEL_CHECKED_DESTINATIONS_SQL
+    + " AND "
     + _unreconciled_case_sql(
         "json_extract(effect.document,'$.plan.authority.review_case_id')"
     )
@@ -1829,39 +1832,84 @@ _FIELD_EFFECT_HELD_SQL = (
     "AND (held.destination=effect.destination OR (held.destination='subtitle' "
     "AND json_extract(effect.document,'$.plan.subtitle_companion') IS NOT NULL)))"
 )
-# An automatic plan waits, unclaimed, while Automatic is off, or is paused
-# or suspended for its decision, as the claim would refuse it: selection
-# passes it by, so the next ready plan, the owner's own included, goes out
-# (#2338).
-_FIELD_EFFECT_DEFERRED_SQL = (
-    "(CASE WHEN json_valid(effect.document) THEN COALESCE(("
-    "(json_extract(effect.document,'$.plan.authority.origin')='automatic_policy' "
-    "AND (NOT "
-    + _AUTOMATIC_POSTURE_SQL
-    + " OR "
-    + _AUTOMATIC_EFFECT_HELD_SQL
-    + ")) OR "
-    "(json_extract(effect.document,'$.plan.authority.origin')='human' "
-    "AND EXISTS (SELECT 1 FROM current_review_case_lineages awaiting "
-    "JOIN review_case_transitions retirement "
-    "ON retirement.transition_id=awaiting.transition_id "
-    "AND retirement.actor='policy-activation-v1' "
-    "AND retirement.from_review_case_id="
-    "json_extract(effect.document,'$.plan.authority.review_case_id') "
-    "WHERE awaiting.connection_name=effect.connection_name "
-    "AND awaiting.library_name=effect.library_name "
-    "AND awaiting.item_id=effect.work_id AND awaiting.review_case_id IS NULL "
-    "AND "
-    + _same_policy_retirement_sql(
-        "awaiting.connection_name", "awaiting.library_name", "awaiting.item_id"
+_EFFECT_ORIGIN_SQL = "json_extract(effect.document,'$.plan.authority.origin')"
+_EFFECT_CASE_SQL = "json_extract(effect.document,'$.plan.authority.review_case_id')"
+
+
+def _case_retired_sql(case: str) -> str:
+    """Whether owner case `case` was retired by the reactivation of an
+    unchanged policy and preparation has not admitted its work again."""
+    return (
+        "EXISTS (SELECT 1 FROM current_review_case_lineages awaiting "
+        "JOIN review_case_transitions retirement "
+        "ON retirement.transition_id=awaiting.transition_id "
+        "AND retirement.actor='policy-activation-v1' "
+        f"AND retirement.from_review_case_id={case} "
+        "WHERE awaiting.connection_name=effect.connection_name "
+        "AND awaiting.library_name=effect.library_name "
+        "AND awaiting.item_id=effect.work_id AND awaiting.review_case_id IS NULL "
+        "AND "
+        + _same_policy_retirement_sql(
+            "awaiting.connection_name", "awaiting.library_name", "awaiting.item_id"
+        )
+        + ")"
     )
-    + ")) OR "
+
+
+_AUTOMATIC_EFFECT_WAITS_SQL = (
+    "(NOT " + _AUTOMATIC_POSTURE_SQL + " OR " + _AUTOMATIC_EFFECT_HELD_SQL + ")"
+)
+# Each wait as it reads on its own, origin included.
+_FIELD_EFFECT_AUTHORITY_WAITS_SQL = (
+    "("
+    + _EFFECT_ORIGIN_SQL
+    + "='automatic_policy' AND "
+    + _AUTOMATIC_EFFECT_WAITS_SQL
+    + ") OR ("
+    + _EFFECT_ORIGIN_SQL
+    + "='human' AND "
+    + _case_retired_sql(_EFFECT_CASE_SQL)
+    + ") OR "
     + _UNRECONCILED_OWNER_EFFECT_SQL
     + " OR "
     + _LINK_UNREAD_EFFECT_SQL
     + " OR "
     + _READING_REPLACED_EFFECT_SQL
+)
+# An automatic plan waits, unclaimed, while Automatic is off, or is paused
+# or suspended for its decision, as the claim would refuse it: selection
+# passes it by, so the next ready plan, the owner's own included, goes out
+# (#2338).
+#
+# The waits above read the origin once (#2709). Each of them starts by reading
+# it, and each read parses the whole document again, which SQLite before 3.45
+# does every time. For either origin its branch holds the waits that origin's
+# guards admit, in the same order; any other origin, or none, takes them all as
+# written. Every wait is true or false there, so the value is the same for
+# every row. SQLite before 3.46 evaluated both sides of AND and OR, so the old
+# form also ran the other origin's subqueries, as newer SQLite does not; that
+# changes an answer only on a store whose safety row's category suspensions
+# are not JSON, which no write makes, and which newer SQLite already answered.
+_FIELD_EFFECT_DEFERRED_SQL = (
+    "(CASE WHEN json_valid(effect.document) THEN COALESCE((CASE "
+    + _EFFECT_ORIGIN_SQL
+    + " WHEN 'automatic_policy' THEN ("
+    + _AUTOMATIC_EFFECT_WAITS_SQL
     + " OR "
+    + _link_unread_case_sql(_EFFECT_CASE_SQL)
+    + " OR "
+    + _reading_replaced_case_sql(_EFFECT_CASE_SQL)
+    + ") WHEN 'human' THEN ("
+    + _case_retired_sql(_EFFECT_CASE_SQL)
+    + " OR (effect.destination IN "
+    + _LEVEL_CHECKED_DESTINATIONS_SQL
+    + " AND "
+    + _unreconciled_case_sql(_EFFECT_CASE_SQL)
+    + ") OR "
+    + _link_unread_case_sql(_EFFECT_CASE_SQL)
+    + ") ELSE ("
+    + _FIELD_EFFECT_AUTHORITY_WAITS_SQL
+    + ") END OR "
     + _FIELD_EFFECT_HELD_SQL
     + "),0) ELSE 0 END OR "
     + _FIELD_EFFECT_TARGET_BUSY_SQL
@@ -2560,7 +2608,7 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
 LEDGER_FORMAT_VERSION = 8
-DERIVED_VERSION = 36
+DERIVED_VERSION = 40
 
 
 def _whole(column: str, minimum: int) -> str:

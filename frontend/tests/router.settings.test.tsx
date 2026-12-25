@@ -8,6 +8,7 @@ import {
   ApiError,
   BuildMismatchError,
   settingsAudibleMarketplaceOrder,
+  settingsEndpointNamesHost,
   settingsEndpointValid,
   settingsIntegerValid,
   settingsOpenLibraryEmailValid,
@@ -168,6 +169,9 @@ describe('settings API field validation vocabulary', () => {
     expect(settingsEndpointValid('')).toBe(false)
     expect(settingsEndpointValid('x'.repeat(2049))).toBe(false)
     expect(settingsEndpointValid('😀'.repeat(2049))).toBe(false)
+    expect(settingsEndpointNamesHost('http://library.invalid:0')).toBe(false)
+    expect(settingsEndpointNamesHost('http://library.invalid:65535')).toBe(true)
+    expect(settingsEndpointNamesHost('http://library.invalid:65536')).toBe(false)
     expect(settingsIntegerValid(60, 1, 60)).toBe(true)
     expect(settingsIntegerValid(61, 1, 60)).toBe(false)
     expect(settingsTextValid('x', 1, 128)).toBe(true)
@@ -1132,6 +1136,47 @@ describe('owner settings route', () => {
     expect(screen.getByRole('heading', { level: 2, name: 'Audiobookshelf' })).toBeVisible()
     expect(screen.getByText(/values need fixing before saving/)).toBeVisible()
     expect(http.writeSettings).not.toHaveBeenCalled()
+  })
+
+  it('says what is wrong with an Audiobookshelf address that names no server (#2576)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    http.getSettings = vi.fn(async () => view())
+    renderRoute('/settings?group=connection', http)
+
+    const endpoint = await screen.findByRole('textbox', { name: 'Audiobookshelf endpoint' })
+    await user.clear(endpoint)
+    await user.type(endpoint, '192.168.1.10:13378')
+    expect(endpoint).toHaveAttribute('aria-invalid', 'true')
+    expect(endpoint).toHaveAccessibleDescription(
+      /Enter an Audiobookshelf endpoint that starts with http:\/\/ or https:\/\/ and names the server, such as http:\/\/192\.168\.1\.10:13378\./,
+    )
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    await waitFor(() => expect(endpoint).toHaveFocus())
+    expect(http.writeSettings).not.toHaveBeenCalled()
+
+    await user.clear(endpoint)
+    await user.type(endpoint, 'http://192.168.1.10:13378/audiobookshelf')
+    expect(endpoint).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('does not hold other settings back for an address saved before that check (#2576)', async () => {
+    const user = userEvent.setup()
+    const http = createHttp()
+    const saved = view()
+    http.getSettings = vi.fn(async () => ({
+      ...saved,
+      document: {
+        ...saved.document,
+        connections: [{ adapter: 'audiobookshelf' as const, endpoint: 'http://', name: 'home' }],
+      },
+    }))
+    renderRoute('/settings?group=appearance', http)
+
+    await screen.findByRole('group', { name: 'Motion' })
+    await user.click(segment('Motion', 'Always reduced'))
+    await user.click(screen.getByRole('button', { name: 'Save settings' }))
+    await waitFor(() => expect(http.writeSettings).toHaveBeenCalled())
   })
 
   it('asks for a Google Books key while Google Books is on (#1516)', async () => {

@@ -14,6 +14,7 @@ import type { PreparationPresentation } from '../libraryPreparation'
 import { boundedSearchName } from '../libraryWork'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useReviewContext } from '../router'
+import { useRetryButton, useStandingFailure } from '../standingFailure'
 
 // The run's works as they stand now, in the masthead's words (#1366). The
 // latched passage is first-finish history and is labelled Prepared instead.
@@ -241,17 +242,20 @@ const RunLibraryProgress = () => {
   })
   const line = useRef<HTMLParagraphElement>(null)
   const retry = useRef<HTMLButtonElement>(null)
+  const retryButton = useRetryButton(retry, () => line.current)
+  const { failure, retried } = useStandingFailure(query)
   // An earlier build's tab already offers Reload on the page's own reads.
-  if (query.error instanceof BuildMismatchError) return null
+  if (failure instanceof BuildMismatchError) return null
   return (
     <p className="preparation-summary-progress" ref={line} tabIndex={-1}>
-      {query.isError ? (
+      {failure ? (
         <>
           Library counts could not be loaded.{' '}
           <button
             type="button"
-            ref={retry}
+            ref={retryButton}
             onClick={() => {
+              retried()
               retryInPlace(
                 () => line.current,
                 () => query.refetch(),

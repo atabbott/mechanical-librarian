@@ -40,6 +40,8 @@ from mechanical_librarian.domain.evidence_bounds import (
     MAX_FORMATTED_DEPTH,
     EvidenceValueError,
     validate_formatted_description,
+    validate_projection_text,
+    validate_source_description,
 )
 from mechanical_librarian.domain.metadata_report import (
     MAX_DESCRIPTION_CHARACTERS,
@@ -622,12 +624,33 @@ def trimmed_text(value: object) -> object:
     return _INLINE_SPACE.sub(" ", composed)
 
 
+# The line ends a source may write in plain text. Any other vertical control
+# stays, for validation to refuse.
+_STATED_LINE_END = re.compile("\r\n|[\r\n\u2028\u2029]")
+
+
+def claim_text(kind: ClaimKind, value: object, maximum: int) -> str:
+    """The text one provider claim states, or a refusal by the shared checks.
+
+    A description keeps its line breaks, each as one line feed (accepted
+    2026-12-25, #2637). Every other claim is one line.
+    """
+    if kind is not ClaimKind.DESCRIPTION or type(value) is not str:
+        return validate_projection_text(
+            trimmed_text(value), "provider claim value", maximum
+        )
+    lines = (str(trimmed_text(line)) for line in _STATED_LINE_END.split(value))
+    return validate_source_description(
+        "\n".join(lines).strip("\n"), "provider claim value", maximum
+    )
+
+
 class StatedMembers[Member: Hashable]:
     """One stated list's members, each counted once however it is spaced.
 
     Statements of one member that differ only in blank space or accent form are
-    that member once. A member repeated exactly as it stands is kept each time,
-    as stated. The order they are stated in changes neither.
+    that member once. A member whose every statement is exactly the same is
+    kept each time, as stated. The order they are stated in changes neither.
     """
 
     def __init__(self) -> None:
@@ -658,6 +681,7 @@ __all__ = [
     "StatedMembers",
     "UNPROJECTABLE_DESCRIPTION",
     "carries_markup",
+    "claim_text",
     "decoded_description",
     "formatted_claim",
     "projected_description",

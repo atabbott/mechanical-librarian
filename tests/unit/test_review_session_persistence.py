@@ -994,17 +994,33 @@ def test_login_client_key_is_its_own_verifier_bound_domain() -> None:
     assert "192.0.2.10" not in client_digest(identity)
 
 
-def test_existing_empty_session_database_is_rejected_without_mutation(
+def test_an_empty_session_database_at_the_created_mode_is_made_as_if_absent(
+    tmp_path: Path,
+) -> None:
+    """A start stopped before the creation's commit leaves it."""
+    fresh = tmp_path / "fresh.sqlite"
+    SQLiteReviewSessionRepository.open(fresh).close()
+    path = tmp_path / "review-sessions.sqlite"
+    path.write_bytes(b"")
+    path.chmod(0o600)
+
+    SQLiteReviewSessionRepository.open(path).close()
+
+    assert path.read_bytes() == fresh.read_bytes()
+
+
+def test_an_empty_session_database_at_another_mode_is_rejected_without_mutation(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "review-sessions.sqlite"
     path.write_bytes(b"")
-    path.chmod(0o600)
+    path.chmod(0o400)
 
     with pytest.raises(MetadataReportError):
         SQLiteReviewSessionRepository.open(path)
 
     assert path.read_bytes() == b""
+    assert stat.S_IMODE(path.stat().st_mode) == 0o400
 
 
 @pytest.mark.parametrize("suffix", ("-journal", "-wal", "-shm"))
