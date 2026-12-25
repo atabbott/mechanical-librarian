@@ -3641,6 +3641,36 @@ def test_a_title_with_another_invisible_character_is_left_out(
     ]
 
 
+def test_a_left_out_title_does_not_make_the_title_ambiguous() -> None:
+    """A title page title left out for its invisible character is not a
+    second title beside the one that is kept."""
+    value = _book(
+        body='<section epub:type="titlepage"><h1 epub:type="fulltitle">A Title'
+        '</h1><h1 epub:type="fulltitle">A\u2060Title</h1></section>'
+    )
+    request = _request(value)
+    package_request = EpubPackageRequest(
+        request.target,
+        request.file,
+        request.source,
+        request.expected_source,
+        EpubPackageCapability.PACKAGE,
+        request.limits,
+        request.deadline,
+        request.monotonic_deadline,
+        request.cancellation,
+    )
+    _package, opening_report, _rear = child._inspect_bundle(
+        request, package_request, EpubOpeningLimits()
+    )
+    assert "A Title" in [
+        claim.normalized_value
+        for claim in opening_report.claims
+        if claim.field.value == "title"
+    ]
+    assert "ambiguous_title" not in opening_report.warnings
+
+
 def _invisible_character(title: str) -> str:
     (character,) = {c for c in title if unicodedata.category(c) == "Cf"}
     return character

@@ -3999,6 +3999,14 @@ def _recognize(
                 claims.append(claim)
     values: dict[OpeningField, set[str]] = {}
     for claim in claims:
+        if (
+            claim.field is OpeningField.TITLE
+            and claim.state == "valid"
+            and claim.normalized_value is None
+        ):
+            # A title left out for its invisible character (#2522) is no
+            # second title.
+            continue
         values.setdefault(claim.field, set()).add(
             claim.normalized_value or claim.raw_value
         )
