@@ -1,12 +1,19 @@
 // A Library field's owner controls. Moved out of the Library route under the
 // route-size rule (#1571).
+import { Isolates } from '../components/Isolates'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, RefObject, SyntheticEvent } from 'react'
 
 import { displayValue, isClear } from '../api/http'
 import type { DecisionCommand } from '../api/http'
 import type { ReviewField } from '../fieldDecision'
-import { clearedSentence, destinationLabel, destinationPhrase, listPhrase } from '../labels'
+import {
+  clearedSentence,
+  destinationLabel,
+  destinationPhrase,
+  isolated,
+  listPhrase,
+} from '../labels'
 import { writtenRefusal } from '../reviewDecisionController'
 import { StatusPill } from '../components/StatusPill'
 import type { PinControl } from '../fieldPin'
@@ -36,7 +43,7 @@ const sameList = (left: readonly string[], right: unknown) =>
 const EMPTY_VALUE = { kind: 'empty', value: null } as const
 // A clear has no value to quote; its own sentence says it (#1523).
 const quotedValue = (value: { kind: string; value: unknown } | null | undefined) =>
-  value && !isClear(value) ? `“${displayValue(value.value)}”` : 'nothing'
+  value && !isClear(value) ? `“${isolated(displayValue(value.value))}”` : 'nothing'
 const withdrawCopy = {
   in_progress:
     'This choice is being written to your library. You can change it once the write finishes.',
@@ -288,7 +295,7 @@ export function OwnerControls({
         ? clearedSentence(field.destination)
         : recordedList === null
           ? `You entered ${quotedValue(recordedValue)}.`
-          : `${field.destination === 'genres' ? 'You chose' : 'You entered'} ${listPhrase(recordedList)}.`
+          : `${field.destination === 'genres' ? 'You chose' : 'You entered'} ${listPhrase(recordedList.map(isolated))}.`
   // The record button of a form, which clears the field once it is emptied.
   const submitLabel = (empty: boolean, record: string) =>
     clearing(empty) ? (busy ? 'Clearing…' : `Clear ${noun}`) : busy ? 'Recording…' : record
@@ -315,7 +322,7 @@ export function OwnerControls({
   )
   const recordedLine = recordedCopy ? (
     <p ref={recorded} id={recordedId} tabIndex={-1} className="owner-recorded">
-      {recordedCopy}
+      <Isolates text={recordedCopy} />
     </p>
   ) : null
   return (
@@ -378,6 +385,7 @@ export function OwnerControls({
             ref={input}
             id={inputId}
             type="text"
+            dir="auto"
             value={draft}
             autoComplete="off"
             aria-invalid={refusal ? true : undefined}
@@ -409,7 +417,9 @@ export function OwnerControls({
                       ? 'Use pinned value '
                       : 'Use '}
                   {/* Library text may break anywhere; the copy around it never does. */}
-                  <span className="owner-suggestion-value">“{suggestion.value}”</span>
+                  <span className="owner-suggestion-value">
+                    “<bdi>{suggestion.value}</bdi>”
+                  </span>
                 </button>
               ))}
             </div>
@@ -426,6 +436,7 @@ export function OwnerControls({
           <textarea
             ref={namesInput}
             id={inputId}
+            dir="auto"
             rows={Math.min(8, Math.max(3, namesDraft.split('\n').length))}
             value={namesDraft}
             autoComplete="off"
@@ -449,7 +460,9 @@ export function OwnerControls({
                 }}
               >
                 {'Use previous names '}
-                <span className="owner-suggestion-value">“{displayValue(names.previous)}”</span>
+                <span className="owner-suggestion-value">
+                  “<bdi>{displayValue(names.previous)}</bdi>”
+                </span>
               </button>
             </div>
           ) : null}
@@ -474,7 +487,9 @@ export function OwnerControls({
                     )
                   }}
                 />
-                <span>{option.value}</span>
+                <span>
+                  <bdi>{option.value}</bdi>
+                </span>
                 {/* One unit, so a narrow row wraps its tags together. */}
                 <span className="owner-tags">
                   {option.current ? <StatusPill>Current</StatusPill> : null}

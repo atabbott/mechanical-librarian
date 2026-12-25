@@ -60,7 +60,6 @@ from mechanical_librarian.application.operation_admission import (
     WorkClass,
 )
 from mechanical_librarian.application.operations import (
-    PROVIDER_THROTTLE_REASONS,
     OperationalStatus,
     StageTimer,
     SupportExporter,
@@ -138,6 +137,7 @@ from mechanical_librarian.domain.owner_settings import (
     OwnerSettingsError,
     SecretWrite,
     SettingsView,
+    names_a_host,
 )
 from mechanical_librarian.domain.preparation_presentation import (
     PreparationPresentation,
@@ -474,7 +474,9 @@ class PreparationView:
         }
 
 
-_THROTTLE_REASONS = PROVIDER_THROTTLE_REASONS
+# A provider's throttling reasons: a throttled source is shown while nothing
+# waits, since its next lookups wait too.
+_THROTTLE_REASONS = frozenset({"rate_limited", "burst_throttled", "quota_exhausted"})
 _KEY_REASONS = frozenset({"authentication", "authorization"})
 # Reported state, in the precedence one library and source takes: a check in
 # flight first, then a scheduled retry, then a wait on the owner, then nothing.
@@ -1329,6 +1331,19 @@ class ReviewApplication:
 
             def write() -> object:
                 validated = cast("OwnerSettingsDocument", document)
+                unreachable = {
+                    connection.endpoint
+                    for connection in validated.connections
+                    if not names_a_host(connection.endpoint)
+                }
+                # An address already saved never blocks another setting.
+                if unreachable and not unreachable <= {
+                    connection.endpoint
+                    for connection in self.serialized(
+                        settings.read_document
+                    ).connections
+                }:
+                    raise OwnerSettingsError("library address is invalid")
                 secret_writes = cast("tuple[SecretWrite, ...]", secrets)
                 preferences = validated.cover_preferences
                 cover_update = (

@@ -42,8 +42,10 @@ from mechanical_librarian.adapters.providers.sdk import (
 )
 from mechanical_librarian.adapters.providers.visible_text import (
     HTML_VISIBLE_TEXT_VERSION,
+    StatedMembers,
     formatted_claim,
     projected_description,
+    trimmed_text,
 )
 from mechanical_librarian.application.metadata_report import (
     CoverRedirects,
@@ -486,8 +488,9 @@ class AudibleCatalogMetadataProvider(SchemaRejections):
 
         A marketplace that does not carry the product is not a failure: an ASIN
         is marketplace-scoped, so absence in one marketplace says nothing about
-        the next.  Any other outcome is terminal for the lane, because a quota
-        or service failure must never be reclassified as a no-match.
+        the next.  The store says so with a 404 or a product naming only an ASIN.
+        Any other outcome is terminal for the lane, because a quota or service
+        failure must never be reclassified as a no-match.
         """
         asin = _lane_asin(lane)
         for index, code in enumerate(self._marketplaces):
@@ -692,13 +695,12 @@ class AudibleCatalogMetadataProvider(SchemaRejections):
                         deadline=deadline,
                         session=session,
                     )
+                    product = _lookup_product(payload, lambda _count: None)
                 except ProviderFailure as error:
                     if error.status is ProviderStatus.NO_MATCH:
                         return OwnerSearchAnswer()
                     raise
-                return owner_search_page(
-                    [_lookup_product(payload, lambda _count: None)], project
-                )
+                return owner_search_page([product], project)
             payload = self._request(
                 url,
                 {
@@ -968,6 +970,12 @@ def _lookup_product(
     product = payload.get("product")
     if type(product) is not dict:
         raise ValueError("provider product is malformed")
+    if canonical_asin(product.get("asin")) is not None and all(
+        product.get(name) is None for name in ("title", "authors", "runtime_length_min")
+    ):
+        # Asked for an ASIN a marketplace does not sell, the store answers 200
+        # and repeats the ASIN back, whether or not any marketplace sells it.
+        raise ProviderFailure(ProviderStatus.NO_MATCH)
     return product
 
 
@@ -1151,18 +1159,18 @@ def _names(
     if type(value) is not list or len(value) > _MAX_VALUES:
         schema_rejections(1)
         return (_UNPROJECTABLE,)
-    names: list[object] = []
+    names = StatedMembers[object]()
     for item in value:
         if type(item) is not dict:
             schema_rejections(1)
-            names.append(_UNPROJECTABLE)
+            names.add(_UNPROJECTABLE, _UNPROJECTABLE)
             continue
         try:
-            names.append(_text(item.get("name")))
+            names.add(item.get("name"), _text(item.get("name")))
         except (ValueError, EvidenceValueError):
             schema_rejections(1)
-            names.append(_UNPROJECTABLE)
-    return tuple(names)
+            names.add(_UNPROJECTABLE, _UNPROJECTABLE)
+    return tuple(names.values)
 
 
 def _series(
@@ -1229,7 +1237,9 @@ def _field(kind: ClaimKind, value: object) -> tuple[FieldState, str | None]:
 
 
 def _text(value: object, maximum: int = MAX_SCALAR_CHARACTERS) -> str:
-    return validate_projection_text(value, "provider evidence value", maximum)
+    return validate_projection_text(
+        trimmed_text(value), "provider evidence value", maximum
+    )
 
 
 AudibleCatalogPacer = ProviderRequestPacer

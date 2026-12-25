@@ -141,6 +141,14 @@ again about a second later, before any book is worked on. Each retry logs
 `preparation_start_contended`. Any other failure of those steps shows
 **Preparation stopped**.
 
+The write worker treats a pass that fails as that pass's failure: the next
+pass, about two seconds later, tries again. It first settles any change the
+failed pass left half done by the rules a start uses: a change claimed but not
+sent goes back to wait its turn, and one sent whose outcome was not recorded is
+read back from Audiobookshelf rather than sent again. A failure the worker does
+not expect logs `field_application_pass_failed` once, and again only if the
+next failure is of another kind. Only a closing database ends the worker.
+
 ## Log lines
 
 The service writes single-line JSON events to stderr. These lines are always
@@ -160,6 +168,7 @@ exception text, credential or path; a traceback can.
 | `preparation_start_contended` | A start step (recovering unfinished work or taking in added libraries) lost the write lock and will retry before anything is claimed (WARNING, `code: contention`). |
 | `preparation_discovery_failed` | A library's discovery stopped (WARNING). `code` is the stored reason. Neither this event nor `preparation_items_unread` names the connection or library; Background activity shows which library it was. |
 | `preparation_items_unread` | A completed discovery left items it could not read (WARNING). `changed`, `no_media`, `oversized` and `unreadable` count them, up to 10,000 each. |
+| `field_application_pass_failed` | A write worker pass failed with an error it does not expect, such as a busy or failing database (WARNING, `code: unexpected`, with the exception type in `error`). Logged once until a pass completes or the failure's type changes; the next pass tries again. |
 | `field_application_walk` | The write worker finished reading every pending decision (info). `cause` is what started the read: `start`, `wake` (a policy, consent or pause change, a capability check clearing, or a field's write hold lifting), `connection`, `cleanup`, `resume`, `notice` (a changed case it could not read alone, or any notice that arrived while a lost connection or a cover revive held state it had to clear, or while a capability check or a revive was being recorded) or `revision` (its unprompted read after the database changed); `pages` and `decisions` count what it read, up to 1,000,000 each. |
 | `activity_projector` | The background Activity projector stopped. `code` is `stopped`, `released` or `admission_closed` (info), or `unexpected` (WARNING, with the exception type in `error`). Shutdown adds `join_timeout` (WARNING) if the projector's current step outlasts the join bound; closing still waits for that step. |
 | `provider_recovery_schedule` | The review library cannot read the recovery schedule, so it withdraws the retry promise (WARNING, `code: unavailable`). |
@@ -167,7 +176,7 @@ exception text, credential or path; a traceback can.
 | `owner_sign_out_others` | Sign out other browsers reached the session store. `outcome` is `signed_out`, `csrf`, `unauthorized` or `persistence`; `sessions_ended` counts the other session rows removed, or is null for a refusal or a failure. Info, or WARNING for `persistence`. |
 | `identifier_import` | An identifiers file preview, import or withdrawal finished. `action` is `preview`, `import` or `withdraw`; `outcome` is `previewed`, `recorded`, `replayed`, a refusal code or `failed`; `rows` counts the file's rows and `linked` the links made or withdrawn. Never a path, row, title or item ID. |
 | `derived_index_update` | `regenerate-derived` or a container start met a database whose only difference is its plain indexes on derived tables. `outcome` is `updated`, with `tables` counting the derived tables updated, up to 1,000, or `full` when the volume or temporary space filled and the change was undone. The run then goes on as a regeneration, unless something stops one, which a start logs as `upgrade_waiting`. Never a table or index name. |
-| `derived_regeneration` | `regenerate-derived` or a container start regenerated the database's derived state, migrating an earlier ledger in the same run. `outcome` is `started`, before the run's transaction (and before its restore point, except when an index update fell back to a full run and has already taken it), or `regenerated`, once the run is saved. An interrupted run logs only `started`. Never a count, title or path. |
+| `derived_regeneration` | `regenerate-derived` or a container start regenerated the database's derived state, migrating an earlier ledger in the same run. `outcome` is `refused`, when a container start found the server's open refusing this build's database for its content and is about to regenerate it; `started`, before the run's transaction (and before its restore point, except when an index update fell back to a full run and has already taken it); or `regenerated`, once the run is saved. `refused` comes before `started`, and only on such a start. An interrupted run logs only `started`, after `refused` where that began it. Never a count, title or path. |
 | `upgrade_waiting` | A container start could not go ahead and is showing the [waiting page](upgrades.md#the-waiting-page). `reason` is `no_space`, `integrity`, `backup_unsafe`, `in_use`, `newer_build`, `stopped`, `set_aside_unfinished` (a store was partly moved to `/data/set-aside/`) or `reset` (the upgrade resets records it cannot keep and waits for the owner password on the page). |
 | `store_set_aside` | A container start found a database other than the application database in another build's schema, and moved it to `/data/set-aside/`; the server creates a fresh one when it next opens that store. `store` is `catalogue`, `provider_recovery`, `review_sessions`, `provider_responses`, `reviewer_answers` or `cover_downloads`. |
 | `set_aside_deleted` | A container start deleted a store it set aside at least 30 days earlier. `store` is one of the `store_set_aside` values. Never a path or a date. |

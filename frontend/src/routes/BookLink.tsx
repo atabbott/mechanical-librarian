@@ -2,6 +2,7 @@
 // book while a link exists, and the dialog's link view it opens, with Change
 // and Withdraw. The dialog itself, the search and the confirmation are in
 // `FindThisBook.tsx`.
+import { Isolates } from '../components/Isolates'
 import { Link } from '@tanstack/react-router'
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { Ref } from 'react'
@@ -76,11 +77,13 @@ export function LinkView({
   const line = stateLine(link, medium, now, unused)
   return (
     <section className={`book-link is-${link.state}`} aria-label="Book link">
-      <p className="book-link-title">{linkLine(link)}</p>
+      <p className="book-link-title">
+        <Isolates text={linkLine(link)} />
+      </p>
       <p className="book-link-scope">{scopeLine(link)}</p>
       {line ? (
         <p className={`book-link-state is-${linkTone(link.state)}`}>
-          {line}
+          <Isolates text={line} />
           {link.reason === 'source_disabled' ? (
             <>
               {' '}
@@ -94,7 +97,9 @@ export function LinkView({
       {confirming ? (
         <div className="book-link-confirm" role="group" aria-labelledby="book-link-withdraw">
           <p id="book-link-withdraw" tabIndex={-1} ref={question}>
-            {`Withdraw the link to ${linkName(link)}? Its evidence leaves this work at the next preparation.`}
+            <Isolates
+              text={`Withdraw the link to ${linkName(link)}? Its evidence leaves this work at the next preparation.`}
+            />
           </p>
           <div className="find-book-actions">
             <Button

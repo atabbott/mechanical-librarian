@@ -300,7 +300,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.epub_opening",
         "EPUB_OPENING_EXTRACTOR_VERSION",
-        "epub-opening-v7",
+        "epub-opening-v8",
     ),
     (
         "mechanical_librarian.domain.epub_opening",

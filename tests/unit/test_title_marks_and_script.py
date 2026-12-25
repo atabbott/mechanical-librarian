@@ -24,7 +24,7 @@ from tests.support.proposal_evidence import (
     consensus_local_title,
     consensus_provider_title,
 )
-from tests.unit.test_shadow_decision import _packet, _rebuild
+from tests.support.shadow_packets import _packet, _rebuild
 
 
 def _title_writes(tmp_path: Path, current: str, source: str) -> list[object]:

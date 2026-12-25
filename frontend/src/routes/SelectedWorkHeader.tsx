@@ -169,10 +169,15 @@ export function SelectedWorkHeader({
     >
       <BookMark title={identity.title} cover={cover} />
       <div>
-        <h2>{identity.title}</h2>
+        <h2>
+          <bdi>{identity.title}</bdi>
+        </h2>
         <p>
-          {identity.authors.length ? identity.authors.join(', ') : 'Author details unavailable'} ·{' '}
-          {identity.libraryDisplayName ?? identity.library} · {mediaKindLabels[identity.mediaKind]}
+          <bdi>
+            {identity.authors.length ? identity.authors.join(', ') : 'Author details unavailable'}
+          </bdi>{' '}
+          · {identity.libraryDisplayName ?? identity.library} ·{' '}
+          {mediaKindLabels[identity.mediaKind]}
         </p>
       </div>
       <dl className="selected-work-status" aria-hidden={countsHeld || undefined}>

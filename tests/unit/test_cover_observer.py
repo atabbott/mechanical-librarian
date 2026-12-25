@@ -55,7 +55,7 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderObservation,
     ProviderStatus,
 )
-from tests.unit.test_remote_cover import (
+from tests.support.cover_transport import (
     _AGENT,
     _COVER_URL,
     _HOP1,

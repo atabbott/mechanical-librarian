@@ -57,6 +57,7 @@ from mechanical_librarian.domain.field_value_comparison import (
     title_identity_key,
     title_leading_article,
     values_match,
+    without_format_characters,
 )
 from mechanical_librarian.domain.metadata_policy import OPTION_CATALOGUE
 from mechanical_librarian.domain.metadata_report import (
@@ -7044,9 +7045,11 @@ def title_strip_series_label(
     for first in range(len(breaks) - 1):
         for last in range(first + 1, len(breaks)):
             run = current[breaks[first][1] : breaks[last][0]]
-            # Normalization and casefolding never shorten a run, and extending
-            # it never shortens it either, so a longer run cannot match.
-            if len(" ".join(unicodedata.normalize("NFC", run).split())) > len(wanted):
+            # The key drops format characters, so they never count here (#2515).
+            # Past that, normalization and casefolding never shorten a run, and
+            # extending it never shortens it either, so a longer run cannot match.
+            shown = unicodedata.normalize("NFC", without_format_characters(run))
+            if len(" ".join(shown.split())) > len(wanted):
                 break
             if _part_key(run, title_identity_key) == wanted:
                 removed.extend(

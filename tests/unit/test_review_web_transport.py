@@ -394,6 +394,39 @@ def test_settings_file_authority_transport_is_private_and_locked(
     }
 
 
+def test_a_malformed_request_key_on_a_description_choice_is_refused(
+    web: ReviewWebContext[FakeReviewRepository],
+) -> None:
+    """The decisions operation refuses the same key the same way (#2577)."""
+    session = web.login()
+    case_id = "review_case_" + "0" * 64
+    choice = {
+        "candidate_id": "description_candidate_" + "0" * 64,
+        "binding": {
+            "review_case_id": case_id,
+            "report_id": "report_" + "0" * 64,
+            "proposal_set_id": "proposal_set_" + "0" * 64,
+            "target_fingerprint": "0" * 64,
+            "policy_generation": 1,
+            "access_revision": 1,
+            "preferences_digest": "0" * 64,
+        },
+    }
+
+    refused = web.client.post(
+        f"/api/v1/review-cases/{case_id}/description-advice/selection",
+        json=choice,
+        headers={
+            **web.origin,
+            "x-csrf-token": session["csrf_token"],
+            "idempotency-key": "a b" * 8,
+        },
+    )
+
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["code"] == "invalid"
+
+
 def test_settings_store_transport_redacts_secret_and_derives_effects(
     web: ReviewWebContext[FakeReviewRepository],
     caplog: pytest.LogCaptureFixture,
@@ -829,6 +862,16 @@ def test_operational_status_and_support_are_authenticated_bounded_surfaces(
     failed = web.client.get("/api/v1/operations/status")
     assert failed.status_code == 503
     assert failed.json()["error"]["code"] == "operations_unavailable"
+    # The same storage fault reaches the support reads (#2542).
+    for refused in (
+        web.client.get("/api/v1/operations/support/preview"),
+        web.client.post(
+            "/api/v1/operations/support/export",
+            headers={**web.origin, "x-csrf-token": session["csrf_token"]},
+        ),
+    ):
+        assert refused.status_code == 503
+        assert refused.json()["error"]["code"] == "support_unavailable"
 
 
 _REFUSED_BOOK = {
