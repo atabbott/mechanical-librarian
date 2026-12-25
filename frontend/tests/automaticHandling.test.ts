@@ -61,3 +61,43 @@ it('settles an unconfirmed request from its own work after another is opened (#2
   rerender({ id: 'first' })
   expect(result.current.automaticReload).toBe('not-requested')
 })
+
+it('keeps each request busy on its own work until it is answered (#2527)', async () => {
+  const title = detail.fields[0]
+  if (!title) throw new Error('decision fixture requires one field')
+  const field = { ...title, manualHold: true }
+  const answers = new Map<string, () => void>()
+  const http: ReviewHttp = {
+    ...createHttp(),
+    returnToAutomatic: vi.fn(
+      (id: string) => new Promise<void>((resolve) => void answers.set(id, resolve)),
+    ),
+  }
+  const queryClient = new QueryClient()
+  context.value = { http, queryClient }
+  const { rerender, result } = renderHook(({ id }) => useAutomaticHandling(field, id), {
+    initialProps: { id: 'first' },
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
+  })
+  const resume = (caseId: string) =>
+    act(() =>
+      result.current.returnAutomatic.mutate({
+        caseId,
+        destination: field.destination,
+        key: result.current.selectedAutomaticKey ?? '',
+      }),
+    )
+  resume('first')
+  await waitFor(() => expect(result.current.automaticRequesting).toBe(true))
+  rerender({ id: 'second' })
+  expect(result.current.automaticRequesting).toBe(false)
+  resume('second')
+  await waitFor(() => expect(result.current.automaticRequesting).toBe(true))
+  rerender({ id: 'first' })
+  expect(result.current.automaticRequesting).toBe(true)
+  await act(async () => answers.get('first')?.())
+  await waitFor(() => expect(result.current.automaticRequesting).toBe(false))
+  rerender({ id: 'second' })
+  expect(result.current.automaticRequesting).toBe(true)
+})

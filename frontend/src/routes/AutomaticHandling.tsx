@@ -27,6 +27,8 @@ export const AutomaticHandlingPanel = ({
     automaticCompletedForSelected,
     automaticPanelVisible,
     automaticReload,
+    // Another field's or work's request leaves this one's controls alone.
+    automaticRequesting: requesting,
     automaticReturnFailed,
     automaticShown,
     automaticTrigger,
@@ -36,9 +38,6 @@ export const AutomaticHandlingPanel = ({
     selectedAutomaticKey,
     setAutomaticPanel,
   } = handling
-  // Another field's or work's request leaves this one's controls alone.
-  const requesting =
-    returnAutomatic.isPending && returnAutomatic.variables.key === selectedAutomaticKey
   return (
     <section
       className="automatic-handling-panel"

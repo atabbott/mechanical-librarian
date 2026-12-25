@@ -30,9 +30,14 @@ export const useAutomaticHandling = (
   const [automaticReloadBaselines, setAutomaticReloadBaselines] = useState<
     Readonly<Record<string, number>>
   >({})
+  // Each request still unanswered, by field and work: the mutation itself
+  // reports only the last one sent (#2527).
+  const [automaticPending, setAutomaticPending] = useState<readonly string[]>([])
   const selectedAutomaticKey = selected
     ? `${selectedReviewCaseId}:${selected.destination}:${selected.targetFingerprint}`
     : null
+  const automaticRequesting =
+    selectedAutomaticKey !== null && automaticPending.includes(selectedAutomaticKey)
   const automaticPanelVisible = automaticPanel === selectedAutomaticKey && selected?.manualHold
   const automaticResult = selectedAutomaticKey
     ? (automaticResults[selectedAutomaticKey] ?? null)
@@ -82,6 +87,9 @@ export const useAutomaticHandling = (
     mutationFn: ({ caseId, destination }: { caseId: string; destination: string; key: string }) =>
       http.returnToAutomatic(caseId, destination),
     retry: false,
+    onMutate: ({ key }) => setAutomaticPending((current) => [...current, key]),
+    onSettled: (_value, _error, { key }) =>
+      setAutomaticPending((current) => current.filter((pending) => pending !== key)),
     onSuccess: (_value, request) => {
       setAutomaticResults((current) => ({ ...current, [request.key]: 'success' }))
       // A later reread of the case takes over from this answer, so checks
@@ -136,6 +144,7 @@ export const useAutomaticHandling = (
     automaticCompletedForSelected,
     automaticPanelVisible,
     automaticReload,
+    automaticRequesting,
     automaticReturnFailed,
     automaticShown,
     automaticTrigger,
