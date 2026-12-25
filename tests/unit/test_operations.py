@@ -976,6 +976,7 @@ def test_needs_owner_names_each_owner_stop_and_nothing_else() -> None:
         ("field_suspended", "automatic_suspension"),
         ("category_suspended", "automatic_suspension"),
         ("owner_action_required", "write_stopped"),
+        ("owner_action_required", "write_failing"),
     }
     for kind, cause in NEEDS_OWNER:
         assert needs_owner([_incident(kind, cause)]), (kind, cause)
@@ -1389,6 +1390,33 @@ def test_owner_word_counts_runtime_and_provider_stops_and_needs_a_first_value() 
     failed.start()
     assert failed.ready()
     assert failed.owner_word() == "needs_owner"
+
+
+def test_writes_that_keep_failing_need_the_owner_in_the_word_and_status() -> None:
+    """The write worker's runtime incident reaches both, with no read (#2711)."""
+    failing = [True]
+    service = OperationalStatus(
+        snapshot=lambda: {"signals": []},
+        timings=LocalTimingStore(Path("unused"), enabled=False),
+        runtime_incidents=lambda: (
+            (operations.WRITES_FAILING_INCIDENT,) if failing[0] else ()
+        ),
+        owner_stops=lambda: {"signals": []},
+    )
+    service.start()
+    assert service.owner_word() == "needs_owner"
+    status = service.status()
+    assert [
+        (value["kind"], value["cause"], value["scope"])
+        for value in cast("list[dict[str, object]]", status["incidents"])
+    ] == [("owner_action_required", "write_failing", "runtime")]
+    assert cast("dict[str, object]", status["summary"])["needs_owner"] is True
+    failing[0] = False
+    service.refresh_owner_word()
+    assert service.owner_word() == "ok"
+    assert (
+        cast("dict[str, object]", service.status()["summary"])["needs_owner"] is False
+    )
 
 
 def test_owner_refresh_runs_in_the_background_and_stops_on_drain(

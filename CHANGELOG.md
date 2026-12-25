@@ -969,6 +969,12 @@ brackets are GitHub issues.
   Automatic writes none of these until you have checked a private sample of
   about 40 and a qualification record is added. Until then the field needs you
   and says why (#2253).
+- **Derived regeneration required.** A rights notice above an ISBN at the back
+  of a book, such as "by any means, electronic, mechanical, photocopying",
+  no longer names a format, so it no longer stops the file's ISBN being
+  taken. A format named elsewhere on the ISBN's line or the line before,
+  such as "Hardcover" or "Electronic edition ISBN", still does. Automatic
+  still writes none of these until your sample is checked (#2525).
 - **Derived regeneration required.** Four kinds of field no longer ask you and
   stay choosable on the work's page: an empty ebook ISBN with two or more
   editions offered, an audiobook ASIN a source confirms (also under Ask me),
@@ -1152,6 +1158,10 @@ brackets are GitHub issues.
   The control used to stay partly covered, as with "Save cover settings" and
   the Audiobook operations choices on Policy, Curation. Chrome already did
   this and is unchanged (#2672).
+- In Safari, a cover choice grows with its cover when a phone is turned or the
+  window is widened. The cover was drawn over its details and the Evidence
+  button until the page was opened again. The "Switching by taste" row in
+  Policy, Curation no longer has empty space under its link (#2727).
 - A change that ends in an unexpected error is always undone and lets go of
   the database. Before, some of them could leave it held until a restart, and
   a change reported as saved after that could be lost (#2538, #2594).
@@ -1170,6 +1180,11 @@ brackets are GitHub issues.
   was checking that field before writing it, the earlier answer could still be
   written. An automatic write you answer over in that moment is dropped too,
   so Activity no longer counts it as retrying (#2663, #2664).
+- A language that Audiobookshelf holds as a code or another spelling, such as
+  "eng", "english" or "EN", is now rewritten as Automatic decides it, for
+  example "English", on ebooks and audiobooks, as the policy says. "en-GB" is
+  rewritten on ebooks; on an audiobook a regional spelling still waits for
+  you. A language already spelled exactly as decided is not written (#2714).
 - Text boxes on the sign-in and setup pages have the darker edge the
   workspace's text boxes already have, so their outline is clear in both
   themes. Hint text in search boxes and fields, such as "Search works...", is
@@ -1938,6 +1953,10 @@ brackets are GitHub issues.
   check digit that do not start 978 or 979, such as `1234567890128`, now reads
   "Needs an ASIN of 10 letters and digits" instead of "This is an ISBN, and an
   audiobook needs an ASIN" (#2411).
+- In Import identifiers, an ebook row whose ISBN-10 ends in a lower-case x,
+  such as `080442957x` or `0-8044-2957-x`, is now linked as that ISBN, like
+  one ending in a capital X. It used to be refused with "This is an ASIN,
+  and an ebook needs an ISBN" (#2452).
 - `config.json` and `review-bootstrap.json` no longer accept the numbers `1`,
   `1.0`, `0` or `0.0` where a field must be exactly `true` or exactly `false`,
   such as a mount's `read_only` or a disabled source's `enabled`. They were
@@ -1992,6 +2011,12 @@ brackets are GitHub issues.
 - A library is read in full when Audiobookshelf's own count of its books is too
   low. Until now none of it was read until Audiobookshelf restarted or a book
   was added or removed (#2621).
+- An ISBN that Hardcover lists in digits other than 0 to 9 is left out, like
+  any other ISBN that isn't valid, and the rest of the answer is read. Until
+  now it made the whole answer unreadable (#2717).
+- One ISBN that isn't valid no longer makes a whole Google Books, Open Library
+  or Inventaire answer unreadable. That ISBN is left out and the rest of the
+  answer is read, as Hardcover's already is (#2734).
 - An answer to a choice now stays with the work you made it on. When you
   opened another work before the answer arrived, that work could say your
   choice was recorded or had failed, or show as complete, while the first
@@ -2075,6 +2100,12 @@ brackets are GitHub issues.
   reached again. It is read back once Audiobookshelf answers, recorded as
   written when it landed, and never sent again, so you are not asked the same
   question about a value Audiobookshelf already holds (#2566).
+- Writes that keep failing are now reported. After 30 minutes of failed write
+  passes with nothing written, on a fault that is not an Audiobookshelf outage,
+  such as a full disk or a locked database, Activity says "Writes are failing"
+  and `/health/owner` answers `503 needs_owner`. Nothing is lost: the worker
+  keeps trying, and a pass that completes or a write that lands ends the report.
+  After a restart, a fault still there is reported again in 30 minutes (#2711).
 - On a large library, Library no longer recounts every prepared change each
   time it is opened. The check for write permission that it waits for reads
   only the counts it states, and opening Library no longer discards the count
