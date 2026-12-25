@@ -2708,7 +2708,7 @@ def test_provider_comparison_notices_never_create_a_permanent_case_banner(
     unaffected = InspectCurrentReviewCase(web.repository).run(web.case.review_case_id)
     assert [] == unaffected["comparison_notices"]
     assert "Google Books" == provider_label("google_books")
-    assert "Provider (name unavailable)" == provider_label(None)
+    assert "Unnamed source" == provider_label(None)
     for spoofed_name in (
         "google-books-private-instance",
         "open-library-owner-home",
@@ -3017,7 +3017,7 @@ def test_attention_reads_the_automatic_outcome_and_cause_columns(
 
     The reader consumed the last two positionally behind `len(row)`
     guards, so a store that stopped at four columns produced a plain
-    "needs your review" queue with no failure anywhere (#703).
+    "needs your choice" queue with no failure anywhere (#703).
     """
     report = _bibliographic_report(
         current_title="Mistborn Secret History",
@@ -3043,11 +3043,12 @@ def test_attention_reads_the_automatic_outcome_and_cause_columns(
         item["destination"]: item["classification_reason"]
         for item in response.json()["items"]
     }
-    assert reasons["title"] == "Automatic is paused, so this field is waiting for you."
+    assert reasons["title"] == "Automatic is paused, so this field needs your choice."
+    # An abstention and a row with neither column read the same sentence, so
+    # only the title row proves the reader read a column rather than a
+    # constant the double always emits.
     assert reasons["series"] == "This field needs your choice."
-    # The third row carries neither column, so the two above prove the
-    # reader read them rather than a constant the double always emits.
-    assert reasons["subtitle"] == "This field needs your review."
+    assert reasons["subtitle"] == "This field needs your choice."
 
 
 def test_retained_policy_attention_fact_reaches_detail_and_attention(web):
@@ -4942,9 +4943,7 @@ def test_unrecorded_synopsis_does_not_reconstruct_a_refusal(mode):
         detail = InspectCurrentReviewCase(repository).run(case.review_case_id)
     field = next(f for f in detail["fields"] if f["destination"] == "description")
     assert field["automatic_withheld_reason"] == (
-        "No recorded automatic evaluation is available for this field."
-        if mode == "automatic"
-        else None
+        "Automatic has no record for this field." if mode == "automatic" else None
     )
 
 
@@ -4980,7 +4979,7 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
             {"current": _EMPTY, "proposed_values": _ONE},
             False,
             (
-                "Another source gave a value that isn\u2019t offered here. "
+                "Another source gave a value that is not offered here. "
                 "Choose whether to use this one.",
                 "competing_evidence",
             ),
@@ -5056,7 +5055,7 @@ _TWO = [{"kind": "text", "value": "One"}, {"kind": "text", "value": "Two"}]
             None,
             {"current": _EMPTY, "proposed_values": _TWO},
             False,
-            ("No recorded automatic evaluation is available for this field.", None),
+            ("Automatic has no record for this field.", None),
         ),
         # Disagreement is stated only where a source offered another value: a
         # series whose every source value matches the current one, unresolved
@@ -5359,7 +5358,11 @@ def test_attention_consecutive_documents_keep_row_specific_classification():
     parse.assert_called_once_with(case.to_json(), report.to_json())
     assert page["items"] == expected
     assert [item["work_attention_count"] for item in expected] == [2, 3, 4]
-    assert len({item["classification_reason"] for item in expected}) == 3
+    assert [item["classification_reason"] for item in expected] == [
+        "This field needs your choice.",
+        "This field needs your choice.",
+        "Automatic is paused, so this field needs your choice.",
+    ]
     assert page["total"] == 4 and page["next_cursor"] is None
 
 

@@ -60,7 +60,7 @@ const typeOptions = [
   { id: 'review', label: 'Your choices' },
   { id: 'metadata', label: 'Automatic choices' },
   { id: 'policy', label: 'Policy changes' },
-  { id: 'safety', label: 'Recovery' },
+  { id: 'safety', label: 'Holds and retries' },
 ] as const
 type ActivitySearchUpdate = Partial<Omit<ActivitySearch, 'q'>> & { q?: string | undefined }
 const locationIdentity = (location: { href: string; state: { __TSR_key?: string } }) =>
@@ -530,11 +530,11 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
         error instanceof ApiError &&
           command.path === 'activity/consent' &&
           error.code === 'capability'
-          ? 'The fields that can be written changed after your check, so no permission was granted. Check write permissions again.'
+          ? 'The fields that can be written changed after your check, so no permission was given. Check write permissions again.'
           : error instanceof ApiError &&
               command.path === 'activity/consent' &&
               error.code === 'backup'
-            ? 'The backup check no longer passes, so no permission was granted. Check write permissions again.'
+            ? 'The backup check no longer passes, so no permission was given. Check write permissions again.'
             : 'The change was not made. Try again.',
       )
       await invalidateForegroundQueries(queryClient, { queryKey: ['activity'] })
@@ -797,7 +797,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
             : connection?.state === 'paused'
               ? 'Connection failed'
               : recoveryCount
-                ? 'Recovery needed'
+                ? 'On hold'
                 : ownerAction
                   ? 'Action needed'
                   : throttleRemedy
@@ -807,9 +807,9 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                       : permissionNeeded
                         ? 'Action needed'
                         : consentState === 'enabling'
-                          ? 'Enabling writes'
+                          ? 'Turning writes on'
                           : consentState === 'enabled' || consentState === 'applying'
-                            ? 'Writes enabled'
+                            ? 'Writes on'
                             : data.paused
                               ? 'Writes paused'
                               : !writesHeld
@@ -824,7 +824,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
         <header className="cm-activity-ledger-heading">
           <div>
             <h2 id="activity-ledger-title" tabIndex={-1}>
-              Ledger
+              Events
             </h2>
           </div>
           <label className="cm-activity-range">
@@ -1003,14 +1003,14 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                                 // The decision this check confirmed reads as
                                 // that decision, not as a second record (#1368).
                                 <p className="cm-activity-pair-note">
-                                  This check confirmed the automatic decision below. Nothing was
+                                  This check confirmed the automatic choice below. Nothing was
                                   written.
                                 </p>
                               ) : null}
                               {paired.length ? (
                                 <ul
                                   className="cm-activity-checks"
-                                  aria-label={`Decisions this ${member.field_label} check confirmed`}
+                                  aria-label={`Choices this ${member.field_label} check confirmed`}
                                 >
                                   {paired.map((item) => {
                                     const itemId = item.change_id || item.event_id
@@ -1023,7 +1023,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                                           expanded={itemOpen}
                                           onToggle={() => setExpandedId(itemOpen ? leadId : itemId)}
                                           library={names.name(item.library)}
-                                          result="Automatic decision"
+                                          result="Automatic choice"
                                           {...(itemDay === day ? {} : { day: itemDay })}
                                         />
                                       </li>
@@ -1064,7 +1064,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                   node?.querySelector<HTMLElement>('[data-activity-focus="page-size"]') ?? null
               }}
             >
-              <span>Events</span>
+              <span>Show</span>
               <Dropdown
                 compact
                 focusKey="page-size"
@@ -1149,10 +1149,10 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                     ? `${String(offeredChanges)} prepared ${offeredChanges === 1 ? 'change is' : 'changes are'} ready. ${writesOff}`
                     : writesOff
                   : consentState === 'enabling'
-                    ? 'Enabling writes…'
+                    ? 'Turning writes on…'
                     : consentState === 'enabled'
-                      ? 'Writes are enabled.'
-                      : 'Applying prepared changes.'}
+                      ? 'Writes are on.'
+                      : 'Writing prepared changes.'}
               </h2>
               <p>
                 {consentState === 'off'
@@ -1160,21 +1160,21 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                   : consentState === 'enabling'
                     ? 'Confirming permission…'
                     : consentState === 'enabled'
-                      ? 'Mechanical Librarian is starting the prepared changes.'
+                      ? 'Mechanical Librarian is starting to write the prepared changes.'
                       : `Writing ${String(reasons.applying)} ${reasons.applying === 1 ? 'change' : 'changes'}. ${String(reasons.scheduled)} more ${reasons.scheduled === 1 ? 'is' : 'are'} ready.`}
               </p>
             </div>
             <dl>
               <div>
-                <dt>Awaiting permission</dt>
+                <dt>Waiting for permission</dt>
                 <dd>{reasons.awaiting_permission}</dd>
               </div>
               <div>
-                <dt>Ready to apply</dt>
+                <dt>Ready to write</dt>
                 <dd>{reasons.scheduled}</dd>
               </div>
               <div>
-                <dt>Applying now</dt>
+                <dt>Writing now</dt>
                 <dd>{reasons.applying}</dd>
               </div>
               <div>
@@ -1182,7 +1182,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                 <dd>{reasons.retrying}</dd>
               </div>
               <div>
-                <dt>Held for recovery</dt>
+                <dt>Held</dt>
                 <dd>{reasons.held_for_recovery}</dd>
               </div>
             </dl>
@@ -1209,7 +1209,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                           {entry.state === 'allowed'
                             ? consentState === 'off' || consentState === 'enabling'
                               ? 'Writes off'
-                              : 'Writes enabled'
+                              : 'Writes on'
                             : `Excluded: ${destinationReason(entry.state, consent.lapsed !== null)}`}
                         </dd>
                       </div>
@@ -1231,10 +1231,10 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
               {consentState === 'off'
                 ? 'Review write permissions'
                 : consentState === 'enabling'
-                  ? 'Enabling writes…'
+                  ? 'Turning writes on…'
                   : consentState === 'applying'
-                    ? 'Applying changes…'
-                    : 'Writes enabled'}
+                    ? 'Writing changes…'
+                    : 'Writes on'}
             </Button>
             {consentBlocked ? <p className="cm-write-consent-reason">{consentBlocked}</p> : null}
           </div>
@@ -1323,11 +1323,11 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
               <dd>{writes}</dd>
             </div>
             <div>
-              <dt>Awaiting permission</dt>
+              <dt>Waiting for permission</dt>
               <dd>{reasons.awaiting_permission}</dd>
             </div>
             <div>
-              <dt>Ready to apply</dt>
+              <dt>Ready to write</dt>
               <dd>{reasons.scheduled}</dd>
             </div>
             <div>
@@ -1335,11 +1335,11 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
               <dd>{reasons.retrying}</dd>
             </div>
             <div>
-              <dt>Held for recovery</dt>
+              <dt>Held</dt>
               <dd>{reasons.held_for_recovery}</dd>
             </div>
             <div>
-              <dt>Recovery needed</dt>
+              <dt>Holds</dt>
               <dd>{recoveryCount}</dd>
             </div>
           </dl>
@@ -1365,15 +1365,11 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
           <details className="cm-activity-authority">
             <summary>
               <span>
-                <strong>Writes and recovery</strong>
-                {recoveryCount ? (
-                  <small>
-                    {recoveryCount} {recoveryCount === 1 ? 'item needs' : 'items need'} recovery
-                  </small>
-                ) : null}
+                <strong>Write controls</strong>
+                {recoveryCount ? <small>{recoveryCount} held</small> : null}
               </span>
             </summary>
-            <div className="cm-activity-authority-actions" aria-label="Writes and recovery">
+            <div className="cm-activity-authority-actions" aria-label="Write controls">
               {enabled.length > 0 ? (
                 <button
                   disabled={mutation.isPending}

@@ -227,7 +227,7 @@
         },
         {
           "label": "Policy option",
-          "value": "Description: Fill empty with safe plain text"
+          "value": "Description: Fill empty with plain text"
         },
         {
           "label": "Policy generation",
@@ -319,7 +319,7 @@
           "setting": "Setting"
         },
         {
-          "field": "Series memberships",
+          "field": "Series",
           "next": "Ask me",
           "previous": "Automatic",
           "setting": "Setting"

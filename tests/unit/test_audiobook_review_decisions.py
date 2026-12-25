@@ -1200,6 +1200,63 @@ _KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
         ),
         ("explicit", "explicit", "adult_product", None, "yes", None),
         ("explicit", "explicit", "adult_product", False, 1, None),
+        (
+            "explicit",
+            "explicit",
+            "adult_product",
+            False,
+            True,
+            "explicit:adult_product:audiobook_explicit_replace",
+        ),
+        (
+            "explicit",
+            "explicit",
+            "adult_product",
+            None,
+            None,
+            "explicit:adult_product:audiobook_explicit_preserve",
+        ),
+        ("explicit", "explicit", "adult_product", True, None, None),
+        (
+            "language",
+            "language_rendering",
+            "display_name",
+            "und",
+            "English",
+            "language_rendering:display_name:audiobook_language_fill",
+        ),
+        (
+            "subtitle",
+            "subtitle",
+            "fill_empty",
+            "",
+            "A Subtitle",
+            "subtitle:fill_empty:audiobook_subtitle_fill",
+        ),
+        (
+            "series",
+            "series",
+            "replace_qualified",
+            [{"name": "EXAMPLE CYCLE", "sequence": "2"}],
+            [{"name": "Example Cycle", "sequence": "2"}],
+            "series:replace_qualified:audiobook_series_normalize",
+        ),
+        (
+            "asin",
+            "asin",
+            "preserve_exact",
+            "not-an-asin",
+            "B0EXAMPLE1",
+            "asin:preserve_exact:audiobook_asin_replace_invalid",
+        ),
+        (
+            "asin",
+            "asin",
+            "preserve_exact",
+            "B000000001",
+            "B0EXAMPLE1",
+            "asin:preserve_exact:audiobook_asin_replace_recording",
+        ),
     ),
     ids=(
         "tags-add-keeps-every-member",
@@ -1212,6 +1269,14 @@ _KEPT_SERIES = {"name": "Example Cycle", "sequence": "1"}
         "explicit-boolean",
         "explicit-text",
         "explicit-number",
+        "explicit-boolean-changed",
+        "explicit-both-absent",
+        "explicit-cleared",
+        "language-unknown-is-filled",
+        "subtitle-empty-text-is-filled",
+        "series-respelt-is-normalized",
+        "asin-invalid-is-replaced",
+        "asin-another-recording-is-replaced",
     ),
 )
 def test_qualification_names_the_effect_on_the_retained_value(
@@ -1219,7 +1284,9 @@ def test_qualification_names_the_effect_on_the_retained_value(
 ):
     """An add keeps every current member, an ISBN normalizes only within one
     book, and an explicit flag is a boolean; anything else is the replace or
-    the refusal it really is."""
+    the refusal it really is. An unknown language or empty text holds nothing
+    to keep, and an ASIN replacement says whether the incumbent was invalid
+    or another recording's."""
     assert (
         identity_for_effect(destination, category, option, current, desired) == identity
     )

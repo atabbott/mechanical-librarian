@@ -64,7 +64,7 @@ export function SettledFieldContext({
           ) : held ? (
             fieldReason(field)
           ) : field.earlierAutomaticValue ? (
-            'Automatic chose a value before you entered Preview mode. Automatic doesn’t write in Preview, and turning it on decides this field again.'
+            'Automatic chose a value before you entered Preview mode. Automatic does not write in Preview, and turning it on decides this field again.'
           ) : (
             'No source offered a different value.'
           )}

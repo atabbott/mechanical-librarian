@@ -544,7 +544,7 @@ def test_a_stopped_formatting_write_says_to_choose_the_description_again(
     effects: _EffectEnvironment,
 ) -> None:
     assert failure_reason("not_sent", "stale") == (
-        "Mechanical Librarian can't write this description's formatting. "
+        "Mechanical Librarian cannot write this description’s formatting. "
         "Choose the description again"
     )
     # A write that was not sent and is tried again keeps its own reason.
@@ -855,7 +855,7 @@ def _what_happened(row: dict[str, object]) -> str:
         ("retry_exhausted", "Audiobookshelf did not take the change on its latest try"),
         (
             "connection_exhausted",
-            "Audiobookshelf could not be reached for this book on its latest try",
+            "Audiobookshelf could not be reached for this work on its latest try",
         ),
         ("authority", "The policy did not allow this change on its latest try"),
         ("backup", "No backup of the current value could be made"),

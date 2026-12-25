@@ -334,7 +334,7 @@ describe('mastheadState (#1494 acceptance 7)', () => {
       'paused',
       'Preparation paused. Source lookups are waiting to retry.',
     ],
-    ['needs attention', view({ actionable: true }), 'attention', 'Preparation needs attention'],
+    ['needs attention', view({ actionable: true }), 'attention', 'Preparation needs you'],
     [
       'needs attention while paused',
       view({ actionable: true, paused: true }),
@@ -345,7 +345,7 @@ describe('mastheadState (#1494 acceptance 7)', () => {
       'a source needing you outranks needs attention',
       view({ actionable: true, provider_throttling: waits(entry({ state: 'exhausted' })) }),
       'needs_you',
-      'Preparation needs attention. A source needs you.',
+      'Preparation needs you. A source needs you.',
     ],
     [
       'stopped outranks everything',

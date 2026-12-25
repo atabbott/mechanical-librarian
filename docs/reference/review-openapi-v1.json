@@ -10261,6 +10261,413 @@
         "title": "_MediaHealthObservation",
         "type": "object"
       },
+      "_NameForm": {
+        "additionalProperties": false,
+        "properties": {
+          "composition_only": {
+            "title": "Composition Only",
+            "type": "boolean"
+          },
+          "form": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Form",
+            "type": "string"
+          },
+          "token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Token",
+            "type": "string"
+          },
+          "works": {
+            "minimum": 1.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "composition_only",
+          "form",
+          "token",
+          "works"
+        ],
+        "title": "_NameForm",
+        "type": "object"
+      },
+      "_NameGroup": {
+        "additionalProperties": false,
+        "description": "One name's stored forms, in code-point order; none is preferred.",
+        "properties": {
+          "folds": {
+            "items": {
+              "enum": [
+                "composition",
+                "case",
+                "spacing",
+                "punctuation",
+                "name_order"
+              ],
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Folds",
+            "type": "array"
+          },
+          "forms": {
+            "items": {
+              "$ref": "#/components/schemas/_NameForm"
+            },
+            "maxItems": 16,
+            "minItems": 2,
+            "title": "Forms",
+            "type": "array"
+          },
+          "more_forms": {
+            "minimum": 0.0,
+            "title": "More Forms",
+            "type": "integer"
+          },
+          "token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Token",
+            "type": "string"
+          },
+          "works": {
+            "minimum": 1.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "folds",
+          "forms",
+          "more_forms",
+          "token",
+          "works"
+        ],
+        "title": "_NameGroup",
+        "type": "object"
+      },
+      "_NameGroupsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "connection": {
+            "maxLength": 512,
+            "title": "Connection",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/_NameGroup"
+            },
+            "maxItems": 50,
+            "title": "Groups",
+            "type": "array"
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "previous_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Cursor"
+          },
+          "role": {
+            "enum": [
+              "authors",
+              "narrators"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "review-name-variants-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "total_groups": {
+            "minimum": 0.0,
+            "title": "Total Groups",
+            "type": "integer"
+          },
+          "total_works": {
+            "minimum": 0.0,
+            "title": "Total Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "connection",
+          "groups",
+          "library",
+          "next_cursor",
+          "previous_cursor",
+          "role",
+          "schema_version",
+          "total_groups",
+          "total_works"
+        ],
+        "title": "_NameGroupsResponse",
+        "type": "object"
+      },
+      "_NameRoleCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "groups": {
+            "minimum": 0.0,
+            "title": "Groups",
+            "type": "integer"
+          },
+          "works": {
+            "minimum": 0.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "groups",
+          "works"
+        ],
+        "title": "_NameRoleCounts",
+        "type": "object"
+      },
+      "_NameVariantsLibrary": {
+        "additionalProperties": false,
+        "properties": {
+          "authors": {
+            "$ref": "#/components/schemas/_NameRoleCounts"
+          },
+          "connection": {
+            "maxLength": 512,
+            "title": "Connection",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 512,
+            "title": "Label",
+            "type": "string"
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "narrators": {
+            "$ref": "#/components/schemas/_NameRoleCounts"
+          }
+        },
+        "required": [
+          "authors",
+          "connection",
+          "label",
+          "library",
+          "narrators"
+        ],
+        "title": "_NameVariantsLibrary",
+        "type": "object"
+      },
+      "_NameVariantsResponse": {
+        "additionalProperties": false,
+        "description": "Each library's count of names held under several forms (#1522).",
+        "properties": {
+          "libraries": {
+            "items": {
+              "$ref": "#/components/schemas/_NameVariantsLibrary"
+            },
+            "maxItems": 256,
+            "title": "Libraries",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": "review-name-variants-v1",
+            "title": "Schema Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "libraries",
+          "schema_version"
+        ],
+        "title": "_NameVariantsResponse",
+        "type": "object"
+      },
+      "_NameWork": {
+        "additionalProperties": false,
+        "properties": {
+          "authors": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Authors",
+            "type": "array"
+          },
+          "review_case_id": {
+            "anyOf": [
+              {
+                "pattern": "^review_case_[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Case Id"
+          },
+          "title": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "work_id": {
+            "pattern": "^library_work_[0-9a-f]{64}$",
+            "title": "Work Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authors",
+          "review_case_id",
+          "title",
+          "work_id"
+        ],
+        "title": "_NameWork",
+        "type": "object"
+      },
+      "_NameWorksForm": {
+        "additionalProperties": false,
+        "properties": {
+          "form": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Form",
+            "type": "string"
+          },
+          "works": {
+            "minimum": 1.0,
+            "title": "Works",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "form",
+          "works"
+        ],
+        "title": "_NameWorksForm",
+        "type": "object"
+      },
+      "_NameWorksResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "connection": {
+            "maxLength": 512,
+            "title": "Connection",
+            "type": "string"
+          },
+          "form": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/_NameWorksForm"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "library": {
+            "maxLength": 512,
+            "title": "Library",
+            "type": "string"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "previous_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Cursor"
+          },
+          "role": {
+            "enum": [
+              "authors",
+              "narrators"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "review-name-variants-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          },
+          "works": {
+            "items": {
+              "$ref": "#/components/schemas/_NameWork"
+            },
+            "maxItems": 20,
+            "title": "Works",
+            "type": "array"
+          }
+        },
+        "required": [
+          "connection",
+          "form",
+          "library",
+          "next_cursor",
+          "previous_cursor",
+          "role",
+          "schema_version",
+          "total",
+          "works"
+        ],
+        "title": "_NameWorksResponse",
+        "type": "object"
+      },
       "_OpenAIWriteRequest": {
         "additionalProperties": false,
         "properties": {
@@ -21153,6 +21560,302 @@
           }
         ],
         "summary": "Withdraw Owner Link"
+      }
+    },
+    "/api/v1/library/names": {
+      "get": {
+        "description": "Read-only: each library's names held under several forms (#1522).",
+        "operationId": "library_names_api_v1_library_names_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_NameVariantsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Names"
+      }
+    },
+    "/api/v1/library/names/groups": {
+      "get": {
+        "description": "Read-only: one library's groups of author or narrator forms.",
+        "operationId": "library_name_groups_api_v1_library_names_groups_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "connection",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "title": "Connection",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "title": "Library",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "enum": [
+                "authors",
+                "narrators"
+              ],
+              "title": "Role",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_NameGroupsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Name Groups"
+      }
+    },
+    "/api/v1/library/names/works": {
+      "get": {
+        "description": "Read-only: the works holding one form, named by its token only.",
+        "operationId": "library_name_works_api_v1_library_names_works_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "connection",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "title": "Connection",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "library",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "title": "Library",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "enum": [
+                "authors",
+                "narrators"
+              ],
+              "title": "Role",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "form",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Form",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_NameWorksResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/_ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "OwnerSession": []
+          }
+        ],
+        "summary": "Library Name Works"
       }
     },
     "/api/v1/library/progress": {

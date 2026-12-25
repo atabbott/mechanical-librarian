@@ -11,6 +11,7 @@ import { RecordedTime } from '../components/RecordedTime'
 import { retryInPlace } from '../focusAfterRetry'
 import { preparationOutcomes } from '../labels'
 import type { PreparationPresentation } from '../libraryPreparation'
+import { boundedSearchName } from '../libraryWork'
 import { queryWorkClass, useRequiredQuery as useQuery } from '../queryWork'
 import { useReviewContext } from '../router'
 
@@ -62,7 +63,7 @@ const preparationTriggerCopy: Record<
   initial_setup: 'Started by setup',
   manual_scan: 'Started by Scan now',
   library_added: 'Started when a library was added',
-  title_recovery: 'Title recovery requested',
+  title_recovery: 'Started when the hold on Title and subtitle was released',
   automatic_confirmed: 'Started when Automatic was turned on',
   matching_changed: 'Started when Book matching was saved',
   book_linked: 'Started when a book link changed',
@@ -79,7 +80,7 @@ const preparationRepeatedTriggerCopy: Record<
 > = {
   manual_scan: 'Scan now used',
   library_added: 'Library addition requested',
-  title_recovery: 'Title recovery requested',
+  title_recovery: 'Title and subtitle hold released',
   automatic_confirmed: 'Automatic turned on',
   matching_changed: 'Book matching saved',
   book_linked: 'Book link changed',
@@ -91,23 +92,6 @@ const preparationTriggerLine = (trigger: PreparationPresentation['triggers'][num
     : preparationTriggerCopy[trigger.trigger]
 // The scope every count on this page reconciles to: one run, whose books are
 // either ready, unable to finish, or still moving.
-/**
- * The display name, bounded to what the search route and the backend accept.
- *
- * The two bounds count differently: the route's ``bounded`` (router.tsx) tests
- * ``value.length``, which is UTF-16 units, while the backend's `max_length=128`
- * counts characters. At most 128 units therefore satisfies both, and bounding
- * by characters does not -- 127 ASCII plus one astral character is 128
- * characters but 129 units, which the route drops entirely. So the slice is by
- * units, and a trailing high surrogate left behind by it is dropped rather than
- * sent as half a character.
- */
-const boundedSearchName = (name: string) => {
-  const bounded = name.slice(0, 128)
-  const last = bounded.charCodeAt(bounded.length - 1)
-  return last >= 0xd800 && last <= 0xdbff ? bounded.slice(0, -1) : bounded
-}
-
 // A separator never starts a line (#1013).
 const preparationScope = (presentation: PreparationPresentation, recoveryRequired: boolean) => (
   <CountPhrases
@@ -207,7 +191,7 @@ export const PreparationSummary = ({
   }
   if (recoveryRequired) {
     title = 'Preparation stopped'
-    rest = ' · Service restart required'
+    rest = ' · Restart needed'
   }
   const button = (
     <button
@@ -364,7 +348,7 @@ export const PreparationDetail = ({
         role="status"
       >
         {recoveryRequired
-          ? 'Restart the Mechanical Librarian service to resume preparation. Prepared works can still be reviewed.'
+          ? 'Restart Mechanical Librarian to resume preparation. Prepared works can still be reviewed.'
           : reconnecting
             ? 'Reconnecting… The progress shown is from before the connection dropped.'
             : preparationStateLine(presentation)}
@@ -412,7 +396,7 @@ export const PreparationDetail = ({
           ) : null}
           {presentation.active_books.length ? (
             <small className="activity-backup-note">
-              A book appears in Works once it is prepared.
+              A work appears in Works once it is prepared.
             </small>
           ) : null}
         </section>
@@ -495,11 +479,11 @@ export const PreparationDetail = ({
               ))}
             </ul>
           ) : (
-            <p>No book has finished yet.</p>
+            <p>No work has finished yet.</p>
           )}
           {presentation.passage.failed > 0 ? (
             <small className="activity-backup-note">
-              Books that could not finish are listed in Works.
+              Works that could not finish are listed in Works.
             </small>
           ) : null}
         </section>

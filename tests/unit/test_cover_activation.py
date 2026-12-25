@@ -1226,8 +1226,8 @@ def test_selected_original_reaches_verified_guarded_fake_service_application() -
         assert not stale_cover["needs_attention"]
         assert stale_cover["classification"] == "owner_choosable"
         assert stale_cover["classification_reason"] == (
-            "Your current cover is kept, so no review is needed. You can still "
-            "choose another cover."
+            "Your current cover is kept, so there is nothing to decide. You "
+            "can still choose another cover."
         )
 
         consideration_now[0] = 103

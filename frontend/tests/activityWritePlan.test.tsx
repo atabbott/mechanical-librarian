@@ -207,13 +207,13 @@ describe('ActivityWritePlan: the lead and the two files (#1336)', () => {
     const { rerender } = render(<ActivityWritePlan plan={plan(1, [])} />)
     expect(
       screen.getByText(
-        '1 change is prepared so far. Permission also covers changes prepared after you allow writes.',
+        '1 change is prepared so far. Permission also covers changes prepared after you give it.',
       ),
     ).toBeVisible()
     rerender(<ActivityWritePlan plan={plan(1_234, [])} />)
     expect(
       screen.getByText(
-        '1,234 changes are prepared so far. Permission also covers changes prepared after you allow writes.',
+        '1,234 changes are prepared so far. Permission also covers changes prepared after you give it.',
       ),
     ).toBeVisible()
     expect(screen.queryByText(/The file lists the first/)).toBeNull()

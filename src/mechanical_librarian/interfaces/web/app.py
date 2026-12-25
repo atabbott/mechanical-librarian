@@ -93,6 +93,9 @@ from mechanical_librarian.application.metadata_policy import (
     PolicyTransition,
     PreviewOutcomeSampleSchemaVersion,
 )
+from mechanical_librarian.application.name_variants import (
+    ReviewNameVariantsSchemaVersion,
+)
 from mechanical_librarian.application.operations import OperationsError
 from mechanical_librarian.application.review_application import (
     REVIEW_PREPARATION_SCHEMA,
@@ -2391,6 +2394,87 @@ class _DuplicatesResponse(_ClosedModel):
     schema_version: ReviewDuplicatesSchemaVersion
 
 
+_NameText = Annotated[str, Field(min_length=1, max_length=512)]
+_NameToken = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+_NameFold = Literal["composition", "case", "spacing", "punctuation", "name_order"]
+
+
+class _NameRoleCounts(_ClosedModel):
+    groups: int = Field(ge=0)
+    works: int = Field(ge=0)
+
+
+class _NameVariantsLibrary(_ClosedModel):
+    authors: _NameRoleCounts
+    connection: str = Field(max_length=512)
+    label: str = Field(max_length=512)
+    library: str = Field(max_length=512)
+    narrators: _NameRoleCounts
+
+
+class _NameVariantsResponse(_ClosedModel):
+    """Each library's count of names held under several forms (#1522)."""
+
+    libraries: list[_NameVariantsLibrary] = Field(max_length=256)
+    schema_version: ReviewNameVariantsSchemaVersion
+
+
+class _NameForm(_ClosedModel):
+    # True when the form differs from another of its group only in Unicode
+    # composition: the two look identical.
+    composition_only: bool
+    form: _NameText
+    token: _NameToken
+    works: int = Field(ge=1)
+
+
+class _NameGroup(_ClosedModel):
+    """One name's stored forms, in code-point order; none is preferred."""
+
+    folds: list[_NameFold] = Field(max_length=5)
+    forms: list[_NameForm] = Field(min_length=2, max_length=16)
+    more_forms: int = Field(ge=0)
+    token: _NameToken
+    works: int = Field(ge=1)
+
+
+class _NameGroupsResponse(_ClosedModel):
+    connection: str = Field(max_length=512)
+    groups: list[_NameGroup] = Field(max_length=50)
+    library: str = Field(max_length=512)
+    next_cursor: str | None = Field(max_length=128)
+    previous_cursor: str | None = Field(max_length=128)
+    role: Literal["authors", "narrators"]
+    schema_version: ReviewNameVariantsSchemaVersion
+    total_groups: int = Field(ge=0)
+    total_works: int = Field(ge=0)
+
+
+class _NameWorksForm(_ClosedModel):
+    form: _NameText
+    works: int = Field(ge=1)
+
+
+class _NameWork(_ClosedModel):
+    authors: list[_NameText] = Field(max_length=16)
+    review_case_id: str | None = Field(pattern=r"^review_case_[0-9a-f]{64}$")
+    title: str = Field(min_length=1, max_length=512)
+    work_id: str = Field(pattern=r"^library_work_[0-9a-f]{64}$")
+
+
+class _NameWorksResponse(_ClosedModel):
+    connection: str = Field(max_length=512)
+    # Null for a token no work Library shows still holds: an empty page.
+    form: _NameWorksForm | None
+    library: str = Field(max_length=512)
+    next_cursor: str | None = Field(max_length=128)
+    previous_cursor: str | None = Field(max_length=128)
+    role: Literal["authors", "narrators"]
+    schema_version: ReviewNameVariantsSchemaVersion
+    total: int = Field(ge=0)
+    works: list[_NameWork] = Field(max_length=20)
+
+
 class _CoverCalibrationResponse(_ClosedModel):
     """The works calibration offers now, in the order to pick (#1372 PR 3)."""
 
@@ -4385,6 +4469,7 @@ def _register_routes(
     _register_browse_and_preparation_routes(
         app, application, session_cookie, authenticated_session_cookie
     )
+    _register_name_routes(app, application, session_cookie)
     find_this_book.register_routes(
         app, application, session_cookie, authenticated_session_cookie, _require_session
     )
@@ -6911,6 +6996,100 @@ def _register_browse_and_preparation_routes(
         )
 
 
+def _register_name_routes(
+    app: FastAPI, application: ReviewApplication, session_cookie: APIKeyCookie
+) -> None:
+    """Library → Names: read-only groups of name forms (#1522)."""
+
+    @app.get(
+        "/api/v1/library/names",
+        response_model=_NameVariantsResponse,
+        responses={status: {"model": _ErrorResponse} for status in (401, 422, 503)},
+    )
+    async def library_names(
+        request: Request,
+        ml_session: str | None = Security(session_cookie),
+    ) -> _NameVariantsResponse | Response:
+        """Read-only: each library's names held under several forms (#1522)."""
+        _closed_query(request, ())
+
+        def read(check_active: Callable[[], None]) -> _NameVariantsResponse:
+            _require_session(application, ml_session)
+            return _NameVariantsResponse.model_validate(
+                _query_call(
+                    lambda: application.name_variants(check_active=check_active)
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/names/groups",
+        response_model=_NameGroupsResponse,
+        responses={
+            status: {"model": _ErrorResponse} for status in (400, 401, 422, 503)
+        },
+    )
+    async def library_name_groups(
+        request: Request,
+        connection: str = Query(max_length=512),
+        library: str = Query(max_length=512),
+        role: Literal["authors", "narrators"] = Query(),
+        cursor: str | None = Query(default=None, max_length=128),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _NameGroupsResponse | Response:
+        """Read-only: one library's groups of author or narrator forms."""
+        _closed_query(request, ("connection", "library", "role", "cursor"))
+
+        def read(check_active: Callable[[], None]) -> _NameGroupsResponse:
+            _require_session(application, ml_session)
+            return _NameGroupsResponse.model_validate(
+                _query_call(
+                    lambda: application.name_groups(
+                        connection, library, role, cursor, check_active=check_active
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+    @app.get(
+        "/api/v1/library/names/works",
+        response_model=_NameWorksResponse,
+        responses={
+            status: {"model": _ErrorResponse} for status in (400, 401, 422, 503)
+        },
+    )
+    async def library_name_works(
+        request: Request,
+        connection: str = Query(max_length=512),
+        library: str = Query(max_length=512),
+        role: Literal["authors", "narrators"] = Query(),
+        form: str = Query(pattern=r"^[0-9a-f]{64}$"),
+        cursor: str | None = Query(default=None, max_length=128),
+        ml_session: str | None = Security(session_cookie),
+    ) -> _NameWorksResponse | Response:
+        """Read-only: the works holding one form, named by its token only."""
+        _closed_query(request, ("connection", "library", "role", "form", "cursor"))
+
+        def read(check_active: Callable[[], None]) -> _NameWorksResponse:
+            _require_session(application, ml_session)
+            return _NameWorksResponse.model_validate(
+                _query_call(
+                    lambda: application.name_works(
+                        connection,
+                        library,
+                        role,
+                        form,
+                        cursor,
+                        check_active=check_active,
+                    )
+                )
+            )
+
+        return await _browse_response(request, read)
+
+
 def _register_upgrade_notice_routes(
     app: FastAPI,
     application: ReviewApplication,
@@ -7587,6 +7766,17 @@ def _case_call(call: Callable[[], _Result]) -> _Result:
             "already_decided": 409,
         }.get(error.code, 404)
         raise HTTPException(status, detail={"code": error.code}) from None
+
+
+def _closed_query(request: Request, names: tuple[str, ...]) -> None:
+    """Refuse a query parameter these routes do not name, or one named twice.
+
+    The Names routes take closed parameters only, so a name's text can never
+    reach them as a parameter (#1522).
+    """
+    keys = [key for key, _ in request.query_params.multi_items()]
+    if len(keys) != len(set(keys)) or not set(keys) <= set(names):
+        raise HTTPException(422, detail={"code": "invalid"})
 
 
 def _query_call(call: Callable[[], _Result]) -> _Result:

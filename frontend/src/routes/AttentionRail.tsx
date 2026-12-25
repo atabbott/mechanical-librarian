@@ -319,11 +319,7 @@ export const AttentionRail = ({
         // away from it. A read that starts at a later page can be empty while
         // earlier pages hold works, so only the first page speaks (#2224).
         <div className="attention-empty">
-          <p>
-            {search.q
-              ? `No works matching “${search.q}” need a decision.`
-              : 'No works need a decision.'}
-          </p>
+          <p>{search.q ? `No works matching “${search.q}” need you.` : 'No works need you.'}</p>
           {search.q ? (
             <button
               type="button"

@@ -273,7 +273,7 @@ export function WorkSummary({ work }: { work: LibraryWorkView }) {
         {summary?.reason ?? 'Nothing to decide for this work.'}
       </p>
       {work.preparation ? (
-        <aside className="comparison-notice" aria-label="Preparation condition">
+        <aside className="comparison-notice" aria-label="Preparation notice">
           <p>
             <strong>
               {preparationStatusLabels[work.preparation.status]}

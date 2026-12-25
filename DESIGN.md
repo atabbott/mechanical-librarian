@@ -498,8 +498,8 @@ A click anywhere on a choice chooses it, a long description's text included, exc
 controls and its open evidence. Dragging over the text only selects it.
 Keyboard focus is a 3px focus-colour outline drawn just inside the whole choice, and inside each field tab, so no edge cuts it off. Automatic,
 resolved, or stale fields must not present a false choice. A choice that is refused or not confirmed is
-said in Correction Red right under the choices, in Works and in Covers, with its Try the same decision again or Reload current
-case, and the page scrolls just far enough to show it. Field tabs name their status in words (Needs you,
+said in Correction Red right under the choices, in Works and in Covers, with its Try the same choice again or Reload this
+work, and the page scrolls just far enough to show it. Field tabs name their status in words (Needs you,
 Decided, Pinned, Automatic, Optional, No change; while a work waits on its book link, Finding options,
 Paused or No options yet), never by a glyph. A notice about the whole work, such as a
 provider comparison or a Book matching check, sits above the field tabs, 14px from
