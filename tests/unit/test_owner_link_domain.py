@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import accumulate, pairwise
 
 import pytest
 
+from mechanical_librarian.domain.audio_inspection import AudioChapter
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
@@ -14,6 +16,7 @@ from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     OwnerLinkFacts,
     ProviderCandidate,
+    ProviderChapterStructure,
     ProviderClaim,
     ProviderEvidence,
     ProviderEvidenceKind,
@@ -28,6 +31,7 @@ from mechanical_librarian.domain.owner_link import (
     OwnerLink,
     OwnerLinkContradiction,
     OwnerLinkError,
+    OwnerLinkLookup,
     OwnerLinkScope,
     OwnerLinkState,
     OwnerLinkTarget,
@@ -37,6 +41,7 @@ from mechanical_librarian.domain.owner_link import (
     WithheldScopeReason,
     link_authorities,
     link_digest,
+    link_record_identity,
     link_state,
     owner_asin,
     owner_isbn,
@@ -46,6 +51,8 @@ from mechanical_librarian.domain.owner_link import (
     owner_search_cards,
     record_identity_valid,
 )
+from tests.support.audiobook_reports import audio_local_claims, audiobook_candidate
+from tests.support.metadata_report_doubles import single_track_audio_facts
 
 
 @pytest.mark.parametrize(
@@ -140,6 +147,7 @@ def test_owner_isbn_returns_its_family(value: str, family: str) -> None:
         pytest.param("X306406152", id="x-first"),
         pytest.param(" 0306406152", id="space"),
         pytest.param(9780306406157, id="number"),
+        pytest.param("080442957X   ", id="padded-to-thirteen"),
     ],
 )
 def test_owner_isbn_refuses_rather_than_repairs(value: object) -> None:
@@ -233,6 +241,32 @@ def test_link_lanes_go_to_the_medium_identifier_sources() -> None:
         "audiosilo",
     }
     assert link_authorities(OwnerLinkScope.WORK, "inventaire") == {"inventaire"}
+    assert link_authorities(OwnerLinkScope.WORK, None) == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("provider", "key", "record"),
+    [
+        pytest.param(
+            "open_library", "/works/OL7W", "open-library-work-OL7W", id="ol-work"
+        ),
+        pytest.param(
+            "open_library", "/books/OL7M", "open-library-edition-OL7M", id="ol-edition"
+        ),
+        pytest.param("inventaire", "wd:Q42", "inventaire-work-wd-Q42", id="inv-wd"),
+        pytest.param(
+            "inventaire",
+            "inv:" + "a" * 32,
+            "inventaire-work-inv-" + "a" * 32,
+            id="inv-own",
+        ),
+    ],
+)
+def test_a_key_link_names_the_record_its_source_answers_with(
+    provider: str, key: str, record: str
+) -> None:
+    lookup = OwnerLinkLookup("ebook", OwnerLinkScope.WORK, provider, key)
+    assert link_record_identity(lookup) == record
 
 
 @pytest.mark.parametrize(
@@ -643,16 +677,152 @@ def test_a_recording_link_to_a_reading_of_a_dramatisation_is_a_variant() -> None
     assert contradiction(candidate) is not OwnerLinkContradiction.VARIANT
 
 
+def _recording(
+    language: str = "en",
+    statement: str = "unabridged",
+    duration: str = "58200.000",
+    chapters: ProviderChapterStructure | None = None,
+) -> OwnerSearchRecord:
+    """An Audible product in the running-time band of `audio_local_claims`."""
+    asin = "B0SYNE7P1K"
+    base = audiobook_candidate(
+        audio_local_claims(), asin=asin, duration=duration, chapters=chapters
+    )
+    candidate = replace(
+        base,
+        claims=(
+            *base.claims,
+            _claim(base.identity, ClaimKind.LANGUAGE, language, len(base.claims)),
+        ),
+        evidence=tuple(
+            sorted(
+                (
+                    *base.evidence,
+                    ProviderEvidence(
+                        ProviderEvidenceKind.EDITION_STATEMENT,
+                        statement,
+                        ClaimScope.EDITION,
+                    ),
+                ),
+                key=lambda value: (value.scope.value, value.kind.value, value.value),
+            )
+        ),
+    )
+    return OwnerSearchRecord(candidate, asin)
+
+
+def _recording_work(**changes: object) -> OwnerSearchWork:
+    values: dict[str, object] = {
+        "medium": "audiobook",
+        "title": "Ember Tide Protocol",
+        "authors": ("Corin Halloway",),
+        "local_claims": audio_local_claims(),
+        **changes,
+    }
+    return _work(**values)
+
+
+@pytest.mark.parametrize(
+    ("record", "work", "reason"),
+    [
+        (_recording(), {}, None),
+        (
+            _recording(language="fr"),
+            {"library_languages": ("en",)},
+            WithheldScopeReason.VARIANT,
+        ),
+        (
+            _recording(language="fr"),
+            {"echoed_languages": ("en",)},
+            WithheldScopeReason.VARIANT,
+        ),
+        (
+            _recording(statement="abridged"),
+            {"title": "Ember Tide Protocol (Unabridged)"},
+            WithheldScopeReason.VARIANT,
+        ),
+        (
+            _recording(),
+            {"echoed_narrators": ("Someone Else",)},
+            WithheldScopeReason.NARRATORS,
+        ),
+    ],
+    ids=[
+        "agreeing",
+        "language-outside-the-library",
+        "language-the-record-states",
+        "title-of-another-cut",
+        "narrator-the-record-states",
+    ],
+)
+def test_this_recording_is_withheld_for_what_the_works_own_record_states(
+    record: OwnerSearchRecord,
+    work: dict[str, object],
+    reason: WithheldScopeReason | None,
+) -> None:
+    (card,), _ = owner_search_cards(
+        "audible_catalog", (record,), _recording_work(**work)
+    )
+    assert card.withheld == (
+        () if reason is None else ((OwnerLinkScope.RECORDING, reason),)
+    )
+    assert (OwnerLinkScope.RECORDING in card.scopes) is (reason is None)
+
+
+@pytest.mark.parametrize(
+    ("chapters_read", "withheld"),
+    [
+        (True, ()),
+        (False, ((OwnerLinkScope.RECORDING, WithheldScopeReason.RUNTIME),)),
+    ],
+    ids=["chapters-explain-it", "no-chapters"],
+)
+def test_a_longer_recording_is_offered_only_when_its_chapters_explain_it(
+    chapters_read: bool,
+    withheld: tuple[tuple[OwnerLinkScope, WithheldScopeReason], ...],
+) -> None:
+    """An added opening and closing chapter outweigh the running time."""
+    local = (7_000, 7_100, 7_200, 7_300, 7_400, 7_500, 7_600, 7_144)
+    ends = tuple(accumulate(local, initial=0))
+    chapters = tuple(
+        AudioChapter(ordinal, start * 1000, end * 1000)
+        for ordinal, (start, end) in enumerate(pairwise(ends), 1)
+    )
+    stated = (300, *(seconds + 2 for seconds in local), 290)
+    runtime = sum(stated)
+    record = _recording(
+        duration=f"{runtime}.000",
+        chapters=ProviderChapterStructure(len(stated), runtime, stated, False),
+    )
+    audio = single_track_audio_facts(chapters=chapters) if chapters_read else None
+    (card,), _ = owner_search_cards(
+        "audible_catalog", (record,), _recording_work(audio=audio)
+    )
+    assert card.withheld == withheld
+
+
 def test_a_work_with_a_title_and_no_authors_keeps_its_title() -> None:
     work = OwnerSearchWork.from_report(_target_report("Current title", None))
     assert (work.title, work.authors) == ("Current title", ())
 
 
-def test_a_card_that_agrees_with_the_work_states_no_contradiction() -> None:
+@pytest.mark.parametrize(
+    ("language", "isbn", "work_isbn"),
+    [
+        ("eng", None, None),
+        ("und", None, None),
+        ("eng", "9780306406157", None),
+        ("eng", "9780306406157", "9780306406157"),
+    ],
+    ids=["agreed", "undetermined-language", "isbn-the-work-lacks", "same-isbn"],
+)
+def test_a_card_that_agrees_with_the_work_states_no_contradiction(
+    language: str, isbn: str | None, work_isbn: str | None
+) -> None:
     (card,), _ = owner_search_cards(
         "open_library",
-        (_record("/works/OL7W", language="eng"),),
-        _work(library_languages=("en",)),
+        (_record("/works/OL7W", isbn=isbn, language=language),),
+        _work(isbn=work_isbn, library_languages=("en",)),
     )
     assert card.contradictions == ()
 

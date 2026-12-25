@@ -13,9 +13,12 @@ from mechanical_librarian.application.review_web import (
 from mechanical_librarian.domain.metadata_report import (
     ClaimKind,
     ClaimScope,
+    FieldState,
     LocalClaim,
     MetadataReport,
     TargetDestination,
+    TargetField,
+    TargetFieldState,
 )
 from mechanical_librarian.domain.proposal_set import (
     ProposalOutcome,
@@ -30,6 +33,7 @@ from mechanical_librarian.domain.provider_value_language import (
 from tests.support.evidence_led_titles import isbn_title_report
 from tests.support.proposal_evidence import (
     _claim,
+    _fields,
     _provider,
     _report,
     consensus_local_title,
@@ -197,11 +201,12 @@ def test_an_open_library_edition_naming_the_work_language_too_is_kept():
     )
 
 
-def _language(value: str) -> LocalClaim:
+def _language(value: str, *, valid: bool = True) -> LocalClaim:
     return LocalClaim.create(
         kind=ClaimKind.LANGUAGE,
         observed=value,
-        canonical=value,
+        canonical=value if valid else None,
+        state=FieldState.VALID if valid else FieldState.UNSUPPORTED,
         excerpt=value,
         scope=ClaimScope.EDITION,
         basis="package_metadata",
@@ -209,6 +214,59 @@ def _language(value: str) -> LocalClaim:
         checksum="not_applicable",
         applicability_basis="not_applicable",
     )
+
+
+@pytest.mark.parametrize(
+    ("package", "target", "established"),
+    (
+        ((), None, {("fr", None)}),
+        ((), "en", {("en", None)}),
+        ((), "mul", set()),
+        ((_language("mul"),), None, set()),
+        ((_language("unreadable", valid=False),), "en", {("en", None)}),
+    ),
+    ids=(
+        "providers_agree",
+        "target_value",
+        "target_multiple",
+        "package_multiple",
+        "package_unreadable",
+    ),
+)
+def test_a_work_states_its_own_language_before_its_providers_do(
+    package, target, established
+):
+    # Two providers agree on French; the work's own word comes first, and a
+    # work in several languages has none for a value to contradict.
+    report = _report(
+        fields=_fields()
+        if target is None
+        else _fields(
+            language=TargetField(
+                TargetDestination.LANGUAGE, TargetFieldState.VALUE, target
+            )
+        ),
+        local_claims=package,
+        providers=tuple(
+            _provider(
+                name,
+                f"{name}-1",
+                (
+                    _claim(
+                        name,
+                        f"{name}-1",
+                        ClaimKind.LANGUAGE,
+                        "fre",
+                        scope=ClaimScope.EDITION,
+                    ),
+                ),
+                authority=name,
+            )
+            for name in ("hardcover", "open_library")
+        ),
+    )
+
+    assert established_work_languages(report) == established
 
 
 def _synopsis(language: str | None, local: str | None) -> ProposalResult:
@@ -293,6 +351,8 @@ def test_an_open_library_description_is_kept_without_a_contradiction(language, l
         ("1984", (), {("en", None)}, None),
         ("Example", ("mul",), {("en", None)}, None),
         ("Example", ("zxx",), {("en", None)}, None),
+        ("Пример", (), {("sr", "Latn")}, "value_script_contradicted"),
+        ("Example", ("fre",), set(), None),
     ),
     ids=(
         "cyrillic",
@@ -304,6 +364,8 @@ def test_an_open_library_description_is_kept_without_a_contradiction(language, l
         "no_letters",
         "edition_multiple",
         "edition_no_language",
+        "cyrillic_serbian_latin_work",
+        "french_unknown_work",
     ),
 )
 def test_closed_reasons(value, stated, established, reason):

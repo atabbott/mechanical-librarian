@@ -254,6 +254,23 @@ def test_refused_work_answer_stays_no_match_for_live_consumers() -> None:
     ]
 
 
+def test_a_refused_answer_is_kept_for_a_target_storing_no_author() -> None:
+    # The lane asked with an author the target itself does not store.
+    page = (_candidate("volume-1"),)
+    report = MetadataReport.create(
+        target=TargetFacts("primary", "ebooks", "item-1", default_target_fields(TITLE)),
+        file=FileFacts(0, "a" * 64, "b" * 64),
+        local_claims=_plan().local_claims,
+        local_reasons=("no_opening_claims",),
+        providers=(provider_observation(PROVIDER, (_refused_lane(*page),)),),
+    )
+
+    (provider,) = MetadataReport.from_json(report.to_json()).providers
+    assert ["volume-1"] == [
+        value.identity for value in provider.identity_refused_candidates
+    ]
+
+
 def test_an_ebook_ladder_keeps_its_refused_rung() -> None:
     page = (_candidate("volume-1"),)
     lane = observe_work_ladder(_lookup(), _rung(*page))
