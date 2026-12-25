@@ -353,7 +353,8 @@ unmerged; revert a merged one as a defect.
 digest-pinned OSV-Scanner on every pull request and push to `main`, failing
 on any known advisory in runtime or development dependencies;
 `.github/workflows/public-gate.yml` has the command, and
-`.github/workflows/scheduled-audit.yml` reruns it weekly on `main`. Frontend checks are in
+`.github/workflows/scheduled-audit.yml` reruns it weekly on `main`, together
+with the frontend advisory check below. Frontend checks are in
 [what merging proves](../../CONTRIBUTING.md#what-merging-proves).
 
 The only way to hold a failure open is an `osv-scanner.toml` entry naming one

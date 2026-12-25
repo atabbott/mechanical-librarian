@@ -21,6 +21,9 @@ brackets are GitHub issues.
 
 ## 0.40.0 — Upgrades without a command
 
+- Setup sends a pasted AI key to OpenAI only when it is one of OpenAI's own
+  keys. Another service's `sk-` key is refused, with the same message as any
+  key Setup does not recognise, and is sent nowhere (#2777).
 - A new install needs only `compose.yaml`: the address, trusted proxies, TLS
   files and media folders are `ML_` variables there, read when
   `review-bootstrap.json` is not mounted. The file still works alone. The file
