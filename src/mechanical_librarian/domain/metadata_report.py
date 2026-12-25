@@ -135,7 +135,7 @@ if TYPE_CHECKING:
 # iTunes lane keeps every listing that matches, where v89 refused a page of
 # several, so a set v89 kept as refused no longer replays (#2640).
 REPORT_SCHEMA = "metadata-report-v90"
-COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v6"
+COMPARISON_VERSION = "closed-title-creator-publication-work-identity-v7"
 # The physical SQLite schema separately fingerprints this exact report shape,
 # so any earlier development database fails closed under the clean-schema rule.
 MAX_REPORT_BYTES = 2_097_152

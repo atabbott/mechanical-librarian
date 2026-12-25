@@ -121,6 +121,9 @@ PINNED: dict[int, tuple[str, int]] = {
     # Series or Subtitle on Ignore leaves the title decided as on Ask me, and a
     # subtitle not split from the title follows its own setting (#2722, #2729).
     41: ("f4416b2059f82a7266cea6907277b34a060e0967543d6fe2a3b6a49ab6e103c5", 2722),
+    # A title or author that holds an invisible spelling mark is kept as spelled
+    # and compared without it (#2554, #2581; comparison policy -v7).
+    42: ("3458d97062ceef9b5478f9788466c661cbd1ce0073e352f98e362600a7917dc8", 2554),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
