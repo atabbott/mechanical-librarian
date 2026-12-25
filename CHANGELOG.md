@@ -1060,6 +1060,10 @@ brackets are GitHub issues.
   answering. The first library scan that finds no source answering for
   that work now compares its cover once more, which keeps your choice or
   asks again. It does this once, not at every scan (#2268).
+- Adding a library in Settings while preparation is paused no longer stops
+  preparation or, on an install that has prepared before, leaves the app
+  reporting its database as unavailable or incompatible at the next start.
+  The added library now waits until preparation is resumed (#2471).
 - A cover you chose that is not yet written was kept when its work was read
   again and the same picture was offered, even if the cover in Audiobookshelf
   had changed since, for example because you uploaded another there. Its

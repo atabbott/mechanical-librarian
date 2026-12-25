@@ -10,6 +10,7 @@ from typing import cast
 
 import pytest
 
+from mechanical_librarian.adapters.persistence.documents import _canonical_json
 from mechanical_librarian.adapters.persistence.metadata_reports import (
     SQLiteMetadataReportRepository,
     open_repository,
@@ -21,6 +22,10 @@ from mechanical_librarian.application.review_pipeline import (
     ReviewPipelineError,
     ReviewPipelineRepository,
     ReviewPreparationPipeline,
+)
+from mechanical_librarian.domain.owner_settings import (
+    OWNER_SETTINGS_SCHEMA,
+    OwnerSettingsDocument,
 )
 from tests.support.review_cases import _report
 
@@ -2068,3 +2073,230 @@ def test_guard_busy_retries_without_unknown_and_every_other_failure_settles_unkn
     for lane in lanes:
         lane.close()
     root.close()
+
+
+def _owner_settings(revision: int, *libraries: str) -> OwnerSettingsDocument:
+    return OwnerSettingsDocument.model_validate(
+        {
+            "schema_version": OWNER_SETTINGS_SCHEMA,
+            "revision": revision,
+            "connections": [{"name": "primary", "endpoint": "https://library.invalid"}],
+            "providers": [],
+            "libraries": [
+                {
+                    "name": name,
+                    "connection": "primary",
+                    "library_id": library_id,
+                    "media_kind": "ebook",
+                    "provider_connections": [],
+                    "mount": name,
+                }
+                for name, library_id in (
+                    ("fiction", "lib-1"),
+                    ("nonfiction", "lib-2"),
+                    ("other", "lib-3"),
+                )
+                if name in libraries
+            ],
+        }
+    )
+
+
+def _defer_addition_after_last_work(
+    root: SQLiteMetadataReportRepository,
+    *,
+    route: str,
+    earlier_run: bool,
+    still_paused: bool,
+) -> None:
+    before = ("fiction", "other") if earlier_run else ("fiction",)
+    # The configured libraries, as Settings stores them.
+    root._connection.execute(
+        "INSERT INTO owner_settings VALUES(1,1,?)",
+        (_canonical_json(_owner_settings(1, *before).model_dump()),),
+    )
+    root._connection.executemany(
+        "INSERT INTO owner_setting_secrets VALUES(?,?)",
+        (
+            ("connection.primary.key", "target-secret-1234"),
+            ("owner.password.verifier", "$argon2id$synthetic"),
+        ),
+    )
+    if earlier_run:
+        # A library added before the pause shows a run that started then.
+        assert root.request_library_addition("primary", "other", "lib-3", _PRODUCER, 3)
+    # An earlier process claimed the work and stopped before settling it.
+    assert root.claim_review_pipeline_action(4) is not None
+    # Preparation was paused and a library added much later, while nothing
+    # wrote a scan or work, so the addition was deferred at its own time.
+    root.set_review_pipeline_paused(True, 5)
+    if route == "settings":
+        root.owner_settings_store().write(
+            _owner_settings(2, *before, "nonfiction"), 1, (), accepted_at=50
+        )
+    else:
+        root._connection.execute(
+            "UPDATE owner_settings SET revision=2,document=? WHERE singleton=1",
+            (_canonical_json(_owner_settings(2, *before, "nonfiction").model_dump()),),
+        )
+        assert (
+            root.request_library_addition(
+                "primary", "nonfiction", "lib-2", _PRODUCER, 50
+            )
+            is None
+        )
+    if not still_paused:
+        root.set_review_pipeline_paused(False, 60)
+    assert root.deferred_library_additions() == (("primary", "nonfiction"),)
+    assert root._connection.execute(
+        "SELECT MAX(updated_at) FROM (SELECT updated_at FROM review_preparation_scans "
+        "UNION ALL SELECT updated_at FROM review_preparation_work)"
+    ).fetchone() == (4,)
+
+
+def _libraries_with_additions(
+    earlier_run: bool,
+) -> tuple[tuple[str, str, str, str], ...]:
+    return (
+        ("primary", "fiction", "lib-1", _PRODUCER),
+        ("primary", "nonfiction", "lib-2", _PRODUCER),
+        *((("primary", "other", "lib-3", _PRODUCER),) if earlier_run else ()),
+    )
+
+
+@pytest.mark.parametrize("still_paused", (True, False), ids=("paused", "resumed"))
+@pytest.mark.parametrize("earlier_run", (False, True), ids=("new_run", "earlier_run"))
+@pytest.mark.parametrize("route", ("settings", "request"))
+def test_recovery_keeps_an_addition_deferred_after_the_last_work_valid(
+    root: SQLiteMetadataReportRepository,
+    tmp_path: Path,
+    route: str,
+    earlier_run: bool,
+    still_paused: bool,
+) -> None:
+    """#2471: recovery keeps a later deferred addition and a valid presentation.
+
+    A library added in Settings, or requested directly, while preparation was
+    paused is stamped at its own time, later than any scan or work. Recovery returns the interrupted claim and
+    keeps the addition waiting, and the run it shows never moves back before
+    the addition: with no run before the pause it still starts at the
+    addition, and with an earlier run every row stays within it, so the
+    database opens again. Negative control: with recovery refreshing the
+    presentation at the latest scan or work time only, a run started by the
+    addition fails the run row's CHECK and recovery raises, and an earlier run
+    is committed older than the addition, so reopening the database fails.
+    """
+    _defer_addition_after_last_work(
+        root, route=route, earlier_run=earlier_run, still_paused=still_paused
+    )
+
+    root.recover_review_pipeline(_libraries_with_additions(earlier_run))
+    root.close()
+
+    # The database opens again, so what recovery committed is valid.
+    reopened = open_repository(tmp_path / "application.sqlite3")
+    try:
+        assert {
+            state
+            for (state,) in reopened._connection.execute(
+                "SELECT state FROM review_preparation_work"
+            )
+        } == {"queued"}
+        assert reopened.deferred_library_additions() == (("primary", "nonfiction"),)
+        started_at, run_updated_at = reopened._connection.execute(
+            "SELECT started_at,updated_at FROM review_preparation_presentation "
+            "WHERE row_id='run'"
+        ).fetchone()
+        assert started_at == (3 if earlier_run else 50)
+        # Resuming showed the run at its own later time, which recovery keeps.
+        assert run_updated_at == (50 if still_paused else 60)
+        earliest, last = reopened._connection.execute(
+            "SELECT MIN(updated_at),MAX(updated_at) "
+            "FROM review_preparation_presentation"
+        ).fetchone()
+        assert started_at <= earliest and last == run_updated_at
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("still_paused", (True, False), ids=("paused", "resumed"))
+@pytest.mark.parametrize("dormant", (False, True), ids=("start", "dormant"))
+@pytest.mark.parametrize("route", ("settings", "request"))
+def test_start_carries_on_with_an_addition_deferred_after_the_last_work(
+    root: SQLiteMetadataReportRepository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    dormant: bool,
+    still_paused: bool,
+) -> None:
+    """#2471: start recovers past a later deferred addition without latching.
+
+    The app restarts after a library was added while preparation was paused,
+    later than any scan or work. Plain start and dormant start then `admit`
+    both recover the interrupted claim without stopping preparation for
+    recovery: still paused, the addition keeps waiting; resumed, it is taken
+    in before the first claim. Negative control: with recovery refreshing the
+    presentation at the latest scan or work time only, plain start raises
+    "persistence", and dormant start latches recovery while still paused, so
+    this test fails for those cases.
+    """
+    import threading
+
+    from mechanical_librarian.application.review_pipeline import (
+        ReviewPreparationSupervisor,
+    )
+
+    path = tmp_path / "application.sqlite3"
+    _defer_addition_after_last_work(
+        root, route=route, earlier_run=False, still_paused=still_paused
+    )
+    pipeline = _pipeline(root, path)
+    pipeline._clock = lambda: 100
+    # The added library is configured now.
+    pipeline._libraries[("primary", "nonfiction")] = ("lib-2", _PRODUCER)
+    pipeline._observation_repository_factory = lambda: open_repository(
+        path, authority=root.authority, cross_thread=True
+    )
+    claimed = threading.Event()
+    additions_at_claim: list[tuple[tuple[str, str], ...]] = []
+
+    def claim(
+        repository: SQLiteMetadataReportRepository, _claimed_at: int
+    ) -> PipelineAction | None:
+        if not claimed.is_set():
+            additions_at_claim.append(repository.deferred_library_additions())
+            claimed.set()
+        return None
+
+    monkeypatch.setattr(
+        SQLiteMetadataReportRepository, "claim_review_pipeline_action", claim
+    )
+    supervisor = ReviewPreparationSupervisor(pipeline)
+    try:
+        if dormant:
+            supervisor.start_dormant()
+            supervisor.admit()
+            assert supervisor._startup_ready.wait(5)
+        else:
+            supervisor.start()
+        assert not supervisor.recovery_required
+        assert pipeline.recovery_incidents == ()
+        assert {
+            state
+            for (state,) in root._connection.execute(
+                "SELECT state FROM review_preparation_work"
+            )
+        } == {"queued"}
+        if still_paused:
+            assert root.deferred_library_additions() == (("primary", "nonfiction"),)
+        else:
+            assert claimed.wait(5)
+            assert additions_at_claim == [()]
+            assert root._connection.execute(
+                "SELECT state FROM review_preparation_scans "
+                "WHERE library_name='nonfiction'"
+            ).fetchone() == ("queued",)
+        assert not supervisor.recovery_required
+    finally:
+        supervisor.stop()
