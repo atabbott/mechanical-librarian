@@ -2878,8 +2878,9 @@ class ProviderCoverDescriptor:
     redirects: CoverRedirects = CoverRedirects.NONE
     user_agent: str | None = None
     terminal_state: CoverSourceState | None = None
-    # The adapter's order among its own listed-edition covers (#1380), which
-    # the cover observer reads after the designation. Process-local: it is
+    # The adapter's order among its own covers of one designation: Hardcover's
+    # listed editions (#1380) and an audiobook's iTunes listings (#2640). The
+    # cover observer reads it after the designation. Process-local: it is
     # never persisted.
     order: int = 0
 

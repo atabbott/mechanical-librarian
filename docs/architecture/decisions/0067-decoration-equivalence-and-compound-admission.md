@@ -141,6 +141,20 @@ pre-empted the subtitle-segment and series families of F41 entirely.
 single-family dispatch lineages on the audiobook ladder only. No compound
 production is added: neither family composes with another, and neither admits.
 
+### iTunes listings ending in "(Unabridged)" (#2640)
+
+The wording the owner accepted on 2026-12-25
+([ADR-0061](0061-audiobook-provider-posture.md), clause 9) adds one
+single-family production, `provider_audiobook_unabridged`, and with it a second
+production whose side may be the provider. It ignores one closing
+" (Unabridged)" on an iTunes Search listing matched to an audiobook. The rest
+of the title and the complete authors must match exactly, and every variant
+veto stays. The listing's title claim is kept as the store sent it. No other
+source, and no ebook, reaches it, and it admits a cover and no field value.
+
+One lane keeps several iTunes listings, so its lineage names the production
+that any of them needed; listings that match as stated need none.
+
 ### Band-corroborated productions (#1260)
 
 The owner decided on 2026-10-19 to amend this record's one-production

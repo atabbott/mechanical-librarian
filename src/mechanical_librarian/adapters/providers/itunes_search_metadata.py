@@ -106,7 +106,6 @@ from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkDispatchRung,
     WorkQuery,
-    without_unabridged_suffix,
     work_query_ladder,
 )
 
@@ -461,8 +460,6 @@ class ITunesSearchMetadataProvider(SchemaRejections):
                     if lookup.audio is None
                     else lambda listed: _matching_listings(listed, lookup, query)
                 ),
-                bare_titles=lookup.audio is not None
-                and without_unabridged_suffix(lookup.title or "") is None,
             )
             self._cover_descriptors = _cover_descriptors(
                 self._name, payload.get("results", []), self._cover_wait
@@ -612,7 +609,6 @@ def _candidates(
     schema_rejections: Callable[[int], None],
     matching: Callable[[tuple[ProviderCandidate, ...]], tuple[ProviderCandidate, ...]]
     | None = None,
-    bare_titles: bool = False,
 ) -> tuple[ProviderCandidate, ...]:
     """Read one page. `matching` picks an audiobook's listings out of it, so
     its length refuses nothing (#2640); without it a wide page is refused."""
@@ -636,7 +632,6 @@ def _candidates(
             result,
             local_claims,
             schema_rejections=schema_rejections,
-            bare_title=bare_titles,
         )
         for result in results
     ]
@@ -663,8 +658,8 @@ def _matching_listings(
 ) -> tuple[ProviderCandidate, ...]:
     """The first five listings, in store order, that match an audiobook (#2640).
 
-    A lane records one lineage, so listings that match as they are stated are
-    kept before any that match only through an admitted production.
+    A lane records one production, so of the listings that need one, only
+    those needing the same as the first are kept.
     """
     lineage = WorkDispatchLineage.from_query(query)
     matched = [
@@ -676,12 +671,10 @@ def _matching_listings(
             )
         ).admitted
     ]
-    if not matched:
-        return ()
-    kept = None if any(value is None for _, value in matched) else matched[0][1]
-    return tuple(candidate for candidate, value in matched if value == kept)[
-        :_MAX_RESULTS
-    ]
+    production = next((value for _, value in matched if value is not None), None)
+    return tuple(
+        candidate for candidate, value in matched if value in (None, production)
+    )[:_MAX_RESULTS]
 
 
 def _candidate(
@@ -690,7 +683,6 @@ def _candidate(
     local_claims: tuple[LocalClaim, ...],
     *,
     schema_rejections: Callable[[int], None],
-    bare_title: bool = False,
 ) -> ProviderCandidate:
     if type(result) is not dict:
         raise ValueError("provider result is malformed")
@@ -741,11 +733,7 @@ def _candidate(
     # and no running time, so this adapter can state neither either. That is
     # what makes an iTunes-discovered identity unable to satisfy the runtime
     # band on its own, which is exactly the posture ADR-0061 gives it.
-    title = result.get("collectionName")
-    if bare_title and type(title) is str:
-        # The one part of a listing's title that names no work (#2640).
-        title = without_unabridged_suffix(title.rstrip()) or title
-    add(ClaimKind.TITLE, title)
+    add(ClaimKind.TITLE, result.get("collectionName"))
     artist = result.get("artistName")
     add(ClaimKind.CREATOR, artist if type(artist) is str else None, role="author")
     description, transformed, formatted = projected_description(

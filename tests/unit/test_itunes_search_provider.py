@@ -27,9 +27,13 @@ from mechanical_librarian.application.provider_recovery_policy import (
 )
 from mechanical_librarian.domain import metadata_report as d
 from mechanical_librarian.domain.cover_evidence import (
+    CoverArtifact,
     CoverDesignation,
+    CoverProvenance,
+    CoverSource,
     CoverSourceKind,
     CoverSourceState,
+    cover_source_id,
 )
 from mechanical_librarian.domain.failure_diagnostics import (
     FailureCategory,
@@ -43,10 +47,14 @@ from mechanical_librarian.domain.metadata_report import (
     ProviderStatus,
     TargetDestination,
 )
+from mechanical_librarian.domain.proposal_set import evaluate_report
+from mechanical_librarian.domain.review_case import ReviewCase
 from mechanical_librarian.domain.work_identity import (
     WorkDispatchLineage,
     WorkDispatchRung,
     WorkTitleTransformationFamily,
+    WorkTitleTransformationField,
+    WorkTitleTransformationSide,
     work_query_ladder,
 )
 from tests.support.audiobook_providers import (
@@ -55,6 +63,10 @@ from tests.support.audiobook_providers import (
     payload,
     target_title_claim,
     work_plan,
+)
+from tests.support.audiobook_reports import (
+    admitted_audiobook_report,
+    audio_local_claims,
 )
 from tests.support.metadata_report_doubles import single_track_audio_facts
 
@@ -926,13 +938,12 @@ def test_an_ebook_answer_longer_than_asked_is_still_refused() -> None:
         ("Example Tide", ["Example Tide (Abridged)"], []),
         ("Example Tide", ["Example Tide (Unabridged) (Unabridged)"], []),
         ("Example Tide", ["Example Tide: Two (Unabridged)"], []),
-        # The item's own ending: the listings stated alike come first, since a
-        # lane records one way of matching.
+        # The item's own ending, with listings that lack it and that share it.
         ("Example Tide (Unabridged)", ["Example Tide", "Example Tide"], [0, 1]),
         (
             "Example Tide (Unabridged)",
             ["Example Tide", "Example Tide (Unabridged)"],
-            [1],
+            [0, 1],
         ),
     ),
 )
@@ -945,6 +956,187 @@ def test_one_closing_unabridged_is_ignored_on_an_audiobook_listing(
         ProviderStatus.CANDIDATES if kept else ProviderStatus.NO_MATCH,
         [100 + index for index in kept],
     ) == _audiobook_covers(*listings, title=title)
+
+
+_UNABRIDGED = "Ember Tide Protocol (Unabridged)"
+
+
+def _audiobook_store(*listings: dict[str, Any]) -> d.ProviderObservation:
+    _seen, handle = _pages(_page(*listings))
+    return observe_provider(
+        "itunes",
+        "itunes_search",
+        _provider(handle),
+        _audiobook_work_plan("Ember Tide Protocol"),
+    ).observation
+
+
+def _store_cover(candidate: d.ProviderCandidate) -> CoverSource:
+    artifact = CoverArtifact.create(
+        f"{candidate.identity}-original".encode(),
+        f"{candidate.identity}-preview".encode(),
+        "image/jpeg",
+        600,
+        600,
+    )
+    return CoverSource(
+        cover_source_id(CoverSourceKind.ITUNES_SEARCH, f"itunes:{candidate.identity}"),
+        CoverSourceKind.ITUNES_SEARCH,
+        CoverSourceState.RETRIEVED,
+        artifact,
+        provenance=CoverProvenance(
+            "itunes",
+            CoverDesignation.RELATED_EDITION,
+            "unresolved",
+            candidate.identity,
+        ),
+    )
+
+
+def _audiobook_report(
+    store: d.ProviderObservation, *covers: CoverSource
+) -> d.MetadataReport:
+    """The admitted recording beside the store's answer and its covers."""
+    base = admitted_audiobook_report(
+        (target_title_claim("Ember Tide Protocol"), audio_local_claims()[1]),
+        additional_providers=(store,),
+    )
+    return d.MetadataReport.create(
+        target=base.target,
+        file=base.file,
+        local_claims=base.local_claims,
+        local_reasons=base.local_reasons,
+        providers=base.providers,
+        audio=base.audio,
+        cover_sources=tuple(sorted(covers, key=lambda value: value.source_id)),
+    )
+
+
+@pytest.mark.parametrize(
+    ("titles", "production"),
+    (
+        (("Ember Tide Protocol", "Ember Tide Protocol"), None),
+        ((_UNABRIDGED,), "provider_audiobook_unabridged"),
+        (
+            (_UNABRIDGED, "Ember Tide Protocol", _UNABRIDGED),
+            "provider_audiobook_unabridged",
+        ),
+    ),
+)
+def test_every_kept_listing_replays_as_the_store_sent_it(
+    titles: tuple[str, ...], production: str | None
+) -> None:
+    """The ending is ignored by a recorded production, never cut from the claim."""
+    store = _audiobook_store(
+        *(_listing(title, 300 - index) for index, title in enumerate(titles))
+    )
+
+    lineage = store.lanes[0].transformation_lineage
+    assert production == (None if lineage is None else lineage.production)
+    if lineage is not None:
+        assert [
+            (WorkTitleTransformationSide.PROVIDER, WorkTitleTransformationField.TITLE)
+        ] == [(value.side, value.field) for value in lineage.applications]
+    assert sorted(titles) == sorted(
+        str(claim.value)
+        for candidate in store.candidates
+        for claim in candidate.claims
+        if claim.kind is ClaimKind.TITLE
+    )
+    covers = tuple(_store_cover(value) for value in store.candidates)
+    report = _audiobook_report(store, *covers)
+    assert report == d.MetadataReport.from_json(report.to_json())
+    proposal = evaluate_report(report)
+    offered = {
+        reference
+        for result in proposal.results
+        if result.destination is TargetDestination.COVER
+        for alternative in result.alternatives
+        for reference in alternative.evidence_references
+    }
+    assert {value.source_id for value in covers} <= offered
+    ReviewCase.create(proposal, report)
+
+
+def test_a_listing_kept_without_its_production_does_not_replay() -> None:
+    store = _audiobook_store(_listing(_UNABRIDGED, 300))
+    stripped = replace(
+        store,
+        lanes=tuple(replace(lane, transformation_lineage=None) for lane in store.lanes),
+    )
+
+    with pytest.raises(ValueError, match="lineage is inconsistent"):
+        _audiobook_report(stripped)
+
+
+def _listed(
+    title: str, collection: int, *, identity: str | None = None, author: str = ""
+) -> d.ProviderCandidate:
+    """One listing as the adapter reads it, under another identity if asked."""
+    listing = _listing(title, collection)
+    if author:
+        listing["artistName"] = author
+    _seen, handle = _pages(_page(listing))
+    (candidate,) = (
+        observe_provider(
+            "itunes",
+            "itunes_search",
+            _provider(handle),
+            audiobook_discovery_plan(
+                audio_target(title, (author or "Corin Halloway",)),
+                (target_title_claim(title),),
+                audio=single_track_audio_facts(),
+            ),
+        )
+    ).observation.candidates
+    return candidate if identity is None else replace(candidate, identity=identity)
+
+
+def _admits(*candidates: d.ProviderCandidate, audiobook: bool = True) -> bool:
+    title, authors = "Ember Tide Protocol", ("Corin Halloway",)
+    return d.provider_candidate_set_work_identity_admission(
+        candidates,
+        title,
+        authors,
+        WorkDispatchLineage.from_query(
+            work_query_ladder(title, authors, audiobook=audiobook)[0]
+        ),
+        audiobook=audiobook,
+    ).admitted
+
+
+def test_only_an_audiobooks_store_listings_are_several_covers_of_one_book() -> None:
+    title = "Ember Tide Protocol"
+    pair = (_listed(title, 1), _listed(_UNABRIDGED, 2))
+
+    assert _admits(*pair)
+    assert _admits(*(_listed(title, index) for index in range(1, 6)))
+    # Six matching listings are more than a lane may keep.
+    assert not _admits(*(_listed(title, index) for index in range(1, 7)))
+    # An ebook, and any other source, names each listing as its own work.
+    assert not _admits(_listed(title, 1), _listed(title, 2), audiobook=False)
+    assert not _admits(_listed(_UNABRIDGED, 2), audiobook=False)
+    other = _listed(title, 3, identity="hardcover-edition-3")
+    assert not _admits(pair[0], other)
+    assert not _admits(_listed(_UNABRIDGED, 3, identity="hardcover-edition-3"))
+
+
+def test_two_productions_in_one_set_of_listings_are_refused() -> None:
+    """A lane names one production, so the adapter never keeps two."""
+    accented = _listed("Émber Tide Protocol", 1)
+    ending = _listed(_UNABRIDGED, 2)
+
+    assert _admits(accented)
+    assert _admits(ending)
+    assert not _admits(accented, ending)
+    kept = _audiobook_store(
+        _listing(_UNABRIDGED, 2),
+        _listing("Émber Tide Protocol", 1),
+        _listing("Ember Tide Protocol", 3),
+    ).candidates
+    assert ["itunes-collection-2", "itunes-collection-3"] == [
+        value.identity for value in kept
+    ]
 
 
 def test_an_ebook_listing_keeps_its_unabridged_ending() -> None:

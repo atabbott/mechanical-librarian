@@ -306,10 +306,14 @@ nearly every audiobook's answer was refused for its length.
   nothing else.
 
 The store names no work, so several matching listings are several covers of one
-book. The title claim leaves the ending out, unless the item's own title has
-it. The cover observer still admits four covers from one connection and twelve
-in all, the store's first listings first. ADR-0096's levels still read more
-than one matching listing as ambiguous, so those covers stay `unknown`.
+book. Every listing keeps its title as the store sent it, and the lane records
+the ignored ending as the production `provider_audiobook_unabridged`
+([ADR-0067](0067-decoration-equivalence-and-compound-admission.md)). The cover
+observer still admits four covers from one connection and twelve in all. An
+iTunes connection's first cover takes its place as before, and its others only
+the room every other connection's covers leave. ADR-0096's levels read the
+title as sent and more than one matching listing as ambiguous, so those covers
+stay `unknown`.
 `metadata-report-v90` marks the change and needs a derived regeneration, after
 which each audiobook whose answer was refused is searched again.
 

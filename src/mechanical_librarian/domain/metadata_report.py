@@ -93,6 +93,7 @@ from mechanical_librarian.domain.work_identity import (
     CORROBORATED_TITLE_APPLICATION,
     CORROBORATED_TITLE_PRODUCTION,
     PRODUCER_CREDIT_SUFFIXES,
+    PROVIDER_UNABRIDGED_APPLICATION,
     WorkDispatchLineage,
     WorkDispatchRung,
     WorkIdentityAdmission,
@@ -110,6 +111,7 @@ from mechanical_librarian.domain.work_identity import (
     narrowing_work_query,
     replay_provider_work_identity_admission,
     split_credit_suffix,
+    without_unabridged_suffix,
     work_dispatch_lineage_from_data,
     work_query_ladder,
     work_title_has_variant_marker,
@@ -4171,6 +4173,39 @@ def listed_reading_admission(
     )
 
 
+def _unabridged_listing_admission(
+    local_title: str,
+    local_authors: tuple[str, ...],
+    listed_title: str,
+    listed_authors: tuple[str, ...],
+    work_identity: str,
+    variant_excluded: bool,
+) -> WorkIdentityAdmission:
+    """An audiobook's iTunes listing read without its closing " (Unabridged)".
+
+    The rest of the title and the complete authors must match exactly. The
+    listing's title claim keeps what the store sent, and the lineage records
+    the ending as ignored (ADR-0061 clause 9, #2640).
+    """
+    bare = without_unabridged_suffix(listed_title)
+    if bare is None:
+        return WorkIdentityAdmission(False)
+    exact = admit_provider_work_identity(
+        local_title=local_title,
+        local_authors=local_authors,
+        provider_title=bare,
+        provider_authors=listed_authors,
+        provider_work_identity=work_identity,
+        variant_excluded=variant_excluded,
+        allow_reordered_authors=True,
+    )
+    if not exact.admitted or exact.transformation is not None:
+        return WorkIdentityAdmission(False)
+    return WorkIdentityAdmission(
+        True, WorkTitleTransformationLineage((PROVIDER_UNABRIDGED_APPLICATION,))
+    )
+
+
 def _work_identity_reading(
     candidate: ProviderCandidate,
     local_title: str,
@@ -4260,6 +4295,10 @@ def _work_identity_reading(
         runtime_tight=runtime_tight,
         leading_number=leading_number,
     )
+    if not admission.admitted and audiobook and _store_listings((candidate,)):
+        return _unabridged_listing_admission(
+            local_title, local_authors, title, authors, work_identity, variant_excluded
+        )
     if (
         admission.transformation is not None
         and admission.transformation.production in BAND_TITLE_PRODUCTIONS
@@ -5963,7 +6002,8 @@ def _provider_candidate_set_work_identity_admission(
 
     An audiobook's iTunes listings supply covers alone, and the store names no
     work, so several matching listings are several covers of the one book, not
-    several works (ADR-0061 clause 9, #2640).
+    several works (ADR-0061 clause 9, #2640). Their lineage names the one
+    production that any of them needed.
     """
     if type(candidates) is not tuple or any(
         type(candidate) is not ProviderCandidate for candidate in candidates
@@ -6012,12 +6052,13 @@ def _provider_candidate_set_work_identity_admission(
         for values in qualified.values()
         for _candidate, transformation in values
     }
-    if audiobook and len(lineages) == 1 and _store_listings(candidates):
+    if audiobook and qualified and _store_listings(candidates):
         kept = tuple(value for values in qualified.values() for value, _ in values)
+        productions = lineages - {None}
+        if len(kept) > MAX_CANDIDATES or len(productions) > 1:
+            return ProviderWorkIdentitySetAdmission(False)
         return ProviderWorkIdentitySetAdmission(
-            len(kept) <= MAX_CANDIDATES,
-            kept if len(kept) <= MAX_CANDIDATES else (),
-            transformation=next(iter(lineages)),
+            True, kept, transformation=next(iter(productions), None)
         )
     if len(qualified) != 1 or len(lineages) != 1:
         return ProviderWorkIdentitySetAdmission(False)
