@@ -504,28 +504,15 @@ repository uses the application coordinator.
 
 ### Journal and sync
 
-Every database but the catalogue uses a rollback journal (`DELETE` mode), and
-the application opener refuses `-wal` and `-shm` files. The catalogue uses WAL.
+Every database but the catalogue, which uses WAL, uses a rollback journal
+(`DELETE` mode). The application opener refuses `-wal` and `-shm` files. The
+application, session and provider-recovery databases use `synchronous=EXTRA`:
+a commit also writes the folder its journal was in, so a power cut cannot undo
+it. The other rollback databases hold only copies and use `synchronous=FULL`:
+a power cut can undo their last commit.
 
-A commit removes the journal, and the removal counts only once the folder is
-written too. The application, session and provider-recovery databases use
-`synchronous=EXTRA`, which writes the folder before commit returns, so a power
-cut cannot undo a committed step. The files that hold only copies (provider
-responses, reviewer answers, cover downloads and the Activity facts) use
-`synchronous=FULL`, which leaves that write to the file system: a power cut can
-undo their last commit, and what it held is asked for or worked out again.
-
-### Creation
-
-The application database is made as
-`.metadata-report-creation-<32 hex>.sqlite` beside its own name, under the
-exclusive parent lock, and moved once its schema is committed and its
-connection closed. The move links the file to its own name, which fails if
-anything is there, then removes the scratch name. A stop leaves at most that
-name and its `-journal`. The next container start, or the next creation on
-Linux, removes each that is the runtime user's own regular `0600` file with
-one link, or a second link to the application database. Anything else under
-such a name stays.
+[ADR-0058](decisions/0058-settings-authority-and-first-boot.md#amendment-a-stopped-first-start-begins-again-2552-2565)
+says how the application database is created.
 
 ### Crash recovery
 
@@ -583,13 +570,11 @@ outbox rows are drained again. Policy transition items resume settlement.
 - `review_login_failures`: failed-login timestamps keyed only by a
   verifier-bound HMAC of the client, never an address.
 
-Every session operation touches both tables, so they form one aggregate in
-one database. It is separate from the application database so owner sign-in
-never waits behind a scan's write transaction. Settings are `DELETE` journal,
-`synchronous=EXTRA` and a 5,000 ms busy timeout. A corrupt or foreign file
-stops startup without being changed; removing it signs every browser out and
-forgets at most five minutes of throttle history (see
-[Backups and recovery](../operations/backups-and-recovery.md)).
+Signing in writes both tables, so they form one aggregate in one database, with
+a 5,000 ms busy timeout. A corrupt or foreign file stops startup without being
+changed; removing it signs every browser out and forgets at most five minutes
+of throttle history (see [Backups and
+recovery](../operations/backups-and-recovery.md)).
 
 ## Provider-recovery database
 
