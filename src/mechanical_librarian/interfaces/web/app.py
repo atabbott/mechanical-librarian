@@ -25,6 +25,7 @@ from typing import (
     TypedDict,
     TypeVar,
     cast,
+    get_args,
 )
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -100,6 +101,7 @@ from mechanical_librarian.application.review_application import (
     ReviewPreparationSchemaVersion,
 )
 from mechanical_librarian.application.review_covers import (
+    SHOW_VERSIONS_LIMIT,
     ReviewCoverCalibrationSchemaVersion,
     ReviewCoversSchemaVersion,
 )
@@ -2273,6 +2275,22 @@ def _taste_response(data: dict[str, object]) -> _TasteProfileResponse:
     )
 
 
+class _CoverShowReason(_ClosedModel):
+    # A reason Switched's switches record, and the medium of its newest
+    # switch, which the shape fault's label names (#2383).
+    media_kind: _MediaKind
+    reason: _CoverStageReason
+
+
+class _CoverShowOptions(_ClosedModel):
+    # Switched's Show over the whole tab, whatever the search and Show: its
+    # taste profile versions, newest first, and its recorded reasons (#2383).
+    reasons: list[_CoverShowReason] = Field(max_length=len(get_args(_CoverStageReason)))
+    versions: list[Annotated[StrictInt, Field(ge=1)]] = Field(
+        max_length=SHOW_VERSIONS_LIMIT
+    )
+
+
 class _CoversResponse(_ClosedModel):
     counts: _CoverCounts
     items: list[_CoverWork] = Field(max_length=50)
@@ -2281,6 +2299,9 @@ class _CoversResponse(_ClosedModel):
     previous_cursor: str | None
     query: str | None = Field(max_length=128)
     schema_version: ReviewCoversSchemaVersion
+    # A Switched page's Show options; null under the other tabs and for one
+    # book read on its own.
+    show_options: _CoverShowOptions | None
     view: Literal["decide", "kept", "switched", "all"]
 
 
@@ -6236,12 +6257,15 @@ def _register_cover_routes(
         cursor: str | None = Query(default=None, max_length=6144),
         cover: str | None = Query(default=None, max_length=76),
         q: str | None = Query(default=None, max_length=128),
+        show: str | None = Query(default=None, max_length=64),
         ml_session: str | None = Security(session_cookie),
     ) -> _CoversResponse | Response:
         """Read-only: one page under a Covers tab, with each tab's count: 25
         works, or 50 under All, with cursors to the pages either side.
 
-        ``q`` keeps the works whose title or an author holds it. With
+        ``q`` keeps the works whose title or an author holds it. Under
+        Switched only, ``show`` keeps the switches made under one taste
+        profile version (``taste-<n>``) or recording one reason. With
         ``cover``, the page holds only that book, wherever it falls in the
         tab, so a link opens it without reading the pages before it.
         """
@@ -6255,6 +6279,7 @@ def _register_cover_routes(
                         cursor=cursor,
                         cover=cover,
                         query=q,
+                        show=show,
                         check_active=check_active,
                     )
                 )

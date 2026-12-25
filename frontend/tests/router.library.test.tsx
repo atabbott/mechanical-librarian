@@ -2598,6 +2598,29 @@ describe('Library route', () => {
     })
   })
 
+  it("keeps Switched's Show only under Switched and only as the server reads it (#2383)", () => {
+    const covers = (search: Record<string, unknown>) =>
+      normalizeLibrarySearch({ lens: 'all', view: 'covers', ...search })
+    for (const show of ['taste-1', 'taste-999999999', 'below_floor', 'edition_preference'])
+      expect(covers({ tab: 'switched', show })).toEqual({
+        lens: 'all',
+        view: 'covers',
+        tab: 'switched',
+        show,
+      })
+    expect(covers({ tab: 'all', show: 'below_floor' })).toEqual({
+      lens: 'all',
+      view: 'covers',
+      tab: 'all',
+    })
+    for (const show of ['taste-0', 'taste-01', 'taste-1234567890', 'bogus', '', 7])
+      expect(covers({ tab: 'switched', show })).toEqual({
+        lens: 'all',
+        view: 'covers',
+        tab: 'switched',
+      })
+  })
+
   it.each(['needs_attention', 'no_attention_needed'] as const)(
     'keeps primary Library navigation active for the %s lens',
     async (lens) => {

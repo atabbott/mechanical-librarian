@@ -478,8 +478,9 @@ beside the list, showing Before and Now with their sizes; a fill reads "No cover
 Before. A replacement names its fault in a pill and says why in one line; an
 unreadable one says whether Audiobookshelf had no image or the old cover could
 not be read. A taste switch names its profile version and rules, and a Show menu under the
-search narrows the page to one version or one fault; a fill has neither, so it appears
-only under All. A replacement stays listed only while Mechanical Librarian keeps
+search narrows every page of the list to one version or one fault; a fill has
+neither, so it appears only under All.
+A replacement stays listed only while Mechanical Librarian keeps
 a copy of the old cover. Keep keeps the current cover, releases that copy and
 marks it Kept; Others opens the comparison. Both need another cover.
 

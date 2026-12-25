@@ -241,6 +241,12 @@ export interface LibrarySearch {
   /** The Covers tab, and the book whose covers are open in it. */
   tab?: CoversTab
   cover?: string
+  /**
+   * Switched's Show: `taste-<n>` or a measured rule's reason (#2383). The
+   * route names it undefined where it does not apply, so a raw value in the
+   * address cannot survive the router's merge.
+   */
+  show?: string | undefined
   q?: string
   cursor?: string
   attentionCursor?: string
@@ -1551,7 +1557,7 @@ export interface ReviewHttp {
   /** A Covers tab's page after `cursor`, or only the book `cover` under it. */
   getCovers(
     view: CoverTab,
-    at?: { cursor?: string; cover?: string; q?: string },
+    at?: { cursor?: string; cover?: string; q?: string; show?: string },
     signal?: AbortSignal,
     workClass?: ReadWorkClass,
   ): Promise<CoversView>
@@ -2116,7 +2122,7 @@ export class ReviewApiClient implements ReviewHttp {
   }
   async getCovers(
     view: CoverTab,
-    at: { cursor?: string; cover?: string; q?: string } = {},
+    at: { cursor?: string; cover?: string; q?: string; show?: string } = {},
     signal?: AbortSignal,
     workClass: ReadWorkClass = 'foreground',
   ) {
@@ -2124,6 +2130,7 @@ export class ReviewApiClient implements ReviewHttp {
     if (at.cursor) p.set('cursor', at.cursor)
     if (at.cover) p.set('cover', at.cover)
     if (at.q) p.set('q', at.q)
+    if (at.show) p.set('show', at.show)
     return await this.read(`/api/v1/covers?${p}`, signal, workClass)
   }
   async getDuplicates(

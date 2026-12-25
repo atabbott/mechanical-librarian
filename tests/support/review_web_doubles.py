@@ -1218,10 +1218,11 @@ class FakeReviewRepository:
         *,
         before: CoverKey | None = None,
         search: str | None = None,
+        show: int | str | None = None,
     ) -> CoverPageSnapshot:
         # The served double holds no cover groups; the Covers view's own
         # suite reads them from real reports (tests/unit/test_review_covers.py).
-        del view, limit, after, review_case_id, before, search
+        del view, limit, after, review_case_id, before, search, show
         return CoverPageSnapshot((), {"decide": 0, "kept": 0, "switched": 0, "all": 0})
 
     def read_cover_calibration(self) -> tuple[CalibrationRow, ...]:
