@@ -1759,11 +1759,11 @@ class ContinuousGuardedApplication:
         the cases that depend on more than it (#2653). Whether anything was
         taken or read.
         """
-        order = {case: index for index, case in enumerate(self._recheck_cases)}
         with self._schedule_lock:
-            noticed = sorted(
-                self._noticed_cases, key=lambda case: (order.get(case, -1), case)
-            )
+            noticed = list(self._noticed_cases)
+        if len(noticed) > 1:
+            order = {case: index for index, case in enumerate(self._recheck_cases)}
+            noticed.sort(key=lambda case: (order.get(case, -1), case))
         for review_case_id in noticed:
             with self._schedule_lock:
                 generation = self._schedule_generation

@@ -2654,9 +2654,15 @@ class SQLiteFieldEffectRepository(ConnectionScoped):
             "AND json_extract(document,'$.failure')='connection')) ORDER BY rowid",
             (decision_id,),
         ).fetchall():
-            self._keep_sent_for_readback(
-                FieldEffectOperation.from_json(document), state, changed_at
-            )
+            waiting = FieldEffectOperation.from_json(document)
+            # A keep's revocation may already have closed a later row of the
+            # same decision.
+            if self._connection.execute(
+                "SELECT state FROM field_effects WHERE plan_id=?",
+                (waiting.plan.plan_id,),
+            ).fetchone() != (state,):
+                continue
+            self._keep_sent_for_readback(waiting, state, changed_at)
         self._revoke_field_effect_authority_in_transaction(
             decision_id, changed_at, required=False
         )
