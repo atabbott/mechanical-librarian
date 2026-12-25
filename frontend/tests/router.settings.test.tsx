@@ -49,6 +49,8 @@ const reviewerView: ReviewerAccessView = {
   judge_mapping: null,
   judge_metadata: null,
   judge_daily_requests: 5_000,
+  cover_daily_requests: 4_000,
+  description_daily_requests: 3_000,
   judge_recommendations: ['openai/gpt-6-luna'],
   cover_metadata: null,
   cost_evidence: { models: [] },
@@ -1292,6 +1294,18 @@ describe('owner settings route', () => {
         'Mechanical Librarian asks for at most 5,000 suggestions a day.',
       ),
     ).toBeVisible()
+    // Each paid task says its own daily limit (#2773).
+    expect(
+      within(reviewerRow('Cover reviewer')).getByText(
+        'Mechanical Librarian asks for at most 4,000 cover comparisons a day.',
+      ),
+    ).toBeVisible()
+    expect(
+      within(reviewerRow('Description adviser')).getByText(
+        'Mechanical Librarian asks for at most 3,000 description suggestions a day.',
+      ),
+    ).toBeVisible()
+    expect(screen.queryByText(/reached its limit/u)).toBeNull()
     expect(screen.getByRole('link', { name: /Set description advice in Policy/u })).toHaveAttribute(
       'href',
       '/policy?section=curation#description-advice',
@@ -1477,6 +1491,32 @@ describe('owner settings route', () => {
     await waitFor(() => expect(row.queryByRole('button', { name: 'Check again' })).toBeNull())
     await waitFor(() => expect(row.queryByText(/press Check again/u)).toBeNull())
     expect(row.getByText('Key saved')).toBeVisible()
+  })
+
+  // A task at its daily limit says, in its own row, when the limit was
+  // reached and when questions resume; the other task says nothing (#2773).
+  it('says a task reached its daily limit in its row', async () => {
+    const http = createHttp()
+    const now = Math.floor(Date.now() / 1000)
+    const reached = now - 7_200
+    const resume = now + 18_000
+    http.getPreparation = vi.fn(async (): Promise<PreparationView> => ({
+      ...idlePreparation,
+      reviewer_limits: [
+        { task: 'description_rewrite', limit: 3_000, reached_at: reached, resumes_at: resume },
+      ],
+    }))
+    http.getSettings = vi.fn(async () => view())
+    http.getReviewerAccess = vi.fn(async () => reviewerView)
+    renderRoute('/settings?group=reviewer', http)
+
+    const row = within(await findReviewerRow('Description adviser'))
+    expect(
+      await row.findByText(
+        `Mechanical Librarian reached its limit of 3,000 description suggestions a day at ${formatWhen(reached, new Date())}. Books are prepared without them, and the books left out are asked for again after ${formatWhen(resume, new Date())}.`,
+      ),
+    ).toBeVisible()
+    expect(within(reviewerRow('Cover reviewer')).queryByText(/reached its limit/u)).toBeNull()
   })
 
   // A check refused for the reason the row's pause line gives adds no second

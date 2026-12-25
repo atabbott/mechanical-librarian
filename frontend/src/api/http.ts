@@ -114,6 +114,8 @@ const reviewerFailureCodes = [
   'request_refused',
 ] as const
 export type ReviewerFailureCode = (typeof reviewerFailureCodes)[number]
+// A cover comparison may also be refused unsent at its daily limit (#2773).
+export type CoverReviewerFailureCode = ReviewerFailureCode | 'daily_limit'
 // The reviewer-access answers are decoded whole (#1690); these are their
 // response-truth types, and the mappers below keep only the named checks.
 export type ReviewerEngineStatus = ResponseSchema<'ReviewerEngineStatus'>
@@ -1036,7 +1038,7 @@ export interface CoverConsiderationView {
     | 'profile contract requires memory_bytes=1073741824'
     | 'profile contract requires process_limit=32'
     | null
-  reviewerFailureCode?: ReviewerFailureCode
+  reviewerFailureCode?: CoverReviewerFailureCode
   supersedesId?: string
   targetFingerprint: string
 }
@@ -4358,15 +4360,19 @@ export const mapCoverConsideration = (value: CoverConsiderationDto): CoverConsid
   if (reviewerUnavailableReason !== null && reviewerStatus !== 'unavailable')
     throw new ApiError(502, 'invalid_cover_reviewer_unavailable_reason')
   // A reviewer failure code needs the failed status, or the unavailable one
-  // for a question not sent while its service was out of credit (#2279).
+  // for a question not sent while its service was out of credit (#2279) or
+  // at the cover daily limit (#2773), which is never a failed one.
   const reviewerFailureCode = value.reviewer_failure_code
   if (
     reviewerFailureCode !== null &&
-    reviewerStatus !== 'failed' &&
-    !(
-      reviewerStatus === 'unavailable' &&
-      (reviewerFailureCode === 'quota_exhausted' || reviewerFailureCode === 'spend_limit_reached')
-    )
+    (reviewerFailureCode === 'daily_limit'
+      ? reviewerStatus !== 'unavailable'
+      : reviewerStatus !== 'failed' &&
+        !(
+          reviewerStatus === 'unavailable' &&
+          (reviewerFailureCode === 'quota_exhausted' ||
+            reviewerFailureCode === 'spend_limit_reached')
+        ))
   )
     throw new ApiError(502, 'invalid_cover_reviewer_failure_code')
   const recommendedReference = policy === null ? null : policy.recommended_candidate_reference

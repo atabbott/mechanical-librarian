@@ -6,6 +6,7 @@ import type {
 } from '../api/http'
 import { formatWhen } from '../dates'
 import type { activityPauseCopy } from '../reviewerPauses'
+import type { activityLimitCopy } from '../reviewerLimits'
 // The Activity status panel's summary and its provider recovery list.
 const recoveryFailureLabel: Record<ProviderRecoveryFailureReason, string> = {
   authentication: 'Refused the API key',
@@ -34,7 +35,7 @@ export const writesFailingParagraph =
 // What most needs the owner, said once: the heading and paragraph name the
 // first condition that applies, in this order. A reviewer out of credit comes
 // after the owner's own pause and a lapse, which only the owner can end
-// (#2279). A checking or failed library connection is said by the shell's connection notice, so the page renders
+// (#2279), and a reviewer task at its daily limit after that (#2773). A checking or failed library connection is said by the shell's connection notice, so the page renders
 // none of this while one holds (#1765), unless writes are failing, which that
 // notice does not say (#2711).
 export function ActivityStatusCopy({
@@ -46,6 +47,7 @@ export function ActivityStatusCopy({
   throttled,
   throttleRemedy,
   reviewerPause,
+  reviewerLimit,
   paused,
   writesHeld,
   lapse,
@@ -62,6 +64,8 @@ export function ActivityStatusCopy({
   throttleRemedy: boolean
   /** A reviewer service out of credit, in the words of `activityPauseCopy` (#2279). */
   reviewerPause: ReturnType<typeof activityPauseCopy>
+  /** A reviewer task at its daily limit, in the words of `activityLimitCopy` (#2773). */
+  reviewerLimit: ReturnType<typeof activityLimitCopy>
   paused: boolean
   writesHeld: boolean
   lapse: string | null
@@ -77,6 +81,19 @@ export function ActivityStatusCopy({
     !paused &&
     !lapse
       ? reviewerPause
+      : null
+  // A daily limit speaks after it, and sends the owner nowhere.
+  const limitHeading =
+    reviewerLimit !== null &&
+    reviewerPause === null &&
+    !writesFailing &&
+    !recoveryCount &&
+    !ownerAction &&
+    !throttled &&
+    !throttleRemedy &&
+    !paused &&
+    !lapse
+      ? reviewerLimit
       : null
   return (
     <>
@@ -101,9 +118,11 @@ export function ActivityStatusCopy({
                         : 'Writes are off'
                       : pauseHeading
                         ? pauseHeading.heading
-                        : !writesHeld
-                          ? 'Writes are off'
-                          : 'No action needed'}
+                        : limitHeading
+                          ? limitHeading.heading
+                          : !writesHeld
+                            ? 'Writes are off'
+                            : 'No action needed'}
       </h2>
       <p>
         {writesFailing
@@ -125,9 +144,11 @@ export function ActivityStatusCopy({
                     : (lapse ??
                       (pauseHeading
                         ? pauseHeading.paragraph
-                        : writesHeld
-                          ? ''
-                          : 'No library has write permission. Nothing is written until you give it.'))}
+                        : limitHeading
+                          ? limitHeading.paragraph
+                          : writesHeld
+                            ? ''
+                            : 'No library has write permission. Nothing is written until you give it.'))}
       </p>
       {/* Both paragraphs that send you to Settings link it (#1765). */}
       {!writesFailing && (dormantRecovery || (throttled && !recoveryCount && !ownerAction)) ? (

@@ -44,6 +44,7 @@ import { categoryLabel, dayHeading, stateLabel } from '../activityLabels'
 import { ActivityEventRow, PageJump, RowTime } from './ActivityLedgerRow'
 import { ActivityStatusCopy, ProviderRecoveryPanel, writesFailingPill } from './ActivityStatus'
 import { activityPauseCopy } from '../reviewerPauses'
+import { activityLimitCopy, dailyLimitPill } from '../reviewerLimits'
 import { focusAfterRetry } from '../focusAfterRetry'
 import { readinessUnavailableCopy } from './ActivityPermissionCheck'
 import { ActivityWritePermissions } from './ActivityWritePermissions'
@@ -221,6 +222,8 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
   const throttleRemedy = throttles.some((entry) => entry.remedy !== null)
   // A reviewer service out of credit is said after a limiting source (#2279).
   const reviewerPause = activityPauseCopy(preparation?.reviewer_pauses ?? [], new Date())
+  // A reviewer task at its daily limit is said after that (#2773).
+  const reviewerLimit = activityLimitCopy(preparation?.reviewer_limits ?? [], new Date())
   const connectionConditions = preparation?.connections ?? []
   const connection = connectionConditions.find((item) => item.state !== 'recovered')
   const ledger = data.ledger
@@ -768,12 +771,15 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
     ownerAction > 0 ||
     throttled ||
     reviewerPause !== null ||
+    reviewerLimit !== null ||
     data.paused ||
     data.writes_failing
   // The pill follows the status heading: a reviewer out of credit gives way
   // to failing writes, the owner's pause and a lapse, which say their own
   // (#2279).
   const pausePill = reviewerPause !== null && !data.writes_failing && !data.paused && !lapse
+  // A daily limit gives way to the same, and asks nothing of the owner (#2773).
+  const limitPill = reviewerLimit !== null && !data.writes_failing && !data.paused && !lapse
   // A checking or failed connection is said by the shell's connection notice
   // directly above, so the status panel adds no heading of its own (#1765).
   // That notice does not say writes are failing (#2711).
@@ -839,17 +845,19 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                         ? 'A source is limited'
                         : permissionNeeded || pausePill
                           ? 'Action needed'
-                          : consentState === 'enabling'
-                            ? 'Turning writes on'
-                            : consentState === 'enabled' || consentState === 'applying'
-                              ? 'Writes on'
-                              : data.paused
-                                ? 'Writes paused'
-                                : !writesHeld
-                                  ? 'Writes are off'
-                                  : consent.lapsed
-                                    ? 'Action needed'
-                                    : 'No action needed'}
+                          : limitPill
+                            ? dailyLimitPill
+                            : consentState === 'enabling'
+                              ? 'Turning writes on'
+                              : consentState === 'enabled' || consentState === 'applying'
+                                ? 'Writes on'
+                                : data.paused
+                                  ? 'Writes paused'
+                                  : !writesHeld
+                                    ? 'Writes are off'
+                                    : consent.lapsed
+                                      ? 'Action needed'
+                                      : 'No action needed'}
         </StatusPill>
       </header>
       <UpgradeNotice http={http} focusAfterDismiss={pageHeading} />
@@ -1334,6 +1342,7 @@ export default function ActivityPage({ initial }: { initial: ActivityView }) {
                 throttled={throttled}
                 throttleRemedy={throttleRemedy}
                 reviewerPause={reviewerPause}
+                reviewerLimit={reviewerLimit}
                 paused={data.paused}
                 writesHeld={writesHeld}
                 lapse={lapse}

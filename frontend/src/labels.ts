@@ -3,6 +3,7 @@ import type {
   ClaimBasis,
   ClaimKind,
   CoverHistoryOutcome,
+  CoverReviewerFailureCode,
   CoverSourceKind,
   DescriptionState,
   EvidenceRole,
@@ -14,7 +15,6 @@ import type {
   PreparationFailureStatus,
   ProviderQueryKind,
   ProviderStatus,
-  ReviewerFailureCode,
   ReviewerState,
   ReviewerTask,
   ScanState,
@@ -817,4 +817,7 @@ export const reviewerFailureCopy = {
     'The reviewer’s service reached the spending limit set on your account. This comparison is asked for again once the limit is raised or resets.',
   request_refused:
     'The reviewer’s service refused the request. Retry later, or choose another model in Settings → Reviewer.',
-} satisfies Record<ReviewerFailureCode, string>
+  // A cover comparison only (#2773).
+  daily_limit:
+    'Mechanical Librarian reached its daily limit of cover comparisons. This comparison is asked for again when the limit resets.',
+} satisfies Record<CoverReviewerFailureCode, string>

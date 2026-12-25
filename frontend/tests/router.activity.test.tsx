@@ -6303,6 +6303,81 @@ describe('owner language in Activity (#1286)', () => {
     },
   )
 
+  // A reviewer task at its daily limit is said after a paused reviewer
+  // service, with a pill of its own and no link: it lifts by itself (#2773).
+  it.each([
+    [
+      'cover comparisons',
+      ['cover_observation'],
+      'Cover comparisons reached the daily limit',
+      'Mechanical Librarian reached its limit of 5,000 cover comparisons a day at {reached}. Books are prepared without them, and the works left out are compared after {resume}.',
+    ],
+    [
+      'description suggestions',
+      ['description_rewrite'],
+      'Description suggestions reached the daily limit',
+      'Mechanical Librarian reached its limit of 5,000 description suggestions a day at {reached}. Books are prepared without them, and the books left out are asked for again after {resume}.',
+    ],
+    [
+      'both',
+      ['cover_observation', 'description_rewrite'],
+      'Reviewer questions reached their daily limits',
+      'Cover comparisons and description suggestions reached their daily limits today. Books are prepared without them, and what was left out is asked for again after {resume}.',
+    ],
+  ] as const)(
+    'says a reviewer task reached its daily limit: %s',
+    async (_name, tasks, heading, paragraph) => {
+      const now = Math.floor(Date.now() / 1000)
+      const reached = now - 7_200
+      const resume = now + 18_000
+      const http: ReviewHttp = {
+        ...createHttp(),
+        getActivity: vi.fn(async () => activity()),
+        getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+          ...idlePreparation,
+          reviewer_limits: tasks.map((task) => ({
+            task,
+            limit: 5_000,
+            reached_at: reached,
+            resumes_at: resume,
+          })),
+        })),
+      }
+      renderRoute('/activity', http)
+      expect(await screen.findByRole('heading', { name: heading })).toBeVisible()
+      expect(
+        screen.getByText(
+          paragraph
+            .replace('{reached}', formatWhen(reached, new Date()))
+            .replace('{resume}', formatWhen(resume, new Date())),
+        ),
+      ).toBeVisible()
+      expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(
+        /^Daily limit reached$/u,
+      )
+      expect(screen.queryByRole('link', { name: /in Settings$/u })).toBeNull()
+    },
+  )
+
+  it('names a paused reviewer service before a daily limit', async () => {
+    const http: ReviewHttp = {
+      ...createHttp(),
+      getActivity: vi.fn(async () => activity()),
+      getPreparation: vi.fn(async (): Promise<PreparationView> => ({
+        ...idlePreparation,
+        reviewer_pauses: [{ service: 'anthropic', reason: 'quota_exhausted', next_check_at: null }],
+        reviewer_limits: [
+          { task: 'cover_observation', limit: 5_000, reached_at: 0, resumes_at: 86_400 },
+        ],
+      })),
+    }
+    renderRoute('/activity', http)
+    expect(await screen.findByRole('heading', { name: 'Anthropic is out of credit' })).toBeVisible()
+    expect(screen.queryByText('Cover comparisons reached the daily limit')).toBeNull()
+    expect(screen.queryByText(/cover comparisons a day/u)).toBeNull()
+    expect(document.querySelector('.cm-activity-calm')).toHaveTextContent(/^Action needed$/u)
+  })
+
   it('gives every disclosure in a page a distinct accessible name', async () => {
     const user = userEvent.setup()
     const http: ReviewHttp = {

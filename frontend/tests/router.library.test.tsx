@@ -7245,6 +7245,8 @@ describe('Library route', () => {
     // Not sent while its service was out of credit (#2279).
     ['reviewer out of credit', null, 'unavailable', 'quota_exhausted'],
     ['reviewer at its spending limit', null, 'unavailable', 'spend_limit_reached'],
+    // Not sent at the cover daily limit (#2773).
+    ['cover daily limit', null, 'unavailable', 'daily_limit'],
   ] as const)(
     'keeps manual cover decisions usable for a %s',
     async (_state, reviewerUnavailableReason, reviewerStatus, reviewerFailureCode?) => {
@@ -7375,6 +7377,8 @@ describe('Library route', () => {
             /^The reviewer’s service is out of credit\. This comparison is asked for again once the service has credit\.$/u,
           spend_limit_reached:
             /^The reviewer’s service reached the spending limit set on your account\. This comparison is asked for again once the limit is raised or resets\.$/u,
+          daily_limit:
+            /^Mechanical Librarian reached its daily limit of cover comparisons\. This comparison is asked for again when the limit resets\.$/u,
         } as const
         if (reviewerFailureCode) {
           // The remedy sits directly under the unavailable line it explains.
@@ -7382,10 +7386,12 @@ describe('Library route', () => {
           expect(detail).toHaveClass('reviewer-unavailable-detail')
           expect(detail).toHaveTextContent(failureCopy[reviewerFailureCode])
           // Its Settings → Reviewer path links to that section (#1765);
-          // a pause for credit names none, as it retries by itself.
+          // a pause for credit or a daily limit names none, as it retries by
+          // itself.
           if (
             reviewerFailureCode === 'quota_exhausted' ||
-            reviewerFailureCode === 'spend_limit_reached'
+            reviewerFailureCode === 'spend_limit_reached' ||
+            reviewerFailureCode === 'daily_limit'
           )
             expect(within(detail as HTMLElement).queryByRole('link')).toBeNull()
           else
@@ -7492,6 +7498,8 @@ describe('Library route', () => {
             judge_mapping: null,
             judge_metadata: null,
             judge_daily_requests: 5_000,
+            cover_daily_requests: 5_000,
+            description_daily_requests: 5_000,
             judge_recommendations: ['openai/gpt-6-luna'],
             cover_metadata: null,
             cost_evidence: {
@@ -8097,6 +8105,8 @@ describe('Library route', () => {
       judge_mapping: null,
       judge_metadata: null,
       judge_daily_requests: 5_000,
+      cover_daily_requests: 5_000,
+      description_daily_requests: 5_000,
       judge_recommendations: ['openai/gpt-6-luna'],
       cover_metadata: null,
       cost_evidence: { models: [] },
@@ -8206,6 +8216,8 @@ describe('Library route', () => {
     judge_mapping: null,
     judge_metadata: null,
     judge_daily_requests: 5_000,
+    cover_daily_requests: 5_000,
+    description_daily_requests: 5_000,
     judge_recommendations: ['openai/gpt-6-luna'],
     cover_metadata: null,
     cost_evidence: { models: [] },
@@ -8380,11 +8392,12 @@ describe('Library route', () => {
     },
   )
 
-  // A comparison refused for credit is asked again by itself, as its reason
-  // says, so it offers no retry; keyboard order runs on past where the control
-  // stood. Every other failure keeps it (#2279).
+  // A comparison refused for credit, or at the daily limit, is asked again by
+  // itself, as its reason says, so it offers no retry; keyboard order runs on
+  // past where the control stood. Every other failure keeps it (#2279, #2773).
   it.each([
     ['unavailable', 'quota_exhausted', false],
+    ['unavailable', 'daily_limit', false],
     ['failed', 'spend_limit_reached', false],
     ['failed', 'timed_out', true],
     ['failed', 'request_refused', true],

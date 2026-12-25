@@ -353,6 +353,7 @@ export const idlePreparation: PreparationView = {
   presentation: null,
   provider_throttling: null,
   reviewer_pauses: [],
+  reviewer_limits: [],
 }
 // How the fake's `previewPolicy` and `activatePolicy` reach `policyCommand`
 // (below): by path, outside the typed union, for tests only.

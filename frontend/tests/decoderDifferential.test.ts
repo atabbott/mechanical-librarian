@@ -1040,7 +1040,7 @@ const CROSS_FIELD: readonly (readonly [string, Case, string, unknown, string, st
     coverBase,
     '/reviewer_failure_code',
     'timed_out',
-    'mapCoverConsideration http.ts:3737: a reviewer failure code needs the failed status, or the unavailable status for a credit refusal; cross-field',
+    'mapCoverConsideration http.ts:3737: a reviewer failure code needs the failed status, or the unavailable status for a credit refusal or a daily limit; cross-field',
     'reject:mutation_outcome_unknown:invariant@invalid_cover_reviewer_failure_code',
   ],
   [
