@@ -2595,14 +2595,16 @@ def _routing(outcome: ShadowFieldOutcome) -> tuple[str, str, str | None]:
 
 
 @pytest.mark.parametrize("category", ("title_layout", "subtitle"))
-def test_a_subtitle_answers_to_its_own_policy_only_when_that_is_automatic(category):
+def test_a_subtitle_not_split_from_the_title_answers_to_its_own_policy(category):
+    """The title is not split for this subtitle, so it follows Subtitle
+    whichever control is Automatic (#2729)."""
     report = synthetic_audiobook_bibliographic_report(
         title="Synthetic Journey",
         source_title="Synthetic Journey",
         source_subtitle="A Voyage Beyond the Shore",
     )
     subtitle = _recording_outcomes(report, (category,))["subtitle"]
-    assert subtitle.policy_category == category
+    assert subtitle.policy_category == "subtitle"
 
 
 def test_an_unsupported_policy_leaves_a_rich_field_unsupported():

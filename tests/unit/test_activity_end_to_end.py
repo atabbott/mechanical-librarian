@@ -312,10 +312,16 @@ def test_a_qualified_automatic_decision_reaches_activity_without_raw_inserts(
 
     # Replaying the exact successor's shadow outcome cannot manufacture a
     # second automatic fact, and an automatic no-change is not owner work.
+    # The only Attention row is the subtitle a source offers beside the kept
+    # title: it is no split, so Subtitle on Ask me asks about it whatever
+    # Title and subtitle is set to (#2729).
     ShadowOutcomeSet.from_json(
         effects.repository.persist_shadow_outcome(decision.review_case_id, 4)
     )
-    assert effects.repository.count_current_attention_fields(None) == 0
+    assert {
+        row[2]
+        for row in effects.repository.list_current_attention_documents(None, 50, 0)
+    } == {"subtitle"}
     assert [
         AutomaticDecision.from_json(value)
         for value in effects.repository.get_review_case_decisions(
