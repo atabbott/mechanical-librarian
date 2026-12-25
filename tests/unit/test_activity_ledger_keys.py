@@ -56,6 +56,10 @@ def _id(prefix: str, length: int, number: int) -> str:
     return prefix + format(number, "x").rjust(length - len(prefix), "0")
 
 
+OWN_REPORT = _id("report_", 71, 7)
+OWN_CASE = _id("review_case_", 76, 7)
+
+
 def _insert(raw: sqlite3.Connection, table: str, **values: object) -> None:
     """Insert a row, filling every other required column with a stand-in."""
     for name, kind, required in (
@@ -160,6 +164,40 @@ def _plant(raw: sqlite3.Connection) -> None:
         decision_id=_id("automatic_decision_", 83, 99),
         consideration_id=consideration,
         occurred_at=at + 9,
+        document=json.dumps({"decision_document": "{}"}),
+    )
+    # An automatic decision and a cover selection whose case and report
+    # nothing else reads.
+    _insert(raw, "metadata_reports", report_id=OWN_REPORT, document="{}")
+    _insert(raw, "review_cases", review_case_id=OWN_CASE, report_id=OWN_REPORT)
+    _insert(
+        raw,
+        "automatic_decisions",
+        decision_id=_id("automatic_decision_", 83, 7),
+        review_case_id=OWN_CASE,
+        destination="field7",
+        idempotency_digest=format(7, "064x"),
+        occurred_at=at,
+        document=json.dumps({"policy_generation": 1}),
+        policy_generation=1,
+    )
+    own = _id("cover_consideration_", 84, 3)
+    _insert(
+        raw,
+        "cover_considerations",
+        consideration_id=own,
+        review_case_id=OWN_CASE,
+        report_id=OWN_REPORT,
+        occurred_at=at,
+        document=json.dumps({"reviewer_status": "completed"}),
+    )
+    _insert(
+        raw,
+        "automatic_cover_selections",
+        selection_id=_id("automatic_cover_selection_", 90, 7),
+        decision_id=_id("automatic_decision_", 83, 8),
+        consideration_id=own,
+        occurred_at=at + 7,
         document=json.dumps({"decision_document": "{}"}),
     )
     # An attempt with three candidates, and one with none.
@@ -385,6 +423,32 @@ def test_the_keys_are_the_whole_union_ranked(planted: _Ledger) -> None:
                 assert _page(planted, predicate, parameters, page, size) == (
                     _expected_page(expected, page, size)
                 )
+
+
+@pytest.mark.parametrize("document", ("'{damaged'", "x'00ff'"))
+def test_a_report_only_automatic_choices_name_is_not_read(
+    planted: _Ledger, document: str
+) -> None:
+    """The union joins an automatic choice's report but reads none of it, so
+    damage there refuses no page, in either statement."""
+    connection = planted.canonical._field_effect_activity._connection
+    union = _union_keys(connection, "occurred_at>=?", (0,))
+    assert {change for kind, change, _, _ in union if kind == "automatic_decision"} >= {
+        _id("automatic_decision_", 83, 7),
+        _id("automatic_decision_", 83, 8),
+    }
+    _damage(
+        planted,
+        f"UPDATE metadata_reports SET document={document} "
+        f"WHERE report_id='{OWN_REPORT}'",
+    )
+    for predicate, parameters in PREDICATES:
+        expected = _union_keys(connection, predicate, parameters)
+        assert _keys(connection, predicate, parameters) == expected
+        for page in (1, 3):
+            assert _page(planted, predicate, parameters, page, 5) == (
+                _expected_page(expected, page, 5)
+            )
 
 
 @pytest.mark.parametrize(

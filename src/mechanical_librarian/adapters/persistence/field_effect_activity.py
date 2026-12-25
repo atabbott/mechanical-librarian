@@ -1505,6 +1505,9 @@ _ACTIVITY_SINGLE_KEYS = (
 # fields and its BLOB twin (#1218).
 _ACTIVITY_RANKED_KEYS = (
     (
+        # The union joins an automatic choice's report but reads none of it:
+        # its report scalars are NULL in the key statement, so neither half
+        # reads one here.
         "automatic_decision",
         f"""
             SELECT decision.decision_id AS event_id, decision.occurred_at AS occurred_at,
