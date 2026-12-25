@@ -1121,6 +1121,15 @@ brackets are GitHub issues.
   asked again. This happened if another source had already failed at the
   earlier search. Such a search now changes nothing and is tried again within
   the week (#2357).
+- **Ledger migration.** Automatic no longer writes over a value you changed by
+  hand in Audiobookshelf after Mechanical Librarian wrote it or found it
+  already right. Automatic decides nothing for that field until you answer, and
+  the field is asked with the Audiobookshelf value as current. Your answer then
+  holds it like any other until Resume automatic handling. A change by another
+  tool counts the same, and covers are unchanged (#2367).
+- **Derived regeneration required.** A field asked because its value was
+  changed in Audiobookshelf is listed in Attention. Its question says
+  `This value was changed in Audiobookshelf, so it is left to you.` (#2367).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).

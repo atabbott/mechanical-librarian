@@ -58,6 +58,12 @@ from mechanical_librarian.adapters.persistence.level_sql import (
     _reconciled_level_sql,
     _unreconciled_case_sql,
 )
+from mechanical_librarian.adapters.persistence.library_edits import (
+    FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL,
+    OWNER_LIBRARY_EDIT_TRIGGERS,
+    OWNER_LIBRARY_EDITS_KEY_INDEX_SQL,
+    OWNER_LIBRARY_EDITS_SQL,
+)
 from mechanical_librarian.adapters.persistence.owner_field_answers import (
     OWNER_ANSWER_ORDINAL_SQL,
     OWNER_FIELD_ANSWERS_SQL,
@@ -2392,6 +2398,14 @@ _ATTENTION_INPUTS: dict[str, tuple[tuple[str, ...], str]] = {
         "SELECT {row}.connection_name,{row}.library_name,{row}.item_id,"
         "{row}.destination",
     ),
+    # A value changed in Audiobookshelf asks its field until an answer or a
+    # Resume replaces it, which the record's and events' triggers refresh
+    # (ADR-0085, Amendment 7).
+    "owner_library_edits": (
+        ("insert",),
+        "SELECT {row}.connection_name,{row}.library_name,{row}.item_id,"
+        "{row}.destination",
+    ),
     # C4' question check (#2040): its outcome asks a field again or leaves it
     # waiting, settled meanwhile (ADR-0108, Attention).
     "carry_outcomes": (
@@ -2543,8 +2557,8 @@ def _create_attention_facts(connection: sqlite3.Connection) -> None:
 # `regeneration_set_aside` lists what each run set aside, in order, by key
 # only (#2155); and `regeneration_notice_dismissals` holds the owner's one
 # dismissal of each run's upgrade notice. All four are ledger.
-LEDGER_FORMAT_VERSION = 7
-DERIVED_VERSION = 27
+LEDGER_FORMAT_VERSION = 8
+DERIVED_VERSION = 28
 
 
 def _whole(column: str, minimum: int) -> str:
@@ -2791,6 +2805,10 @@ def _create_schema(connection: sqlite3.Connection) -> None:
     for sql in _COVER_POINTERS_SQL.values():
         connection.execute(sql)
     connection.execute(OWNER_FIELD_ANSWERS_SQL)
+    connection.execute(OWNER_LIBRARY_EDITS_SQL)
+    connection.execute(OWNER_LIBRARY_EDITS_KEY_INDEX_SQL)
+    for statement in OWNER_LIBRARY_EDIT_TRIGGERS.values():
+        connection.execute(statement)
     connection.execute(_COVER_CONSIDERATION_EVENTS_SQL)
     connection.execute(_COVER_CONSIDERATION_EVENTS_CONSIDERATION_KIND_INDEX_SQL)
     connection.execute(_AUTOMATIC_DECISIONS_SQL)
@@ -2818,6 +2836,7 @@ def _create_schema(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
     connection.execute(_FIELD_EFFECT_EVENTS_SQL)
     connection.execute(_FIELD_EFFECT_NO_CHANGES_SQL)
+    connection.execute(FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL)
     connection.execute(_FIELD_EFFECT_ACTIONS_SQL)
     connection.execute(_FIELD_EFFECT_CLEANUPS_SQL)
     connection.execute(_RETAINED_COVER_BINDINGS_SQL)
@@ -3142,6 +3161,15 @@ def _decision_and_field_effect_objects() -> tuple[tuple[str, str, str | None], .
         ("index", "owner_field_events_key", OWNER_FIELD_EVENTS_KEY_INDEX_SQL),
         ("index", "owner_field_events_request", OWNER_FIELD_EVENTS_REQUEST_INDEX_SQL),
         *_named_objects("trigger", OWNER_FIELD_EVENT_TRIGGERS),
+        ("table", "owner_library_edits", OWNER_LIBRARY_EDITS_SQL),
+        ("index", "sqlite_autoindex_owner_library_edits_2", None),
+        ("index", "owner_library_edits_key", OWNER_LIBRARY_EDITS_KEY_INDEX_SQL),
+        (
+            "index",
+            "field_effect_no_changes_key",
+            FIELD_EFFECT_NO_CHANGES_KEY_INDEX_SQL,
+        ),
+        *_named_objects("trigger", OWNER_LIBRARY_EDIT_TRIGGERS),
         ("table", "automatic_decisions", _AUTOMATIC_DECISIONS_SQL),
         ("table", "automatic_safety_state", _AUTOMATIC_SAFETY_SQL),
         ("table", "field_effect_control", _FIELD_EFFECT_CONTROL_SQL),
@@ -3536,6 +3564,7 @@ LEDGER_TABLES = frozenset(
         "owner_cover_selections",
         "owner_field_answers",
         "owner_field_events",
+        "owner_library_edits",
         "owner_links",
         "owner_setting_secrets",
         "owner_settings",

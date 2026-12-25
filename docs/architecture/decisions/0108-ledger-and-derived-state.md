@@ -1901,3 +1901,46 @@ widths, light and dark, at 200% text, in keyboard order, with an empty
 field, the wrong password, a form from before a restart and the right
 password, each refusal returning focus to the field, the finishing page's
 link as a plain `GET`, and the two pages without a form.
+
+## Amendment: a value changed in Audiobookshelf holds its field (#2367, ADR-0085 Amendment 7)
+
+- Status: accepted (accepted by the owner on 2026-12-24; the clause on the
+  `field_effect_no_changes` index, added after review, was accepted by a
+  decision card on 2026-12-25).
+
+It amends "One record of the owner's answer" ("every automatic path reads
+it"), the ledger classification, Attention and its table of situations.
+
+1. **A ledger table beside the record.** `owner_library_edits` holds one
+   append-only row for each change noticed in a field the record holds no
+   answer for: the item key and destination; an ordinal taken from the
+   owner-answer counter in the projection's transaction; what the product
+   last left in the field (`basis_kind` `write` or `no_change`, the plan or
+   no-change decision id, and its value's version); the library's value
+   (its version and a copy); the case it was noticed on, as provenance only;
+   and when. It is ledger: regeneration, `--retire-pending` and a store set
+   aside keep it, and it references no derived row.
+2. **When it holds.** A row holds its field while it is the field's latest,
+   no Resume request for the field at or above its ordinal stands (one that
+   was superseded does not count), and the record holds no answer for the
+   field. The owner's next answer takes a higher ordinal, so the record then
+   speaks for the field; a Resume asked over that answer takes an
+   `over_ordinal` above the row, so it hands the field back.
+3. **Read by every automatic path.** The automatic mint's conflict test and
+   automatic description admission treat a holding row as they treat a pin
+   on the record: Automatic records nothing for the field or its bundle.
+   No plan or apply-time check needs it, because a write planned before the
+   change no longer matches its pre-image and goes stale.
+4. **Attention.** A holding row asks its field where the case offers a
+   decision, and the row's insert refreshes that field's attention facts. The
+   table of situations gains a row:
+
+   | Situation on the new case | Asked? | Automatic writes? |
+   | --- | --- | --- |
+   | Value changed in Audiobookshelf after a write or keep, no answer on the record | yes | no, until the owner answers |
+
+**Ledger migration** from format 7 to 8: one step creates the empty table,
+its index and triggers, and an index on `field_effect_no_changes` by item key,
+destination and time, so a field's latest keep is read without a scan.
+`DERIVED_VERSION` moves to 28 for the attention trigger, so the container's
+start regenerates derived state once. No clean rebuild is needed.
