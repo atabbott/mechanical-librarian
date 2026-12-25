@@ -162,18 +162,23 @@ never a publication date.
   applies to this EPUB. Other ISBNs in the package are not taken to apply
   unless other evidence shows they do.
 
-Each ISBN gets exactly one of these relationships, and the ISBN itself is not
-changed:
+For an ebook, each ISBN gets exactly one of these relationships, and the ISBN
+itself is not changed:
 
 - `accepted`: an explicit ebook ISBN, or a valid ISBN the package names as
   primary. An ISBN with no label is accepted when the package and the opening
   pages both give it, in either form, and nothing conflicts. So is a source's
   ebook ISBN that matches an ISBN accepted from the file.
 - `associated`: another ISBN that one source lists for the same work as an
-  accepted ISBN.
+  accepted ISBN, or the accepted ISBN itself from a source that does not mark
+  it as an ebook ISBN.
 - `unrelated`: an ISBN that the same source lists for a different work.
 - `invalid`: its checksum or its format check failed.
 - `unresolved`: valid, but its relationship cannot be established.
+
+On an audiobook, an ISBN from an audiobook source can instead be
+`recording_associated`. Its ASIN must equal one in the file's own tags, or its
+record must match the work's exact title and authors.
 
 Each place an ISBN appears gets its own relationship. A print, ambiguous or
 inferred one is accepted only on its own evidence, never because the same ISBN
@@ -226,7 +231,7 @@ metadata is missing and never quarantines the item.
 
 When a file's fingerprint changes, its earlier evidence is replaced. Evidence is
 reused only with the same fingerprint and the current extractor, configuration
-and selection versions (extractor `epub-opening-v8`). A citation from another
+and selection versions (extractor `epub-opening-v9`). A citation from another
 version is refused.
 
 ## Privacy

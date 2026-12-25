@@ -10,6 +10,7 @@ provisions remain in force.
 - Status: accepted
 - Date: 2026-08-22
 - Owners: project maintainers
+- Superseded by: ADR-0062 for deployment-owned reviewer enablement
 
 ## Context
 
@@ -150,3 +151,39 @@ claim would imply.
   store setting category.
 - Security review verifies secret permissions, backup guidance, CSRF/origin
   protection, and preserved contained-reviewer isolation.
+
+## Amendment: a stopped first start begins again (#2552, #2565)
+
+- Status: accepted (accepted by the owner on 2026-12-25).
+
+**The application database is made aside.** It is made under a scratch name
+beside its own, `.metadata-report-creation-<32 hex digits>.sqlite`, and
+moved to `application.sqlite3` once its schema is committed and its
+connection closed, all under the exclusive lock on its folder. The move never
+replaces a file: one that someone puts at that name meanwhile stays, and the
+start fails. A start stopped before the move leaves no application database,
+only scratch files. One stopped during it leaves the complete database, perhaps
+still under its scratch name as well.
+
+The next start removes them under that lock before it classifies the volume,
+so such a volume counts as empty. It removes only a file with exactly that
+name, or that name with `-journal`, that is the runtime user's own regular
+`0600` file, and only when it has no other link or is a second name of
+`application.sqlite3` itself. Anything else stays, and a volume that is not
+empty still fails closed.
+
+**Start preparation can be pressed again.** It makes the runtime's stores and
+folders before the transaction that saves setup as complete. So beside a setup
+that is not complete, first boot also accepts what it makes:
+
+- `private/provider-recovery.sqlite`, and a `-journal` only beside it, each
+  the runtime user's own regular file that no one else can write;
+- `artifacts/`, `private/cover-recovery/` and `private/retained-covers/`, each
+  the runtime user's own empty `0700` folder.
+
+Setup then resumes with every answer kept. Anything else still fails closed.
+As with kept stores, first boot does not open the recovery store: its own
+opener finishes a half-made one and refuses a damaged one.
+
+An `application.sqlite3` that an earlier build left half made is refused as
+before and needs a clean rebuild.

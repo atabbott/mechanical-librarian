@@ -504,6 +504,43 @@ def test_burst_hold_uses_max_deadline_and_never_renews_on_refusal() -> None:
     assert pacer.wait()
 
 
+def test_quota_hold_refuses_every_start_until_the_daily_reset() -> None:
+    now = [0.0]
+    pacer = ProviderRequestPacer(
+        clock=lambda: now[0], sleep=lambda _: pytest.fail("held")
+    )
+    assert pacer.retry_after_remaining("quota_exhausted") is None
+    assert pacer.wait()
+    pacer.hold_quota(90_000)
+    pacer.hold_burst(100)
+    now[0] = 50
+    # Neither a later, shorter answer nor a success ends the hold.
+    pacer.hold_quota(10)
+    pacer.clear_retry_after()
+    for _ in range(3):
+        with pytest.raises(ProviderFailure) as raised:
+            pacer.wait()
+        assert raised.value.status is ProviderStatus.RATE_LIMITED
+        assert raised.value.category == "shared_quota_exhausted"
+        assert raised.value.retry_after == 89_950
+    assert pacer.retry_after_remaining("quota_exhausted") == 89_950
+    assert pacer.retry_after_remaining("rate_limited") is None
+    # A lookup the hold stopped at its end is judged just after it.
+    now[0] = 90_000
+    assert pacer.retry_after_remaining("quota_exhausted") == 1
+    assert pacer.wait()
+    # A burst met since then is the wait that counts.
+    pacer.hold_burst(100)
+    assert pacer.retry_after_remaining("quota_exhausted") is None
+    now[0] = 90_100
+    assert pacer.retry_after_remaining("quota_exhausted") == 1
+    now[0] = 90_120
+    assert pacer.retry_after_remaining("quota_exhausted") is None
+    for invalid in (0, -1, 90_001, True, "60"):
+        with pytest.raises(ValueError):
+            pacer.hold_quota(invalid)  # type: ignore[arg-type]
+
+
 def test_burst_update_serializes_with_admission_but_not_http() -> None:
 
     admitted = Event()

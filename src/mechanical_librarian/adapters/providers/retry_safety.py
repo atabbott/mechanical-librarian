@@ -45,6 +45,10 @@ IN_REQUEST_RETRY_AFTER_SECONDS = 60
 _MAX_RETRY_AFTER_SECONDS = 86_400
 # The failures a source's `Retry-After` can be held for: a 429's and a 503's.
 _RETRY_AFTER_KINDS = frozenset({"rate_limited", "transient"})
+# A Pacific day is 25 hours long when daylight saving ends.
+_MAX_QUOTA_HOLD_SECONDS = 90_000
+# A lookup held just before the reset is judged just after it.
+_QUOTA_HOLD_GRACE_SECONDS = 120
 
 
 def _pacing_cost(cost: int) -> int:
@@ -79,6 +83,7 @@ class ProviderRequestPacer:
         self._sleep = sleep
         self._next_start: float | None = None
         self._burst_until: float | None = None
+        self._quota_until: float | None = None
         self._retry_after_until: dict[str, float] = {}
         self._lock = threading.Lock()
 
@@ -116,14 +121,29 @@ class ProviderRequestPacer:
                 self._retry_after_until.pop(kind, None)
 
     def retry_after_remaining(self, kind: str) -> int | None:
-        """Return whole seconds left on the noted hold of `kind`, or None."""
-        if kind not in _RETRY_AFTER_KINDS:
+        """Return whole seconds left on the hold of `kind`, or None.
+
+        "quota_exhausted" reads the daily hold `hold_quota` set. For two
+        minutes after it ends it reads as one second, so a lookup it stopped is
+        still known to have waited for the quota, unless a burst holds the
+        source by then.
+        """
+        if kind not in _RETRY_AFTER_KINDS | {"quota_exhausted"}:
             raise ValueError("provider retry-after hold is invalid")
         with self._lock:
-            until = self._retry_after_until.get(kind)
+            until = (
+                self._quota_until
+                if kind == "quota_exhausted"
+                else self._retry_after_until.get(kind)
+            )
             if until is None:
                 return None
-            remaining = math.ceil(until - self._clock())
+            now = self._clock()
+            left = until - now
+            if kind == "quota_exhausted" and -_QUOTA_HOLD_GRACE_SECONDS < left <= 0:
+                burst = self._burst_until is not None and now < self._burst_until
+                return None if burst else 1
+            remaining = math.ceil(left)
             return remaining if remaining >= 1 else None
 
     def hold_burst(self, seconds: float) -> None:
@@ -132,6 +152,21 @@ class ProviderRequestPacer:
             raise ValueError("provider burst window is invalid")
         with self._lock:
             self._burst_until = max(self._burst_until or 0.0, self._clock() + seconds)
+
+    def hold_quota(self, seconds: float) -> None:
+        """Hold every request start until the source's daily quota renews.
+
+        Only the source's own answer that its daily quota is spent may arm it
+        (#2652). A request already admitted may finish, and its answer neither
+        ends nor shortens the hold.
+        """
+        if (
+            type(seconds) not in {int, float}
+            or not 0 < seconds <= _MAX_QUOTA_HOLD_SECONDS
+        ):
+            raise ValueError("provider quota hold is invalid")
+        with self._lock:
+            self._quota_until = max(self._quota_until or 0.0, self._clock() + seconds)
 
     def remaining_burst(self) -> int | None:
         """Distinguish an unknown window from a known, possibly expired one."""
@@ -146,6 +181,12 @@ class ProviderRequestPacer:
         cost = _pacing_cost(cost)
         with self._lock:
             now = self._clock()
+            if self._quota_until is not None and now < self._quota_until:
+                raise ProviderFailure(
+                    ProviderStatus.RATE_LIMITED,
+                    category="shared_quota_exhausted",
+                    retry_after=math.ceil(self._quota_until - now),
+                )
             if self._burst_until is not None and now < self._burst_until:
                 raise ProviderFailure(
                     ProviderStatus.RATE_LIMITED,
@@ -388,6 +429,18 @@ class ProviderFailure(Exception):
         self.retry_after = retry_after
 
 
+def hold_spent_quota(
+    pacer: ProviderRequestPacer | None, failure: ProviderFailure
+) -> None:
+    """Hold the source's pacer when its answer says the daily quota is spent."""
+    if (
+        pacer is not None
+        and failure.category == "quota_exhausted"
+        and failure.retry_after is not None
+    ):
+        pacer.hold_quota(failure.retry_after)
+
+
 def transient_transport_failure(error: BaseException) -> str | None:
     """Classify only transport failures whose types prove transientness."""
 
@@ -499,6 +552,7 @@ __all__ = [
     "_DiscoveryRequestLedger",
     "ProviderFailure",
     "bounded_attempt_elapsed",
+    "hold_spent_quota",
     "pacer_retry_after",
     "IN_REQUEST_RETRY_AFTER_SECONDS",
     "retry_after_seconds",

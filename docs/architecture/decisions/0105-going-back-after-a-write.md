@@ -9,8 +9,12 @@
   ADR-0013 (one more clean rebuild)
 - Supersedes: none
 - Superseded by: none
-- Amended by: #2551 (the code an empty title or author list is refused with;
-  accepted 2026-12-25, the owner's own answer)
+- Amended by: [ADR-0107](0107-write-description-formatting.md) (accepted
+  2026-12-07: `restore_unavailable`);
+  [ADR-0108](0108-ledger-and-derived-state.md) (accepted 2026-11-26: a clear
+  holds its field through the owner's answer record);
+  #2551 (the code an empty title or author list is refused with; accepted
+  2026-12-25, the owner's own answer)
 
 ## Context
 

@@ -8,6 +8,7 @@ import gzip
 import json
 import threading
 import time
+from dataclasses import replace
 from typing import cast
 
 import httpx
@@ -18,10 +19,16 @@ from mechanical_librarian.adapters.providers.hardcover_metadata import (
     HardcoverMetadataProvider,
     HardcoverPacer,
 )
+from mechanical_librarian.application.failure_diagnostics import (
+    provider_result_diagnostics,
+)
 from mechanical_librarian.application.metadata_report import (
     MetadataLookup,
     TargetSnapshot,
     metadata_discovery_plan,
+)
+from mechanical_librarian.application.provider_recovery_policy import (
+    provider_recovery_decision,
 )
 from mechanical_librarian.domain.cover_evidence import CoverContextField
 from mechanical_librarian.domain.epub_inspection import DatePrecision
@@ -39,6 +46,12 @@ from mechanical_librarian.domain.metadata_report import (
     TargetFieldState,
     default_target_fields,
 )
+from mechanical_librarian.domain.owner_link import (
+    OwnerSearchFailure,
+    OwnerSearchLane,
+    OwnerSearchQuery,
+)
+from tests.support.google_books import identifier_first_plan
 from tests.support.hardcover_evidence import (
     HostileEncodedProviderStream,
     InterruptedProviderStream,
@@ -749,6 +762,9 @@ def test_hardcover_429_retries_only_valid_retry_after_and_graphql_never() -> Non
             "quota_exhausted",
             70_000.0,
         ),
+        # The form Hardcover documents for a spent day: the plan's entry is
+        # left out (#2652).
+        ({"ratelimit": '"daily";r=0;t=70000'}, "quota_exhausted", 70_000.0),
         (
             {
                 "x-ratelimit-remaining": "0",
@@ -799,6 +815,7 @@ def test_hardcover_authoritative_rate_headers_record_exact_evidence(
     "headers",
     (
         {"ratelimit": '"free";r=0;t=30'},
+        {"ratelimit": '"daily";r=4999;t=80000'},
         {"ratelimit": '"free";r=4;t=30, "daily";r=4999;t=80000'},
         {"ratelimit": '"free";r=0;t=30;x=1, "daily";r=4999;t=80000'},
         {
@@ -826,6 +843,131 @@ def test_hardcover_ambiguous_rate_headers_remain_generic(
     assert ProviderStatus.RATE_LIMITED == (provider_result).observation.status
     assert provider_result.evidence.attempt_records is not None
     assert "http_429" == provider_result.evidence.attempt_records[-1].category
+
+
+def test_a_spent_hardcover_daily_quota_stops_later_lanes_and_work() -> None:
+    """One daily answer is the last request until the quota renews (#2652)."""
+    now = [0.0]
+    requests: list[str] = []
+
+    def sleep(delay: float) -> None:
+        now[0] += delay
+
+    pacer = HardcoverPacer(clock=lambda: now[0], sleep=sleep)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content)["operationName"])
+        return (
+            httpx.Response(
+                429,
+                headers={"ratelimit": '"daily";r=0;t=3600'},
+            )
+            if now[0] < 3_600
+            else httpx.Response(200, json=hardcover_answer(request, [], []))
+        )
+
+    def observe() -> ProviderObservation:
+        result = HardcoverMetadataProvider(
+            "hardcover",
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            65_536,
+            pacer=pacer,
+            clock=lambda: now[0],
+            # An hour before midnight UTC.
+            wall_clock=lambda: 82_800.0 + now[0],
+            sleep=sleep,
+        ).observe(identifier_first_plan())
+        return replace(
+            result.observation,
+            diagnostics=provider_result_diagnostics(
+                result.observation, result.evidence
+            ),
+        )
+
+    def decide(observation: ProviderObservation) -> tuple[str, int | None] | None:
+        return provider_recovery_decision(
+            replace(observation, authority="hardcover"),
+            now=82_800 + int(now[0]),
+            retry_after_remaining=pacer.retry_after_remaining,
+        )
+
+    first = observe()
+    assert len(first.lanes) == 2
+    assert ["MetadataEvidenceByIsbn"] == requests
+    # The lane the hold stopped states no failure of its own, so the exact
+    # daily evidence beside it still names the reset.
+    assert decide(first) == ("quota_exhausted", 3_600)
+    now[0] = 600
+    held = observe()
+    assert held.status is ProviderStatus.RATE_LIMITED
+    assert held.request_accounting.initial_dispatches == 0
+    assert decide(held) == ("quota_exhausted", 3_000)
+    # Cover images are not counted in the quota and keep their own clock.
+    assert pacer.asset_wait()
+    assert len(requests) == 1
+    now[0] = 3_600
+    assert observe().status is ProviderStatus.NO_MATCH
+    assert len(requests) == 3
+
+
+@pytest.mark.parametrize("lane", ("title_authors", "isbn"))
+def test_an_owner_search_that_meets_the_spent_quota_holds_preparation(
+    lane: OwnerSearchLane,
+) -> None:
+    pacer = HardcoverPacer(clock=lambda: 0.0)
+    answer = HardcoverMetadataProvider(
+        "hardcover",
+        httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    429,
+                    headers={"ratelimit": '"daily";r=0;t=3600'},
+                )
+            )
+        ),
+        65_536,
+        pacer=pacer,
+        clock=lambda: 0.0,
+        wall_clock=lambda: 1000.0,
+    ).owner_search(
+        OwnerSearchQuery(lane, title="Title", authors=("Author",))
+        if lane == "title_authors"
+        else OwnerSearchQuery(lane, isbn="9780306406157"),
+        deadline=10.0,
+    )
+    assert answer.failure is OwnerSearchFailure.QUOTA_EXHAUSTED
+    assert pacer.retry_after_remaining("quota_exhausted") == 3_600
+
+
+def test_a_lane_held_after_a_sibling_answered_waits_for_the_daily_reset() -> None:
+    """Another caller meets the spent quota between two lanes of one book."""
+    pacer = HardcoverPacer(clock=lambda: 0.0, sleep=lambda _: None)
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        pacer.hold_quota(3_600)
+        return httpx.Response(200, json=hardcover_answer(request, [], []))
+
+    result = HardcoverMetadataProvider(
+        "source",
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        65_536,
+        pacer=pacer,
+        clock=lambda: 0.0,
+        wall_clock=lambda: 1_787_896_800.0,
+    ).observe(identifier_first_plan())
+    observation = replace(
+        result.observation,
+        diagnostics=provider_result_diagnostics(result.observation, result.evidence),
+    )
+    assert len(sent) == 1
+    assert observation.request_accounting.undispatched_incomplete == 1
+    assert provider_recovery_decision(
+        observation,
+        now=1_787_896_800,
+        retry_after_remaining=pacer.retry_after_remaining,
+    ) == ("quota_exhausted", 3_600)
 
 
 def test_hardcover_pacer_shares_one_second_dispatch_starts() -> None:

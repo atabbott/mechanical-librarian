@@ -99,6 +99,12 @@ PINNED: dict[int, tuple[str, int]] = {
     # longer stops its report, so a report an earlier build stored can hold
     # another answer (#2636).
     34: ("99aeaf55afcd1cb1ad31055fc99e762f90d7283ce8c7842e15028426f7e23b47", 2636),
+    35: ("30eafbb699d5e61498e1278c07017943db32ea09f73ff61cf2504ebf7fb90fb5", 2634),
+    # A manual revision: text stored with separate accents or doubled spaces is
+    # compared in one form, so a stored report can hold another answer (#2670).
+    # One record behind two connections no longer agrees with itself (#2697).
+    36: ("30eafbb699d5e61498e1278c07017943db32ea09f73ff61cf2504ebf7fb90fb5", 2670),
+    37: ("0b7265e30812daa73eb8b59f8de2695fee1b39ea1c6a1bd18f344b6d21477158", 2525),
 }
 # {plain-index set: (digest, issue whose CHANGELOG entry declares it)}
 INDEX_PINNED: dict[int, tuple[str, int]] = {
@@ -186,6 +192,7 @@ NEITHER: frozenset[tuple[str, str]] = frozenset(
         ("mechanical_librarian.adapters.persistence.catalogue", "CATALOGUE_SCHEMA"),
         (_APPLICATION + "operations", "OPERATIONAL_STATUS_SCHEMA"),
         ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA"),
+        ("scripts.settled_library_report", "SETTLED_LIBRARY_REPORT_SCHEMA"),
         ("scripts.qualify_exact_artifact", "EXACT_ARTIFACT_EVIDENCE_SCHEMA"),
         ("scripts.recoverability_evaluator", "INPUT_SCHEMA"),
         ("scripts.recoverability_evaluator", "OUTPUT_SCHEMA"),

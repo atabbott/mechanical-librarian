@@ -1,7 +1,8 @@
 """Activity readers reuse pending counts and the plan per exact stamp (#1223).
 
-A configured Activity reader answers the pending counts and the readiness
-plan's examples once per SQLite revision and database file identity. These oracles
+A configured Activity reader answers the pending counts, the readiness plan's
+examples and Activity's status (#2440) once per SQLite revision and database
+file identity. These oracles
 compare it, read by read, with a repository that recomputes every time, over
 the same store as decisions, effects, holds, suspensions and refusals change.
 
@@ -45,6 +46,8 @@ from tests.unit.test_pending_field_effect_lookup import (  # noqa: F401
 # share the counts relation, and only the plan's ranks it (#1336).
 _PENDING = "WITH pending AS ("
 _PLAN = ",ranked AS ("
+# The status's counts of writes by state, its costliest statement (#2440).
+_STATUS = "SELECT state,count(*) FROM field_effects effect WHERE "
 
 
 def _plan(repository: SQLiteMetadataReportRepository) -> object:
@@ -71,6 +74,8 @@ class _Traced:
             self.executed.append(name)
             if name == "counts" and self.on_counts is not None:
                 self.on_counts()
+        elif statement.startswith(_STATUS):
+            self.executed.append("status")
 
     def answers(self) -> dict[str, object]:
         answers: dict[str, object] = {}
@@ -155,12 +160,13 @@ def test_reader_equals_recomputation_across_pending_changes(
             writer.execute(sql, values)
         writer.commit()
         answers.append(_assert_oracle(reader, canonical))
-        # The readiness snapshot reads at the same stamp, so only refusals rerun.
-        reader.executed.clear()
-        assert reader.readiness() == canonical.readiness()
-        assert reader.executed == [
-            name for name, value in answers[-1].items() if _refused(value)
-        ]
+        # The readiness snapshot reads at the same stamp, so only refusals
+        # rerun; the status is read once there, and kept for the next.
+        refused = [name for name, value in answers[-1].items() if _refused(value)]
+        for status in (["status"], []):
+            reader.executed.clear()
+            assert reader.readiness() == canonical.readiness()
+            assert reader.executed == status + refused
 
     step()
 
@@ -235,6 +241,18 @@ def test_reader_equals_recomputation_across_pending_changes(
             (),
         )
     )
+    # A pause and its release change only the status.
+    for paused in (1, 0):
+        step(
+            (
+                "INSERT INTO field_effect_control VALUES(1,?,1) "
+                "ON CONFLICT(singleton) DO UPDATE SET paused=excluded.paused",
+                (paused,),
+            )
+        )
+        assert reader.repository.field_effect_activity_summary()["paused"] is bool(
+            paused
+        )
     _forget_lineage(writer, case)
     step()
     # A refused read stays refused, and so does the plan.
@@ -271,7 +289,7 @@ def test_reader_equals_recomputation_across_pending_changes(
         for value in answers
     ]
     refused = ["refused"] * 3
-    assert totals == [20, 19, 18, 18, 17, 16, 17, 16, 17, 17, 15, *refused, 15]
+    assert totals == [20, 19, 18, 18, 17, 16, 17, 16, 17, 17, 17, 17, 15, *refused, 15]
     # Every answered plan lists two examples of each counted group.
     for value in answers:
         if not _refused(value["counts"]):
@@ -349,6 +367,33 @@ def test_a_transient_refusal_is_read_again_at_the_same_stamp(
     reader.executed.clear()
     assert reader.answers() == expected
     assert reader.executed == ["counts", "plan"]
+
+
+def test_a_refused_status_is_read_again_at_the_same_stamp(
+    pair: tuple[sqlite3.Connection, list[str], _Traced, _Traced],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, reader, canonical = pair
+    activity = reader.repository._field_effect_activity
+    paused = activity.field_effect_paused
+    calls: list[None] = []
+
+    def refuse_once() -> bool:
+        calls.append(None)
+        if len(calls) == 1:
+            raise FieldEffectError("persistence")
+        return paused()
+
+    monkeypatch.setattr(activity, "field_effect_paused", refuse_once)
+    expected = canonical.repository.field_effect_activity_summary()
+    reader.executed.clear()
+    with pytest.raises(FieldEffectError, match="persistence"):
+        reader.repository.field_effect_activity_summary()
+    assert reader.repository.field_effect_activity_summary() == expected
+    assert reader.repository.field_effect_activity_summary() == expected
+    # Read twice, once refused, then kept.
+    assert reader.executed == ["status", "status"]
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("unavailable", ["before", "after", "both"])
@@ -455,6 +500,7 @@ class _Visited:
         return repository.field_effect_consent_snapshot(
             lambda: {
                 "summary": repository.field_effect_consent_summary(),
+                "status": repository.field_effect_activity_summary(),
                 **traced.answers(),
             }
         )
@@ -468,8 +514,9 @@ class _Visited:
             for statement in self.statements
             if statement.startswith((_PENDING, _RETRY))
         ]
-        # The counts, the plan and the retries are kept, or taken, together.
-        assert len(taken) in (0, 3)
+        # The counts, the plan and both statuses' retries are kept, or taken,
+        # together.
+        assert len(taken) in (0, 4)
         return bool(taken), answers == self._answers(self.canonical)
 
 
@@ -579,7 +626,8 @@ def test_no_commit_reaches_the_file_between_a_stamp_and_its_read(
 
     value.dependent.committed_state = sampled  # type: ignore[method-assign,assignment]
     assert value.read() == (True, True)
-    assert refused == [sqlite3.SQLITE_BUSY] * 6
+    # Two samples for each of the four kept reads.
+    assert refused == [sqlite3.SQLITE_BUSY] * 8
 
 
 @_linux
@@ -684,8 +732,9 @@ def test_no_kept_read_reads_the_visit_or_a_clock(
     functions: set[str] = set()
     # None of these reads a clock or state the application holds in memory.
     pure = {
-        *("coalesce", "count", "glob", "length", "max", "row_number"),
-        *("json_array_length", "json_each", "json_extract", "json_type"),
+        *("coalesce", "count", "glob", "length", "max", "row_number", "sum"),
+        *("json_array", "json_array_length", "json_each", "json_extract"),
+        "json_type",
         "json_valid",
     }
 
@@ -717,7 +766,7 @@ def test_no_kept_read_reads_the_visit_or_a_clock(
 
     activity._pending_read = spy  # type: ignore[method-assign,assignment]
     value._answers(value.reader)
-    assert sorted(kept) == ["counts", "plan", "retry"]
+    assert sorted(kept) == ["counts", "plan", "status", "status"]
     # The authorizer sees the table wherever a statement does read it.
     with pytest.raises(AssertionError):
         read(

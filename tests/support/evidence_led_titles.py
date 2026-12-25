@@ -105,6 +105,7 @@ def isbn_title_report(
     variant_conflict: bool = False,
     subtitle: str | None = None,
     local_variant: str | None = None,
+    local_role: str | None = None,
     additional_variant: str | None = None,
     local_authors: tuple[str, ...] = ("Ada Author",),
     opening_authors: tuple[str, ...] = (),
@@ -154,15 +155,16 @@ def isbn_title_report(
             )
         )
     if local_variant is not None:
-        assert role in {"translator", "adapter", "abridger"}
+        variant_role = local_role or role
+        assert variant_role in {"translator", "adapter", "abridger"}
         local.append(
             LocalClaim.create(
                 kind=ClaimKind.CREATOR,
                 observed=local_variant,
                 canonical=local_variant,
-                excerpt=f"{role}: {local_variant}",
+                excerpt=f"{variant_role}: {local_variant}",
                 scope=ClaimScope.WORK,
-                role=role,
+                role=variant_role,
                 basis="opening_matter",
                 applicability="not_applicable",
                 checksum="not_applicable",

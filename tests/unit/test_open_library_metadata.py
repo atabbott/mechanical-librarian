@@ -3188,6 +3188,32 @@ def test_transient_retries_use_exact_status_retry_after_and_pacing(
     )
     assert 1 == calls
 
+    deadline_calls = 0
+
+    def deadline_failure(_: httpx.Request) -> httpx.Response:
+        nonlocal deadline_calls
+        deadline_calls += 1
+        return httpx.Response(503, headers={"retry-after": "2"})
+
+    deadline_provider = OpenLibraryMetadataProvider(
+        "open_library",
+        httpx.Client(transport=httpx.MockTransport(deadline_failure)),
+        65_536,
+        pacer=OpenLibraryPacer(
+            clock=lambda: 0.0,
+            sleep=lambda _: None,
+        ),
+        clock=lambda: 0.0,
+        sleep=lambda _: pytest.fail("deadline must refuse delay"),
+    )
+    assert (
+        ProviderStatus.UNAVAILABLE
+        == (
+            deadline_provider.observe(_isbn_lookup((_isbn(),)), deadline=2.0)
+        ).observation.status
+    )
+    assert 1 == deadline_calls
+
 
 @pytest.mark.parametrize(
     ("stated", "held"),
@@ -3215,32 +3241,6 @@ def test_a_rate_limits_named_wait_is_kept_for_recovery(
     result = provider.observe(_isbn_lookup((_isbn(),)))
     assert ProviderStatus.RATE_LIMITED is result.observation.status
     assert pacer.retry_after_remaining("rate_limited") == held
-
-    deadline_calls = 0
-
-    def deadline_failure(_: httpx.Request) -> httpx.Response:
-        nonlocal deadline_calls
-        deadline_calls += 1
-        return httpx.Response(503, headers={"retry-after": "2"})
-
-    deadline_provider = OpenLibraryMetadataProvider(
-        "open_library",
-        httpx.Client(transport=httpx.MockTransport(deadline_failure)),
-        65_536,
-        pacer=OpenLibraryPacer(
-            clock=lambda: 0.0,
-            sleep=lambda _: None,
-        ),
-        clock=lambda: 0.0,
-        sleep=lambda _: pytest.fail("deadline must refuse delay"),
-    )
-    assert (
-        ProviderStatus.UNAVAILABLE
-        == (
-            deadline_provider.observe(_isbn_lookup((_isbn(),)), deadline=2.0)
-        ).observation.status
-    )
-    assert 1 == deadline_calls
 
 
 @pytest.mark.parametrize("prior_failures", (0, 1))

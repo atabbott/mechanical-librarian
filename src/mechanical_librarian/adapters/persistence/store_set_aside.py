@@ -19,6 +19,10 @@ one finishes it before any store is checked or opened. Each start first syncs
 the set-aside folder, each folder in it and each store's directory, so no
 store opens while an earlier move may still be undone by a crash. Copies set
 aside 30 or more days earlier, by the time in their name, are deleted.
+
+Each start also removes what a stopped creation of the application database
+left (`database_creation.py`), so first boot finds the volume as empty as it
+was.
 """
 
 from __future__ import annotations
@@ -48,6 +52,9 @@ from mechanical_librarian.adapters.persistence import (
 from mechanical_librarian.adapters.persistence.binding import (
     _journal_applied_copy,
     _validate_delete_mode_header,
+)
+from mechanical_librarian.adapters.persistence.database_creation import (
+    clear_unfinished_databases,
 )
 from mechanical_librarian.adapters.persistence.schema import (
     _check_constraint_violation,
@@ -257,6 +264,7 @@ def _set_aside(data: Path, now: float) -> None:
         check = data / entry
         if _CHECK.fullmatch(entry) and _private(check.lstat()):
             shutil.rmtree(check)
+    clear_unfinished_databases(data / "application.sqlite3")
     if information is not None:
         if not _private(information):
             # Not the folder this makes: nothing moves, and first boot and
