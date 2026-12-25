@@ -13,8 +13,8 @@ non-goals.
   Mechanical Librarian then prepares each new or changed item separately.
 - Metadata and cover changes written through the service's supported APIs.
 - Evidence from an EPUB's package metadata, its opening pages up to a size
-  limit, its navigation and its structural marks, and from an AZW3 or MOBI
-  file's own header.
+  limit, its navigation and its structural marks, and from the header of an
+  AZW3 or MOBI file.
 - Read-only access to an audiobook's tags, chapters and running time.
 - Metadata sources, each behind its own replaceable adapter.
 - SQLite storage for state, job recovery, the audit history and configuration.

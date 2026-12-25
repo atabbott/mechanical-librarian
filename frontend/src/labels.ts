@@ -374,7 +374,7 @@ export const claimBasisLabels = {
   sidecar: 'Sidecar file',
   path: 'Folder and file name',
   prior_admission: 'Earlier matched edition',
-  kindle_header: 'Kindle file header',
+  kindle_header: 'Kindle file metadata',
 } satisfies Record<ClaimBasis, string>
 
 export const fieldStateLabels = {

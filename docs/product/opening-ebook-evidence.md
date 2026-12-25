@@ -228,10 +228,11 @@ bundles.
 
 ## Kindle files
 
-An AZW3 or MOBI file is read from its header alone, in the EPUB's child
+Only the header of an AZW3 or MOBI file is read, never its text, images or
+cover. The child process that reads an EPUB reads it
 ([ADR-0011](../architecture/decisions/0011-isolated-epub-inspector.md),
-Amendment 1), never its text, images or cover. Its claims have the
-`kindle_header` basis, shown in review as Kindle file header:
+Amendment 1). Its claims have the `kindle_header` basis, which review shows
+as Kindle file metadata:
 
 - the title, from the long title (EXTH 503), otherwise the full name;
 - authors (100), publisher (101), publication date (106) and language
@@ -241,25 +242,27 @@ Amendment 1), never its text, images or cover. Its claims have the
   accepted on its own;
 - an ASIN (113 or 504) only in an ASIN's shape; no lane reads it.
 
-A value holding a control character, a line break included, is dropped
-whole, as the EPUB's grammar would drop it.
+A value that holds a control character, a line break included, is dropped
+whole, as it is from an EPUB.
 
 The report's `local.kindle` section names the record each claim was read
-from, and three facts: declared encryption, format generation (`mobi`, `kf8`
-or `joint`) and whether a cover is declared. Discovery asks the target's
-title and authors as for an EPUB and, when the header's title or authors
-differ, a second WORK lane with the header's own. That lane admits against
-what it asked, and is left out where it would take the plan past its query
-bound. Nothing on these works is decided automatically until their
-qualification (#1482) has run: Automatic is withdrawn to Ask.
+from. It also records whether the file declares encryption, its format
+generation (`mobi`, `kf8` or `joint`) and whether it declares a cover.
+
+Discovery searches by the item's title and authors, as for an EPUB. When the
+header's title or authors differ, it adds a second work lane with the
+header's own. That lane admits against what it asked, and is left out where
+it would take the plan past its query bound. Until the qualification for
+these works (#1482) has run, Automatic is withdrawn from every field, so each
+change is your choice.
 
 ## Not supported
 
 Mechanical Librarian does not use OCR on image-only pages, extract PDFs,
 analyse whole-book prose, run scripts, render layout or fetch linked
 resources. It does not remove DRM, repair or write back to an EPUB, or delete,
-convert or replace media. An AZW3 or MOBI file is read from its header
-alone, never its text ([Kindle files](#kindle-files)).
+convert or replace media. Only the header of an AZW3 or MOBI file is read
+([Kindle files](#kindle-files)).
 
 The test EPUBs are synthetic and safe to distribute
 (`tests/support/epub_packages.py`).
