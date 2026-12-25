@@ -267,7 +267,7 @@ def test_a_fill_is_planned_again_at_each_later_reading(tmp_path: Path) -> None:
         assert orders == {True, False}
 
 
-@pytest.mark.parametrize("state", ("applying", "may_have_landed", "connection_lost"))
+@pytest.mark.parametrize("state", ("applying", "may_have_landed"))
 def test_a_fill_whose_write_started_is_left_as_it_is(
     tmp_path: Path, state: str
 ) -> None:
@@ -285,16 +285,8 @@ def test_a_fill_whose_write_started_is_left_as_it_is(
             repository.transition_field_effect(plan_id, "claimed", "applying", 12)
             assert repository.get_field_effect(plan_id).state == "applying"
         else:
-            # A retry whose request may have reached Audiobookshelf, or the
-            # same one released when its connection was lost.
-            _started("may_have_landed", application, operation, target, repository)
-            if state == "connection_lost":
-                waiting = repository.get_field_effect(plan_id)
-                at = waiting.updated_at + 1
-                repository.claim_field_effect(plan_id, "retryable", "d" * 64, at)
-                repository.transition_field_effect(
-                    plan_id, "claimed", "stale", at + 1, "connection"
-                )
+            # A retry whose request may have reached Audiobookshelf.
+            _started(state, application, operation, target, repository)
             assert repository._connection.execute(
                 "SELECT count(*) FROM field_effect_events "
                 "WHERE plan_id=? AND kind='applying'",
@@ -309,6 +301,57 @@ def test_a_fill_whose_write_started_is_left_as_it_is(
             "SELECT count(*) FROM automatic_cover_selections"
         ).fetchone() == (1,)
         assert repository.get_field_effect(plan_id) == started
+
+
+@pytest.mark.parametrize("landed", (True, False))
+def test_a_sent_fill_that_lost_its_connection_is_read_back_first(
+    tmp_path: Path, landed: bool
+) -> None:
+    # The request may have reached Audiobookshelf before the connection was
+    # lost. The new comparison chooses again, the earlier write is read back
+    # and never sent again, and the new one waits for that read.
+    with _empty_cover(tmp_path) as prepared:
+        repository = prepared.repository
+        application, operation, target = _planned(prepared, None)
+        _service(prepared)
+        plan = operation.plan
+        _started("may_have_landed", application, operation, target, repository)
+        if not landed:
+            target.seed(plan)
+        target.after_apply = None
+        waiting = repository.get_field_effect(plan.plan_id)
+        repository.transition_field_effect(
+            plan.plan_id, "retryable", "stale", waiting.updated_at + 1, "connection"
+        )
+        (before,) = _selections(repository)
+
+        _reviewer_changed(prepared)
+
+        after = _fill(repository, prepared.review_case_id)
+        _replaced(before, after)
+        kept = repository.get_field_effect(plan.plan_id)
+        assert (kept.state, kept.failure) == ("reconciling", "restart_readback")
+        lineage = (plan.connection, plan.library, plan.work_id, "cover")
+        assert repository.field_effect_readback_pending(*lineage)
+
+        settled = application.reconcile(plan.plan_id)
+
+        assert (settled.state, settled.failure) == (
+            ("verified", None) if landed else ("stale", "not_applied")
+        )
+        # Sent once, before the connection was lost, and never again.
+        assert repository._connection.execute(
+            "SELECT count(*) FROM field_effect_events "
+            "WHERE plan_id=? AND kind='applying'",
+            (plan.plan_id,),
+        ).fetchone() == (1,)
+        assert not repository.field_effect_readback_pending(*lineage)
+        if not landed:
+            # Nothing was written, so the new choice's write goes ahead.
+            again, replanned, empty = _planned(prepared, None)
+            empty.seed(replanned.plan)
+            assert replanned.plan.authority.decision_id == after["decision_id"]
+            assert again.apply(replanned.plan.plan_id).state == "verified"
 
 
 def test_a_fill_admitted_again_on_its_own_comparison_is_kept(tmp_path: Path) -> None:

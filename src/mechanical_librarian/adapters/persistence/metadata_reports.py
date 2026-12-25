@@ -356,8 +356,8 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
             current_cover_authority=lambda: self._current_cover_authority,
             taste_switching=lambda: self.cover_taste_switching(),
             revoke_automatic=lambda decision_id, changed_at: (
-                self._revoke_field_effect_authority_in_transaction(
-                    decision_id, changed_at, required=False
+                self._field_effects._withdraw_automatic_cover_in_transaction(
+                    decision_id, changed_at
                 )
             ),
             # The cover check carries an unwritten cover through the decision

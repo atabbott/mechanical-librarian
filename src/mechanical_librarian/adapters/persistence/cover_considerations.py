@@ -112,15 +112,13 @@ if TYPE_CHECKING:
     )
 
 # An automatic selection whose write has not started: none claimed,
-# applying, reconciling or verified, and none waiting for a retry or a lost
-# connection whose request may have reached Audiobookshelf (#1363, #1402).
+# applying, reconciling or verified, and no retry whose request may have
+# reached Audiobookshelf (#1363, #1402).
 _UNWRITTEN_SQL = (
     "AND NOT EXISTS (SELECT 1 FROM field_effects effect "
     "WHERE effect.decision_id=selection.decision_id "
     "AND (effect.state IN ('claimed','applying','reconciling','verified') "
-    "OR ((effect.state='retryable' OR (effect.state='stale' "
-    "AND json_extract(effect.document,'$.failure')='connection')) "
-    "AND EXISTS (SELECT 1 "
+    "OR (effect.state='retryable' AND EXISTS (SELECT 1 "
     "FROM field_effect_events event WHERE event.plan_id=effect.plan_id "
     "AND event.kind='applying'))))"
 )
@@ -575,9 +573,8 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         the new policy, the selection is revoked as a superseded one is, so no
         screen shows the switch as chosen; the new comparison decides again.
         A switch whose write started stays, because it may have happened: one
-        claimed, applying, reconciling or verified, or one waiting for a retry
-        or a lost connection whose request may have reached Audiobookshelf
-        (#1363, #1402).
+        claimed, applying, reconciling or verified, or a retry whose request
+        may have reached Audiobookshelf (#1363, #1402).
         """
         # A comparison prepared under no cover policy decides nothing again.
         if type(policy_reference) is not str:
