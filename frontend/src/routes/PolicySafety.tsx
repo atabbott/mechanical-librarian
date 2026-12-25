@@ -105,7 +105,9 @@ export const PolicySafety = ({
             : sample.isError
               ? 'Recent Preview results could not be loaded. Reload the page to try again.'
               : sample.data.items.length
-                ? `${String(sample.data.items.length)} recent Preview ${sample.data.items.length === 1 ? 'result' : 'results'}. None was decided or written.`
+                ? // Automatic decides from these same results, so only Preview
+                  // can say none was decided (#2612).
+                  `${String(sample.data.items.length)} recent Preview ${sample.data.items.length === 1 ? 'result' : 'results'}.${posture.posture === 'preview' ? ' None was decided or written.' : ''}`
                 : 'No recent Preview results.'}
         </small>
       </div>

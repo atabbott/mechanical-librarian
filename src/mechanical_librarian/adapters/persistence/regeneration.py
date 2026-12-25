@@ -82,6 +82,10 @@ from mechanical_librarian.adapters.persistence.regeneration_backup import (
 from mechanical_librarian.adapters.persistence.retained_covers import (
     retained_covers_in_use,
 )
+from mechanical_librarian.adapters.persistence.review_sql import (
+    _STOPPED_FOR_OWNER_SQL,
+    _STOPPED_WRITE_COMPANION_CURRENT_SQL,
+)
 from mechanical_librarian.adapters.persistence.reviewer_access import (
     ReviewerAccessStore,
     ReviewerAccessStoreError,
@@ -785,15 +789,23 @@ def _record_sql(owners: str) -> str:
 
 
 # Plans stopped for the owner that still count in Activity: their authority
-# is current. The regeneration revokes it, so they leave the count.
+# is current. The regeneration revokes it, so they leave the count. These are
+# the stops Activity's owner-action count reads: a currentness failure, or a
+# write stopped for the owner (#2245, #2617), without its current-case and
+# configured-library tests, so the count is an upper limit as the report says.
 _STOPPED_SQL = (
-    "SELECT plan.connection_name,plan.library_name,plan.work_id,plan.destination "
-    "FROM field_effects plan JOIN field_effect_authorities authority "
-    "ON authority.decision_id=plan.decision_id AND authority.current=1 "
-    "WHERE plan.state='stale' AND json_extract(plan.document,'$.failure') IN ("
+    "SELECT effect.connection_name,effect.library_name,effect.work_id,"
+    "effect.destination "
+    "FROM field_effects effect JOIN field_effect_authorities authority "
+    "ON authority.decision_id=effect.decision_id AND authority.current=1 "
+    "WHERE effect.state='stale' AND (json_extract(effect.document,'$.failure') IN ("
     + ",".join(f"'{failure}'" for failure in _OWNER_ACTION_FAILURES)
-    + ") ORDER BY plan.connection_name,plan.library_name,plan.work_id,"
-    "plan.destination"
+    + ") OR ("
+    + _STOPPED_FOR_OWNER_SQL
+    + " AND "
+    + _STOPPED_WRITE_COMPANION_CURRENT_SQL
+    + ")) ORDER BY effect.connection_name,effect.library_name,effect.work_id,"
+    "effect.destination"
 )
 
 

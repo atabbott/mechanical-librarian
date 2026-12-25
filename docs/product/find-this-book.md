@@ -149,7 +149,7 @@ your own answer, beside one line; what Automatic chose is not shown:
 |---|---|
 | "Finding options for Dune from Hardcover…" | Preparation is to read the link. A link from a file names its ISBN or ASIN. |
 | "Link withdrawn. Finding options again…" | Preparation is to run without the link. |
-| "Options will appear when preparation resumes." | Preparation is paused, or stopped until you act. |
+| "Options will appear when preparation resumes." | Preparation is paused, stopped until you act, or a connection check holds the work's own connection. |
 | "Preparation could not finish, so …" | The last preparation could not finish. The line gives the next step. |
 
 Tabs of fields you have not answered say "Finding options", "Paused" or "No

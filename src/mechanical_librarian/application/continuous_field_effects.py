@@ -262,7 +262,10 @@ class ContinuousFieldEffectRepository(Protocol):
         self, last_library: str | None
     ) -> tuple[str, str] | None: ...
     def field_effect_activity_data(self, limit: int) -> dict[str, object]: ...
-    def field_effect_activity_summary(self) -> dict[str, object]: ...
+    def field_effect_activity_summary(
+        self, configured: tuple[tuple[str, str], ...] | None = None
+    ) -> dict[str, object]: ...
+    def field_effect_paused(self) -> bool: ...
 
     def field_effect_activity_page(
         self,
@@ -941,8 +944,11 @@ class ContinuousGuardedApplication:
         `current_field_effect_consent`; it grants nothing and changes nothing.
         A review surface needs it so its reassurance copy can say what is
         actually true of a recorded decision instead of assuming one branch.
+        While writes are paused nothing starts applying, so none would (#2609).
         """
         if (connection, library) not in self._applications:
+            return False
+        if self._repository.field_effect_paused():
             return False
         for destination in destinations:
             try:
@@ -1714,7 +1720,7 @@ class ContinuousGuardedApplication:
 
     def _consent_state(self) -> dict[str, object]:
         permission, waiting, _ = self._consent_projection(
-            self._repository.field_effect_activity_summary()
+            self._repository.field_effect_activity_summary(self._libraries)
         )
         return {
             "backup_ready": None,
@@ -1734,7 +1740,7 @@ class ContinuousGuardedApplication:
         self, backup_ready: bool | None
     ) -> dict[str, object]:
         permission, _ = self._permission_projection(
-            self._repository.field_effect_activity_summary()
+            self._repository.field_effect_activity_summary(self._libraries)
         )
         permission.pop("enabled_libraries")
         permission.pop("lapsed_consents")
@@ -1743,6 +1749,19 @@ class ContinuousGuardedApplication:
             "backup_ready": backup_ready,
             "plan": self._inline_write_plan(),
         }
+
+    def _configured_prepared_counts(self) -> tuple[dict[str, object], ...]:
+        """The prepared counts of the libraries configured in Settings.
+
+        The store keeps a removed library's rows (#2208), and no grant can be
+        offered for one, so its prepared work is not awaiting permission and
+        counts toward no total beside the offer (#2605).
+        """
+        return tuple(
+            row
+            for row in self._repository.pending_field_effect_decision_counts()
+            if (row["connection"], row["library"]) in self._libraries
+        )
 
     def _inline_write_plan(self) -> dict[str, object]:
         """Group every prepared change and resolve a bounded set of examples.
@@ -1756,7 +1775,7 @@ class ContinuousGuardedApplication:
             (str(row["library"]), str(row["destination"]), str(row["origin"])): int(
                 cast(int, row["count"])
             )
-            for row in self._repository.pending_field_effect_decision_counts()
+            for row in self._configured_prepared_counts()
         }
         total = sum(counts.values())
         library_order = tuple(name for _, name in self._libraries)
@@ -1962,7 +1981,7 @@ class ContinuousGuardedApplication:
                 data.pop("consented_destinations", []),
             )
         }
-        prepared_rows = self._repository.pending_field_effect_decision_counts()
+        prepared_rows = self._configured_prepared_counts()
         prepared_by_library: dict[str, dict[str, int]] = {
             library: {"automatic": 0, "human": 0, "total": 0}
             for _, library in self._libraries
@@ -2046,7 +2065,7 @@ class ContinuousGuardedApplication:
     ) -> dict[str, object]:
         """Project Activity inside the repository's exact read boundary."""
 
-        data = self._repository.field_effect_activity_summary()
+        data = self._repository.field_effect_activity_summary(self._libraries)
         page_projection = self._repository.field_effect_activity_page(
             search=normalized_search,
             event_type=event_type,

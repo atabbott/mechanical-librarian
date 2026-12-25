@@ -399,6 +399,16 @@ class OperationalStatus:
         self._draining = True
         self._stopped.set()
 
+    def join(self, timeout: float) -> bool:
+        """Wait up to `timeout` seconds for a refresh under way to finish
+        after the drain began; False while one is still under way."""
+        with self._word_lock:
+            thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+            return not thread.is_alive()
+        return True
+
     def ready(self) -> bool:
         return self._started and not self._draining
 

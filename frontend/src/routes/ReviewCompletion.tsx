@@ -11,10 +11,20 @@ import { BuildMismatchError } from '../api/http'
 import type { AttentionView } from '../api/http'
 import { Button } from '../components/Button'
 import { StaleBuildRead } from '../components/StaleBuildRead'
-import { completionOutcome, decisionValue } from '../fieldDecision'
+import { authoredOwnerRecorded, completionOutcome, decisionValue } from '../fieldDecision'
 import { focusAfterRetry } from '../focusAfterRetry'
 import type { ReviewField } from '../fieldDecision'
 import { destinationLabel } from '../labels'
+
+// A recorded field whose choice is written, and whose write may start: a
+// declined change or a kept value writes nothing, and a field whose writes are
+// held waits (#2609).
+const startsWriting = (field: ReviewField) =>
+  field.effectCapability === 'allowed' &&
+  (authoredOwnerRecorded(field) ||
+    (field.humanDecision?.application === 'apply' &&
+      (field.humanDecision.outcome === 'accept' ||
+        field.humanDecision.outcome === 'owner_entered')))
 
 export const ReviewCompletion = ({
   fields,
@@ -66,7 +76,7 @@ export const ReviewCompletion = ({
       <div>
         <h3>Review complete</h3>
         <span>
-          {`${String(fields.length)} ${fields.length === 1 ? 'field' : 'fields'} recorded.${writesActive ? ' Each started applying when you chose it.' : ''}`}
+          {`${String(fields.length)} ${fields.length === 1 ? 'field' : 'fields'} recorded.${writesActive && fields.every(startsWriting) ? ' Each started applying when you chose it.' : ''}`}
         </span>
       </div>
       <ol>

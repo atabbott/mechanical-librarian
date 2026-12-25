@@ -377,7 +377,7 @@ class _PagedRepository:
             "total": 0,
         }
 
-    def field_effect_activity_summary(self):
+    def field_effect_activity_summary(self, configured=None):
         return self.field_effect_activity_data(50)
 
     def grant_field_effect_consent_matrix(self, *arguments):
@@ -638,7 +638,8 @@ def test_permission_readiness_bounds_the_rows_it_resolves() -> None:
         {},
         {},
         authority,
-        (("primary", "alpha"),),
+        # Only configured libraries' prepared work is offered (#2605).
+        tuple(("primary", f"library-{index:03d}") for index in range(groups)),
         lambda: 1,
         lambda *_: None,
         activity_only=True,
@@ -3645,6 +3646,10 @@ class _ConsentRepository(_Repository):
         self.consented = consented
         self.fault = fault
         self.asked: list[str] = []
+        self.paused = False
+
+    def field_effect_paused(self):
+        return self.paused
 
     def current_field_effect_consent(self, connection, library, destination):
         del connection, library
@@ -3706,6 +3711,10 @@ def test_destination_consent_is_reported_without_granting_anything(
     # An unconfigured library is answered without asking the store at all.
     repository.asked.clear()
     assert service.destinations_consented("primary", "gamma", ("title",)) is False
+    assert repository.asked == []
+    # While writes are paused no decision starts applying (#2609).
+    repository.paused = True
+    assert service.destinations_consented("primary", "alpha", ("title",)) is False
     assert repository.asked == []
 
 

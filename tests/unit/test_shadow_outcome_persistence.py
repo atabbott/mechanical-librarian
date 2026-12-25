@@ -10997,3 +10997,56 @@ def test_policy_default_sample_route_reads_retained_ordinary_asin(
         assert response.json()["items"] == [{**stored, "evaluated_at": row[-2]}]
     finally:
         next(context, None)
+
+
+def test_automatic_decides_from_the_listed_preview_results() -> None:
+    """In Automatic, a listed Preview result is the input of the automatic
+    decision recorded with it, so Policy's sidebar says "None was decided or
+    written." of the recent Preview results only in Preview (#2612)."""
+    local = "Plain Work [retail]"
+    report = _proposal_report(
+        fields=_fields(
+            local,
+            title=TargetField(
+                TargetDestination.TITLE,
+                TargetFieldState.VALUE,
+                local,
+            ),
+        ),
+        local_claims=(_consensus_local_title(local),),
+        providers=(
+            _consensus_provider_title("open_library", "Plain Work"),
+            _consensus_provider_title("hardcover", "Plain Work"),
+        ),
+    )
+    profile = _preview_automatic_profile()
+
+    with tempfile.TemporaryDirectory() as temporary:
+        repository = open_repository(Path(temporary) / "reports.sqlite")
+        repository.enter_shadow_preview(1, ())
+        resolved = resolve_policy(profile, report.target.library)
+        _activate_profile(repository, profile, resolved, report.target.library)
+        repository.activate_qualified_automatic(3)
+        proposal = evaluate_report(
+            report, resolved.resolved_id, dict(resolved.destinations)
+        )
+        case_id = _publish_case(repository, report, proposal)["review_case_id"]
+        repository.persist_shadow_outcome(case_id, 4)
+
+        listed = {
+            ShadowOutcomeSet.from_json(document).review_case_id
+            for document, _ in repository.list_shadow_outcomes(10)
+        }
+        decided = {
+            row[0]
+            for row in repository._connection.execute(
+                "SELECT review_case_id FROM automatic_decisions"
+            )
+        }
+        posture = repository.shadow_posture()
+        repository.close()
+        assert "automatic" == posture
+        assert listed, "the sample lists the outcome"
+        assert listed & decided, (
+            "a listed Preview result's work has an automatic decision"
+        )

@@ -1234,8 +1234,10 @@ class SQLiteMetadataReportRepository(ConnectionScoped):
     def field_effect_exhausted_waiting(self, now: int) -> frozenset[tuple[str, str]]:
         return self._field_effects.field_effect_exhausted_waiting(now)
 
-    def field_effect_activity_summary(self) -> dict[str, object]:
-        return self._field_effect_activity.field_effect_activity_summary()
+    def field_effect_activity_summary(
+        self, configured: tuple[tuple[str, str], ...] | None = None
+    ) -> dict[str, object]:
+        return self._field_effect_activity.field_effect_activity_summary(configured)
 
     def field_effect_activity_data(
         self, limit: int = 50, *, include_events: bool = True

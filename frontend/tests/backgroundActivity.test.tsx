@@ -865,3 +865,28 @@ describe('BackgroundActivity next automatic scan (#2198)', () => {
     )
   })
 })
+
+// Status-sentence truth check (25 Dec 2026).
+describe('"Works that could not finish are tried again after an hour"', () => {
+  // True when an automatic scan will retry them: no scan is scheduled while
+  // preparation is paused, and Scan now is refused then.
+  it('is not said while preparation is paused', async () => {
+    const user = userEvent.setup()
+    const http = {
+      ...createHttp(),
+      getPreparation: vi.fn(async () =>
+        preparation(null, {
+          paused: true,
+          libraries: [library({ state: 'completed_with_failures', blocked: 2 })],
+        }),
+      ),
+    }
+    renderActivity(http)
+    const popover = await openPopover(user)
+    expect(within(popover).getByRole('button', { name: 'Scan now' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
+    expect(popover).not.toHaveTextContent('tried again after an hour')
+  })
+})

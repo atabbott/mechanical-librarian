@@ -318,7 +318,13 @@ _OWNER_ACTION_COUNT_SQL = (
     + _STOPPED_FOR_OWNER_SQL
     + " AND "
     + _STOPPED_WRITE_COMPANION_CURRENT_SQL
-    + "))"
+    + ")) "
+    # Only configured libraries' stops ask the owner, as status and the owner
+    # word count them (#2208): a removed library's rows stay in the store,
+    # and nothing there can be chosen again (#2604).
+    "AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) AS configured "
+    "WHERE json_extract(configured.value,'$[0]')=effect.connection_name "
+    "AND json_extract(configured.value,'$[1]')=effect.library_name))"
 )
 # The writes that stopped for the owner, as status names them: read on their
 # own, so the newest effects that status lists cannot push one past its window
@@ -3867,21 +3873,34 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
             return False
 
     @local_operation
-    def field_effect_activity_summary(self) -> dict[str, object]:
+    def field_effect_activity_summary(
+        self, configured: tuple[tuple[str, str], ...] | None = None
+    ) -> dict[str, object]:
         """Project Activity status without reading legacy event/report payloads."""
-        return self.field_effect_activity_data(1, include_events=False)
+        return self.field_effect_activity_data(
+            1, include_events=False, configured=configured
+        )
 
     @local_operation
     def field_effect_activity_data(
-        self, limit: int = 50, *, include_events: bool = True
+        self,
+        limit: int = 50,
+        *,
+        include_events: bool = True,
+        configured: tuple[tuple[str, str], ...] | None = None,
     ) -> dict[str, object]:
-        """Project a bounded value-free status and chronological audit ledger."""
+        """Project a bounded value-free status and chronological audit ledger.
+
+        `configured` names the libraries whose stopped writes can ask the
+        owner; None counts every library's.
+        """
         if (
             type(limit) is not int
             or not 1 <= limit <= 100
             or type(include_events) is not bool
         ):
             raise FieldEffectError("invalid_limit")
+        configured_json = _configured_libraries(configured)
         try:
             consent_rows = self._connection.execute(
                 "SELECT c.consent_id,c.updated_at,c.document,s.generation,"
@@ -3987,7 +4006,9 @@ class SQLiteFieldEffectActivityRepository(ConnectionScoped):
                 + _STOPPED_WRITE_WAITING_SQL,
                 (FIELD_EFFECT_RETRY_ROUNDS,),
             ).fetchone()[0]
-            owner_action = self._connection.execute(_OWNER_ACTION_COUNT_SQL).fetchone()
+            owner_action = self._connection.execute(
+                _OWNER_ACTION_COUNT_SQL, (configured_json, configured_json)
+            ).fetchone()
             # A retained original's removal is a cleanup too, and one that ran
             # out of attempts holds a place in the bounded store (#1363).
             cleanup = self._connection.execute(
