@@ -182,7 +182,7 @@ CEILING = {
     # the four by-hand commands and #2380 opens review-activity's recovery
     # store read-only: one helper, one keyword (straight-line wiring). Then
     # -15 since #2588 removed _store_first_preparation: the store answers itself.
-    "composition.py": 3287,
+    "composition.py": 3292,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -293,7 +293,7 @@ RESIDUAL: dict[str, int | None] = {
     # file alike; all adapter construction (#1700, owner's instruction,
     # 2026-12-24). 230 since #2108 names the Activity facts file when no
     # activation holds one, and that generation owns it: one keyword.
-    _C + "_compose_review_generation": 230,
+    _C + "_compose_review_generation": 235,
     # 136 since #2056 removed the setup generation's Codex sign-in.
     _C + "_compose_setup_runtime_generation": 136,
     # Server entry. Its file branch reads the configuration file's

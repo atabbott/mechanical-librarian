@@ -1852,6 +1852,16 @@ def test_list_fill_add_replace_and_no_ops_preserve_exact_order() -> None:
     assert ("no_op", "unchanged") == (unchanged.outcome, unchanged.reason)
 
 
+def test_a_member_held_in_another_stored_form_is_not_added_again() -> None:
+    """The library's own members stay as they are stored (#2670)."""
+    current = ["Young\u00a0Epic", "Slow  Burn", "Cafe\u0301 Noir"]
+    offered = {"kind": "list", "value": ["Young Epic", "Slow Burn", "Café Noir", "New"]}
+    assert project_f20_automatic_decision_value("tags", "add", offered, current) == {
+        "kind": "list",
+        "value": [*current, "New"],
+    }
+
+
 @pytest.mark.parametrize(
     "state",
     (
@@ -1955,9 +1965,20 @@ def test_list_ambiguity_never_synthesizes_separate_alternatives() -> None:
     )
 
 
-def test_corroborated_split_uses_real_admitted_candidate_members() -> None:
+@pytest.mark.parametrize(
+    "current_title",
+    (
+        "Secret History: A Mistborn Novella",
+        "Secret  History:  A  Mistborn  Novella",
+        "Secret\u00a0History:\u00a0A\u00a0Mistborn\u00a0Novella",
+    ),
+    ids=("as_the_source_spells_it", "doubled_spaces", "non_breaking_spaces"),
+)
+def test_corroborated_split_uses_real_admitted_candidate_members(
+    current_title: str,
+) -> None:
     report = _bibliographic_report(
-        current_title="Secret History: A Mistborn Novella",
+        current_title=current_title,
         providers=(
             _source(
                 "catalogue",

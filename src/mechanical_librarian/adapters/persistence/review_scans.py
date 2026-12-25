@@ -857,7 +857,9 @@ class SQLiteReviewScanRepository(ConnectionScoped):
         if surviving and level is not None:
             # The Book matching check a save made skipped these libraries
             # while they waited (#2569).
-            request_matching_check(self._connection, level, updated_at=updated_at)
+            request_matching_check(
+                self._connection, level, updated_at=updated_at, libraries=configured
+            )
         if clear_pause and bool(paused[0]):
             self._request_pending_description_scans(configured, updated_at)
             self._request_scans_waiting_for_resume(configured, updated_at)
