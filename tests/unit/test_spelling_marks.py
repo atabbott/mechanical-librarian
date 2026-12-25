@@ -262,3 +262,76 @@ def test_two_authors_differing_only_by_a_mark_are_one_author() -> None:
     names = ("Ada Bei\u00adspiel", "Ada Beispiel")
     assert len({title_key(name) for name in names}) == 1
     assert without_spelling_marks(names[0]) == names[1]
+
+
+def test_a_marked_library_title_still_backs_its_work_lookup() -> None:
+    """The same target-backed WORK lane as the corroboration test, with the
+    library title spelled with a soft hyphen (#2554)."""
+    from importlib.util import find_spec
+    from types import ModuleType
+
+    from mechanical_librarian.application.metadata_report import (
+        metadata_discovery_plan,
+    )
+
+    spec = find_spec("tests.unit.test_proposal_corroboration")
+    assert spec is not None and spec.origin is not None
+    source = Path(spec.origin).read_text(encoding="utf-8")
+    module = ModuleType("marked_corroboration")
+    module.__dict__["__file__"] = spec.origin
+    exec(  # noqa: S102 - the repository's own test module, one title respelled
+        compile(
+            source.replace("Real Tigers", "Real Ti\u00adgers"), spec.origin, "exec"
+        ),
+        module.__dict__,
+    )
+    lane = metadata_discovery_plan(
+        TargetSnapshot(
+            "ebook",
+            "Real Ti\u00adgers",
+            ("Mick Herron",),
+            fields=module._work_lane_fields(),
+        ),
+        (module._work_lane_title(),),
+    ).lanes[0]
+    module.test_proposal_replay_uses_exact_work_identity_with_persisted_dispatch(lane)
+
+
+def test_a_marked_series_name_still_preserves_the_series() -> None:
+    from mechanical_librarian.domain.metadata_report import TargetSeries
+    from mechanical_librarian.domain.proposal_set import ProposalOutcome
+    from tests.unit.test_decoration_equivalence_titles import _pair, _title_result
+
+    decorated = "Plain Work (The Se\u2060quence)"
+    result = _title_result(
+        current=decorated,
+        providers=_pair(decorated),
+        series=(TargetSeries("The Sequence", None),),
+    )
+    assert result.outcome is ProposalOutcome.PROPOSE_CHANGE
+
+
+@pytest.mark.parametrize("spelled,plain", _SPELLED)
+def test_an_owner_link_anchor_keeps_a_marked_name(spelled: str, plain: str) -> None:
+    from mechanical_librarian.domain.metadata_report import OwnerLinkFacts
+
+    facts = OwnerLinkFacts(
+        "ebook", "work", "hardcover", "4321", "admitted", anchor=(spelled, (spelled,))
+    )
+    assert facts.anchor == (spelled, (spelled,))
+    with pytest.raises(ReportValueError):
+        OwnerLinkFacts(
+            "ebook",
+            "work",
+            "hardcover",
+            "4321",
+            "admitted",
+            anchor=(plain, (spelled, plain)),
+        )
+
+
+@pytest.mark.parametrize("spelled,plain", _SPELLED)
+def test_a_sidecar_name_keys_as_the_plain_name(spelled: str, plain: str) -> None:
+    from mechanical_librarian.domain.audio_sidecar_association import _text_key
+
+    assert _text_key(spelled) == _text_key(plain) is not None

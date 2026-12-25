@@ -3373,14 +3373,14 @@ def _author_name(value: object, local: tuple[LocalClaim, ...]) -> object:
         return value
     name = " ".join(value.split())
     local_names = {
-        " ".join(claim.canonical.split()).casefold()
+        " ".join(without_spelling_marks(claim.canonical).split()).casefold()
         for claim in local
         if claim.kind is ClaimKind.CREATOR
         and claim.role == "author"
         and claim.state is FieldState.VALID
         and type(claim.canonical) is str
     }
-    if name.casefold() in local_names:
+    if " ".join(without_spelling_marks(name).split()).casefold() in local_names:
         return name
     if comma_inverted_name(name) is not None:
         family, given = (part.strip() for part in name.split(",", 1))

@@ -4675,7 +4675,7 @@ def epub_creators_payload(
         or not normalized_title
         or not 1 <= len(authors) <= MAX_EPUB_CREATOR_AUTHORS
         or any(not value for value in authors)
-        or len({value.casefold() for value in authors}) != len(authors)
+        or len({title_key(value) for value in authors}) != len(authors)
     ):
         return None
     return WorkLanePayload(
@@ -4719,7 +4719,7 @@ def companion_work_payload(
     if (
         not title
         or any(not value for value in authors)
-        or len({value.casefold() for value in authors}) != len(authors)
+        or len({title_key(value) for value in authors}) != len(authors)
     ):
         return None
     return WorkLanePayload(
@@ -5908,12 +5908,14 @@ class OwnerLinkFacts:
                     or normalize_title(value) != value
                     for value in creators
                 )
-                or len({value.casefold() for value in creators}) != len(creators)
+                or len({title_key(value) for value in creators}) != len(creators)
             ):
                 raise ReportValueError("owner link anchor is invalid")
-            _text(title, "owner link anchor title", MAX_SCALAR_CHARACTERS)
+            _projection_text(title, "owner link anchor title", MAX_SCALAR_CHARACTERS)
             for value in creators:
-                _text(value, "owner link anchor creator", MAX_SCALAR_CHARACTERS)
+                _projection_text(
+                    value, "owner link anchor creator", MAX_SCALAR_CHARACTERS
+                )
 
     @property
     def lookup(self) -> OwnerLinkLookup:

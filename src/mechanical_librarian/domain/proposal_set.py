@@ -2028,7 +2028,7 @@ def _unoffered_references(
     if destination is not TargetDestination.AUTHORS:
         return frozenset()
     local = {
-        " ".join(claim.canonical.split()).casefold()
+        " ".join(without_spelling_marks(claim.canonical).split()).casefold()
         for claim in report.local_claims
         if claim.kind is ClaimKind.CREATOR
         and claim.role == "author"
@@ -2058,7 +2058,8 @@ def _unoffered_references(
                 and all(type(name) is str for name in names)
                 and any(_rotated_local_author(cast(str, name), local) for name in names)
                 and all(
-                    " ".join(cast(str, name).casefold().split()) in local
+                    " ".join(without_spelling_marks(cast(str, name)).casefold().split())
+                    in local
                     or _rotated_local_author(cast(str, name), local)
                     for name in names
                 )
@@ -2068,7 +2069,7 @@ def _unoffered_references(
 
 
 def _rotated_local_author(value: str, local: set[str]) -> bool:
-    words = value.casefold().split()
+    words = without_spelling_marks(value).casefold().split()
     return (
         len(words) <= 16
         and " ".join(words) not in local
@@ -3524,14 +3525,14 @@ def _series_component_is_preserved(
     if target.state is TargetFieldState.VALUE and type(target.value) is tuple:
         if any(
             type(value) is TargetSeries
-            and title_key(value.name) == component.casefold()
+            and title_key(value.name) == title_key(component)
             for value in target.value
         ):
             return True
     return any(
         observed.value.kind is ProposalValueKind.SERIES
         and any(
-            title_key(value.name) == component.casefold()
+            title_key(value.name) == title_key(component)
             for value in cast("tuple[TargetSeries, ...]", observed.value.value)
         )
         for observed in _series_observations(report)
@@ -4088,7 +4089,7 @@ def _target_backed_lookup_contains(
             and claim.basis == "target_metadata"
             and claim.state is FieldState.VALID
             and type(claim.canonical) is str
-            and title_key(claim.canonical) == expected_title.casefold()
+            and title_key(claim.canonical) == title_key(expected_title)
             for reference in target_title_references
         )
         if expected_title is not None

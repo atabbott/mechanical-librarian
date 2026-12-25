@@ -68,6 +68,7 @@ from mechanical_librarian.domain.evidence_bounds import (
     MAX_FIELD_VALUE_LENGTH,
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.failure_diagnostics import (
     MAX_DIAGNOSTIC_COUNT,
@@ -1767,7 +1768,11 @@ def _canonical_discovery_results(
             and claim.role == "author"
         )
         if not creators or len(creators) != len(
-            {claim.value.casefold() for claim in creators if claim.value is not None}
+            {
+                without_spelling_marks(claim.value).casefold()
+                for claim in creators
+                if claim.value is not None
+            }
         ):
             continue
         work_claim_content = {

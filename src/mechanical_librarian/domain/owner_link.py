@@ -35,6 +35,7 @@ from mechanical_librarian.domain.audiobook_corroboration import (
 from mechanical_librarian.domain.evidence_bounds import (
     EvidenceValueError,
     validate_projection_text,
+    without_spelling_marks,
 )
 from mechanical_librarian.domain.field_outcomes import language_identity
 from mechanical_librarian.domain.metadata_report import (
@@ -948,7 +949,9 @@ def _people(
             and claim.value is not None
             and (role is None or claim.role == role)
         ):
-            names.setdefault(claim.value.casefold(), claim.value)
+            names.setdefault(
+                without_spelling_marks(claim.value).casefold(), claim.value
+            )
     return tuple(names.values())[:MAX_CARD_PEOPLE]
 
 
