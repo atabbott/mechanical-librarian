@@ -139,6 +139,79 @@ without changing the file. To recover:
 Every browser must sign in again and at most five minutes of failed-sign-in
 throttle history is lost. Do not edit the file in place.
 
+## Rehearsing a backup and restore
+
+The repository has a drill, `scripts/backup_restore_drill.py`, that rehearses
+this page and the upgrade restore point end to end. Release qualification runs
+it on each release candidate, and you can run it on any machine with Docker.
+It never touches an existing installation or its `/data` volume. It works only
+on a library it makes itself: a disposable Audiobookshelf 2.26.0 container
+with three invented ebooks, and fresh Docker volumes it labels and removes
+afterwards. It needs network access to pull the Audiobookshelf image and
+build the product images.
+
+Run it from a clean checkout of the build to test. It refuses uncommitted
+or untracked changes and a checkout whose commit differs from `--source-sha`.
+Write the verdict outside the checkout, as here, or the file it leaves makes
+the next run refuse to start:
+
+```text
+uv run python scripts/backup_restore_drill.py --source-sha "$(git rev-parse HEAD)" --previous-source-sha <previous release commit> --output ../drill.json
+```
+
+- **Backup and restore.** The drill sets the build up through first run,
+  prepares the library and uses it as you would: it accepts a value and a
+  sharper cover and lets both be written to Audiobookshelf, keeps one field as
+  it is, pins one, grants write permission, and pauses writes and preparation.
+  Before taking the backup, it checks that every file the build left in
+  `/data` is owner-only, because startup refuses files with the wrong owner
+  or mode.
+  It follows [Taking a backup](#taking-a-backup) for both the `/data` volume
+  and the deploy-side files: with the `/data` volume it copies the volume
+  that holds the deploy-side files (its `review-bootstrap.json`). It verifies
+  the `/data` copy with that section's checks (integrity, foreign keys and
+  the cover query) and checks that each kept cover original in
+  `private/retained-covers/` is named by the SHA-256 of its content, then
+  `.retained`. It deletes both original volumes and, before the start,
+  restores both copies into fresh volumes as [Restoring](#restoring) says, so
+  the restored container can use neither original. Then it checks two things,
+  both in Mechanical Librarian itself, not Audiobookshelf, which a restore
+  never changes. First, with the container stopped, before its first start and
+  again after it, the drill compares the database's ledger (every answer,
+  setting, permission and write history entry, by row digests) with the
+  census it took before the backup. Second, with the container running, it
+  checks through Mechanical Librarian's API that the owner password still
+  signs in, that writes and preparation are still paused, that write
+  permission and the pin are still in force, and that a new scan, once
+  preparation is resumed, completes with every book checked and none that
+  could not finish, and loses no report.
+- **Upgrade rollback.** Only with `--previous-source-sha`. The drill uses the
+  previous build the same way, starts the build under test on its volume,
+  which regenerates and keeps the restore point, and answers one more
+  question. It goes back by the steps in
+  [The restore point](upgrades.md#the-restore-point). Everything from before
+  the upgrade must be back and the later answer gone, as that section says.
+  When the two builds do not differ in what a start regenerates (neither the
+  derived-state version nor the ledger format moved), there is nothing to
+  roll back, and the verdict marks this case not applicable instead of
+  failing.
+
+The result is one JSON verdict on standard output and, with `--output`, in a
+new file only you can read; an existing file is not overwritten. It holds only
+step names, counts and digests, never a title, value, path or password. The
+command exits 0 when every case passed and 1 otherwise. A command-line
+mistake, such as an `--output` file that already exists, stops it with status
+2 before it writes any verdict. A failure is named by a short code such as
+`ledger_rows_lost_after_rollback`. On a small 4-core
+cloud machine, with the two product images already built, both cases together
+took a little over two minutes in each of three runs (125 to 135 seconds).
+Building a product image from scratch takes longer. The drill builds the
+images itself unless `--image` and `--previous-image` name images already
+built from those commits and labelled with the commit.
+
+The drill does not replace checking your own backups as
+[Taking a backup](#taking-a-backup) says.
+
 ## Guarded field-effect recovery
 
 A field effect is one planned write to Audiobookshelf. Restart reads each

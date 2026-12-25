@@ -50,9 +50,9 @@ tables stay separate is recorded in
   convert, instead exits with status 1 and needs a
   [clean rebuild](../operations/upgrades.md#clean-rebuild). The entry point
   also moves every other database of another schema to `/data/set-aside/`.
-- **Owner-only files.** The application, session, provider-response and
-  catalogue databases are created `0600` and must be owned by the runtime
-  user. The application and catalogue databases refuse a parent directory
+- **Owner-only files.** The application, session, provider-response,
+  provider-recovery and catalogue databases are created `0600` and must be
+  owned by the runtime user. The application and catalogue databases refuse a parent directory
   other users can access. The session, provider-recovery and provider-response
   databases live in `/data/private`, which must be a private directory.
 - **Serialised writes.** Every connection has its own serialisation lock, and
@@ -301,6 +301,10 @@ All application persistence goes through one re-entrant transaction scope
 - A consistent read uses a deferred `BEGIN`, so one response reads one
   snapshot. Library, Attention, Activity, policy preview and shadow preview
   read this way.
+- Any exception that ends the work rolls its scope back, not only the ones a
+  handler translates. An architecture test refuses a handler that rolls back
+  for some exceptions and lets others past. The other stores follow the same
+  rule.
 - If rollback or release cannot be proven, the scope revokes the connection
   before releasing its lock, and keeps the lock if revocation also cannot be
   proven. A full disk or an I/O fault makes SQLite end the whole transaction

@@ -138,6 +138,12 @@ brackets are GitHub issues.
   at once. A lookup that keeps failing while its source answers others is
   still given up. Sources given up after a long failure start again a day
   after the upgrade (#2206).
+- Earlier builds created `/data/private/provider-recovery.sqlite` readable by
+  other users (`0644`). It is now created `0600`, and a start takes group and
+  other access off an existing one the container user owns. As with the other
+  private databases, a start now refuses one that is not a regular file owned
+  by the container user, such as a symbolic link, instead of following it. See
+  [backups](docs/operations/backups-and-recovery.md) (#2302).
 
 ## 0.39.0 — Owner trust (in progress)
 
@@ -628,6 +634,17 @@ brackets are GitHub issues.
 
 ## 0.31.0 — Coverage: admission rules and reviewer-informed covers (in progress)
 
+- **Derived regeneration required.** Audible and Audnexus list a translator
+  among a book's authors, as "Name — Translator" or "Name - translator".
+  Matching now reads that credit as a translator. A translated audiobook can
+  match when the listing's other authors are exactly its own, the running
+  times are within 90 seconds, they share a narrator and any language both
+  state is the same. An audiobook's author in Audiobookshelf ending the same
+  way is left out of the comparison only when the listing credits that
+  translator, and stays as stored. No stored author an audiobook listing
+  credits as translator is proposed for removal. No earlier match is lost.
+  Translated ebooks still never match (#1878).
+
 - **Clean rebuild required.** With Book matching set to "Same title and any
   author", a source record that lists only some of the book's authors, or all
   of them and others, now counts as the same book. One that leaves out one of
@@ -906,6 +923,12 @@ brackets are GitHub issues.
   prepared. Some changes prepare every book with something to review, such as
   an upgrade that reads the library again or a new adviser. Turn the switch off
   first if you do not want that (#2229).
+- **Derived regeneration required.** An empty ebook ISBN can now come from the
+  file. It is taken when a source record for the same book states it too. It is
+  also taken when the file's package details and copyright page both state it.
+  Automatic writes none of these until you have checked a private sample of
+  about 40 and a qualification record is added. Until then the field needs you
+  and says why (#2253).
 - **Derived regeneration required.** Four kinds of field no longer ask you and
   stay choosable on the work's page: an empty ebook ISBN with two or more
   editions offered, an audiobook ASIN a source confirms (also under Ask me),
@@ -1051,6 +1074,9 @@ brackets are GitHub issues.
 
 ## 0.29.3 — Review fixes and hygiene (in progress)
 
+- A change that ends in an unexpected error is always undone and lets go of
+  the database. Before, some of them could leave it held until a restart, and
+  a change reported as saved after that could be lost (#2538, #2594).
 - Text boxes on the sign-in and setup pages have the darker edge the
   workspace's text boxes already have, so their outline is clear in both
   themes. Hint text in search boxes and fields, such as "Search works...", is
@@ -1103,6 +1129,11 @@ brackets are GitHub issues.
   make a choice, not a decision. A work is an entry in your library, and a
   book is the published book it is matched to. Messages spell out `cannot`
   and `could not` (#2424).
+- When a source could not answer as a book was searched again, Automatic could
+  write a field that source disagreed on, and questions you had answered were
+  asked again. This happened if another source had already failed at the
+  earlier search. Such a search now changes nothing and is tried again within
+  the week (#2357).
 - In Covers, Switched's Show menu now narrows the whole list, not only the page
   on screen, and lists every taste profile version and fault in the tab
   (#2383).
@@ -1219,6 +1250,13 @@ brackets are GitHub issues.
   series that Audible, Audnexus or AudioSilo lists with a blank number now
   counts, with its number missing, and that source's other series count too.
   Works asked again because of the order settle by themselves (#2364).
+- **Derived regeneration required.** One volume's cover is no longer suggested
+  for an omnibus or used to fill or replace its cover. A work is an omnibus
+  when its title says so, as in "omnibus", "trilogy", "box set" or
+  "Books 1-3", unless the title names one volume, such as "Book 2", or its
+  series gives one position. A cover is one volume's when every source that
+  titles it gives a title with no such word, or one that names one volume,
+  such as "The Example Trilogy, Book 1". You can still choose it (#2385).
 - **Derived regeneration required.** When a current cover's only fault is a
   short side under 300 px, Mechanical Librarian now suggests a copy of the
   same picture of at least 300 px before any different picture. Until now, it
