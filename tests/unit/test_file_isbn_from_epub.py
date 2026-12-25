@@ -252,6 +252,69 @@ def test_the_same_bare_isbn_at_the_back_keeps_the_election(
 
 
 @pytest.mark.parametrize(
+    "notice",
+    [
+        "No part of this publication may be reproduced, stored in a retrieval"
+        " system, or transmitted, in any form or by any means, electronic,"
+        " mechanical, photocopying, recording or otherwise, without the prior"
+        " permission of the publisher.",
+        "No part of this book may be reproduced in any form or by any electronic"
+        " or mechanical means without permission in writing from the publisher.",
+        "The scanning, uploading, and electronic sharing of any part of this"
+        " book without permission is unlawful piracy. Please purchase only"
+        " authorized electronic editions.",
+        "No part may be reproduced by any means, digital, electronic or"
+        " mechanical, without permission.",
+    ],
+    ids=["comma_list", "or_list", "electronic_sharing", "digital_list"],
+)
+@pytest.mark.parametrize("record", [None, H], ids=["page", "source"])
+def test_a_rights_notice_above_the_same_isbn_at_the_back_keeps_the_election(
+    tmp_path: Path, notice: str, record: str | None
+) -> None:
+    # "Electronic" in a reproduction notice names no edition (#2525).
+    back = f"{_REAR}<p>{notice}</p><p>ISBN {H_PAGE}</p>"
+    claims = _claims(
+        tmp_path / "read", _epub((H,), front=f"<p>ISBN {H_PAGE}</p>", back=back)
+    )
+    assert any(claim.rear_provenance is not None for claim in claims)
+
+    payload = _epub((H,), front=f"<p>ISBN {H_PAGE}</p>", back=back)
+    assert _reasons(tmp_path, payload, record=record) == (
+        ("file_page_isbn",) if record is None else ("file_stated_isbn",)
+    )
+
+
+@pytest.mark.parametrize(
+    "back",
+    [
+        f"<p>Electronic edition ISBN {E_PAGE}</p>",
+        f"<p>Digital edition published 2016</p><p>ISBN {H_PAGE}</p>",
+        f"<p>No part may be reproduced by electronic means. Hardcover</p><p>ISBN {H_PAGE}</p>",
+        f"<p>Electronic/digital edition ISBN {H_PAGE}</p>",
+        f"<p>ISBN {H_PAGE} (electronic or digital)</p>",
+        f"<p>Authorized electronic edition ISBN {H_PAGE}</p>",
+        "<p>Also available in print, electronic, and digital editions</p>"
+        f"<p>ISBN {H_PAGE}</p>",
+    ],
+    ids=[
+        "electronic_edition",
+        "digital_edition_line_before",
+        "notice_then_form",
+        "ebook_words_joined",
+        "ebook_words_in_brackets",
+        "authorized_electronic_edition",
+        "other_editions_line_before",
+    ],
+)
+def test_a_format_named_beside_a_rights_notice_still_stops_the_election(
+    tmp_path: Path, back: str
+) -> None:
+    payload = _epub((H,), front=f"<p>ISBN {H_PAGE}</p>", back=_REAR + back)
+    assert _reasons(tmp_path, payload) not in FILE_REASONS
+
+
+@pytest.mark.parametrize(
     "form",
     [
         "(pbk.)",
