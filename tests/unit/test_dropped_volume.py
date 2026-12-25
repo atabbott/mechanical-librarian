@@ -42,7 +42,7 @@ from tests.support.evidence_led_titles import isbn_title_report, publish_title_c
         "Stone Saga, Vol. 1A",
         "Stone Saga «Tome 2»",
         "Stone Saga / Band 2",
-        "Stone_Saga_2",
+        pytest.param("Stone_Saga_2", id="underscores_for_spaces"),
         "Stone-Saga 2",
         "Stöne Saga: 2",
         "Stone Saga, Books 1-3",
