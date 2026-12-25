@@ -52,6 +52,9 @@ from mechanical_librarian.adapters.evidence_extractors.epub_package_model import
     EpubPackageSourceError,
     epub_resource_identity,
 )
+from mechanical_librarian.adapters.evidence_extractors.kindle_header import (
+    inspect_kindle_descriptor,
+)
 from mechanical_librarian.domain.cover_evidence import (
     EpubCoverFallback,
     EpubCoverRecovery,
@@ -78,6 +81,7 @@ from mechanical_librarian.domain.identifiers import (
     SchemaVersion,
     TargetId,
 )
+from mechanical_librarian.domain.kindle_inspection import KindleInspection
 
 _ADDRESS_SPACE = 256 * 1024 * 1024
 _CPU_SECONDS = 30
@@ -218,7 +222,7 @@ def _install_parent_guard(
     watcher.start()
 
 
-def _write_report(report: EpubInspection) -> None:
+def _write_report(report: EpubInspection | KindleInspection) -> None:
     payload = (report.to_json() + "\n").encode("utf-8")
     if len(payload) > _STDOUT_LIMIT:
         raise ValueError("child report exceeded protocol")
@@ -619,6 +623,11 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(signal.SIGXCPU, lambda *_arguments: os._exit(71))
         context = _read_context()
         capability = context.get("capability", "opening")
+        # A Kindle header is read in this child's limits through the same
+        # descriptor, with three positional reads and no snapshot (#751).
+        if capability == "kindle_header":
+            _write_report(inspect_kindle_descriptor(source_descriptor, context))
+            return 0
         if capability not in {"opening", "cover"}:
             raise ValueError("invalid child context")
         limits = _opening_limits(context["limits"])

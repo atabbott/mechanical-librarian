@@ -26,3 +26,28 @@ registry are removed.
 
 Hostile archive and source-stability controls remain. A future format must earn
 any shared seam separately. Persisted `local_evidence_id` remains storage-only.
+
+## Amendment 1 (proposed): the Kindle header reader (#751)
+
+An AZW3 or MOBI primary ebook is read by a second inspector on this one's
+template, not through a shared seam: it shares the child's process, limits
+and confinement and nothing of the EPUB package model.
+
+- The child runs it as its `kindle_header` capability over the passed
+  descriptor, under the same address-space, CPU, wall-clock, descriptor and
+  process limits. It takes no snapshot: it makes three positional reads, the
+  78-byte database header, the record table and record 0, and the parent
+  digests the whole file before the child starts and again after it ends, so
+  a file replaced while it was read is refused `unstable_source`.
+- The reader follows only record 0: never a text record, the KF8 boundary
+  record, an image or a resource. It decompresses nothing and decodes no
+  DRM. Every offset and length is checked against the bytes actually read,
+  with the bounds of `kindle-header-limits-v1`.
+- Its protocol is `kindle-inspection-v1`: one closed outcome, and on success
+  the file's fingerprint, three closed facts (declared encryption, format
+  generation, cover declared) and the decoded header values. A refusal carries
+  no value. The parent turns the values into `kindle_header` claims under the
+  shared projection grammar; the report's `local.kindle` section names the
+  record each claim was read from.
+- Format facts come from community documentation of the format (the
+  MobileRead wiki's MOBI and PDB pages); no third-party reader code is used.

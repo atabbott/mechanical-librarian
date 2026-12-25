@@ -290,7 +290,7 @@ PINS: tuple[tuple[str, str, str], ...] = (
     (
         "mechanical_librarian.domain.metadata_report",
         "REPORT_SCHEMA",
-        "metadata-report-v88",
+        "metadata-report-v89",
     ),
     (
         "mechanical_librarian.domain.metadata_report",
@@ -331,6 +331,11 @@ PINS: tuple[tuple[str, str, str], ...] = (
         "mechanical_librarian.domain.epub_inspection",
         "EPUB_INSPECTION_SCHEMA",
         "epub-inspection-v3",
+    ),
+    (
+        "mechanical_librarian.domain.kindle_inspection",
+        "KINDLE_INSPECTION_SCHEMA",
+        "kindle-inspection-v1",
     ),
     (
         "mechanical_librarian.domain.cover_qualification",

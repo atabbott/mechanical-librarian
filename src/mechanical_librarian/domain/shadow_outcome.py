@@ -19,6 +19,7 @@ from mechanical_librarian.domain.contributor_display_qualification import (
     F38_CONTRIBUTOR_DISPLAY_POLICY_OPTION,
 )
 from mechanical_librarian.domain.field_value_comparison import title_identity_key
+from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_policy import (
     OPTION_CATALOGUE,
     ResolvedMetadataPolicy,
@@ -464,6 +465,21 @@ def _audiobook_destination(identity: str | None, policy_destination: str) -> str
     return "automatic" if identity is not None and identity in passing else "ask"
 
 
+def _kindle_destination(report: MetadataReport, policy_destination: str) -> str:
+    """Leave every change to an AZW3 or MOBI work to the owner (#751).
+
+    These works are outside the qualified automatic matrix until the owner
+    has run their qualification (#1482), so Automatic is withdrawn to Ask as
+    it is for an unqualified recording; every other routing stays as
+    resolved.
+    """
+    if policy_destination == "automatic" and automatic_excluded_format(
+        report.file.format
+    ):
+        return "ask"
+    return policy_destination
+
+
 def _withdrawn_audiobook_identity(
     identity: str | None,
     carried_subtitle: object,
@@ -839,6 +855,7 @@ def _rich_routing(
                 rich_destination,
             )
             rich_option = None if identity is None else identity.split(":", 1)[1]
+        rich_destination = _kindle_destination(report, rich_destination)
         rich_routes[rich_category] = (rich_destination, rich_option)
     series_preserved = bool(current_values["series"]) or (
         rich_routes["series"][0] == "automatic"
@@ -870,6 +887,7 @@ def _rich_routing(
             subtitle_identity if not owner_band or "subtitle" in link_only else None,
             subtitle_destination,
         )
+    subtitle_destination = _kindle_destination(report, subtitle_destination)
     rich_routes["subtitle"] = (
         subtitle_destination,
         None if subtitle_identity is None else subtitle_identity.split(":", 1)[1],
@@ -1028,6 +1046,7 @@ def _decision_policy_route(
             else None,
             policy_destination,
         )
+    policy_destination = _kindle_destination(report, policy_destination)
     return category, policy_option, policy_destination
 
 

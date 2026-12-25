@@ -346,7 +346,16 @@ export const TARGET_FIELD_STATES = [
 export type TargetFieldState = (typeof TARGET_FIELD_STATES)[number]
 // A file format, or for a work whose preparation stopped before its file was
 // read, `audio` (an audiobook) or `unknown`.
-export const MEDIA_KINDS = ['epub', 'm4b', 'm4a', 'mp3', 'audio', 'unknown'] as const
+export const MEDIA_KINDS = [
+  'epub',
+  'azw3',
+  'mobi',
+  'm4b',
+  'm4a',
+  'mp3',
+  'audio',
+  'unknown',
+] as const
 export type MediaKind = (typeof MEDIA_KINDS)[number]
 export const PROVIDER_QUERY_KINDS = [
   'isbn',
@@ -410,6 +419,7 @@ export const CLAIM_BASES = [
   'sidecar',
   'path',
   'prior_admission',
+  'kindle_header',
 ] as const
 export type ClaimBasis = (typeof CLAIM_BASES)[number]
 export const FIELD_STATES = [

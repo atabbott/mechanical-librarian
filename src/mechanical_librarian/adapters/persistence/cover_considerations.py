@@ -97,6 +97,7 @@ from mechanical_librarian.domain.human_decision import (
     owner_cover_selection_kind,
     validate_cover_confirmation,
 )
+from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
@@ -683,6 +684,10 @@ class SQLiteCoverConsiderationRepository(ConnectionScoped):
         # owner choice only; it never mints automatic authority (#1642). So is
         # every cover beside a recording only the owner's band keeps (#2220).
         if report.audio is not None and not recording_identity_decides(report):
+            return None
+        # Nor does a cover of an AZW3 or MOBI work until the owner has run its
+        # qualification (#751, #1482).
+        if automatic_excluded_format(report.file.format):
             return None
         if (
             report.report_id != case.report_id

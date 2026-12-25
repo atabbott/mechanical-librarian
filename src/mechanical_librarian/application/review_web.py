@@ -98,6 +98,7 @@ from mechanical_librarian.domain.human_decision import (
 from mechanical_librarian.domain.library_visit import ListingPositions
 from mechanical_librarian.domain.metadata_policy import ResolvedMetadataPolicy
 from mechanical_librarian.domain.metadata_report import (
+    PREPARED_EBOOK_FORMATS,
     ClaimKind,
     ClaimScope,
     FieldState,
@@ -6011,8 +6012,14 @@ def _field_inventory_role(
 
 
 def _omitted_for_epub(destination: str, media_kind: str) -> bool:
-    """Keep EPUB-inapplicable fields out of every owner-facing projection."""
-    return media_kind == "epub" and destination in {"narrators", "explicit"}
+    """Keep ebook-inapplicable fields out of every owner-facing projection.
+
+    An AZW3 or MOBI file is an ebook as an EPUB is (#751).
+    """
+    return media_kind in PREPARED_EBOOK_FORMATS and destination in {
+        "narrators",
+        "explicit",
+    }
 
 
 def _attention_item(

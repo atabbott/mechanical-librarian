@@ -1111,6 +1111,8 @@ def _successor(
         audio=source.audio,
         library_languages=source.library_languages,
         cover_recovery=source.cover_recovery,
+        # So does what a Kindle file's header stated (#751).
+        kindle=source.kindle,
         # The companion EPUB is evidence the source read, and its lanes
         # replay against it (#1319, #1468).
         companion=source.companion,

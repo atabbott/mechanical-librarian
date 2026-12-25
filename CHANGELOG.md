@@ -543,6 +543,19 @@ brackets are GitHub issues.
 
 ## 0.33.0 — First library (in progress)
 
+- **Derived regeneration required.** AZW3 and MOBI ebooks are now prepared
+  like EPUBs, from what the file's own header states: its title, authors,
+  publisher, description, ISBN, publication date and language. The book is
+  searched for by the title and authors Audiobookshelf has and, when the
+  header names a different title or different authors, by the header's too.
+  Review shows the header's values as the file's own evidence, labelled
+  Kindle file header. The header's ISBN is shown but not searched for on its
+  own. Nothing on these books is changed automatically until the
+  qualification that covers them has been run (#1482), so every change waits
+  for you. Only the header is read: not the book's text, images or cover. A
+  file whose header cannot be read is listed as Media too complex to read,
+  or as Unreadable media if it could not be opened or changed while it was
+  read. Other ebook formats are unchanged (#751).
 - **Clean rebuild required** only for an install whose setup was interrupted.
   Setup now asks for libraries before sources, so its stored state is
   `setup-state-v5`, and startup refuses an unfinished `setup-state-v4` setup. A

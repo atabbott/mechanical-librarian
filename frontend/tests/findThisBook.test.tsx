@@ -17,6 +17,7 @@ import {
   asinValid,
   isbnInput,
   isbnValid,
+  mediumOf,
   ownerTextValid,
   refusalFor,
   contradictionLines,
@@ -80,6 +81,13 @@ const openDialog = async (http: ReviewHttp) => {
   return { user, dialog, actions }
 }
 const withView = withLinkView
+
+describe('the medium a work is searched as', () => {
+  it('searches an AZW3 or MOBI work as an ebook, as an EPUB is (#751)', () => {
+    for (const kind of ['epub', 'azw3', 'mobi']) expect(mediumOf(kind)).toBe('ebook')
+    for (const kind of ['m4b', 'm4a', 'mp3', 'audio']) expect(mediumOf(kind)).toBe('audiobook')
+  })
+})
 
 describe('the work header', () => {
   it('reads Evidence, Find this book and More in the one order, with History in More', async () => {

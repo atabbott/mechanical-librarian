@@ -2089,6 +2089,7 @@ def test_audiobook_publishes_local_evidence_and_dispatches_its_asin_plan() -> No
         (FieldSource.AUDIO_SIDECAR, FieldState.ABSENT),
         (FieldSource.AUDIO_PATH, FieldState.ABSENT),
         (FieldSource.PRIOR_ADMISSION, FieldState.UNSUPPORTED),
+        (FieldSource.KINDLE_HEADER, FieldState.ABSENT),
     }
     series = next(
         value for value in published.field_results if value.kind is ClaimKind.SERIES

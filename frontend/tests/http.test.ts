@@ -8607,7 +8607,12 @@ describe('covers beside a recording only the link keeps (#2220)', () => {
     expect(cover?.automaticDecision).toBeNull()
     expect(cover?.decisionActions).toEqual(['keep_current', 'accept'])
     expect(cover?.coverConsideration?.stage?.outcome).toBe(outcome)
-    expect(cover?.coverConsideration?.candidates.map(({ state }) => state)).toEqual(states)
+    // After the current cover, candidates follow in reference order, and the
+    // references are digests that move with every report version, so compare
+    // the states without their order.
+    expect(cover?.coverConsideration?.candidates.map(({ state }) => state).sort()).toEqual(
+      [...states].sort(),
+    )
     expect(
       cover?.coverConsideration?.candidates.filter(({ manualEligible }) => manualEligible),
     ).toHaveLength(2)

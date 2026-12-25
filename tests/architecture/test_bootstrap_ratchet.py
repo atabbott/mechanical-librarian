@@ -58,7 +58,10 @@ ENTRY_POINTS = {
     # shrank because its own network filter moved there.
     "audio_child.py": 269,
     "cover_child.py": 116,
-    "epub_child.py": 653,
+    # 660 since #751 reads a Kindle header as a capability of this child:
+    # two imports, the widened report type and one dispatch to the adapter
+    # reader (straight-line wiring, no decision of its own).
+    "epub_child.py": 660,
     "probe_shim.py": 70,
     # 107 since #2040 wired regenerate-derived, its upgrade notice and the
     # question check into the container entry point (owner raised, 2026-11-26).
@@ -168,8 +171,9 @@ CEILING = {
     # Then +12 since #2108 names the Activity facts file in the private
     # directory and closes it where it is owned: the activation's close, the
     # generation's own file when no activation holds one, and store mode's
-    # close once served.
-    "composition.py": 3290,
+    # close once served. Then +4 since #751 composes the Kindle header
+    # inspector beside the EPUB one: one import and one keyword.
+    "composition.py": 3294,
     **ENTRY_POINTS,
 }
 DEF_COUNT = {
@@ -216,8 +220,8 @@ RESIDUAL: dict[str, int | None] = {
     # 187 since #1064 binds each provider factory to the response store.
     # 190 since #1353 passes the scheduled search's two marks and refresh flag.
     # 195 since #2151 passes the observer the cover-download store and the
-    # same refresh flag.
-    _C + "run_metadata_report_loaded": 197,
+    # same refresh flag. 198 since #751 passes the Kindle header inspector.
+    _C + "run_metadata_report_loaded": 198,
     # Chooses an adapter class per provider configuration; needs the adapters.
     # 107 since #1064 passes each adapter its response reuse.
     _C + "_metadata_provider": 107,

@@ -70,6 +70,7 @@ from mechanical_librarian.domain.field_effect import (
 )
 from mechanical_librarian.domain.field_value_comparison import values_match
 from mechanical_librarian.domain.human_decision import HumanDecision
+from mechanical_librarian.domain.kindle_inspection import automatic_excluded_format
 from mechanical_librarian.domain.metadata_report import (
     MetadataReport,
     TargetDestination,
@@ -177,6 +178,10 @@ def _validate_automatic_decision_authority(
 ) -> ShadowFieldOutcome:
     """Bind an automatic decision to the exact immutable authorities it names."""
     if report.audio is not None and not recording_identity_decides(report):
+        raise FieldEffectError("authority_binding")
+    # An AZW3 or MOBI work has no automatic authority until the owner has run
+    # its qualification (#751, #1482).
+    if automatic_excluded_format(report.file.format):
         raise FieldEffectError("authority_binding")
     target = case.target
     if (
@@ -807,6 +812,8 @@ def _cover_automatic_decision_value(
     # work-route cover is an owner choice only (ADR-0073, #1642). Nor has one
     # only the owner's running-time band admitted (#2220).
     if report.audio is not None and not recording_identity_decides(report):
+        raise FieldEffectError("authority_binding")
+    if automatic_excluded_format(report.file.format):
         raise FieldEffectError("authority_binding")
     resolution = connection.execute(
         "SELECT document FROM metadata_policy_resolutions WHERE resolved_policy_id=? "

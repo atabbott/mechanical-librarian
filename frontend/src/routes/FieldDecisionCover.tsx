@@ -161,7 +161,7 @@ function CoverObservationEvidence({
     ) : null
   const expectedBranding = audioFileFormat(mediaKind)
     ? 'audiobook'
-    : mediaKind === 'epub' || mediaKind === 'ebook'
+    : ['epub', 'azw3', 'mobi', 'ebook'].includes(mediaKind)
       ? 'text_edition'
       : null
   const wrongFormatBranding =

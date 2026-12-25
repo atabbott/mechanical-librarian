@@ -92,6 +92,11 @@ from mechanical_librarian.domain.failure_diagnostics import (
     diagnostics_are_canonical,
 )
 from mechanical_librarian.domain.field_outcomes import library_languages_valid
+from mechanical_librarian.domain.kindle_inspection import (
+    KINDLE_FILE_FORMATS,
+    KINDLE_HEADER_BASIS,
+    KindleHeaderSection,
+)
 from mechanical_librarian.domain.metadata_report import (
     ASSERTED_ASIN_BASES,
     AUDIO_DISCOVERY_TITLE_BASES,
@@ -103,6 +108,7 @@ from mechanical_librarian.domain.metadata_report import (
     CORROBORATED_RULE_AUTHORITY,
     COVER_ONLY_AUDIOBOOK_AUTHORITIES,
     EPUB_CREATORS_AUTHOR_BASIS,
+    KINDLE_HEADER_AUTHOR_BASIS,
     LANE_TITLE_BASES,
     MAX_ASIN_DISCOVERY_LANES,
     MAX_AUDIO_EDITIONS,
@@ -112,6 +118,7 @@ from mechanical_librarian.domain.metadata_report import (
     MAX_PROVIDER_DISCOVERY_QUERIES,
     MAX_RECORDING_LOOKUP_HINTS,
     MAX_REPORT_BYTES,
+    PREPARED_EBOOK_FORMATS,
     PROVIDER_RECOVERY_ELIGIBLE_STATUSES,
     RECORDING_ADMISSION_BASES,
     TARGET_ADMISSION_BASIS,
@@ -612,7 +619,8 @@ class MetadataDiscoveryLane:
     canonical_asin: str | None = None
     title_basis: str | None = None
     # Set only on an ebook's asserted WORK lane asked with the EPUB's own
-    # creators because the target names no author (#1380).
+    # creators because the target names no author (#1380), and on a Kindle
+    # file's header lane, asked with its own title and authors (#751).
     author_basis: str | None = None
 
     def __post_init__(self) -> None:
@@ -641,7 +649,8 @@ class MetadataDiscoveryLane:
             )
             or self.author_basis is not None
             and (
-                self.author_basis != EPUB_CREATORS_AUTHOR_BASIS
+                self.author_basis
+                not in {EPUB_CREATORS_AUTHOR_BASIS, KINDLE_HEADER_AUTHOR_BASIS}
                 or self.kind is not ProviderQueryKind.WORK
                 or self.title_basis is not None
             )
@@ -841,12 +850,19 @@ class MetadataDiscoveryPlan:
                 != sum(lane.kind is ProviderQueryKind.ISBN for lane in self.lanes)
             )
             # One asserted WORK lane and, on an audiobook plan only, one
-            # alternative beside or instead of it.
+            # alternative beside or instead of it. A Kindle file's header lane
+            # (#751) is a second ebook search beside the asserted lane.
             or sum(
-                lane.kind is ProviderQueryKind.WORK and lane.title_basis is None
+                lane.kind is ProviderQueryKind.WORK
+                and lane.title_basis is None
+                and lane.author_basis != KINDLE_HEADER_AUTHOR_BASIS
                 for lane in self.lanes
             )
             > 1
+            or sum(
+                lane.author_basis == KINDLE_HEADER_AUTHOR_BASIS for lane in self.lanes
+            )
+            > (0 if self.audio is not None else 1)
             or sum(lane.title_basis is not None for lane in self.lanes)
             > (0 if self.audio is None else 1)
             or (
@@ -1145,9 +1161,12 @@ def metadata_discovery_plan(
     """
     families: dict[str, list[LocalClaim]] = {}
     for claim in local_claims:
+        # A Kindle header's ISBN is recorded unlabelled and opens no lane
+        # (#751).
         if (
             claim.kind is ClaimKind.ISBN
             and claim.canonical is not None
+            and claim.basis != KINDLE_HEADER_BASIS
             and (family := isbn_family(claim.canonical)) is not None
         ):
             families.setdefault(family, []).append(claim)
@@ -1186,6 +1205,15 @@ def metadata_discovery_plan(
         )
     )
     ordered_lanes = tuple(sorted(lanes, key=lambda value: value.identity))
+    # A Kindle header lane (#751) is only a second search: where it would
+    # take the plan past its query bound it is left out, rather than costing
+    # the item every search it could otherwise make.
+    if _metadata_discovery_query_count(ordered_lanes) > MAX_PROVIDER_DISCOVERY_QUERIES:
+        ordered_lanes = tuple(
+            lane
+            for lane in ordered_lanes
+            if lane.author_basis != KINDLE_HEADER_AUTHOR_BASIS
+        )
     if _metadata_discovery_query_count(ordered_lanes) > MAX_PROVIDER_DISCOVERY_QUERIES:
         return MetadataDiscoveryPlan(
             local_claims, (), True, library_languages=library_languages
@@ -1341,12 +1369,15 @@ def identifier_suppresses_discovery(
     Audible dispatches it, so every adapter that asks suppresses it (#1255).
     """
     eligible = _eligible_isbn_lane(plan)
+    # A Kindle header lane (#751) is suppressed exactly as the asserted lane
+    # is, and is not a second work context the identifier is read against.
     work_contexts = tuple(
         (planned.title, planned.authors)
         for planned in plan.lanes
         if planned.kind is ProviderQueryKind.WORK
         and planned.title is not None
         and planned.title_basis is None
+        and planned.author_basis != KINDLE_HEADER_AUTHOR_BASIS
     )
     applicable_identifier = (
         eligible is not None
@@ -2740,6 +2771,9 @@ class InspectionResult:
     rear_resource_limit: bool = False
     # Shadow evidence only: never a cover source, candidate or verification.
     cover_recovery: EpubCoverRecovery | None = None
+    # What an AZW3 or MOBI header states beside its claims (#751); `None`
+    # for an EPUB.
+    kindle: KindleHeaderSection | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3055,6 +3089,18 @@ class EpubInspector(Protocol):
         expected_digest: str,
         maximum_bytes: int,
     ) -> bool: ...
+
+
+class KindleInspector(Protocol):
+    """Read an AZW3 or MOBI file's own header in its isolated child (#751).
+
+    Currentness is a digest comparison, the same for every ebook file, so it
+    stays with the EPUB inspector's `unchanged`.
+    """
+
+    def inspect(
+        self, mount: MediaMountConfiguration, relative_path: str, maximum_bytes: int
+    ) -> InspectionResult: ...
 
 
 class AudioInspector(Protocol):
@@ -4774,9 +4820,11 @@ class GenerateMetadataReport:
         research: bool = False,
         research_slot: bool = False,
         refreshed: bool = False,
+        kindle_inspector: KindleInspector | None = None,
     ) -> None:
         self._target = target
         self._inspector = inspector
+        self._kindle_inspector = kindle_inspector
         self._repository_factory = repository_factory
         self._providers = providers
         self._connection = connection
@@ -4812,7 +4860,15 @@ class GenerateMetadataReport:
         selected = initial.files[file_index]
         audiobook = initial.media_kind == "audiobook"
         if (
-            selected.format != "epub"
+            # An AZW3 or MOBI file is prepared from its own header where a
+            # header reader is composed (#751).
+            (
+                selected.format not in PREPARED_EBOOK_FORMATS
+                or (
+                    selected.format in KINDLE_FILE_FORMATS
+                    and self._kindle_inspector is None
+                )
+            )
             if not audiobook
             # F44 admits the item the catalogue admits: one to
             # `MAX_AUDIO_TRACKS` audio files, every one of them in a container
@@ -4893,7 +4949,12 @@ class GenerateMetadataReport:
                         if initial.companion is not None:
                             companion = self._inspect_companion(initial.companion)
                     else:
-                        local = self._inspector.inspect(
+                        # The media gate proved a Kindle file has its reader.
+                        local = (
+                            cast("KindleInspector", self._kindle_inspector)
+                            if selected.format in KINDLE_FILE_FORMATS
+                            else self._inspector
+                        ).inspect(
                             self._mount,
                             selected.relative_path,
                             self._limits.source_archive_bytes,
@@ -5137,7 +5198,12 @@ class GenerateMetadataReport:
                     item,
                     initial.fields,
                 ),
-                file=FileFacts(file_index, selected.identity, local.content_digest),
+                file=FileFacts(
+                    file_index,
+                    selected.identity,
+                    local.content_digest,
+                    selected.format,
+                ),
                 local_claims=combined_claims,
                 local_reasons=reasons,
                 providers=tuple(sorted(observations, key=lambda value: value.provider)),
@@ -5146,6 +5212,7 @@ class GenerateMetadataReport:
                 cover_recovery=local.cover_recovery,
                 owner_link=phase.facts,
                 carried_records=records,
+                kindle=local.kindle,
             )
         except Exception as error:
             # Cleanup only: the report assembly spans domain construction over

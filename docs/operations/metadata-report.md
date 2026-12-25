@@ -53,9 +53,10 @@ or embedded metadata (#1363).
   owner-only regular files.
 - Ebook libraries map to a read-only media mount. An audiobook library is
   prepared only when it does too.
-- The item is an ebook whose selected file is EPUB, or an audiobook with 1 to
-  512 audio files, all `m4b`, `m4a` or `mp3`, counted after Audiobookshelf's
-  own exclusions.
+- The item is an ebook whose selected file is EPUB,
+  [AZW3 or MOBI](../product/opening-ebook-evidence.md#kindle-files), or an
+  audiobook of 1 to 512 `m4b`, `m4a` or `mp3` files, counted after
+  Audiobookshelf's own exclusions.
 
 Any other target fails before inspection, credential access, network traffic or
 publication. A mounted item over 512 audio files is `needs-attention` in the

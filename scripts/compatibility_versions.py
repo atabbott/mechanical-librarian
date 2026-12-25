@@ -91,6 +91,7 @@ CURRENT_VERSIONS: tuple[tuple[str, str], ...] = (
     ("mechanical_librarian.adapters.persistence.catalogue", "CATALOGUE_SCHEMA"),
     ("mechanical_librarian.domain.audio_inspection", "AUDIO_INSPECTION_SCHEMA"),
     ("mechanical_librarian.domain.epub_inspection", "EPUB_INSPECTION_SCHEMA"),
+    ("mechanical_librarian.domain.kindle_inspection", "KINDLE_INSPECTION_SCHEMA"),
     ("mechanical_librarian.application.batch", "BATCH_MANIFEST_SCHEMA"),
     ("scripts.cold_start_report", "COLD_START_REPORT_SCHEMA"),
     ("scripts.work_route_measurement", "WORK_ROUTE_MEASUREMENT_SCHEMA"),
